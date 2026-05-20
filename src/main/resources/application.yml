@@ -3,18 +3,31 @@ spring:
     name: mobile-ai-demo
 
 models:
+  # L0 领域路由 - 默认复用context配置(qwen-turbo)
+  domain:
+    base-url: ${DOMAIN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
+    api-key: ${DOMAIN_API_KEY:REDACTED_WP104}
+    model: ${DOMAIN_MODEL:qwen-turbo}
+  # L1 上下文路由 (FOLLOW_UP/SWITCH_NEW/RESUME)
   context:
     base-url: ${CONTEXT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
     api-key: ${CONTEXT_API_KEY:REDACTED_WP104}
     model: ${CONTEXT_MODEL:qwen-turbo}
+  # L1 意图识别+改写 (理财L1)
   intent:
     base-url: ${INTENT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
     api-key: ${INTENT_API_KEY:REDACTED_WP104}
     model: ${INTENT_MODEL:qwen-turbo}
+  # L2 子Graph提参
   param-extract:
     base-url: ${PARAM_EXTRACT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
     api-key: ${PARAM_EXTRACT_API_KEY:REDACTED_WP104}
     model: ${PARAM_EXTRACT_MODEL:qwen-plus}
+  # L1 闲聊 - 默认复用context配置(可改为32B+模型)
+  chat:
+    base-url: ${CHAT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
+    api-key: ${CHAT_API_KEY:REDACTED_WP104}
+    model: ${CHAT_MODEL:qwen-turbo}
 
 routing:
   deterministic:
