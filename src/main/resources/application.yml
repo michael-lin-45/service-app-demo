@@ -6,27 +6,27 @@ models:
   # L0 领域路由 - qwen2.5-7b-instruct 指令遵循更强
   domain:
     base-url: ${DOMAIN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
-    api-key: ${DOMAIN_API_KEY:}
-    model: ${DOMAIN_MODEL:qwen2.5-7b-instruct}
+    api-key: ${DOMAIN_API_KEY:REDACTED_WP104}
+    model: ${DOMAIN_MODEL:Qwen3-8B}
   # L1 上下文路由 (FOLLOW_UP/SWITCH_NEW/RESUME)
   context:
     base-url: ${CONTEXT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
-    api-key: ${CONTEXT_API_KEY:}
-    model: ${CONTEXT_MODEL:qwen2.5-7b-instruct}
+    api-key: ${CONTEXT_API_KEY:REDACTED_WP104}
+    model: ${CONTEXT_MODEL:Qwen3.5-4B}
   # L1 意图识别+改写 (理财L1)
   intent:
     base-url: ${INTENT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
-    api-key: ${INTENT_API_KEY:}
-    model: ${INTENT_MODEL:qwen2.5-7b-instruct}
+    api-key: ${INTENT_API_KEY:REDACTED_WP104}
+    model: ${INTENT_MODEL:Qwen3-8B}
   # L2 子Graph提参
   param-extract:
     base-url: ${PARAM_EXTRACT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
-    api-key: ${PARAM_EXTRACT_API_KEY:}
+    api-key: ${PARAM_EXTRACT_API_KEY:REDACTED_WP104}
     model: ${PARAM_EXTRACT_MODEL:qwen-plus}
   # L1 闲聊 - 默认复用context配置(可改为32B+模型)
   chat:
     base-url: ${CHAT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
-    api-key: ${CHAT_API_KEY:}
+    api-key: ${CHAT_API_KEY:REDACTED_WP104}
     model: ${CHAT_MODEL:qwen-turbo}
 
 routing:
@@ -41,8 +41,8 @@ routing:
   history:
     # 对话历史存储对数(1对=1条用户+1条助手),默认10对=20条消息,ChatMemory存储上限
     max-pairs: 10
-    # L0/L1意图判断和改写节点使用的历史对数,默认5对=10条消息,超出部分截断不传给LLM
-    judgment-max-pairs: 5
+    # L0/L1意图判断和改写节点使用的历史对数,默认6对=12条消息,超出部分截断不传给LLM
+    judgment-max-pairs: 6
   verification:
     max-retries: 1
 
@@ -71,6 +71,8 @@ session:
     prompt-max-times: 2
     prompt-timeout-seconds: 30
   last-agent:
+    expire-minutes: 5
+  last-domain:
     expire-minutes: 5
 
 tool-timeout:
