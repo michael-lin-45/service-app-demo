@@ -1,66 +1,70 @@
 spring:
   application:
-    name: mobile-ai-demo
+    name: mobile-ai-demo    # 应用名称
 
+# ==================== 模型配置 ====================
+# 每个模型可独立配置 base-url / api-key / model, 支持环境变量覆盖
 models:
   # L0 领域路由 - qwen2.5-7b-instruct 指令遵循更强
   domain:
-    base-url: ${DOMAIN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
-    api-key: ${DOMAIN_API_KEY:REDACTED_WP104}
-    model: ${DOMAIN_MODEL:qwen-plus}
+    base-url: ${DOMAIN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}    # L0 领域路由模型API地址
+    api-key: ${DOMAIN_API_KEY:REDACTED_WP104}                  # L0 领域路由模型API密钥
+    model: ${DOMAIN_MODEL:qwen-plus}                                                 # L0 领域路由模型名称
   # L1 上下文路由 (FOLLOW/SWITCH/RESUME)
   context:
-    base-url: ${CONTEXT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
-    api-key: ${CONTEXT_API_KEY:REDACTED_WP104}
-    model: ${CONTEXT_MODEL:qwen-plus}
-  # L1 意图识别+改写 (理财L1)
+    base-url: ${CONTEXT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}    # L1 上下文路由模型API地址
+    api-key: ${CONTEXT_API_KEY:REDACTED_WP104}                  # L1 上下文路由模型API密钥
+    model: ${CONTEXT_MODEL:qwen-plus}                                                 # L1 上下文路由模型名称
+  # L1 意图路由+改写 (理财L1)
   intent:
-    base-url: ${INTENT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
-    api-key: ${INTENT_API_KEY:REDACTED_WP104}
-    model: ${INTENT_MODEL:qwen-plus}
+    base-url: ${INTENT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}     # L1 意图路由模型API地址
+    api-key: ${INTENT_API_KEY:REDACTED_WP104}                   # L1 意图路由模型API密钥
+    model: ${INTENT_MODEL:qwen-plus}                                                  # L1 意图路由模型名称
   # L2 子Graph提参
   param-extract:
-    base-url: ${PARAM_EXTRACT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
-    api-key: ${PARAM_EXTRACT_API_KEY:REDACTED_WP104}
-    model: ${PARAM_EXTRACT_MODEL:qwen-plus}
+    base-url: ${PARAM_EXTRACT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # L2 参数提取模型API地址
+    api-key: ${PARAM_EXTRACT_API_KEY:REDACTED_WP104}                # L2 参数提取模型API密钥
+    model: ${PARAM_EXTRACT_MODEL:qwen-plus}                                               # L2 参数提取模型名称
   # L1 闲聊 - 默认复用context配置(可改为32B+模型)
   chat:
-    base-url: ${CHAT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
-    api-key: ${CHAT_API_KEY:REDACTED_WP104}
-    model: ${CHAT_MODEL:qwen-turbo}
+    base-url: ${CHAT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}       # 闲聊模型API地址
+    api-key: ${CHAT_API_KEY:REDACTED_WP104}                     # 闲聊模型API密钥
+    model: ${CHAT_MODEL:qwen-turbo}                                                   # 闲聊模型名称(可用更快的turbo)
   # L2 理财产品解读 - 流式输出，需要较好的模型生成高质量解读内容
   wealth-interpret:
-    base-url: ${WEALTH_INTERPRET_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
-    api-key: ${WEALTH_INTERPRET_API_KEY:REDACTED_WP104}
-    model: ${WEALTH_INTERPRET_MODEL:qwen-plus}
+    base-url: ${WEALTH_INTERPRET_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # 理财解读模型API地址
+    api-key: ${WEALTH_INTERPRET_API_KEY:REDACTED_WP104}                # 理财解读模型API密钥
+    model: ${WEALTH_INTERPRET_MODEL:qwen-plus}                                               # 理财解读模型名称
 
+# ==================== 路由配置 ====================
+# 绑定到 SubGraphProperties, 新增领域只需改yml不动Java
 routing:
+  # 确定性路由 - 关键词匹配, 不调LLM
   deterministic:
-    cancel-keywords: ["算了", "不转了", "取消", "不要了", "放弃"]
-    short-answer-pattern: "^\\d+(\\.\\d+)?(元|块|万)?$|^(确认|好的|是的|对|继续|可以)$"
+    cancel-keywords: ["算了", "不转了", "取消", "不要了", "放弃"]                          # 取消意图关键词列表
+    short-answer-pattern: "^\\d+(\\.\\d+)?(元|块|万)?$|^(确认|好的|是的|对|继续|可以)$"     # 短答复正则(直接当作参数,不再路由)
+  # 置信度阈值
   confidence:
-    # 消歧置信度阈值 - confidence低于此值且意图属于歧义组时,补充触发消歧
-    disambiguation-threshold: 0.7
-    # 高置信度豁免 - confidence高于此值时,即使LLM标ambiguous也信任首选意图
-    high-confidence-bypass: 0.85
+    disambiguation-threshold: 0.7    # 消歧触发阈值 — confidence低于此值且意图属于歧义组时,补充触发消歧
+    high-confidence-bypass: 0.85     # 高置信度豁免 — confidence高于此值时,即使LLM标ambiguous也信任首选意图
+  # 对话历史条数配置
   history:
-    # L0 域路由使用的历史对数
-    l0-max-pairs: 10
-    # L1 意图路由使用的历史对数
-    l1-max-pairs: 10
-    # ChatService 使用的历史对数
-    chat-max-pairs: 10
+    l0-max-pairs: 10    # L0 域路由使用的历史对数
+    l1-max-pairs: 10    # L1 意图路由使用的历史对数
+    chat-max-pairs: 10  # ChatService 闲聊使用的历史对数
+  # 参数校验重试
   verification:
-    max-retries: 1
+    max-retries: 1      # L2 提参校验最大重试次数
 
-  # 意图注册表 - 新增意图只需在此添加,无需改Java代码
+  # 意图注册表 — 新增意图只需在此添加,无需改Java代码
+  # 每个意图对应一个L2子Graph, 由SubGraphRegistry在启动时读取
   intents:
-    - name: TRANSFER
-      description: "转账给他人"
-      param-schema: "收款人名称, 转账金额, 用途(可选)"
-      is-write-op: true
-      intent-type: OPERATION
-      scope: "资金转账操作，将钱转给他人或理财产品等"
+    - name: TRANSFER             # 意图名(大写, 与GraphConfig中bindGraph()的名称一致)
+      description: "转账给他人"   # 意图描述(LLM可见,用于意图识别)
+      param-schema: "收款人名称, 转账金额, 用途(可选)"   # 参数schema(LLM可见,用于提参)
+      is-write-op: true          # 是否为写操作(写操作需确认)
+      intent-type: OPERATION     # 意图类型: OPERATION(操作) / QUERY(查询) / CONSULTATION(咨询)
+      scope: "资金转账操作，将钱转给他人或理财产品等"      # 处理范围描述(供SubGraphRouter判断belongs_to_domain)
     - name: BILL_QUERY
       description: "查询账单明细"
       param-schema: "时间范围, 支出/收入类型(可选)"
@@ -80,54 +84,64 @@ routing:
       intent-type: CONSULTATION
       scope: "理财产品/标的解读，分析具体理财产品的详情"
 
-  # 意图消歧组 - 多个意图共享关键词时需要消歧追问
+  # 意图消歧组 — 多个意图共享关键词时需要消歧追问
+  # 当LLM无法区分具体意图时, 系统向用户追问以明确意图
   intent-groups:
-    - group-id: WEALTH
-      display-name: "理财"
-      intent-names: [WEALTH_CONSULT, WEALTH_INTERPRET]
-      disambiguation-question: "请问您需要理财咨询还是理财产品解读？"
+    - group-id: WEALTH                          # 组ID(大写, L1可能返回此组名而非具体意图)
+      display-name: "理财"                       # 组显示名(消歧追问时使用)
+      intent-names: [WEALTH_CONSULT, WEALTH_INTERPRET]   # 组内意图列表
+      disambiguation-question: "请问您需要理财咨询还是理财产品解读？"  # 消歧追问话术
 
-  # 领域关键词 - DomainRouter确定性路由使用,新增领域只需在此添加关键词
+  # 领域关键词 — DomainRouter确定性路由使用
+  # 新增领域只需在此添加关键词, 无需改Java代码
   domains:
     TRANSFER:
-      keywords: ["转账", "转钱", "汇款", "打款", "付款", "转给", "打给", "赚钱给", "打钱给", "转", "汇给"]
+      keywords: ["转账", "转钱", "汇款", "打款", "付款", "转给", "打给", "赚钱给", "打钱给", "转", "汇给"]   # 转账领域关键词
     BILL:
-      keywords: ["账单", "明细", "消费", "支出", "收入", "收支", "开销", "流水", "开支"]
+      keywords: ["账单", "明细", "消费", "支出", "收入", "收支", "开销", "流水", "开支"]                     # 账单领域关键词
     WEALTH:
-      keywords: ["理财", "投资", "收益", "基金", "推荐", "咨询", "解读", "股票"]
+      keywords: ["理财", "投资", "收益", "基金", "推荐", "咨询", "解读", "股票"]                             # 理财领域关键词
     UNSUPPORTED:
-      keywords: ["贷款", "信用卡", "活动", "积分", "开户", "挂失", "存款", "保险"]
+      keywords: ["贷款", "信用卡", "活动", "积分", "开户", "挂失", "存款", "保险"]                           # 不支持的领域关键词(触发UNSUPPORTED回复)
 
+# ==================== 会话配置 ====================
 session:
+  # 挂起Agent管理(SuspendedAgents)
   pending-agents:
-    max-depth: 5
-    expire-minutes: 5
-    prompt-max-times: 2
-    prompt-timeout-seconds: 30
+    max-depth: 5                 # 单个域最大同时挂起Agent数
+    expire-minutes: 5            # 挂起Agent过期时间(分钟)
+    prompt-max-times: 2          # 参数追问最大次数
+    prompt-timeout-seconds: 30   # 参数追问超时时间(秒)
+  # 最近活跃Agent追踪(LastAgent)
   last-agent:
-    expire-minutes: 5
+    expire-minutes: 5            # 最近活跃Agent过期时间(分钟)
+  # 最近活跃领域追踪(LastDomain)
   last-domain:
-    expire-minutes: 5
+    expire-minutes: 5            # 最近活跃领域过期时间(分钟, 用于L0路由兜底)
 
+# ==================== 工具超时配置 ====================
 tool-timeout:
-  read-seconds: 30
-  write-seconds: 60
+  read-seconds: 30    # 只读工具超时(秒)
+  write-seconds: 60   # 写操作工具超时(秒)
 
-# 状态存储配置 — 改 type 后重启即可切换 in-memory / redis
+# ==================== 状态存储配置 ====================
+# 改 type 后重启即可切换 in-memory / redis, 两套存储自动生效
 storage:
-  type: in-memory    # in-memory | redis
+  type: in-memory    # 存储类型: in-memory(开发/测试) | redis(生产)
   redis:
-    host: localhost
-    port: 6379
-    # password:
-    database: 0
+    host: localhost   # Redis主机地址
+    port: 6379        # Redis端口
+    # password:        # Redis密码(生产环境务必设置)
+    database: 0       # Redis数据库编号(0-15)
 
+# ==================== Memory配置 ====================
 memory:
   conversation:
-    recent-days: 30
+    recent-days: 30   # 对话历史保留天数
   domain:
-    top-k: 5
+    top-k: 5          # 域状态Top-K保留数量
 
+# ==================== 日志配置 ====================
 logging:
   level:
-    com.mobileagent: DEBUG
+    com.mobileagent: DEBUG    # 项目日志级别: DEBUG / INFO / WARN / ERROR
