@@ -128,6 +128,28 @@ public class ModelConfig {
         return ChatClient.builder(chatModel).build();
     }
 
+    // ==================== orch-planner: 编排规划模型 ====================
+
+    @Bean("orchPlannerModel")
+    public ChatModel orchPlannerModel(
+            @Value("${models.orch-planner.base-url}") String baseUrl,
+            @Value("${models.orch-planner.api-key}") String apiKey,
+            @Value("${models.orch-planner.model}") String model) {
+        log.info("[ModelConfig] orchPlannerModel: baseUrl={}, model={}", baseUrl, model);
+        return buildChatModel(baseUrl, apiKey, model);
+    }
+
+    // ==================== orch: 编排Agent模型 ====================
+
+    @Bean("orchModel")
+    public ChatModel orchModel(
+            @Value("${models.orch.base-url}") String baseUrl,
+            @Value("${models.orch.api-key}") String apiKey,
+            @Value("${models.orch.model}") String model) {
+        log.info("[ModelConfig] orchModel: baseUrl={}, model={}", baseUrl, model);
+        return buildChatModel(baseUrl, apiKey, model);
+    }
+
     // ==================== 工具方法 ====================
 
     private ChatModel buildChatModel(String baseUrl, String apiKey, String model) {

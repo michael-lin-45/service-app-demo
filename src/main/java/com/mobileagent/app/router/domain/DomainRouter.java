@@ -3,6 +3,8 @@ package com.mobileagent.app.router.domain;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.memory.GlobalSessionStateStore;
+import com.mobileagent.app.orchestration.OrchestrationStateService;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
@@ -30,24 +32,28 @@ public class DomainRouter {
     private final Map<String, Set<String>> domainKeywords;
 
     private static final String UNSUPPORTED_DOMAIN = "UNSUPPORTED";
+    private static final String ORCHESTRATION_DOMAIN = "ORCHESTRATION";
 
     private final ChatClient domainChatClient;
     private final GlobalSessionStateStore globalSessionStore;
     private final ObjectMapper objectMapper;
     private final int l0MaxPairs;
     private final long lastDomainExpireMinutes;
+    private final OrchestrationStateService orchStateService;
 
     public DomainRouter(@Qualifier("domainChatClient") ChatClient domainChatClient,
                         GlobalSessionStateStore globalSessionStore,
                         SubGraphProperties routingProperties,
                         ObjectMapper objectMapper,
                         @org.springframework.beans.factory.annotation.Value("${routing.history.l0-max-pairs:10}") int l0MaxPairs,
-                        @org.springframework.beans.factory.annotation.Value("${session.last-domain.expire-minutes:5}") long lastDomainExpireMinutes) {
+                        @org.springframework.beans.factory.annotation.Value("${session.last-domain.expire-minutes:5}") long lastDomainExpireMinutes,
+                        OrchestrationStateService orchStateService) {
         this.domainChatClient = domainChatClient;
         this.globalSessionStore = globalSessionStore;
         this.objectMapper = objectMapper;
         this.l0MaxPairs = l0MaxPairs;
         this.lastDomainExpireMinutes = lastDomainExpireMinutes;
+        this.orchStateService = orchStateService;
 
         Map<String, Set<String>> keywords = new LinkedHashMap<>();
         for (var entry : routingProperties.getDomains().entrySet()) {
@@ -68,6 +74,13 @@ public class DomainRouter {
     // ==================== 主入口 ====================
 
     public DomainResult route(String sessionId, String userInput, Set<String> excludedDomains) {
+        // Orchestration-aware routing: if orchestration is active (WAITING_USER), force route to ORCHESTRATION
+        OrchestrationStateService.OrchestrationState orchState = orchStateService.getOrCheckExpired(sessionId);
+        if (orchState != null && orchState.getStatus() == OrchestrationStatus.WAITING_USER) {
+            log.info("[DomainRouter] Orchestration active (WAITING_USER), forcing route to ORCHESTRATION for session={}", sessionId);
+            return new DomainResult("ORCHESTRATION", null, 1.0, "ORCHESTRATION:active");
+        }
+
         // 1. 确定性路由: 关键词匹配
         DomainResult deterministic = routeDeterministic(userInput);
         if (deterministic != null && !excludedDomains.contains(deterministic.domain())) {
@@ -137,8 +150,8 @@ public class DomainRouter {
         }
 
         if (hitDomains.size() > 1) {
-            log.info("[DomainRouter] Multi-domain keywords hit {}, delegating to LLM for input='{}'", hitDomains, input);
-            return null;
+            log.info("[DomainRouter] Multi-domain keywords hit {}, routing to ORCHESTRATION for input='{}'", hitDomains, input);
+            return ORCHESTRATION_DOMAIN;
         }
 
         if (hitDomains.size() == 1) return hitDomains.get(0);
@@ -229,6 +242,7 @@ public class DomainRouter {
         if (domain == null) return "CHAT";
         String upper = domain.toUpperCase();
         if (domainKeywords.containsKey(upper)) return upper;
+        if (ORCHESTRATION_DOMAIN.equals(upper)) return upper;
         return "CHAT";
     }
 

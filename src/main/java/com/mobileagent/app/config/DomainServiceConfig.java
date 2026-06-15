@@ -2,11 +2,13 @@ package com.mobileagent.app.config;
 
 import com.mobileagent.app.domain.AbstractDomainService;
 import com.mobileagent.app.domain.ChatService;
+import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.domain.MultiSubAgentDomainService;
 import com.mobileagent.app.domain.SingleSubAgentDomainService;
 import com.mobileagent.app.memory.DomainStateAware;
 import com.mobileagent.app.memory.GlobalSessionStateStore;
 import com.mobileagent.app.execution.GraphExecutionEngine;
+import com.mobileagent.app.orchestration.OrchestrationAgent;
 import com.mobileagent.app.router.subgraph.ContextRouter;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
@@ -146,6 +148,14 @@ public class DomainServiceConfig {
     @Bean
     public Object chatServiceRegistration(ChatService chatService, DomainServiceRegistry domainServiceRegistry) {
         domainServiceRegistry.register("CHAT", chatService);
+        return Boolean.TRUE;
+    }
+
+    // ==================== ORCHESTRATION (多意图编排) ====================
+
+    @Bean
+    public Object orchestrationRegistration(OrchestrationAgent orchestrationAgent, DomainServiceRegistry domainServiceRegistry) {
+        domainServiceRegistry.register("ORCHESTRATION", orchestrationAgent);
         return Boolean.TRUE;
     }
 }
