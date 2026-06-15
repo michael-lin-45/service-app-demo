@@ -103,13 +103,21 @@ routing:
       is-write-op: false
       intent-type: CONSULTATION
       scope: "理财产品/标的解读，分析具体理财产品的详情"
+    - name: WEALTH_PURCHASE
+      domain: WEALTH
+      graph-bean: wealthPurchaseGraph
+      description: "购买理财产品"
+      param-schema: "理财产品名称, 购买份额数"
+      is-write-op: true
+      intent-type: OPERATION
+      scope: "理财产品购买操作，买入指定理财产品的指定份额"
 
   # 意图消歧组 — 多个意图共享关键词时需要消歧追问
   # 当LLM无法区分具体意图时, 系统向用户追问以明确意图
   intent-groups:
     - group-id: WEALTH                          # 组ID(大写, L1可能返回此组名而非具体意图)
       display-name: "理财"                       # 组显示名(消歧追问时使用)
-      intent-names: [WEALTH_CONSULT, WEALTH_INTERPRET]   # 组内意图列表
+      intent-names: [WEALTH_CONSULT, WEALTH_INTERPRET, WEALTH_PURCHASE]   # 组内意图列表
       disambiguation-question: "请问您需要理财咨询还是理财产品解读？"  # 消歧追问话术
 
   # 领域关键词 — DomainRouter确定性路由使用
@@ -120,7 +128,7 @@ routing:
     BILL:
       keywords: ["账单", "明细", "消费", "支出", "收入", "收支", "开销", "流水", "开支"]                     # 账单领域关键词
     WEALTH:
-      keywords: ["理财", "投资", "收益", "基金", "推荐", "咨询", "解读", "股票"]                             # 理财领域关键词
+      keywords: ["理财", "投资", "收益", "基金", "推荐", "咨询", "解读", "股票", "购买", "买入", "买理财"]                             # 理财领域关键词
     UNSUPPORTED:
       keywords: ["贷款", "信用卡", "活动", "积分", "开户", "挂失", "存款", "保险"]                           # 不支持的领域关键词(触发UNSUPPORTED回复)
 
@@ -195,11 +203,11 @@ orchestration:
       output-key: bill_result
 
     - name: wealth_agent
-      domain: WEALTH            # ← 自动推导: routing.intents 中 domain=WEALTH → wealthConsultGraph+wealthInterpretGraph → 2个L2GraphTool
+      domain: WEALTH            # ← 自动推导: routing.intents 中 domain=WEALTH → wealthConsultGraph+wealthInterpretGraph+wealthPurchaseGraph → 3个L2GraphTool
       model: orchModel
       instruction: |
         你是理财领域专家。根据用户输入，选择合适的工具执行理财相关操作。
-        可用工具：wealth_consult（理财咨询推荐）、wealth_interpret（理财产品解读）。
+        可用工具：wealth_consult（理财咨询推荐）、wealth_interpret（理财产品解读）、wealth_purchase（购买理财产品）。
         注意：工具调用会返回"工具调用中"的占位字符串，这是正常的，不需要重复调用。
       # 如需跨域工具（如查询余额辅助理财决策），在此添加:
       # tools:

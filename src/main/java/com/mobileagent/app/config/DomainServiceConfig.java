@@ -130,10 +130,11 @@ public class DomainServiceConfig {
                 .globalSessionStore(globalSessionStore)
                 .contextRoutingTemplatePath("prompts/l1-context.st")
                 .intentRoutingTemplatePath("prompts/l1-intention.st")
-                .rejectedMessage("该理财功能暂不支持，目前仅支持理财咨询和理财产品解读")
+                .rejectedMessage("该理财功能暂不支持，目前仅支持理财咨询、理财产品解读和购买理财产品")
                 .handledIntents(List.of(
                         new AbstractDomainService.IntentInfo("WEALTH_CONSULT", "理财咨询与推荐"),
-                        new AbstractDomainService.IntentInfo("WEALTH_INTERPRET", "理财产品解读")
+                        new AbstractDomainService.IntentInfo("WEALTH_INTERPRET", "理财产品解读"),
+                        new AbstractDomainService.IntentInfo("WEALTH_PURCHASE", "购买理财产品")
                 ))
                 .maxSuspendedDepth(3)
                 .suspendedExpireMinutes(20)
