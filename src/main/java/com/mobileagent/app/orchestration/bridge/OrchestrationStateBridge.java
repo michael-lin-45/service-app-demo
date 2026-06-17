@@ -8,7 +8,9 @@ import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Component
 @Slf4j
@@ -38,6 +40,24 @@ public class OrchestrationStateBridge {
         if (l2PendingThreadId != null && !l2PendingThreadId.isEmpty()) {
             log.debug("[OrchestrationStateBridge] L2 pending threadId synced: {}", l2PendingThreadId);
         }
+
+        // Phase 2A: Sync L2 step→thread map
+        Map<?, ?> stepThreadMapRaw = (Map<?, ?>) graphState.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
+        if (stepThreadMapRaw != null) {
+            Map<String, String> stepThreadMap = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : stepThreadMapRaw.entrySet()) {
+                stepThreadMap.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+            }
+            view.setL2StepThreadMap(stepThreadMap);
+            log.debug("[OrchestrationStateBridge] L2 stepThreadMap synced: {} entries", stepThreadMap.size());
+        }
+
+        // Phase 2A: Sync waiting stepId
+        view.setWaitingStepId(graphState.<String>value(OrchestrationStateKeys.WAITING_STEP_ID).orElse(null));
+
+        // Phase 2D: Sync auto-resume signals
+        view.setAutoResumeStepId(graphState.<String>value(OrchestrationStateKeys.AUTO_RESUME_STEP_ID).orElse(null));
+        view.setAutoResumeAnswer(graphState.<String>value(OrchestrationStateKeys.AUTO_RESUME_ANSWER).orElse(null));
 
         // Sync steps from graph state
         List<?> stepsRaw = (List<?>) graphState.value(OrchestrationStateKeys.STEPS).orElse(null);

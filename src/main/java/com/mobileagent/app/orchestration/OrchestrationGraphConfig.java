@@ -141,8 +141,14 @@ public class OrchestrationGraphConfig {
 
         // ===== 5. 边定义 =====
         // START 条件边：有 STEPS → 跳过 Planner 直接执行（恢复场景）
+        //              REPLANNING → 重新走 planNode（打岔场景）
         graph.addConditionalEdges(START,
             edge_async(state -> {
+                String status = state.value(OrchestrationStateKeys.ORCH_STATUS, "");
+                if ("REPLANNING".equals(status)) {
+                    log.info("[OrchestrationGraphConfig] START routing: REPLANNING → planNode (re-plan interruption)");
+                    return "plan";
+                }
                 List<?> steps = state.value(OrchestrationStateKeys.STEPS, List.of());
                 boolean hasSteps = steps != null && !steps.isEmpty();
                 log.info("[OrchestrationGraphConfig] START routing: hasSteps={} → {}",
@@ -187,8 +193,15 @@ public class OrchestrationGraphConfig {
                    "waitUser", "waitUserNode",
                    "complete", "summarizeNode"));
 
-        // waitUserNode → executeStepNode (恢复时重新执行中断的步骤)
-        graph.addEdge("waitUserNode", "executeStepNode");
+        // waitUserNode → 条件路由: 根据INPUT_CLASSIFICATION分流
+        //   ANSWER → executeStepNode (恢复当前步骤)
+        //   NEW_INTENT / NEW_INTENT_WITH_CONDITION → planNode (打岔，重新规划)
+        //   CANCEL / CANCEL_ALL → conditionCheckNode (走取消逻辑)
+        graph.addConditionalEdges("waitUserNode",
+            edge_async(this::routeAfterWaitUser),
+            Map.of("answer", "executeStepNode",
+                   "newIntent", "planNode",
+                   "cancel", "conditionCheckNode"));
 
         graph.addEdge("summarizeNode", END);
 
@@ -225,6 +238,32 @@ public class OrchestrationGraphConfig {
         if (planObj == null) return null;
         if (planObj instanceof Message msg) return msg.getText();
         return planObj.toString();
+    }
+
+    /**
+     * waitUserNode后的路由 — 根据INPUT_CLASSIFICATION分流
+     *
+     * <p>用户回复经OrchestrationRelevance分类后写入图状态，此路由读取分类结果：
+     * <ul>
+     *   <li>ANSWER → executeStepNode（恢复当前INTERRUPTED步骤）</li>
+     *   <li>NEW_INTENT / NEW_INTENT_WITH_CONDITION → planNode（打岔，重新规划）</li>
+     *   <li>CANCEL / CANCEL_ALL → conditionCheckNode（走取消逻辑）</li>
+     * </ul>
+     */
+    private String routeAfterWaitUser(OverAllState state) {
+        String classification = state.value(OrchestrationStateKeys.INPUT_CLASSIFICATION, "");
+        log.info("[OrchestrationGraphConfig.routeAfterWaitUser] classification={}", classification);
+
+        // Clear classification after reading (one-shot signal)
+        return switch (classification) {
+            case "ANSWER" -> "answer";
+            case "NEW_INTENT", "NEW_INTENT_WITH_CONDITION" -> "newIntent";
+            case "CANCEL", "CANCEL_ALL" -> "cancel";
+            default -> {
+                log.warn("[OrchestrationGraphConfig.routeAfterWaitUser] Unknown classification '{}', defaulting to answer", classification);
+                yield "answer";
+            }
+        };
     }
 
     /**
@@ -276,6 +315,13 @@ public class OrchestrationGraphConfig {
         if ("WAITING_USER".equals(orchStatus)) {
             log.info("[OrchestrationGraphConfig.routeAfterCondition] WAITING_USER → waitUserNode (interrupt)");
             return "waitUser";
+        }
+
+        // 0.5 Phase 2D: AUTO_RESUME — 条件性回答评估通过，自动恢复步骤（不暂停）
+        String autoResumeStepId = state.value(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, "");
+        if (autoResumeStepId != null && !autoResumeStepId.isEmpty()) {
+            log.info("[OrchestrationGraphConfig.routeAfterCondition] AUTO_RESUME stepId={} → nextStep (auto-resume)", autoResumeStepId);
+            return "nextStep";
         }
 
         // 1. 检查重路由信号
@@ -366,9 +412,28 @@ public class OrchestrationGraphConfig {
             strategies.put(OrchestrationStateKeys.L2_SUBGRAPH_STATUS, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.L2_PENDING_THREAD_ID, new ReplaceStrategy());
 
+            // Phase 2A: stepId → threadId 映射 + 步骤级等待
+            strategies.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.WAITING_STEP_ID, new ReplaceStrategy());
+
+            // Phase 2D: 条件性回答自动恢复信号
+            strategies.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, new ReplaceStrategy());
+
             // 路由信号
             strategies.put(OrchestrationStateKeys.REROUTE_SIGNAL, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.WAITING_STEP_INDEX, new ReplaceStrategy());
+
+            // Replan signals (打岔)
+            strategies.put(OrchestrationStateKeys.REPLAN_LEVEL, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.REPLAN_INTERRUPTED_STEP_ID, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.REPLAN_CONDITIONAL_ANSWER, new ReplaceStrategy());
+
+            // Input classification signals (one-shot, read by routeAfterWaitUser)
+            strategies.put(OrchestrationStateKeys.INPUT_CLASSIFICATION, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.INPUT_NEW_INTENT, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.INPUT_CONDITION, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.INPUT_ANSWER_IF_MET, new ReplaceStrategy());
 
             // ReactAgent outputKey — 必须注册否则 output 写入丢失
             strategies.put("orch_plan", new ReplaceStrategy());

@@ -1,6 +1,7 @@
 package com.mobileagent.app.orchestration;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.mobileagent.app.orchestration.model.ConditionalAnswer;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.StepStatus;
@@ -11,14 +12,15 @@ import java.util.*;
 
 /**
  * Condition check node — evaluates step conditions and determines next routing.
- * Routing logic:
- * 1. Check for reroute signal (intent change) → "replan"
- * 2. Evaluate current step condition (e.g. "余额>50000") → code-first + LLM fallback
- * 3. Mark current step COMPLETED/SKIPPED/FAILED based on condition
- * 4. Determine next step → "nextStep" / "complete"
  *
- * The actual routing is done by routeAfterCondition() in GraphConfig,
- * which reads the REROUTE_SIGNAL and ORCH_STATUS from state.
+ * <h3>Phase 2A Enhancement</h3>
+ * <ul>
+ *   <li>INTERRUPTED steps have priority over PENDING steps</li>
+ *   <li>Dependency check: dependsOnStepIndex must be COMPLETED before step can execute</li>
+ *   <li>Conditional answer evaluation (Phase 2D): when a step completes, check if any
+ *       INTERRUPTED step has a conditionalAnswer depending on it</li>
+ *   <li>AUTO_RESUME signal: when conditional answer condition is met, auto-resume without waiting</li>
+ * </ul>
  */
 @Slf4j
 @Component
@@ -26,80 +28,141 @@ public class OrchestrationCondition {
 
     /**
      * Check conditions and determine next route.
-     * Returns state updates + routing signal (via REROUTE_SIGNAL).
      *
-     * @return Map of state updates. The actual routing is done by routeAfterCondition() in GraphConfig.
+     * <p>Priority order:
+     * <ol>
+     *   <li>CANCEL / CANCEL_ALL → cancel steps, continue or DONE</li>
+     *   <li>WAITING_QUESTION non-empty → mark step INTERRUPTED, WAITING_USER</li>
+     *   <li>REROUTE_SIGNAL → replan</li>
+     *   <li>Mark current step COMPLETED</li>
+     *   <li>Check conditional answers (Phase 2D) — if condition met → AUTO_RESUME</li>
+     *   <li>Find INTERRUPTED step (lowest level first) → resume it (NEW_INTENT return)</li>
+     *   <li>Find next PENDING step (with dependency check) → execute</li>
+     *   <li>Nothing found → DONE</li>
+     * </ol>
      */
     public Map<String, Object> checkAndRoute(OverAllState state) {
         Map<String, Object> updates = new LinkedHashMap<>();
 
-        // 0. 检查 L2 子图 interrupt — 如果有等待问题，暂停编排（不标记步骤完成）
-        String waitingQuestion = (String) state.value(OrchestrationStateKeys.WAITING_QUESTION).orElse("");
-        String interruptionReason = (String) state.value(OrchestrationStateKeys.INTERRUPTION_REASON).orElse("");
-        if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
-            log.info("[OrchestrationCondition] L2 interrupt detected: question={}, reason={}", waitingQuestion, interruptionReason);
-            updates.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
-            // 不标记当前步骤为 COMPLETED — 它还没执行完
-            // 不前进 currentStepIndex — 恢复后重新执行同一步骤
-            // 不清除 WAITING_QUESTION — extractFinalResult 需要它来检测中断
-            return updates;
-        }
-
-        // 1. Check reroute signal
-        String reroute = (String) state.value(OrchestrationStateKeys.REROUTE_SIGNAL).orElse("");
-        if (reroute != null && !reroute.isEmpty()) {
-            log.info("[OrchestrationCondition.checkAndRoute] Reroute signal detected: {}", reroute);
-            // Don't clear reroute signal here — let routeAfterCondition read it
-            return updates;
-        }
-
+        // Read common state early (needed for CANCEL and INTERRUPT handling)
         int currentIdx = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
         @SuppressWarnings("unchecked")
         List<?> stepsRaw = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
 
-        // 2. Collect step results from state for condition evaluation
-        Map<String, Object> stepResults = new LinkedHashMap<>();
-        @SuppressWarnings("unchecked")
-        Map<String, Object> rawResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(Map.of());
-        if (rawResults != null) stepResults.putAll(rawResults);
-
-        // Also collect agent outputKey results (bill_result, transfer_result, etc.)
-        // These are written by ReactAgent outputKey mechanism
-        for (String key : state.data().keySet()) {
-            if (key.endsWith("_result") && !stepResults.containsKey(key)) {
-                Object val = state.value(key).orElse(null);
-                if (val != null) {
-                    stepResults.put(key, val);
-                    // Extract text from AssistantMessage if needed
-                    if (val instanceof org.springframework.ai.chat.messages.Message msg) {
-                        stepResults.put(key + "_text", msg.getText());
-                    }
-                }
-            }
+        // 0. Check CANCEL/CANCEL_ALL — must be before WAITING_QUESTION check
+        String classification = (String) state.value(OrchestrationStateKeys.INPUT_CLASSIFICATION).orElse("");
+        if ("CANCEL".equals(classification) || "CANCEL_ALL".equals(classification)) {
+            Map<String, Object> cancelUpdates = handleCancel(state, stepsRaw, currentIdx, classification);
+            passThroughStepThreadMap(state, cancelUpdates);
+            return cancelUpdates;
         }
 
+        // 1. 检查 L2 子图 interrupt — 如果有等待问题，暂停编排
+        //    Mark current step as INTERRUPTED — critical for NEW_INTENT flow to find it later
+        String waitingQuestion = (String) state.value(OrchestrationStateKeys.WAITING_QUESTION).orElse("");
+        String interruptionReason = (String) state.value(OrchestrationStateKeys.INTERRUPTION_REASON).orElse("");
+        if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
+            log.info("[OrchestrationCondition] L2 interrupt detected: question={}, reason={}", waitingQuestion, interruptionReason);
+            // Mark current step as INTERRUPTED so NEW_INTENT flow can find it
+            OrchestrationStep currentStep = getStep(stepsRaw, currentIdx);
+            if (currentStep != null) {
+                currentStep.setStatus(StepStatus.INTERRUPTED);
+                currentStep.setWaitingQuestion(waitingQuestion);
+                // Save l2ThreadId from stepThreadMap to step — survives framework state resets
+                @SuppressWarnings("unchecked")
+                Map<String, String> stepThreadMap = (Map<String, String>) state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
+                if (stepThreadMap != null && currentStep.getStepId() != null) {
+                    String l2ThreadId = stepThreadMap.get(currentStep.getStepId());
+                    if (l2ThreadId != null && !l2ThreadId.isEmpty()) {
+                        currentStep.setL2ThreadId(l2ThreadId);
+                        log.info("[OrchestrationCondition] Saved l2ThreadId={} to step stepId={}",
+                            l2ThreadId, currentStep.getStepId());
+                    }
+                }
+                updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
+                updates.put(OrchestrationStateKeys.WAITING_STEP_ID, currentStep.getStepId());
+                log.info("[OrchestrationCondition] Marked step stepId={} as INTERRUPTED, saved waitingQuestion",
+                    currentStep.getStepId());
+            }
+            updates.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
+            passThroughStepThreadMap(state, updates);
+            return updates;
+        }
+
+        // 2. Check reroute signal
+        String reroute = (String) state.value(OrchestrationStateKeys.REROUTE_SIGNAL).orElse("");
+        if (reroute != null && !reroute.isEmpty()) {
+            log.info("[OrchestrationCondition.checkAndRoute] Reroute signal detected: {}", reroute);
+            passThroughStepThreadMap(state, updates);
+            return updates;
+        }
+
+        // 3. Collect step results from state for condition evaluation
+        Map<String, Object> stepResults = collectStepResults(state);
         log.info("[OrchestrationCondition] stepResults available: keys={}", stepResults.keySet());
 
-        // 3. Mark current step as COMPLETED (it finished executing since we're in conditionCheckNode)
+        // 3. Mark current step as COMPLETED
         OrchestrationStep currentStep = getStep(stepsRaw, currentIdx);
         if (currentStep != null && currentStep.getStatus() == StepStatus.RUNNING) {
             currentStep.setStatus(StepStatus.COMPLETED);
-            log.info("[OrchestrationCondition.checkAndRoute] Step {} marked COMPLETED", currentIdx);
+            log.info("[OrchestrationCondition.checkAndRoute] Step {} (stepId={}) marked COMPLETED",
+                currentIdx, currentStep.getStepId());
         }
 
-        // 4. Find next PENDING step (with real stepResults for condition evaluation)
-        int nextIdx = findNextPendingStep(stepsRaw, currentIdx + 1, stepResults);
+        // 3.5 Phase 2D: Check conditional answers — evaluate after step completion
+        if (currentStep != null) {
+            OrchestrationStep autoResumable = findConditionalAnswerTarget(stepsRaw, currentStep.getStepId(), stepResults);
+            if (autoResumable != null) {
+                ConditionalAnswer ca = autoResumable.getConditionalAnswer();
+                log.info("[OrchestrationCondition] Conditional answer met for stepId={}, condition={}, answerIfMet={}",
+                    autoResumable.getStepId(), ca.getCondition(), ca.getAnswerIfMet());
+                // Set AUTO_RESUME signal
+                updates.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, autoResumable.getStepId());
+                updates.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, ca.getAnswerIfMet());
+                updates.put(OrchestrationStateKeys.LATEST_USER_INPUT, ca.getAnswerIfMet());
+                updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, autoResumable.getIndex());
+                updates.put(OrchestrationStateKeys.WAITING_QUESTION, "");
+                updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
+                // Clear the conditional answer (consumed)
+                autoResumable.setConditionalAnswer(null);
+                autoResumable.setStatus(StepStatus.RUNNING);
+                updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
+                passThroughStepThreadMap(state, updates);
+                return updates;
+            }
+        }
 
-        // 4. Update state
+        // 4. Pop top INTERRUPTED step (stack LIFO) — PRIORITY OVER PENDING
+        OrchestrationStep interruptedStep = popTopInterrupted(stepsRaw);
+        if (interruptedStep != null) {
+            log.info("[OrchestrationCondition] Pop top INTERRUPTED step: stepId={}, level={}, waitingQuestion={}",
+                interruptedStep.getStepId(), interruptedStep.getLevel(), interruptedStep.getWaitingQuestion());
+            updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, interruptedStep.getIndex());
+            updates.put(OrchestrationStateKeys.WAITING_QUESTION,
+                interruptedStep.getWaitingQuestion() != null ? interruptedStep.getWaitingQuestion() : "");
+            updates.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
+            updates.put(OrchestrationStateKeys.WAITING_STEP_ID, interruptedStep.getStepId());
+            updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.INTERRUPTED.name());
+            updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
+            passThroughStepThreadMap(state, updates);
+            return updates;
+        }
+
+        // 5. Find next PENDING step (with dependency check)
+        int nextIdx = findNextPendingStep(stepsRaw, 0, stepResults);
+
+        // 6. Update state
         updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, nextIdx);
         updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.COMPLETED.name());
+        updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
 
         if (nextIdx >= 0) {
             OrchestrationStep nextStep = getStep(stepsRaw, nextIdx);
             String nextAction = nextStep != null ? describeStep(nextStep) : "";
             updates.put(OrchestrationStateKeys.NEXT_ACTION, nextAction);
             updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
-            log.info("[OrchestrationCondition.checkAndRoute] Next step: index={} domain={}", nextIdx,
+            log.info("[OrchestrationCondition.checkAndRoute] Next step: index={} stepId={} domain={}",
+                nextIdx, nextStep != null ? nextStep.getStepId() : "none",
                 nextStep != null ? nextStep.getDomain() : "none");
         } else {
             updates.put(OrchestrationStateKeys.NEXT_ACTION, "无（全部完成）");
@@ -111,22 +174,184 @@ public class OrchestrationCondition {
     }
 
     /**
+     * Pass through L2_STEP_THREAD_MAP from current state to updates.
+     * Framework ReplaceStrategy clears registered keys not in node output,
+     * so we must explicitly carry forward any state we want to preserve.
+     */
+    private void passThroughStepThreadMap(OverAllState state, Map<String, Object> updates) {
+        if (!updates.containsKey(OrchestrationStateKeys.L2_STEP_THREAD_MAP)) {
+            Object stepThreadMap = state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
+            if (stepThreadMap != null) {
+                updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+            }
+        }
+    }
+
+    // ==================== Cancel Handling ====================
+
+    /**
+     * Handle CANCEL / CANCEL_ALL classification.
+     * <ul>
+     *   <li>CANCEL: mark INTERRUPTED step(s) as CANCELLED, continue with next PENDING step</li>
+     *   <li>CANCEL_ALL: mark all non-COMPLETED steps as CANCELLED, route to DONE</li>
+     * </ul>
+     */
+    private Map<String, Object> handleCancel(OverAllState state, List<?> stepsRaw, int currentIdx, String classification) {
+        Map<String, Object> updates = new LinkedHashMap<>();
+        boolean cancelAll = "CANCEL_ALL".equals(classification);
+
+        int cancelledCount = 0;
+        int remainingCount = 0;
+
+        for (Object obj : stepsRaw) {
+            if (!(obj instanceof OrchestrationStep step)) continue;
+
+            if (cancelAll) {
+                // Cancel all non-completed/non-skipped steps
+                if (step.getStatus() != StepStatus.COMPLETED && step.getStatus() != StepStatus.SKIPPED) {
+                    step.setStatus(StepStatus.CANCELLED);
+                    step.setCancelReason("用户主动取消");
+                    cancelledCount++;
+                }
+            } else {
+                // CANCEL: cancel the INTERRUPTED step(s) only
+                if (step.getStatus() == StepStatus.INTERRUPTED) {
+                    step.setStatus(StepStatus.CANCELLED);
+                    step.setCancelReason("用户主动取消");
+                    cancelledCount++;
+                } else if (step.getStatus() == StepStatus.PENDING || step.getStatus() == null) {
+                    remainingCount++;
+                }
+            }
+        }
+
+        // Clear interrupt state
+        updates.put(OrchestrationStateKeys.INPUT_CLASSIFICATION, ""); // consumed one-shot
+        updates.put(OrchestrationStateKeys.WAITING_QUESTION, "");
+        updates.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
+        updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
+
+        if (cancelAll || remainingCount == 0) {
+            // All cancelled → DONE
+            updates.put(OrchestrationStateKeys.ORCH_STATUS, "DONE");
+            updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1);
+            log.info("[OrchestrationCondition.handleCancel] Cancelled {} steps, no remaining → DONE", cancelledCount);
+        } else {
+            // Cancel INTERRUPTED, continue with next PENDING step
+            Map<String, Object> stepResults = collectStepResults(state);
+            int nextIdx = findNextPendingStep(stepsRaw, 0, stepResults);
+            if (nextIdx >= 0) {
+                updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, nextIdx);
+                updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
+                OrchestrationStep nextStep = getStep(stepsRaw, nextIdx);
+                updates.put(OrchestrationStateKeys.NEXT_ACTION, nextStep != null ? describeStep(nextStep) : "");
+                log.info("[OrchestrationCondition.handleCancel] Cancelled INTERRUPTED, continuing with step index={}", nextIdx);
+            } else {
+                updates.put(OrchestrationStateKeys.ORCH_STATUS, "DONE");
+                updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1);
+                log.info("[OrchestrationCondition.handleCancel] Cancelled INTERRUPTED, no more pending → DONE");
+            }
+        }
+
+        return updates;
+    }
+
+    // ==================== Phase 2D: Conditional Answer Evaluation ====================
+
+    /**
+     * Find an INTERRUPTED step whose conditionalAnswer depends on the just-completed stepId,
+     * and evaluate the condition. Return the step if condition is met, null otherwise.
+     */
+    private OrchestrationStep findConditionalAnswerTarget(List<?> steps, String completedStepId,
+                                                            Map<String, Object> stepResults) {
+        for (Object obj : steps) {
+            if (!(obj instanceof OrchestrationStep step)) continue;
+            if (step.getStatus() != StepStatus.INTERRUPTED) continue;
+            ConditionalAnswer ca = step.getConditionalAnswer();
+            if (ca == null) continue;
+            if (!completedStepId.equals(ca.getDependsOnStepId())) continue;
+
+            // Found a match — evaluate condition
+            boolean conditionMet = evaluateCondition(ca.getCondition(), stepResults);
+            log.info("[OrchestrationCondition] Conditional answer evaluation: stepId={}, condition='{}', result={}",
+                step.getStepId(), ca.getCondition(), conditionMet);
+
+            if (conditionMet) {
+                return step; // Condition met → auto-resume
+            } else {
+                // Condition not met → clear conditional answer, fall through to 方案③
+                log.info("[OrchestrationCondition] Condition not met, clearing conditional answer for stepId={}",
+                    step.getStepId());
+                step.setConditionalAnswer(null);
+                return null;
+            }
+        }
+        return null;
+    }
+
+    // ==================== INTERRUPTED Step Stack Recovery (LIFO) ====================
+
+    /**
+     * Find the top INTERRUPTED step (highest level) — stack-based recovery (LIFO).
+     * Level 0 = original plan, level 1 = first interruption, level 2 = nested interruption, etc.
+     * Resume order: level 2 → level 1 → level 0 (last interrupted, first recovered).
+     * Skips steps whose conditionalAnswer is pending evaluation (handled by Phase 2D).
+     */
+    private OrchestrationStep popTopInterrupted(List<?> steps) {
+        OrchestrationStep top = null;
+        for (Object obj : steps) {
+            if (!(obj instanceof OrchestrationStep step)) continue;
+            if (step.getStatus() != StepStatus.INTERRUPTED) continue;
+            if (step.getConditionalAnswer() != null) {
+                continue;
+            }
+            if (top == null || step.getLevel() > top.getLevel()) {
+                top = step;
+            }
+        }
+        return top;
+    }
+
+    // ==================== Dependency Check ====================
+
+    /**
+     * Check if a step's dependency is met.
+     * @return true if the step has no dependency or its dependency is COMPLETED
+     */
+    private boolean isDependencyMet(OrchestrationStep step, List<?> allSteps) {
+        String dependsOn = step.getDependsOnStepIndex();
+        if (dependsOn == null || dependsOn.isEmpty()) {
+            return true; // No dependency
+        }
+        try {
+            int depIdx = Integer.parseInt(dependsOn);
+            OrchestrationStep depStep = getStep(allSteps, depIdx);
+            return depStep != null && depStep.getStatus() == StepStatus.COMPLETED;
+        } catch (NumberFormatException e) {
+            // If dependsOnStepIndex is a stepId (like "s-0"), look up by stepId
+            for (Object obj : allSteps) {
+                if (!(obj instanceof OrchestrationStep s)) continue;
+                if (dependsOn.equals(s.getStepId())) {
+                    return s.getStatus() == StepStatus.COMPLETED;
+                }
+            }
+            log.warn("[OrchestrationCondition] Cannot resolve dependency: dependsOnStepIndex='{}'", dependsOn);
+            return false;
+        }
+    }
+
+    // ==================== Condition Evaluation (existing) ====================
+
+    /**
      * Evaluate a step's condition string (e.g. "余额>50000")
      * Code-first approach: try pattern matching first, LLM fallback later.
-     *
-     * @param condition   The condition string from OrchestrationStep
-     * @param stepResults Results from previous steps, used for condition evaluation
-     * @return true if condition is met or no condition exists
      */
     public boolean evaluateCondition(String condition, Map<String, Object> stepResults) {
-        if (condition == null || condition.isEmpty()) return true; // No condition = always execute
+        if (condition == null || condition.isEmpty()) return true;
 
-        // Phase 1: Simple pattern matching for common conditions
-        // Pattern: "X>Y" or "X>=Y" or "X<Y" where X is a result key and Y is a number
         try {
             String trimmed = condition.trim();
 
-            // Greater than: "X>Y" or "X≥Y"
             if (trimmed.contains(">") || trimmed.contains("≥")) {
                 String[] parts = trimmed.split("[>≥]");
                 if (parts.length == 2) {
@@ -135,7 +360,6 @@ public class OrchestrationCondition {
                 }
             }
 
-            // Less than: "X<Y" or "X≤Y"
             if (trimmed.contains("<") || trimmed.contains("≤")) {
                 String[] parts = trimmed.split("[<≤]");
                 if (parts.length == 2) {
@@ -144,7 +368,6 @@ public class OrchestrationCondition {
                 }
             }
 
-            // Equal: "X==Y" or "X=Y"
             if (trimmed.contains("==") || trimmed.matches(".*[^<>!=]=[^=].*")) {
                 String[] parts = trimmed.split("==?");
                 if (parts.length == 2) {
@@ -157,7 +380,6 @@ public class OrchestrationCondition {
             log.warn("[OrchestrationCondition.evaluateCondition] Pattern matching failed for condition: {}", condition, e);
         }
 
-        // Phase 1 fallback: default to true (LLM evaluation is Phase 2)
         log.info("[OrchestrationCondition.evaluateCondition] Condition '{}' could not be code-evaluated, defaulting to true", condition);
         return true;
     }
@@ -187,7 +409,6 @@ public class OrchestrationCondition {
             }
 
             if (text != null) {
-                // Remove comma thousands separators: "12,800" → "12800"
                 String normalized = text.replaceAll("(\\d),(\\d)", "$1$2");
                 java.util.regex.Matcher m = java.util.regex.Pattern.compile("[\\d]+\\.?[\\d]*").matcher(normalized);
                 while (m.find()) {
@@ -200,7 +421,6 @@ public class OrchestrationCondition {
             }
         }
 
-        // If no numbers found at all, can't evaluate condition → default to true (execute step)
         if (!anyNumberFound) {
             log.info("[OrchestrationCondition.compareStepResults] No numbers found in step results, defaulting to true");
             return true;
@@ -209,11 +429,46 @@ public class OrchestrationCondition {
         return false;
     }
 
+    // ==================== Step Results Collection ====================
+
+    /**
+     * Collect step results from state for condition evaluation.
+     * Gathers both explicit STEP_RESULTS and agent outputKey results (bill_result, transfer_result, etc.).
+     */
+    private Map<String, Object> collectStepResults(OverAllState state) {
+        Map<String, Object> stepResults = new LinkedHashMap<>();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> rawResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(Map.of());
+        if (rawResults != null) stepResults.putAll(rawResults);
+
+        // Also collect agent outputKey results (bill_result, transfer_result, etc.)
+        for (String key : state.data().keySet()) {
+            if (key.endsWith("_result") && !stepResults.containsKey(key)) {
+                Object val = state.value(key).orElse(null);
+                if (val != null) {
+                    stepResults.put(key, val);
+                    if (val instanceof org.springframework.ai.chat.messages.Message msg) {
+                        stepResults.put(key + "_text", msg.getText());
+                    }
+                }
+            }
+        }
+        return stepResults;
+    }
+
+    // ==================== Step Finding ====================
+
     private int findNextPendingStep(List<?> steps, int startIdx, Map<String, Object> stepResults) {
         for (int i = startIdx; i < steps.size(); i++) {
             OrchestrationStep step = getStep(steps, i);
             if (step != null && (step.getStatus() == StepStatus.PENDING || step.getStatus() == null)) {
-                // Check condition with real step results
+                // Phase 2A: Dependency check
+                if (!isDependencyMet(step, steps)) {
+                    log.info("[OrchestrationCondition.findNextPendingStep] Step {} (stepId={}) SKIPPED — dependency not met (dependsOnStepIndex={})",
+                        i, step.getStepId(), step.getDependsOnStepIndex());
+                    continue;
+                }
+                // Condition evaluation
                 if (evaluateCondition(step.getCondition(), stepResults)) {
                     return i;
                 } else {
@@ -223,7 +478,7 @@ public class OrchestrationCondition {
                 }
             }
         }
-        return -1; // No more pending steps
+        return -1;
     }
 
     @SuppressWarnings("unchecked")

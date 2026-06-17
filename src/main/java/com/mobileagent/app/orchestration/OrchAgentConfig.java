@@ -79,8 +79,18 @@ public class OrchAgentConfig {
         5. 金额数字必须与原始请求完全一致，不得篡改
         6. index从0开始递增
         7. type固定为EXECUTE，status固定为PENDING
+        8. 如果某步骤依赖前序步骤的完成（如"买基金"依赖"转账"完成），设置dependsOnStepIndex为依赖步骤的index（如"0"），无依赖则dependsOnStepIndex为null
 
-        输出JSON格式——根节点包含steps数组和reasoning字符串，每个step包含index、domain、intent、description、rewrittenInput、condition、type、status。
+        【关键】不要过度拆分步骤：
+        - 如果用户明确表达了操作意图（如"买X"、"转Y元"、"查Z"），直接使用对应的执行/操作意图，不要自动前置解释或咨询步骤
+        - 解释类意图（如INTERPRET）只在用户主动询问"这是什么"、"解读一下"时使用
+        - 咨询类意图（如CONSULT）只在用户主动要求建议或未指定具体操作时使用
+        - 例："买1000股朝朝盈" → 直接一步 WEALTH_PURCHASE，不需要先INTERPRET再CONSULT再PURCHASE
+        - 例："朝朝盈是什么" → 一步 WEALTH_INTERPRET
+        - 例："推荐点理财产品" → 一步 WEALTH_CONSULT
+        - 例："给小李转点钱然后买1000股朝朝盈" → 两步：TRANSFER + WEALTH_PURCHASE
+
+        输出JSON格式——根节点包含steps数组和reasoning字符串，每个step包含index、domain、intent、description、rewrittenInput、condition、dependsOnStepIndex、type、status。
         """;
 
     @Bean
@@ -91,8 +101,11 @@ public class OrchAgentConfig {
         for (SubGraphConfigProps intent : routingProps.getIntents()) {
             domainIntentList.append("- 域: ").append(intent.getDomain())
                 .append(", 意图: ").append(intent.getName())
-                .append(", 说明: ").append(intent.getDescription())
-                .append("\n");
+                .append(", 说明: ").append(intent.getDescription());
+            if (intent.getScope() != null && !intent.getScope().isEmpty()) {
+                domainIntentList.append(", 适用场景: ").append(intent.getScope());
+            }
+            domainIntentList.append("\n");
         }
         String instruction = String.format(PLANNER_INSTRUCTION_TEMPLATE, domainIntentList);
         log.info("[OrchAgentConfig] Planner instruction built with {} intents from yaml", routingProps.getIntents().size());
@@ -131,7 +144,8 @@ public class OrchAgentConfig {
             ApplicationContext applicationContext,
             ProgressTraceHook progressTraceHook,
             AtomicReference<CompiledGraph> orchestrationGraphRef,
-            com.mobileagent.app.execution.GraphExecutionEngine graphExecutionEngine) {
+            com.mobileagent.app.execution.GraphExecutionEngine graphExecutionEngine,
+            StepResultSinkRegistry sinkRegistry) {
 
         // 预处理：按 domain 分组 routing.intents
         Map<String, List<SubGraphConfigProps>> intentsByDomain = routingProps.getIntents().stream()
@@ -174,7 +188,7 @@ public class OrchAgentConfig {
                             ? firstIntent.getDescription()
                             : "执行" + domain.toLowerCase() + "操作";
 
-                        allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, toolName, toolDesc, List.of()));
+                        allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, toolName, toolDesc, List.of(), sinkRegistry));
                         log.info("[OrchAgentConfig] Auto-derived tool: {} → graphBean={} (from routing.intents domain={})",
                             toolName, graphBeanName, domain);
                     }
@@ -195,7 +209,7 @@ public class OrchAgentConfig {
                             graphBeanName, td.getName());
                         continue;
                     }
-                    allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, td.getName(), td.getDescription(), List.of()));
+                    allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, td.getName(), td.getDescription(), List.of(), sinkRegistry));
                     log.info("[OrchAgentConfig] Extra tool: {} → graphBean={}", td.getName(), graphBeanName);
                 }
 

@@ -7,7 +7,10 @@ import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.data.WorkflowOutput;
 import com.mobileagent.app.execution.GraphExecutionEngine;
+import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.security.L2SecurityCheck;
 import com.mobileagent.app.orchestration.security.SecurityCheckContext;
 import com.mobileagent.app.orchestration.security.SecurityCheckResult;
@@ -16,8 +19,10 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
 import org.springframework.ai.tool.definition.ToolDefinition;
+import reactor.core.publisher.Sinks;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -55,16 +60,25 @@ public class L2GraphTool implements StateAwareToolCallback {
     private final String toolDescription;
     private final List<L2SecurityCheck> securityChecks;
     private final ToolDefinition toolDefinition;
+    private final com.mobileagent.app.orchestration.StepResultSinkRegistry sinkRegistry;
 
     public L2GraphTool(CompiledGraph l2Graph, GraphExecutionEngine graphExecutionEngine,
                        AtomicReference<CompiledGraph> orchestrationGraphRef,
                        String toolName, String toolDescription, List<L2SecurityCheck> securityChecks) {
+        this(l2Graph, graphExecutionEngine, orchestrationGraphRef, toolName, toolDescription, securityChecks, null);
+    }
+
+    public L2GraphTool(CompiledGraph l2Graph, GraphExecutionEngine graphExecutionEngine,
+                       AtomicReference<CompiledGraph> orchestrationGraphRef,
+                       String toolName, String toolDescription, List<L2SecurityCheck> securityChecks,
+                       com.mobileagent.app.orchestration.StepResultSinkRegistry sinkRegistry) {
         this.l2Graph = l2Graph;
         this.graphExecutionEngine = graphExecutionEngine;
         this.orchestrationGraphRef = orchestrationGraphRef;
         this.toolName = toolName;
         this.toolDescription = toolDescription;
         this.securityChecks = securityChecks != null ? securityChecks : List.of();
+        this.sinkRegistry = sinkRegistry;
         this.toolDefinition = DefaultToolDefinition.builder()
             .name(toolName).description(toolDescription).inputSchema(DEFAULT_INPUT_SCHEMA).build();
     }
@@ -112,8 +126,35 @@ public class L2GraphTool implements StateAwareToolCallback {
                 }
             }
 
-            // 3. Resume or new?
-            String pendingL2ThreadId = readPendingL2ThreadId(toolContext);
+            // 3. Determine current stepId — read from orchestration graph state
+            String currentStepId = readCurrentStepId(toolContext);
+            log.info("[L2GraphTool] Current stepId={} | tool={}", currentStepId, toolName);
+
+            // 4. Resume or new? — Check L2_STEP_THREAD_MAP, then step's l2ThreadId, then legacy fallback
+            Map<String, String> stepThreadMap = readStepThreadMap(toolContext);
+            String pendingL2ThreadId = null;
+
+            if (currentStepId != null && !currentStepId.isEmpty() && stepThreadMap != null) {
+                pendingL2ThreadId = stepThreadMap.get(currentStepId);
+            }
+
+            // Fallback 1: check step's l2ThreadId field (survives framework state resets)
+            if ((pendingL2ThreadId == null || pendingL2ThreadId.isEmpty()) && currentStepId != null) {
+                String stepL2ThreadId = readL2ThreadIdFromStep(toolContext, currentStepId);
+                if (stepL2ThreadId != null && !stepL2ThreadId.isEmpty()) {
+                    pendingL2ThreadId = stepL2ThreadId;
+                    log.info("[L2GraphTool] Using step's l2ThreadId as fallback: stepId={}, threadId={}", currentStepId, stepL2ThreadId);
+                }
+            }
+
+            // NOTE: Legacy L2_PENDING_THREAD_ID fallback removed intentionally.
+            // It was a global single-value key that caused wrong-threadId resume when
+            // a new interruption step (e.g. transfer at level 2) found no entry in
+            // stepThreadMap or step.l2ThreadId, but the legacy key still held a
+            // threadId from a DIFFERENT step's subgraph (e.g. wealth_consult).
+            // The two-level fallback (stepThreadMap → step.l2ThreadId) is sufficient
+            // and step-scoped, preventing cross-step threadId leakage.
+
             boolean isResume = pendingL2ThreadId != null && !pendingL2ThreadId.isEmpty();
             String l2ThreadId;
             reactor.core.publisher.Flux<StreamChunk> resultFlux;
@@ -121,30 +162,86 @@ public class L2GraphTool implements StateAwareToolCallback {
             if (isResume) {
                 l2ThreadId = pendingL2ThreadId;
                 String userRawInput = readUserRawInput(toolContext, actualInput);
-                log.info("[L2GraphTool] RESUMING via GES | tool={} | threadId={} | userInput={}", toolName, l2ThreadId, userRawInput);
-                clearPendingInExtraState(toolContext);
-                resultFlux = graphExecutionEngine.resumeGraph(l2Graph, toolName, userRawInput, l2ThreadId, null);
+                log.info("[L2GraphTool] RESUMING via GES | tool={} | stepId={} | threadId={} | userInput={}",
+                    toolName, currentStepId, l2ThreadId, userRawInput);
+                clearPendingInExtraState(toolContext, currentStepId);
+                resultFlux = graphExecutionEngine.resumeGraph(l2Graph, toolName.toUpperCase(), userRawInput, l2ThreadId, null);
             } else {
-                l2ThreadId = traceId + "-" + toolName + "-" + System.currentTimeMillis();
-                log.info("[L2GraphTool] NEW via GES | tool={} | threadId={}", toolName, l2ThreadId);
+                l2ThreadId = traceId + "-" + toolName + "-" + (currentStepId != null ? currentStepId : "anon")
+                    + "-" + System.currentTimeMillis();
+                log.info("[L2GraphTool] NEW via GES | tool={} | stepId={} | threadId={}", toolName, currentStepId, l2ThreadId);
                 Map<String, Object> gesInput = new HashMap<>();
                 gesInput.put("messages", actualInput);
                 gesInput.put("_latestUserInput", actualInput);
                 gesInput.put("_question", null);
-                resultFlux = graphExecutionEngine.executeGraph(l2Graph, toolName, gesInput, l2ThreadId);
+                resultFlux = graphExecutionEngine.executeGraph(l2Graph, toolName.toUpperCase(), gesInput, l2ThreadId);
             }
 
-            // 4. Block and get terminal WorkflowOutput
-            WorkflowOutput output = resultFlux
-                .filter(StreamChunk::isTerminal)
-                .last()
-                .map(StreamChunk::toWorkflowOutput)
-                .block();
+            // 5. Single-subscription: forward non-terminal chunks to sink + capture terminal for return
+            //    Reference: L1 pattern — GES returns Flux<StreamChunk> directly, no blocking.
+            //    Here we must block (tool callback contract returns String), but we bridge
+            //    non-terminal chunks to the orchestration sink BEFORE blocking completes,
+            //    so SSE sees streaming output in real-time.
+            Sinks.Many<StreamChunk> sink = (sinkRegistry != null && traceId != null)
+                ? sinkRegistry.getSink(traceId) : null;
 
-            // 5. Process result
-            String result = processOutput(output, toolContext, l2ThreadId);
-            log.info("[L2GraphTool] call() END | tool={} | elapsed={}ms | resume={}", toolName, System.currentTimeMillis() - startTime, isResume);
-            return result;
+            if (sink != null) {
+                // Streamable path: single subscribe, forward non-terminal to sink, capture terminal
+                java.util.concurrent.atomic.AtomicReference<WorkflowOutput> terminalRef = new java.util.concurrent.atomic.AtomicReference<>();
+                java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+
+                resultFlux.subscribe(
+                    chunk -> {
+                        if (chunk.isTerminal()) {
+                            terminalRef.set(chunk.toWorkflowOutput());
+                            // Non-streamable L2 (e.g. TRANSFER) produces only a terminal COMPLETE with content.
+                            // Forward as-is (COMPLETE type) so SSE shows step result with correct intent.
+                            // Streamable L2's terminal COMPLETE has no content (streamingDone), so filtered out.
+                            if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
+                                sink.tryEmitNext(chunk);
+                                log.debug("[L2GraphTool] Forwarded non-streamable result as-is: type={}, intent={}", chunk.getType(), chunk.getIntent());
+                            }
+                        } else if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
+                            // Streamable L2 streaming chunks — forward as-is
+                            var emitResult = sink.tryEmitNext(chunk);
+                            if (emitResult.isFailure()) {
+                                log.debug("[L2GraphTool] sink.tryEmitNext failed: {} for chunk type={}", emitResult, chunk.getType());
+                            }
+                        }
+                    },
+                    err -> {
+                        log.debug("[L2GraphTool] L2 stream error: {}", err.getMessage());
+                        latch.countDown();
+                    },
+                    () -> {
+                        log.info("[L2GraphTool] L2 flux completed for traceId={}", traceId);
+                        latch.countDown();
+                    }
+                );
+                log.info("[L2GraphTool] Subscribed to resultFlux with sink forwarding for traceId={}", traceId);
+
+                // Block until flux completes (same thread model as before, just single subscription)
+                latch.await();
+                WorkflowOutput output = terminalRef.get();
+
+                // Process result
+                String result = processOutput(output, toolContext, l2ThreadId, currentStepId);
+                log.info("[L2GraphTool] call() END | tool={} | elapsed={}ms | resume={} | stepId={}",
+                    toolName, System.currentTimeMillis() - startTime, isResume, currentStepId);
+                return result;
+            } else {
+                // Non-streamable path (no sink): simple block, same as before
+                WorkflowOutput output = resultFlux
+                    .filter(StreamChunk::isTerminal)
+                    .last()
+                    .map(StreamChunk::toWorkflowOutput)
+                    .block();
+
+                String result = processOutput(output, toolContext, l2ThreadId, currentStepId);
+                log.info("[L2GraphTool] call() END (no-sink) | tool={} | elapsed={}ms | resume={} | stepId={}",
+                    toolName, System.currentTimeMillis() - startTime, isResume, currentStepId);
+                return result;
+            }
 
         } catch (Exception e) {
             log.error("[L2GraphTool] call() FAILED | tool={} | error={}", toolName, e.getMessage(), e);
@@ -152,26 +249,52 @@ public class L2GraphTool implements StateAwareToolCallback {
         }
     }
 
-    private String processOutput(WorkflowOutput output, ToolContext toolContext, String l2ThreadId) {
+    private String processOutput(WorkflowOutput output, ToolContext toolContext, String l2ThreadId, String stepId) {
         if (output == null) return "子图执行完成（无结果）";
 
         Map<String, Object> extraState = ToolContextHelper.getStateForUpdate(toolContext).orElse(null);
 
         if (output.getStatus() == com.mobileagent.app.data.WorkflowStatus.INTERRUPTED) {
             String question = output.getQuestion() != null ? output.getQuestion() : "请提供更多信息以继续操作";
-            log.info("[L2GraphTool] L2 INTERRUPT: question={}, l2ThreadId={}", question, l2ThreadId);
+            log.info("[L2GraphTool] L2 INTERRUPT: question={}, l2ThreadId={}, stepId={}", question, l2ThreadId, stepId);
             if (extraState != null) {
                 extraState.put(OrchestrationStateKeys.WAITING_QUESTION, question);
                 extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "L2_INTERRUPT");
                 extraState.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
-                extraState.put(OrchestrationStateKeys.L2_PENDING_THREAD_ID, l2ThreadId);
+
+                // Phase 2A: Store threadId in L2_STEP_THREAD_MAP (keyed by stepId)
+                if (stepId != null && !stepId.isEmpty()) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, String> stepThreadMap = (Map<String, String>) extraState.getOrDefault(
+                        OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
+                    stepThreadMap.put(stepId, l2ThreadId);
+                    extraState.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+                    extraState.put(OrchestrationStateKeys.WAITING_STEP_ID, stepId);
+                    log.info("[L2GraphTool] Saved stepId={} → threadId={} in L2_STEP_THREAD_MAP", stepId, l2ThreadId);
+                }
+
+                // NOTE: No longer writing to L2_PENDING_THREAD_ID (legacy global key).
+                // stepThreadMap (keyed by stepId) is the authoritative source.
+                // The legacy global key caused wrong-threadId resume for new steps.
             }
             return "需要用户输入: " + question;
         }
 
         // Normal completion
         if (extraState != null) {
-            extraState.put(OrchestrationStateKeys.L2_PENDING_THREAD_ID, "");
+            // Phase 2A: Remove threadId from L2_STEP_THREAD_MAP (step completed)
+            if (stepId != null && !stepId.isEmpty()) {
+                @SuppressWarnings("unchecked")
+                Map<String, String> stepThreadMap = (Map<String, String>) extraState.getOrDefault(
+                    OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
+                String removed = stepThreadMap.remove(stepId);
+                extraState.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+                if (removed != null) {
+                    log.info("[L2GraphTool] Removed stepId={} from L2_STEP_THREAD_MAP (completed)", stepId);
+                }
+            }
+            // NOTE: No longer clearing L2_PENDING_THREAD_ID (legacy global key removed).
+            // stepThreadMap removal above is sufficient.
             extraState.put(OrchestrationStateKeys.WAITING_QUESTION, "");
             extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
         }
@@ -179,8 +302,18 @@ public class L2GraphTool implements StateAwareToolCallback {
         return (content != null && !content.isEmpty()) ? content : "子图执行完成";
     }
 
-    private void clearPendingInExtraState(ToolContext toolContext) {
-        ToolContextHelper.getStateForUpdate(toolContext).ifPresent(es -> es.put(OrchestrationStateKeys.L2_PENDING_THREAD_ID, ""));
+    private void clearPendingInExtraState(ToolContext toolContext, String stepId) {
+        ToolContextHelper.getStateForUpdate(toolContext).ifPresent(es -> {
+            // NOTE: No longer clearing L2_PENDING_THREAD_ID (legacy global key removed).
+            // stepThreadMap removal below is sufficient.
+            if (stepId != null && !stepId.isEmpty()) {
+                @SuppressWarnings("unchecked")
+                Map<String, String> stepThreadMap = (Map<String, String>) es.getOrDefault(
+                    OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
+                stepThreadMap.remove(stepId);
+                es.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+            }
+        });
     }
 
     private Map<String, Object> parseToolInput(String toolInput) {
@@ -232,24 +365,106 @@ public class L2GraphTool implements StateAwareToolCallback {
         return fallback;
     }
 
-    private String readPendingL2ThreadId(ToolContext toolContext) {
+    // ===== Phase 2A: stepId → threadId management =====
+
+    /**
+     * Read current stepId from orchestration graph state.
+     * First tries WAITING_STEP_ID (set on interrupt), then falls back to
+     * finding the step at CURRENT_STEP_INDEX.
+     */
+    private String readCurrentStepId(ToolContext toolContext) {
         if (orchestrationGraphRef == null || orchestrationGraphRef.get() == null) return null;
         try {
             String threadId = ToolContextHelper.getConfig(toolContext).flatMap(RunnableConfig::threadId).orElse(null);
             if (threadId == null || threadId.isEmpty()) return null;
             var snapshot = orchestrationGraphRef.get().getState(RunnableConfig.builder().threadId(threadId).build());
             if (snapshot == null || snapshot.state() == null) return null;
-            Object val = snapshot.state().value(OrchestrationStateKeys.L2_PENDING_THREAD_ID).orElse(null);
-            String pendingId = (val != null) ? val.toString() : null;
-            if (pendingId != null && !pendingId.isEmpty()) {
-                log.info("[L2GraphTool] Found pending L2 threadId={} from orchestration state", pendingId);
+            var state = snapshot.state();
+
+            // Priority 1: WAITING_STEP_ID (set when L2 interrupts)
+            String waitingStepId = state.value(OrchestrationStateKeys.WAITING_STEP_ID, "");
+            if (waitingStepId != null && !waitingStepId.isEmpty()) {
+                return waitingStepId;
             }
-            return pendingId;
+
+            // Priority 2: Find step at CURRENT_STEP_INDEX
+            int currentIdx = state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1);
+            if (currentIdx >= 0) {
+                List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+                if (steps != null && currentIdx < steps.size()) {
+                    Object stepObj = steps.get(currentIdx);
+                    if (stepObj instanceof OrchestrationStep step) {
+                        return step.getStepId();
+                    }
+                }
+            }
         } catch (Exception e) {
-            log.warn("[L2GraphTool] Failed to read pending L2 threadId: {}", e.getMessage());
-            return null;
+            log.warn("[L2GraphTool] Failed to read current stepId: {}", e.getMessage());
         }
+        return null;
     }
+
+    /**
+     * Read L2_STEP_THREAD_MAP from orchestration graph state.
+     */
+
+    /**
+     * Read l2ThreadId from the OrchestrationStep itself — fallback when stepThreadMap is lost.
+     * Only returns l2ThreadId for INTERRUPTED steps: a COMPLETED step doesn't need resume,
+     * and returning its l2ThreadId would cause a new step with the same stepId
+     * (e.g. after replan) to wrongly resume a completed step's L2 subgraph.
+     */
+    private String readL2ThreadIdFromStep(ToolContext toolContext, String stepId) {
+        if (orchestrationGraphRef == null || orchestrationGraphRef.get() == null || stepId == null) return null;
+        try {
+            String threadId = ToolContextHelper.getConfig(toolContext).flatMap(RunnableConfig::threadId).orElse(null);
+            if (threadId == null || threadId.isEmpty()) return null;
+            var snapshot = orchestrationGraphRef.get().getState(RunnableConfig.builder().threadId(threadId).build());
+            if (snapshot == null || snapshot.state() == null) return null;
+            var state = snapshot.state();
+            List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+            if (steps != null) {
+                for (Object obj : steps) {
+                    if (obj instanceof OrchestrationStep step && stepId.equals(step.getStepId())) {
+                        // Only return l2ThreadId for INTERRUPTED steps — COMPLETED/PENDING steps
+                        // should not be resumed, and their l2ThreadId is stale/misleading
+                        if (step.getStatus() == StepStatus.INTERRUPTED) {
+                            return step.getL2ThreadId();
+                        }
+                        log.debug("[L2GraphTool] Skipping l2ThreadId for stepId={}: status={} (not INTERRUPTED)",
+                            stepId, step.getStatus());
+                        return null;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[L2GraphTool] Failed to read l2ThreadId from step: {}", e.getMessage());
+        }
+        return null;
+    }
+
+    private Map<String, String> readStepThreadMap(ToolContext toolContext) {
+        if (orchestrationGraphRef == null || orchestrationGraphRef.get() == null) return null;
+        try {
+            String threadId = ToolContextHelper.getConfig(toolContext).flatMap(RunnableConfig::threadId).orElse(null);
+            if (threadId == null || threadId.isEmpty()) return null;
+            var snapshot = orchestrationGraphRef.get().getState(RunnableConfig.builder().threadId(threadId).build());
+            if (snapshot == null || snapshot.state() == null) return null;
+            Object rawMap = snapshot.state().value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
+            if (rawMap instanceof Map) {
+                @SuppressWarnings("unchecked")
+                Map<String, String> result = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) rawMap).entrySet()) {
+                    result.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+                }
+                return result;
+            }
+        } catch (Exception e) {
+            log.warn("[L2GraphTool] Failed to read stepThreadMap: {}", e.getMessage());
+        }
+        return null;
+    }
+
 
     public CompiledGraph getL2Graph() { return l2Graph; }
     public static String getL2FluxKey() { return OrchestrationStateKeys.L2_FLUX; }

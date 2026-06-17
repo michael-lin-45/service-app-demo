@@ -89,6 +89,14 @@ public class OrchestrationStateService {
         private String latestUserInput;
         private String graphThreadId; // 编排图的threadId，用于resume
 
+        // Phase 2A: stepId → threadId 映射
+        private Map<String, String> l2StepThreadMap = new LinkedHashMap<>();
+        private String waitingStepId;
+
+        // Phase 2D: 条件性回答自动恢复信号
+        private String autoResumeStepId;
+        private String autoResumeAnswer;
+
         // Observability fields (synced from OverAllState)
         private String currentAction = "";
         private String nextAction = "";

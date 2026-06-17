@@ -44,10 +44,78 @@ public class StepPreparator {
     public Map<String, Object> prepareStep(OverAllState state) {
         Map<String, Object> updates = new LinkedHashMap<>();
 
-        // ===== 1. Parse plan into STEPS on first call =====
+        String orchStatus = state.value(OrchestrationStateKeys.ORCH_STATUS, "");
         @SuppressWarnings("unchecked")
         List<?> stepsRaw = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
 
+        // ===== 0. REPLANNING merge: planNode just re-planned for an interruption =====
+        if ("REPLANNING".equals(orchStatus) && state.value("orch_plan").isPresent()) {
+            List<OrchestrationStep> newPlannedSteps = parsePlanIntoSteps(state);
+            if (newPlannedSteps != null && !newPlannedSteps.isEmpty()) {
+                int replanLevel = (int) state.value(OrchestrationStateKeys.REPLAN_LEVEL).orElse(2);
+                String interruptedStepId = (String) state.value(OrchestrationStateKeys.REPLAN_INTERRUPTED_STEP_ID).orElse("");
+                Object condAnswerObj = state.value(OrchestrationStateKeys.REPLAN_CONDITIONAL_ANSWER).orElse(null);
+
+                List<Object> merged = new ArrayList<>(stepsRaw);
+                String firstNewStepId = null;
+                for (int i = 0; i < newPlannedSteps.size(); i++) {
+                    OrchestrationStep ps = newPlannedSteps.get(i);
+                    ps.setLevel(replanLevel);
+                    ps.setIndex(merged.size());
+                    ps.setStepId("s-ins-" + Integer.toHexString((int)(System.nanoTime() & 0xFFFFFF)) + "-" + i);
+                    ps.setStatus(StepStatus.PENDING);
+                    if (i == 0) firstNewStepId = ps.getStepId();
+                    merged.add(ps);
+                    log.info("[StepPreparator] Merged replan step: stepId={}, index={}, level={}, domain={}, intent={}",
+                        ps.getStepId(), ps.getIndex(), ps.getLevel(), ps.getDomain(), ps.getIntent());
+                }
+
+                if (condAnswerObj instanceof com.mobileagent.app.orchestration.model.ConditionalAnswer ca
+                        && firstNewStepId != null && !interruptedStepId.isEmpty()) {
+                    ca.setDependsOnStepId(firstNewStepId);
+                    for (Object obj : merged) {
+                        if (obj instanceof OrchestrationStep s && interruptedStepId.equals(s.getStepId())) {
+                            s.setConditionalAnswer(ca);
+                            log.info("[StepPreparator] Set ConditionalAnswer on interrupted stepId={}: dependsOn={}, condition={}",
+                                s.getStepId(), firstNewStepId, ca.getCondition());
+                            break;
+                        }
+                    }
+                }
+
+                // Prepare the first new step for execution
+                OrchestrationStep firstStep = newPlannedSteps.get(0);
+                firstStep.setStatus(StepStatus.RUNNING);
+                String rewrittenInput = firstStep.getRewrittenInput();
+                if (rewrittenInput == null || rewrittenInput.isEmpty()) {
+                    rewrittenInput = firstStep.getDescription();
+                }
+
+                updates.put(OrchestrationStateKeys.STEPS, merged);
+                updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, firstStep.getIndex());
+                updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
+                updates.put(OrchestrationStateKeys.WAITING_STEP_ID, ""); // clear so L2GraphTool uses CURRENT_STEP_INDEX
+                updates.put("messages", List.of(new UserMessage(rewrittenInput)));
+                updates.put(OrchestrationStateKeys.CURRENT_ACTION, describeStep(firstStep));
+                updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.RUNNING.name());
+                updates.put(OrchestrationStateKeys.AGENT_NAME, firstStep.getDomain().toLowerCase() + "_agent");
+                updates.put(OrchestrationStateKeys.AGENT_PHASE, "REASONING");
+                updates.put(OrchestrationStateKeys.REPLAN_LEVEL, null);
+                updates.put(OrchestrationStateKeys.REPLAN_INTERRUPTED_STEP_ID, null);
+                updates.put(OrchestrationStateKeys.REPLAN_CONDITIONAL_ANSWER, null);
+
+                log.info("[StepPreparator] REPLANNING prepared first step: stepId={}, index={}, domain={}, intent={}",
+                    firstStep.getStepId(), firstStep.getIndex(), firstStep.getDomain(), firstStep.getIntent());
+
+                return updates;
+            } else {
+                log.warn("[StepPreparator] REPLANNING but planNode produced no steps — aborting");
+                updates.put(OrchestrationStateKeys.ORCH_STATUS, "DONE");
+                return updates;
+            }
+        }
+
+        // ===== 1. Parse plan into STEPS on first call =====
         if ((stepsRaw == null || stepsRaw.isEmpty()) && state.value("orch_plan").isPresent()) {
             List<OrchestrationStep> parsedSteps = parsePlanIntoSteps(state);
             if (parsedSteps != null && !parsedSteps.isEmpty()) {
@@ -164,10 +232,22 @@ public class StepPreparator {
                     step.setType(StepType.EXECUTE);
                 }
                 step.setStatus(StepStatus.PENDING);
+
+                // Phase 2A: Generate stable stepId (s-0, s-1, s-2...)
+                step.setStepId("s-" + step.getIndex());
+                // Phase 2A: Initial plan steps get level=1
+                step.setLevel(1);
+
+                // Phase 2A: Parse dependsOnStepIndex (Planner may output it)
+                JsonNode dependsNode = stepNode.get("dependsOnStepIndex");
+                step.setDependsOnStepIndex((dependsNode == null || dependsNode.isNull() || dependsNode.asText("").isEmpty())
+                    ? null : dependsNode.asText());
+
                 steps.add(step);
 
-                log.info("[StepPreparator] Parsed step: index={} domain={} intent={} condition={}",
-                    step.getIndex(), step.getDomain(), step.getIntent(), step.getCondition());
+                log.info("[StepPreparator] Parsed step: index={} stepId={} domain={} intent={} condition={} dependsOn={}",
+                    step.getIndex(), step.getStepId(), step.getDomain(), step.getIntent(),
+                    step.getCondition(), step.getDependsOnStepIndex());
             }
 
             return steps;
