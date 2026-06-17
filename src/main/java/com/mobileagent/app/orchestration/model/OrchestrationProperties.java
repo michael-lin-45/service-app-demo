@@ -110,5 +110,7 @@ public class OrchestrationProperties {
         private int timeoutSeconds = 300;
         /** 是否启用可观测性 */
         private boolean observabilityEnabled = true;
+        /** 是否启用L1上下文领养 — 编排接管时自动扫描L1直达链路的上下文并注入PlannerAgent */
+        private boolean adoptL1Context = true;
     }
 }

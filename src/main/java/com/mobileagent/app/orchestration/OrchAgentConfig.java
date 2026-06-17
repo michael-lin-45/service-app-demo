@@ -43,11 +43,6 @@ public class OrchAgentConfig {
     // ===== Helper Beans =====
 
     @Bean
-    public StepPreparator stepPreparator() {
-        return new StepPreparator();
-    }
-
-    @Bean
     public ProgressTraceHook progressTraceHook() {
         return new ProgressTraceHook();
     }

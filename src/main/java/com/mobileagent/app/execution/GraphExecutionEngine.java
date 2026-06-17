@@ -266,6 +266,38 @@ public class GraphExecutionEngine {
     // ==================== 原有方法保留 ====================
 
     /**
+     * Abort checkpoint for an L2 subgraph — used when orchestration adopts L1 context.
+     *
+     * <p>Unlike clearCheckpoint (called on normal completion), this is called when
+     * the L2 subgraph is in INTERRUPTED state and needs to be abandoned.
+     *
+     * <p>Best-effort: failure is logged but doesn't block the flow.
+     * RunnableConfig is internal to GES — never exposed to DomainService layer.
+     *
+     * @param intent   subgraph intent name (for graph lookup + logging)
+     * @param threadId L2 subgraph threadId (for checkpoint identification)
+     */
+    public void abortCheckpoint(String intent, String threadId) {
+        try {
+            var graph = subGraphRegistry.getGraph(intent);
+            if (graph == null) {
+                log.warn("[GraphExec] abortCheckpoint: no graph for intent={}", intent);
+                return;
+            }
+            RunnableConfig config = threadConfig(threadId);
+            var saverOpt = graph.compileConfig.checkpointSaver();
+            if (saverOpt.isPresent()) {
+                var tag = saverOpt.get().release(config);
+                log.info("[GraphExec] Checkpoint aborted: intent={}, threadId={}, checkpointsRemoved={}",
+                    intent, tag.threadId(), tag.checkpoints().size());
+            }
+        } catch (Exception e) {
+            log.warn("[GraphExec] Failed to abort checkpoint: intent={}, threadId={}, error={}",
+                intent, threadId, e.getMessage());
+        }
+    }
+
+    /**
      * 清理已完成Graph的checkpoint — 防止OverAllState垃圾堆积
      *
      * 只在Graph正常完成后调用(INTERRUPTED不能清理,需要保留给resume)。

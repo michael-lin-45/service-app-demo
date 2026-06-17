@@ -7,6 +7,9 @@ package com.mobileagent.app.orchestration.model;
 public final class OrchestrationStateKeys {
     private OrchestrationStateKeys() {}
 
+    // Session identity
+    public static final String SESSION_ID = "orch_sessionId";
+
     // Core orchestration state
     public static final String STEPS = "orch_steps";
     public static final String CURRENT_STEP_INDEX = "orch_currentStepIndex";

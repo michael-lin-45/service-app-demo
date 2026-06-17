@@ -167,6 +167,26 @@ public class DomainRouter {
         return false;
     }
 
+    /**
+     * Find which domains have keywords matching the given input.
+     * Used by OrchestrationAgent for L1 context classification (inherit vs preserve).
+     *
+     * @param userInput user input to match against domain keywords
+     * @return set of domain names whose keywords match the input
+     */
+    public Set<String> findDomainsInInput(String userInput) {
+        if (userInput == null || userInput.isBlank()) return Set.of();
+        String input = userInput.trim();
+        Set<String> result = new LinkedHashSet<>();
+        for (var entry : domainKeywords.entrySet()) {
+            if (UNSUPPORTED_DOMAIN.equals(entry.getKey())) continue;
+            if (containsAny(input, entry.getValue())) {
+                result.add(entry.getKey());
+            }
+        }
+        return result;
+    }
+
     private String extractUnsupportedFeature(String input) {
         Set<String> unsupportedKw = domainKeywords.get(UNSUPPORTED_DOMAIN);
         if (unsupportedKw != null) {

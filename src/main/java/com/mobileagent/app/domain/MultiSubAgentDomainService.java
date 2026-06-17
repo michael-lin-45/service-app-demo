@@ -402,6 +402,59 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
                 .doOnNext(chunk -> handleActiveAgentState(sessionId, chunk));
     }
 
+    // ==================== L1 Context Adoption Overrides ====================
+
+    /**
+     * 报告本域的挂起子图上下文 — Multi域有 suspendedAgents，需要报告
+     */
+    @Override
+    protected List<L1ContextSnapshot.SuspendedContext> collectSuspendedContexts(String sessionId) {
+        Map<String, SuspendedInfo> suspended = getAllOwnSuspended(sessionId);
+        if (suspended.isEmpty()) return List.of();
+        return suspended.values().stream()
+            .map(info -> new L1ContextSnapshot.SuspendedContext(
+                domainKey, info.getIntent(), info.getThreadId()))
+            .toList();
+    }
+
+    /**
+     * 释放挂起子图资源（仅当意图在 inheritedIntents 中）
+     *
+     * <p>从 suspendedAgents map 中移除匹配的条目，abort 对应 checkpoint
+     */
+    @Override
+    protected void releaseSuspendedIfInherited(String sessionId, List<String> inheritedIntents) {
+        Map<String, SuspendedInfo> suspended = getAllOwnSuspended(sessionId);
+        if (suspended.isEmpty()) return;
+
+        List<String> toRelease = suspended.values().stream()
+            .map(SuspendedInfo::getIntent)
+            .filter(inheritedIntents::contains)
+            .toList();
+
+        for (String intent : toRelease) {
+            SuspendedInfo info = suspended.get(intent);
+            if (info != null) {
+                log.info("[{}] Releasing inherited suspendedAgent: intent={}, threadId={}",
+                    logTag, info.getIntent(), info.getThreadId());
+                graphExecutionEngine.abortCheckpoint(info.getIntent(), info.getThreadId());
+            }
+        }
+
+        if (!toRelease.isEmpty()) {
+            GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
+            ctx.updateDomainState(getStateKey(), ds -> {
+                Map<String, SuspendedInfo> sus = ds.getSuspendedAgents();
+                if (sus != null) {
+                    toRelease.forEach(sus::remove);
+                    if (sus.isEmpty()) {
+                        ds.setSuspendedAgents(null);
+                    }
+                }
+            });
+        }
+    }
+
     // ==================== 工具方法 ====================
 
     private String resolveGroupId(RoutingResolution resolution) {

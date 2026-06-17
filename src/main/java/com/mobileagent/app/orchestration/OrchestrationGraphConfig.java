@@ -394,6 +394,9 @@ public class OrchestrationGraphConfig {
             // 消息追加策略
             strategies.put("messages", new AppendStrategy());
 
+            // Session identity
+            strategies.put(OrchestrationStateKeys.SESSION_ID, new ReplaceStrategy());
+
             // 核心编排状态
             strategies.put(OrchestrationStateKeys.STEPS, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, new ReplaceStrategy());

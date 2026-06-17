@@ -14,15 +14,12 @@ import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.router.domain.DomainRouter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
-
-import com.mobileagent.app.router.domain.DomainRouter;
-import com.mobileagent.app.data.SubGraphProperties;
-import com.mobileagent.app.data.SubGraphProperties.SubGraphConfigProps;
 
 import java.util.*;
 
@@ -58,6 +55,8 @@ public class OrchestrationAgent implements DomainHandler {
     private final Map<String, String> domainToAgentMap;
     private final Map<String, String> agentOutputKeyMap;  // agentName → outputKey
     private final StepResultSinkRegistry sinkRegistry;
+    private final OrchestrationProperties orchestrationProperties;
+    private final DomainRouter domainRouter;
 
     public OrchestrationAgent(CompiledGraph orchestrationGraph,
                                OrchestrationStateService stateService,
@@ -65,13 +64,16 @@ public class OrchestrationAgent implements DomainHandler {
                                OrchestrationStateBridge stateBridge,
                                Map<String, String> domainToAgentMap,
                                OrchestrationProperties orchestrationProperties,
-                               StepResultSinkRegistry sinkRegistry) {
+                               StepResultSinkRegistry sinkRegistry,
+                               DomainRouter domainRouter) {
         this.orchestrationGraph = orchestrationGraph;
         this.stateService = stateService;
         this.relevance = relevance;
         this.stateBridge = stateBridge;
         this.domainToAgentMap = domainToAgentMap;
         this.sinkRegistry = sinkRegistry;
+        this.orchestrationProperties = orchestrationProperties;
+        this.domainRouter = domainRouter;
 
         // Build agentName → outputKey map from orchestration properties
         Map<String, String> outputKeyMap = new LinkedHashMap<>();
@@ -167,6 +169,33 @@ public class OrchestrationAgent implements DomainHandler {
                 || classification.getType() == OrchestrationRelevance.InputClassification.NEW_INTENT_WITH_CONDITION) {
             resumeData.put(OrchestrationStateKeys.ORCH_STATUS, "REPLANNING");
             resumeData.put("orch_plan", ""); // clear plan to force planNode to re-plan
+
+            // L1上下文领养由StepPreparator在step执行时按domain做，这里不需要enrich
+            // 但replan时必须把原始请求上下文传给PlannerAgent，否则丢失原始意图（如"给我妈"）
+            String newIntentText = classification.getNewIntent() != null ? classification.getNewIntent() : userInput;
+
+            // 读取原始请求，拼入replan输入
+            String originalRequest = "";
+            try {
+                RunnableConfig cfg = RunnableConfig.builder().threadId(graphThreadId).build();
+                var snap = orchestrationGraph.getState(cfg);
+                if (snap != null && snap.state() != null) {
+                    originalRequest = snap.state().value(OrchestrationStateKeys.ORIGINAL_REQUEST, "");
+                }
+            } catch (Exception e) {
+                log.debug("[OrchestrationAgent] Failed to read ORIGINAL_REQUEST for replan: {}", e.getMessage());
+            }
+
+            String replanInput;
+            if (originalRequest != null && !originalRequest.isEmpty() && !originalRequest.equals(newIntentText)) {
+                replanInput = "原始请求: " + originalRequest + "\n新请求: " + newIntentText;
+            } else {
+                replanInput = newIntentText;
+            }
+
+            resumeData.put("messages", List.of(new UserMessage(replanInput)));
+            resumeData.put(OrchestrationStateKeys.LATEST_USER_INPUT, replanInput);
+
             try {
                 RunnableConfig config = RunnableConfig.builder().threadId(graphThreadId).build();
                 var snapshot = orchestrationGraph.getState(config);
@@ -516,23 +545,36 @@ public class OrchestrationAgent implements DomainHandler {
 
     /**
      * 启动新编排 — 创建状态、构建输入、调用 StateGraph
+     *
+     * <p>L1上下文领养流程（adopt-l1-context=true时）：
+     * <ol>
+     *   <li>scan: 遍历 DomainServiceRegistry → handler.collectL1Context()</li>
+     *   <li>classify: 用 DomainRouter.findDomainsInInput() 判定继承/不继承</li>
+     *   <li>enrich: 继承的上下文拼入 PlannerAgent 的 ORIGINAL_REQUEST</li>
+     *   <li>release: 只释放继承的L1资源，不继承的保留（用户可resume）</li>
+     * </ol>
      */
     private Flux<StreamChunk> startOrchestration(String sessionId, String userInput) {
         log.info("[OrchestrationAgent.startOrchestration] Session={}, input={}", sessionId, userInput);
 
+        // === L1 Context Adoption: now handled by StepPreparator per-step ===
+        // StepPreparator collects L1 context for each step's domain, enriches rewrittenInput,
+        // and releases L1 resources — no need for OrchestrationAgent-level adoption.
+
         // 创建外部状态视图
         OrchestrationStateService.OrchestrationState state = new OrchestrationStateService.OrchestrationState();
         state.setStatus(OrchestrationStatus.PLANNING);
-        state.setOriginalRequest(userInput);
+        state.setOriginalRequest(userInput);          // 原始请求（用于展示）
         state.setLatestUserInput(userInput);
         stateService.saveState(sessionId, state);
 
-        // 构建 StateGraph 输入
+        // 构建 StateGraph 输入 — userInput 给 PlannerAgent（只做初步规划，改写由StepPreparator领养时做）
         Map<String, Object> inputs = new LinkedHashMap<>();
         inputs.put("messages", List.of(new UserMessage(userInput)));
         inputs.put(OrchestrationStateKeys.ORIGINAL_REQUEST, userInput);
         inputs.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
         inputs.put(OrchestrationStateKeys.ORCH_STATUS, "PLANNING");
+        inputs.put(OrchestrationStateKeys.SESSION_ID, sessionId);
 
         // 每次新编排用唯一 threadId
         String threadId = sessionId + "-" + UUID.randomUUID().toString().substring(0, 8);
@@ -680,6 +722,11 @@ public class OrchestrationAgent implements DomainHandler {
                     log.info("[OrchestrationAgent] Final orch_outputContent: {}", content);
 
                     stateBridge.syncFromGraph(sessionId, state);
+
+                    // 编排DONE → 清空lastDomain，让L0路由恢复，保留的L1 agent可resume
+                    domainRouter.clearLastDomain(sessionId);
+                    log.info("[OrchestrationAgent] Orchestration DONE, cleared lastDomain for session={}", sessionId);
+
                     return StreamChunk.complete("ORCHESTRATION", content);
                 }
             }
@@ -804,4 +851,5 @@ public class OrchestrationAgent implements DomainHandler {
             log.debug("[OrchestrationAgent.syncState] Error", e);
         }
     }
+
 }
