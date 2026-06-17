@@ -3,10 +3,13 @@ package com.mobileagent.app.orchestration;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mobileagent.app.domain.DomainHandler;
+import com.mobileagent.app.domain.L1ContextSnapshot;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -30,6 +33,12 @@ import java.util.*;
 public class StepPreparator {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
+    private final DomainServiceRegistry domainServiceRegistry;
+
+    public StepPreparator(DomainServiceRegistry domainServiceRegistry) {
+        this.domainServiceRegistry = domainServiceRegistry;
+    }
 
     /**
      * Prepare step input for ReactAgent node.
@@ -91,11 +100,15 @@ public class StepPreparator {
                     rewrittenInput = firstStep.getDescription();
                 }
 
+                // L1上下文领养 — step执行前，collect该domain的L1上下文，enrich rewrittenInput
+                String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
+                String enrichedInput = enrichWithL1Context(state, sessionId, firstStep.getDomain(), rewrittenInput);
+
                 updates.put(OrchestrationStateKeys.STEPS, merged);
                 updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, firstStep.getIndex());
                 updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
                 updates.put(OrchestrationStateKeys.WAITING_STEP_ID, ""); // clear so L2GraphTool uses CURRENT_STEP_INDEX
-                updates.put("messages", List.of(new UserMessage(rewrittenInput)));
+                updates.put("messages", List.of(new UserMessage(enrichedInput)));
                 updates.put(OrchestrationStateKeys.CURRENT_ACTION, describeStep(firstStep));
                 updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.RUNNING.name());
                 updates.put(OrchestrationStateKeys.AGENT_NAME, firstStep.getDomain().toLowerCase() + "_agent");
@@ -144,7 +157,12 @@ public class StepPreparator {
         if (rewrittenInput == null || rewrittenInput.isEmpty()) {
             rewrittenInput = step.getDescription(); // fallback
         }
-        updates.put("messages", List.of(new UserMessage(rewrittenInput)));
+
+        // L1上下文领养 — step执行前，collect该domain的L1上下文，enrich rewrittenInput
+        String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
+        String enrichedInput = enrichWithL1Context(state, sessionId, step.getDomain(), rewrittenInput);
+
+        updates.put("messages", List.of(new UserMessage(enrichedInput)));
 
         // ===== 4. Update observability fields =====
         updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, step.getIndex());
@@ -282,6 +300,78 @@ public class StepPreparator {
             }
         }
         return trimmed;
+    }
+
+    // ==================== L1 Context Adoption (Step-Level) ====================
+
+    /**
+     * Step级L1上下文领养 — step执行前，collect该domain的L1上下文，传递给domain Agent做合并改写
+     *
+     * <p>StepPreparator只负责收集和传递L1上下文，合并改写由domain Agent的LLM统一完成
+     * （合并改写 + 工具选择在一次LLM调用中搞定，适用于单工具和多工具场景）。
+     *
+     * <p>enrichment格式：将L1上下文以结构化方式传递，明确指示domain Agent做合并改写。
+     *
+     * @param state           当前OverAllState（用于读取ORIGINAL_REQUEST）
+     * @param sessionId       session ID
+     * @param stepDomain      当前step的domain（如"TRANSFER"）
+     * @param rewrittenInput  PlannerAgent生成的初步rewrittenInput
+     * @return enriched rewrittenInput（可能等于原rewrittenInput）
+     */
+    private String enrichWithL1Context(OverAllState state, String sessionId, String stepDomain, String rewrittenInput) {
+        if (sessionId == null || sessionId.isEmpty() || stepDomain == null || stepDomain.isEmpty()) {
+            return rewrittenInput;
+        }
+
+        // L1上下文领养（如有）— 传递给domain Agent做合并改写
+        try {
+            DomainHandler handler = domainServiceRegistry.getHandler(stepDomain);
+            if (handler != null) {
+                L1ContextSnapshot snapshot = handler.collectL1Context(sessionId);
+                if (snapshot != null && !snapshot.isEmpty()) {
+                    StringBuilder enriched = new StringBuilder(rewrittenInput);
+                    enriched.append("\n\n【L1上下文 — 请将以下信息与上方任务合并改写后再执行】");
+
+                    for (L1ContextSnapshot.ActiveContext ac : snapshot.activeContexts()) {
+                        enriched.append("\n- 域: ").append(ac.domain())
+                                .append(", 意图: ").append(ac.intent());
+                        // 用户交互历史
+                        if (ac.userMessages() != null && !ac.userMessages().isEmpty()) {
+                            enriched.append(", 用户输入: ");
+                            for (String msg : ac.userMessages()) {
+                                enriched.append("\"").append(msg).append("\" ");
+                            }
+                        }
+                        // 中断时的提问
+                        if (ac.lastQuestion() != null && !ac.lastQuestion().isEmpty()) {
+                            enriched.append(", 中断提问: \"").append(ac.lastQuestion()).append("\"");
+                        }
+                    }
+                    for (L1ContextSnapshot.SuspendedContext sc : snapshot.suspendedContexts()) {
+                        enriched.append("\n- 域: ").append(sc.domain())
+                                .append(", 挂起意图: ").append(sc.intent());
+                    }
+
+                    // 释放被领养的L1资源 — 清空activeAgent（abort checkpoint），suspendedAgents保留
+                    List<String> inheritedIntents = new ArrayList<>();
+                    snapshot.activeContexts().stream()
+                        .map(L1ContextSnapshot.ActiveContext::intent)
+                        .forEach(inheritedIntents::add);
+
+                    if (!inheritedIntents.isEmpty()) {
+                        handler.releaseL1Resources(sessionId, inheritedIntents);
+                    }
+                    log.info("[StepPreparator] L1 context adopted: domain={}, inheritedIntents={}", stepDomain, inheritedIntents);
+                    log.info("[StepPreparator] enrichWithL1Context: domain={}, rewrittenInput=[{}], enrichedResult=[{}]", stepDomain, rewrittenInput, enriched);
+
+                    return enriched.toString();
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[StepPreparator] L1 context adoption failed for domain={}: {}", stepDomain, e.getMessage());
+        }
+
+        return rewrittenInput;
     }
 
     // ==================== Helpers ====================
