@@ -184,6 +184,7 @@ public class OrchestrationAgent implements DomainHandler {
                             ConditionalAnswer ca = new ConditionalAnswer();
                             ca.setCondition(classification.getCondition());
                             ca.setAnswerIfMet(classification.getAnswerIfMet());
+                            ca.setCancelIfNotMet(classification.isCancelIfNotMet());
                             resumeData.put(OrchestrationStateKeys.REPLAN_CONDITIONAL_ANSWER, ca);
                         }
                     }
@@ -236,6 +237,7 @@ public class OrchestrationAgent implements DomainHandler {
         ConditionalAnswer ca = new ConditionalAnswer();
         ca.setCondition(classification.getCondition());
         ca.setAnswerIfMet(classification.getAnswerIfMet());
+        ca.setCancelIfNotMet(classification.isCancelIfNotMet());
         // dependsOnStepId will be set in insertStepAndResume after new stepId is generated
         return ca;
     }

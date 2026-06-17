@@ -111,24 +111,35 @@ public class OrchestrationCondition {
 
         // 3.5 Phase 2D: Check conditional answers — evaluate after step completion
         if (currentStep != null) {
-            OrchestrationStep autoResumable = findConditionalAnswerTarget(stepsRaw, currentStep.getStepId(), stepResults);
-            if (autoResumable != null) {
-                ConditionalAnswer ca = autoResumable.getConditionalAnswer();
-                log.info("[OrchestrationCondition] Conditional answer met for stepId={}, condition={}, answerIfMet={}",
-                    autoResumable.getStepId(), ca.getCondition(), ca.getAnswerIfMet());
-                // Set AUTO_RESUME signal
-                updates.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, autoResumable.getStepId());
-                updates.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, ca.getAnswerIfMet());
-                updates.put(OrchestrationStateKeys.LATEST_USER_INPUT, ca.getAnswerIfMet());
-                updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, autoResumable.getIndex());
-                updates.put(OrchestrationStateKeys.WAITING_QUESTION, "");
-                updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
-                // Clear the conditional answer (consumed)
-                autoResumable.setConditionalAnswer(null);
-                autoResumable.setStatus(StepStatus.RUNNING);
-                updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
-                passThroughStepThreadMap(state, updates);
-                return updates;
+            OrchestrationStep conditionalStep = findConditionalAnswerTarget(stepsRaw, currentStep.getStepId(), stepResults);
+            if (conditionalStep != null) {
+                if (conditionalStep.getStatus() == StepStatus.CANCELLED) {
+                    // Condition not met + cancelIfNotMet → step already cancelled in findConditionalAnswerTarget
+                    // Fall through to find next step (don't auto-resume, don't pop this cancelled step)
+                    log.info("[OrchestrationCondition] Conditional cancel: stepId={} cancelled (condition not met)",
+                        conditionalStep.getStepId());
+                    updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
+                    // Continue to find next PENDING step (skip the cancelled one)
+                    // Fall through to step 4 (popTopInterrupted) or step 5 (findNextPendingStep)
+                } else {
+                    // Condition met → AUTO_RESUME
+                    ConditionalAnswer ca = conditionalStep.getConditionalAnswer();
+                    log.info("[OrchestrationCondition] Conditional answer met for stepId={}, condition={}, answerIfMet={}",
+                        conditionalStep.getStepId(), ca.getCondition(), ca.getAnswerIfMet());
+                    // Set AUTO_RESUME signal
+                    updates.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, conditionalStep.getStepId());
+                    updates.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, ca.getAnswerIfMet());
+                    updates.put(OrchestrationStateKeys.LATEST_USER_INPUT, ca.getAnswerIfMet());
+                    updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, conditionalStep.getIndex());
+                    updates.put(OrchestrationStateKeys.WAITING_QUESTION, "");
+                    updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
+                    // Clear the conditional answer (consumed)
+                    conditionalStep.setConditionalAnswer(null);
+                    conditionalStep.setStatus(StepStatus.RUNNING);
+                    updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
+                    passThroughStepThreadMap(state, updates);
+                    return updates;
+                }
             }
         }
 
@@ -260,7 +271,14 @@ public class OrchestrationCondition {
 
     /**
      * Find an INTERRUPTED step whose conditionalAnswer depends on the just-completed stepId,
-     * and evaluate the condition. Return the step if condition is met, null otherwise.
+     * and evaluate the condition.
+     *
+     * <p>Returns:
+     * <ul>
+     *   <li>Condition met → step (for AUTO_RESUME)</li>
+     *   <li>Condition not met + cancelIfNotMet → step with status CANCELLED</li>
+     *   <li>Condition not met + !cancelIfNotMet → null (fall through to popTopInterrupted)</li>
+     * </ul>
      */
     private OrchestrationStep findConditionalAnswerTarget(List<?> steps, String completedStepId,
                                                             Map<String, Object> stepResults) {
@@ -273,13 +291,21 @@ public class OrchestrationCondition {
 
             // Found a match — evaluate condition
             boolean conditionMet = evaluateCondition(ca.getCondition(), stepResults);
-            log.info("[OrchestrationCondition] Conditional answer evaluation: stepId={}, condition='{}', result={}",
-                step.getStepId(), ca.getCondition(), conditionMet);
+            log.info("[OrchestrationCondition] Conditional answer evaluation: stepId={}, condition='{}', result={}, cancelIfNotMet={}",
+                step.getStepId(), ca.getCondition(), conditionMet, ca.isCancelIfNotMet());
 
             if (conditionMet) {
                 return step; // Condition met → auto-resume
+            } else if (ca.isCancelIfNotMet()) {
+                // Condition not met + "否则就算了" → cancel the step
+                step.setStatus(StepStatus.CANCELLED);
+                step.setCancelReason("条件不满足: " + ca.getCondition());
+                step.setConditionalAnswer(null);
+                log.info("[OrchestrationCondition] Condition not met + cancelIfNotMet, cancelled stepId={}, reason={}",
+                    step.getStepId(), step.getCancelReason());
+                return step; // Return cancelled step so checkAndRoute can handle it
             } else {
-                // Condition not met → clear conditional answer, fall through to 方案③
+                // Condition not met, no cancel → clear conditional answer, fall through to popTopInterrupted
                 log.info("[OrchestrationCondition] Condition not met, clearing conditional answer for stepId={}",
                     step.getStepId());
                 step.setConditionalAnswer(null);

@@ -69,6 +69,7 @@ public class OrchestrationRelevance {
         private String newIntent;       // For NEW_INTENT and NEW_INTENT_WITH_CONDITION
         private String condition;       // For NEW_INTENT_WITH_CONDITION (structured, e.g. "收入>10000")
         private String answerIfMet;     // For NEW_INTENT_WITH_CONDITION
+        private boolean cancelIfNotMet; // For NEW_INTENT_WITH_CONDITION — cancel interrupted step if condition not met
 
         public static ClassificationResult answer() {
             ClassificationResult r = new ClassificationResult();
@@ -83,12 +84,13 @@ public class OrchestrationRelevance {
             return r;
         }
 
-        public static ClassificationResult newIntentWithCondition(String intent, String condition, String answerIfMet) {
+        public static ClassificationResult newIntentWithCondition(String intent, String condition, String answerIfMet, boolean cancelIfNotMet) {
             ClassificationResult r = new ClassificationResult();
             r.setType(InputClassification.NEW_INTENT_WITH_CONDITION);
             r.setNewIntent(intent);
             r.setCondition(condition);
             r.setAnswerIfMet(answerIfMet);
+            r.setCancelIfNotMet(cancelIfNotMet);
             return r;
         }
 
@@ -229,17 +231,20 @@ public class OrchestrationRelevance {
             A) 回答当前问题（纯回答，无新意图）
             B) 提出了新的意图（纯新意图，没有对当前问题的条件性回答）
             C) 提出了新意图，同时附带对当前问题的条件性回答
-               例：'先查收入，如果超过1万就转5000' → 新意图='查收入'，条件='收入>10000'，满足时答案='5000'
-               例：'看看余额，要是余额够就转5000' → 新意图='查余额'，条件='余额够'，满足时答案='5000'
-               例：'查一下月收入，假如超一万的话转5000过去' → 新意图='查月收入'，条件='收入>10000'，满足时答案='5000'
+               例：'先查收入，如果超过1万就转5000' → 新意图='查收入'，条件='收入>10000'，满足时答案='5000'，不满足时取消=false
+               例：'看看余额，要是余额够就转5000' → 新意图='查余额'，条件='余额够'，满足时答案='5000'，不满足时取消=false
+               例：'查一下月收入，假如超一万的话转5000过去' → 新意图='查月收入'，条件='收入>10000'，满足时答案='5000'，不满足时取消=false
+               例：'先查收入，如果大于10万就继续，否则就算了' → 新意图='查收入'，条件='收入>100000'，满足时答案='继续'，不满足时取消=true
+               例：'看看余额，要是够就转，不够就不转了' → 新意图='查余额'，条件='余额够'，满足时答案='转'，不满足时取消=true
             D) 想取消当前操作
 
             如果是B或C，提取新意图内容（自然语言描述即可，后续由规划器确定具体域和意图）。
             如果是C，额外提取条件和条件满足时的答案。
             条件请用结构化格式（如'收入>10000'），方便后续程序评估。
+            cancelIfNotMet表示条件不满足时用户是否明确表示要取消/放弃当前操作（如"否则就算了"、"不够就不转了"）。
 
             仅回复JSON，不要其他文字：
-            {"type":"A","newIntent":"","condition":"","answerIfMet":""}
+            {"type":"A","newIntent":"","condition":"","answerIfMet":"","cancelIfNotMet":false}
             """.formatted(
             waitingQuestion != null ? waitingQuestion : "",
             userInput
@@ -285,13 +290,15 @@ public class OrchestrationRelevance {
             String newIntent = node.path("newIntent").asText("");
             String condition = node.path("condition").asText("");
             String answerIfMet = node.path("answerIfMet").asText("");
+            boolean cancelIfNotMet = node.path("cancelIfNotMet").asBoolean(false);
 
             return switch (type) {
                 case "B" -> ClassificationResult.newIntent(newIntent.isEmpty() ? originalInput : newIntent);
                 case "C" -> ClassificationResult.newIntentWithCondition(
                     newIntent.isEmpty() ? originalInput : newIntent,
                     condition,
-                    answerIfMet);
+                    answerIfMet,
+                    cancelIfNotMet);
                 case "D" -> ClassificationResult.cancel();
                 default -> ClassificationResult.answer(); // A or unknown
             };
