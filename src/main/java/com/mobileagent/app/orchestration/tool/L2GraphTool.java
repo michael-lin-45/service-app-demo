@@ -410,9 +410,9 @@ public class L2GraphTool implements StateAwareToolCallback {
 
     /**
      * Read l2ThreadId from the OrchestrationStep itself — fallback when stepThreadMap is lost.
-     * Only returns l2ThreadId for INTERRUPTED steps: a COMPLETED step doesn't need resume,
-     * and returning its l2ThreadId would cause a new step with the same stepId
-     * (e.g. after replan) to wrongly resume a completed step's L2 subgraph.
+     * Returns l2ThreadId for INTERRUPTED or RUNNING steps that have a saved l2ThreadId.
+     * RUNNING is included because StepPreparator changes INTERRUPTED→RUNNING before L2GraphTool runs.
+     * COMPLETED/PENDING steps are excluded: COMPLETED doesn't need resume, PENDING was never interrupted.
      */
     private String readL2ThreadIdFromStep(ToolContext toolContext, String stepId) {
         if (orchestrationGraphRef == null || orchestrationGraphRef.get() == null || stepId == null) return null;
@@ -426,12 +426,13 @@ public class L2GraphTool implements StateAwareToolCallback {
             if (steps != null) {
                 for (Object obj : steps) {
                     if (obj instanceof OrchestrationStep step && stepId.equals(step.getStepId())) {
-                        // Only return l2ThreadId for INTERRUPTED steps — COMPLETED/PENDING steps
-                        // should not be resumed, and their l2ThreadId is stale/misleading
-                        if (step.getStatus() == StepStatus.INTERRUPTED) {
-                            return step.getL2ThreadId();
+                        if (step.getStatus() == StepStatus.INTERRUPTED || step.getStatus() == StepStatus.RUNNING) {
+                            String tid = step.getL2ThreadId();
+                            if (tid != null && !tid.isEmpty()) {
+                                return tid;
+                            }
                         }
-                        log.debug("[L2GraphTool] Skipping l2ThreadId for stepId={}: status={} (not INTERRUPTED)",
+                        log.debug("[L2GraphTool] Skipping l2ThreadId for stepId={}: status={} (not INTERRUPTED/RUNNING or no l2ThreadId)",
                             stepId, step.getStatus());
                         return null;
                     }

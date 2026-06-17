@@ -665,13 +665,11 @@ public class OrchestrationAgent implements DomainHandler {
 
                         stateBridge.syncFromGraph(sessionId, state);
 
-                        // Phase 2A: 方案③ — 如果有最近完成的步骤，附带上下文
-                        String contextPrefix = buildContextPrefix(state);
-                        String fullQuestion = (contextPrefix != null && !contextPrefix.isEmpty())
-                            ? contextPrefix + "现在回到" + describeCurrentStep(state) + "，" + waitingQuestion
-                            : waitingQuestion;
-
-                        return StreamChunk.interrupted("ORCHESTRATION", fullQuestion);
+                        // Use step's domain as INTERRUPTED intent — same as L0/L1/L2 pattern
+                        // No context prefix — step results already surfaced via COMPLETE chunks
+                        // from L2GraphTool sink bridge; repeating them would duplicate content
+                        String interruptIntent = extractStepDomain(state);
+                        return StreamChunk.interrupted(interruptIntent, waitingQuestion);
                     }
 
                     // 正常完成
@@ -762,6 +760,24 @@ public class OrchestrationAgent implements DomainHandler {
             // ignore
         }
         return "当前操作";
+    }
+
+    /** Extract current step's domain for INTERRUPTED intent — matches L0/L1/L2 pattern */
+    private String extractStepDomain(OverAllState state) {
+        try {
+            int currentIdx = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
+            List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+            if (steps != null && currentIdx >= 0 && currentIdx < steps.size()) {
+                Object obj = steps.get(currentIdx);
+                if (obj instanceof OrchestrationStep step) {
+                    String domain = step.getDomain();
+                    return (domain != null && !domain.isEmpty()) ? domain : "ORCHESTRATION";
+                }
+            }
+        } catch (Exception e) {
+            // ignore
+        }
+        return "ORCHESTRATION";
     }
 
     private String extractTextFromState(OverAllState state, String key) {

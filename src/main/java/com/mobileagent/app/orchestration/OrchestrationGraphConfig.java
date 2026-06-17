@@ -104,7 +104,15 @@ public class OrchestrationGraphConfig {
         graph.addNode("planNode", plannerAgent.asNode(true, false));
         graph.addNode("executeStepNode", node_async(stepPreparator::prepareStep));
         graph.addNode("conditionCheckNode", node_async(condition::checkAndRoute));
-        graph.addNode("waitUserNode", node_async(state -> Map.of())); // 等待用户输入的中断点
+        graph.addNode("waitUserNode", node_async(state -> {
+            // Must pass through stepThreadMap — ReplaceStrategy clears keys not in node output
+            Map<String, Object> updates = new LinkedHashMap<>();
+            Object stepThreadMap = state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
+            if (stepThreadMap != null) {
+                updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+            }
+            return updates;
+        })); // 等待用户输入的中断点
         graph.addNode("summarizeNode", summaryAgent.asNode(true, false));
 
         // ===== 3. 动态域Agent节点 — 从 yaml 配置动态注册 =====
