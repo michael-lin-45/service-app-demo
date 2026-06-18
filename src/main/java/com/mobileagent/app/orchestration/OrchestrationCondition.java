@@ -378,24 +378,48 @@ public class OrchestrationCondition {
         try {
             String trimmed = condition.trim();
 
-            if (trimmed.contains(">") || trimmed.contains("≥")) {
-                String[] parts = trimmed.split("[>≥]");
+            // Normalize Chinese operators to symbolic form
+            String normalized = trimmed
+                .replaceAll("大于等于|不小于|≥", ">=")
+                .replaceAll("小于等于|不超过|不大于|≤", "<=")
+                .replaceAll("大于|超过|高于|多于", ">")
+                .replaceAll("小于|低于|少于|不足", "<")
+                .replaceAll("等于|相等|一样", "==");
+
+            if (normalized.contains(">=")) {
+                String[] parts = normalized.split(">=");
+                if (parts.length == 2) {
+                    double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
+                    return compareStepResults(stepResults, threshold, (val, thresh) -> val >= thresh);
+                }
+            }
+
+            if (normalized.contains(">")) {
+                String[] parts = normalized.split(">");
                 if (parts.length == 2) {
                     double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
                     return compareStepResults(stepResults, threshold, (val, thresh) -> val > thresh);
                 }
             }
 
-            if (trimmed.contains("<") || trimmed.contains("≤")) {
-                String[] parts = trimmed.split("[<≤]");
+            if (normalized.contains("<=")) {
+                String[] parts = normalized.split("<=");
+                if (parts.length == 2) {
+                    double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
+                    return compareStepResults(stepResults, threshold, (val, thresh) -> val <= thresh);
+                }
+            }
+
+            if (normalized.contains("<")) {
+                String[] parts = normalized.split("<");
                 if (parts.length == 2) {
                     double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
                     return compareStepResults(stepResults, threshold, (val, thresh) -> val < thresh);
                 }
             }
 
-            if (trimmed.contains("==") || trimmed.matches(".*[^<>!=]=[^=].*")) {
-                String[] parts = trimmed.split("==?");
+            if (normalized.contains("==")) {
+                String[] parts = normalized.split("==");
                 if (parts.length == 2) {
                     double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
                     return compareStepResults(stepResults, threshold, (val, thresh) ->
@@ -406,8 +430,8 @@ public class OrchestrationCondition {
             log.warn("[OrchestrationCondition.evaluateCondition] Pattern matching failed for condition: {}", condition, e);
         }
 
-        log.info("[OrchestrationCondition.evaluateCondition] Condition '{}' could not be code-evaluated, defaulting to true", condition);
-        return true;
+        log.info("[OrchestrationCondition.evaluateCondition] Condition '{}' could not be code-evaluated, defaulting to false", condition);
+        return false;
     }
 
     @FunctionalInterface
@@ -448,8 +472,8 @@ public class OrchestrationCondition {
         }
 
         if (!anyNumberFound) {
-            log.info("[OrchestrationCondition.compareStepResults] No numbers found in step results, defaulting to true");
-            return true;
+            log.info("[OrchestrationCondition.compareStepResults] No numbers found in step results, defaulting to false");
+            return false;
         }
 
         return false;
