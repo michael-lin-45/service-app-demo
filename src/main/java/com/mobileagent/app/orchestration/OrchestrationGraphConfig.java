@@ -333,6 +333,9 @@ public class OrchestrationGraphConfig {
             return "nextStep";
         }
 
+        // FIXME: 死代码 — REROUTE_SIGNAL 全代码库无人写入，此分支永远不会命中。
+        // 设计意图可能是预留域切换重路由，但实际 REROUTE 重试由 BankController 在 SSE 层处理。
+        // 重构时应评估删除此分支及相关信号定义。
         // 1. 检查重路由信号
         String reroute = state.value(OrchestrationStateKeys.REROUTE_SIGNAL, "");
         if (reroute != null && !reroute.isEmpty()) {
@@ -340,6 +343,9 @@ public class OrchestrationGraphConfig {
             return "replan";
         }
 
+        // FIXME: 死代码 — PARAM_FIDELITY_FAILED 全代码库无人写入 STEP_STATUS 为此值。
+        // ParameterFidelityValidator 已定义但未接入，理论上应在 L2GraphTool 中调用并设此状态触发重新规划。
+        // 重构时应评估：接入 ParameterFidelityValidator 并写入此状态，或删除此分支。
         // 2. 检查参数保真度失败 + 重规划次数
         int replanCount = state.value(OrchestrationStateKeys.REPLAN_COUNT, 0);
         String stepStatus = state.value(OrchestrationStateKeys.STEP_STATUS, "");

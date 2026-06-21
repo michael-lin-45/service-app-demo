@@ -89,6 +89,9 @@ public class OrchestrationCondition {
             return updates;
         }
 
+        // FIXME: 死代码 — REROUTE_SIGNAL 全代码库无人写入，此分支永远不会命中。
+        // 设计意图可能是预留域切换重路由，但实际 REROUTE 重试由 BankController 在 SSE 层处理。
+        // 重构时应评估删除此分支及相关信号定义。
         // 2. Check reroute signal
         String reroute = (String) state.value(OrchestrationStateKeys.REROUTE_SIGNAL).orElse("");
         if (reroute != null && !reroute.isEmpty()) {
