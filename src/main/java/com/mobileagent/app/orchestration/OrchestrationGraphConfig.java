@@ -166,6 +166,7 @@ public class OrchestrationGraphConfig {
             }),
             Map.of("plan", "planNode", "execute", "executeStepNode"));
 
+        // FIXME: planNode → END 是异常路径（PlannerAgent输出为空），应走兜底输出告知用户规划失败，而非直接END静默结束
         graph.addConditionalEdges("planNode",
             edge_async(state -> {
                 // Debug: 打印 orch_plan 的实际类型和内容
