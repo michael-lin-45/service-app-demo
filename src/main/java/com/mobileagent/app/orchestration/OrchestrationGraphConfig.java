@@ -148,13 +148,12 @@ public class OrchestrationGraphConfig {
         }
 
         // ===== 5. 边定义 =====
-        // START 条件边：有 STEPS → 跳过 Planner 直接执行（恢复场景）
-        //              REPLANNING → 防御性兜底，暂无实际应用（打岔走waitUserNode→planNode，不经过START）
+        // FIXME: START边 REPLANNING 分支是防御性兜底，暂无实际应用（打岔走waitUserNode→planNode，不经过START），重构时评估是否删除
         graph.addConditionalEdges(START,
             edge_async(state -> {
                 String status = state.value(OrchestrationStateKeys.ORCH_STATUS, "");
                 if ("REPLANNING".equals(status)) {
-                    // 防御性兜底，暂无实际应用 — 正常打岔流程: waitUserNode → planNode，不经过START
+                    // FIXME: 防御性兜底，暂无实际应用 — 正常打岔流程: waitUserNode → planNode，不经过START
                     log.info("[OrchestrationGraphConfig] START routing: REPLANNING → planNode (re-plan interruption)");
                     return "plan";
                 }
