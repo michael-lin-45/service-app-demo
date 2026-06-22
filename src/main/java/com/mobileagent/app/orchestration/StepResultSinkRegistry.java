@@ -46,12 +46,15 @@ public class StepResultSinkRegistry {
 
     /** 获取sink，供L2GraphTool使用 */
     public Sinks.Many<StreamChunk> getSink(String graphThreadId) {
-        return sinks.get(graphThreadId);
+        Sinks.Many<StreamChunk> sink = sinks.get(graphThreadId);
+        log.info("[StepResultSinkRegistry][DEBUG-DUP] getSink: graphThreadId={}, exists={}", graphThreadId, sink != null);
+        return sink;
     }
 
     /** 获取sink的Flux，供OrchestrationAgent合并到主管道 */
     public Flux<StreamChunk> getFlux(String graphThreadId) {
         Sinks.Many<StreamChunk> sink = sinks.get(graphThreadId);
+        log.info("[StepResultSinkRegistry][DEBUG-DUP] getFlux: graphThreadId={}, exists={}", graphThreadId, sink != null);
         return sink != null ? sink.asFlux() : Flux.empty();
     }
 }

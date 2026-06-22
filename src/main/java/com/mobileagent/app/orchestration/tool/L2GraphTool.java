@@ -109,7 +109,11 @@ public class L2GraphTool implements StateAwareToolCallback {
     public String call(String toolInput, ToolContext toolContext) {
         long startTime = System.currentTimeMillis();
         String traceId = extractTraceId(toolContext);
-        log.info("[L2GraphTool] call() START | tool={} | traceId={} | input={}", toolName, traceId, toolInput);
+        // [DEBUG-DUP] Stack trace to identify caller
+        String caller = Thread.currentThread().getStackTrace()[2].getClassName() + "." + Thread.currentThread().getStackTrace()[2].getMethodName();
+        log.info("[L2GraphTool][DEBUG-DUP] call() START | tool={} | traceId={} | stepId={} | caller={} | resume={} | input={}",
+            toolName, traceId, readCurrentStepId(toolContext), caller, isResumeHint(toolContext),
+            toolInput != null && toolInput.length() > 100 ? toolInput.substring(0, 100) + "..." : toolInput);
 
         try {
             // 1. Parse input
@@ -188,18 +192,27 @@ public class L2GraphTool implements StateAwareToolCallback {
             if (sink != null) {
                 // Streamable path: single subscribe, forward non-terminal to sink, capture terminal
                 java.util.concurrent.atomic.AtomicReference<WorkflowOutput> terminalRef = new java.util.concurrent.atomic.AtomicReference<>();
+                java.util.concurrent.atomic.AtomicReference<StreamChunk> terminalChunkRef = new java.util.concurrent.atomic.AtomicReference<>();
                 java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
 
                 resultFlux.subscribe(
                     chunk -> {
                         if (chunk.isTerminal()) {
                             terminalRef.set(chunk.toWorkflowOutput());
+                            // [DEBUG-DUP] Track terminal chunk for duplicate detection
+                            StreamChunk prev = terminalChunkRef.getAndSet(chunk);
+                            if (prev != null) {
+                                log.warn("[L2GraphTool][DEBUG-DUP] Multiple terminal chunks! tool={} stepId={} prev_type={} curr_type={}",
+                                    toolName, currentStepId, prev.getType(), chunk.getType());
+                            }
                             // Non-streamable L2 (e.g. TRANSFER) produces only a terminal COMPLETE with content.
                             // Forward as-is (COMPLETE type) so SSE shows step result with correct intent.
                             // Streamable L2's terminal COMPLETE has no content (streamingDone), so filtered out.
                             if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
-                                sink.tryEmitNext(chunk);
-                                log.debug("[L2GraphTool] Forwarded non-streamable result as-is: type={}, intent={}", chunk.getType(), chunk.getIntent());
+                                var emitResult = sink.tryEmitNext(chunk);
+                                log.info("[L2GraphTool][DEBUG-DUP] Sink emit: tool={} stepId={} type={} intent={} emitResult={} contentLen={}",
+                                    toolName, currentStepId, chunk.getType(), chunk.getIntent(), emitResult,
+                                    chunk.getContent() != null ? chunk.getContent().length() : 0);
                             }
                         } else if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
                             // Streamable L2 streaming chunks — forward as-is
@@ -469,6 +482,20 @@ public class L2GraphTool implements StateAwareToolCallback {
 
     public CompiledGraph getL2Graph() { return l2Graph; }
     public static String getL2FluxKey() { return OrchestrationStateKeys.L2_FLUX; }
+
+    // [DEBUG-DUP] Helper for logging resume hint
+    private boolean isResumeHint(ToolContext toolContext) {
+        try {
+            String currentStepId = readCurrentStepId(toolContext);
+            if (currentStepId == null) return false;
+            Map<String, String> stepThreadMap = readStepThreadMap(toolContext);
+            if (stepThreadMap != null && stepThreadMap.containsKey(currentStepId)) return true;
+            String l2ThreadId = readL2ThreadIdFromStep(toolContext, currentStepId);
+            return l2ThreadId != null && !l2ThreadId.isEmpty();
+        } catch (Exception e) {
+            return false;
+        }
+    }
     @Override
     public String toString() { return "L2GraphTool{name='" + toolName + "', via GES}"; }
 }
