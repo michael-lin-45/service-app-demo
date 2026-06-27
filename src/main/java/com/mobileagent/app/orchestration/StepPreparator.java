@@ -67,16 +67,36 @@ public class StepPreparator {
 
                 List<Object> merged = new ArrayList<>(stepsRaw);
                 String firstNewStepId = null;
+                // Build mapping: original plan index → new stepId (for dependsOnStepIndex remapping)
+                Map<Integer, String> origIndexToNewStepId = new LinkedHashMap<>();
+
                 for (int i = 0; i < newPlannedSteps.size(); i++) {
                     OrchestrationStep ps = newPlannedSteps.get(i);
                     ps.setLevel(replanLevel);
                     ps.setIndex(merged.size());
-                    ps.setStepId("s-ins-" + Integer.toHexString((int)(System.nanoTime() & 0xFFFFFF)) + "-" + i);
+                    String newStepId = "s-ins-" + Integer.toHexString((int)(System.nanoTime() & 0xFFFFFF)) + "-" + i;
+                    ps.setStepId(newStepId);
                     ps.setStatus(StepStatus.PENDING);
-                    if (i == 0) firstNewStepId = ps.getStepId();
+                    if (i == 0) firstNewStepId = newStepId;
+                    origIndexToNewStepId.put(ps.getIndex() - merged.size() + i, newStepId);  // original index = i
+                    // Remap dependsOnStepIndex from original index to new stepId
+                    // This prevents dependency pointing to wrong step after merge (e.g., old INTERRUPTED step)
+                    String dependsOn = ps.getDependsOnStepIndex();
+                    if (dependsOn != null && !dependsOn.isEmpty()) {
+                        try {
+                            int origDepIdx = Integer.parseInt(dependsOn);
+                            String depStepId = origIndexToNewStepId.get(origDepIdx);
+                            if (depStepId != null) {
+                                ps.setDependsOnStepIndex(depStepId);  // use stepId instead of index
+                                log.info("[StepPreparator] Remapped dependsOnStepIndex: {} → stepId={}", origDepIdx, depStepId);
+                            }
+                        } catch (NumberFormatException e) {
+                            // Already a stepId, no remapping needed
+                        }
+                    }
                     merged.add(ps);
-                    log.info("[StepPreparator] Merged replan step: stepId={}, index={}, level={}, domain={}, intent={}",
-                        ps.getStepId(), ps.getIndex(), ps.getLevel(), ps.getDomain(), ps.getIntent());
+                    log.info("[StepPreparator] Merged replan step: stepId={}, index={}, level={}, domain={}, intent={}, dependsOn={}",
+                        ps.getStepId(), ps.getIndex(), ps.getLevel(), ps.getDomain(), ps.getIntent(), ps.getDependsOnStepIndex());
                 }
 
                 if (condAnswerObj instanceof com.mobileagent.app.orchestration.model.ConditionalAnswer ca

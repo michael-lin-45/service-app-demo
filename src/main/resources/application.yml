@@ -225,6 +225,7 @@ orchestration:
 
   global:
     planner-model: orchPlannerModel
+    summary-model: orchModel
     agent-model: orchModel
     recursion-limit: 50
     timeout-seconds: 300

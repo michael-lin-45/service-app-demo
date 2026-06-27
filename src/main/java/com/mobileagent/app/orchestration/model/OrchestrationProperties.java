@@ -102,6 +102,8 @@ public class OrchestrationProperties {
     public static class GlobalConfig {
         /** PlannerAgent使用的ChatModel Bean名 */
         private String plannerModel = "orchPlannerModel";
+        /** SummaryAgent使用的ChatModel Bean名（默认与agentModel相同） */
+        private String summaryModel = "orchModel";
         /** 域Agent使用的ChatModel Bean名（默认，可被agent级别覆盖） */
         private String agentModel = "orchModel";
         /** 编排图递归限制 */

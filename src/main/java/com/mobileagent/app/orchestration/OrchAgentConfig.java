@@ -60,50 +60,26 @@ public class OrchAgentConfig {
 
     // ===== PlannerAgent =====
 
-    private static final String PLANNER_INSTRUCTION_TEMPLATE = """
-        你是多意图编排规划专家。根据用户输入，生成执行计划。
-
-        可用域和意图：
-        %s
-
-        规划规则：
-        1. 将用户请求分解为按顺序执行的步骤
-        2. 每个步骤必须使用上面列出的某个域和意图
-        3. 每个步骤有description(简短描述)和rewrittenInput(自包含的完整输入——只看这一句就能理解完整意图)
-        4. 条件步骤需要condition字段（如"收入>10000"），无条件步骤condition为null
-        5. 金额数字必须与原始请求完全一致，不得篡改
-        6. index从0开始递增
-        7. type固定为EXECUTE，status固定为PENDING
-        8. 如果某步骤依赖前序步骤的完成（如"买基金"依赖"转账"完成），设置dependsOnStepIndex为依赖步骤的index（如"0"），无依赖则dependsOnStepIndex为null
-
-        【关键】不要过度拆分步骤：
-        - 如果用户明确表达了操作意图（如"买X"、"转Y元"、"查Z"），直接使用对应的执行/操作意图，不要自动前置解释或咨询步骤
-        - 解释类意图（如INTERPRET）只在用户主动询问"这是什么"、"解读一下"时使用
-        - 咨询类意图（如CONSULT）只在用户主动要求建议或未指定具体操作时使用
-        - 例："买1000股朝朝盈" → 直接一步 WEALTH_PURCHASE，不需要先INTERPRET再CONSULT再PURCHASE
-        - 例："朝朝盈是什么" → 一步 WEALTH_INTERPRET
-        - 例："推荐点理财产品" → 一步 WEALTH_CONSULT
-        - 例："给小李转点钱然后买1000股朝朝盈" → 两步：TRANSFER + WEALTH_PURCHASE
-
-        输出JSON格式——根节点包含steps数组和reasoning字符串，每个step包含index、domain、intent、description、rewrittenInput、condition、dependsOnStepIndex、type、status。
-        """;
-
     @Bean
     public ReactAgent plannerAgent(@Qualifier("orchPlannerModel") ChatModel model,
                                     SubGraphProperties routingProps) {
-        // 从 routing.intents 动态生成可用域/意图列表——不hardcode任何具体域名
+        // 从 routing.intents 动态生成可用域/意图列表（包含 intent-type，供 PlannerAgent 选择意图）
         StringBuilder domainIntentList = new StringBuilder();
         for (SubGraphConfigProps intent : routingProps.getIntents()) {
             domainIntentList.append("- 域: ").append(intent.getDomain())
                 .append(", 意图: ").append(intent.getName())
+                .append(", 类型: ").append(intent.getIntentType() != null ? intent.getIntentType() : "UNKNOWN")
                 .append(", 说明: ").append(intent.getDescription());
             if (intent.getScope() != null && !intent.getScope().isEmpty()) {
                 domainIntentList.append(", 适用场景: ").append(intent.getScope());
             }
             domainIntentList.append("\n");
         }
-        String instruction = String.format(PLANNER_INSTRUCTION_TEMPLATE, domainIntentList);
-        log.info("[OrchAgentConfig] Planner instruction built with {} intents from yaml", routingProps.getIntents().size());
+
+        // 从 prompts/orch-planner.st 加载 instruction 模板，注入动态意图列表
+        String template = com.mobileagent.app.util.TemplateUtils.loadTemplate("prompts/orch-planner.st");
+        String instruction = template.replace("{intents}", domainIntentList.toString());
+        log.info("[OrchAgentConfig] Planner instruction loaded from prompts/orch-planner.st with {} intents", routingProps.getIntents().size());
 
         return ReactAgent.builder()
             .name("planNode")
@@ -264,22 +240,14 @@ public class OrchAgentConfig {
 
     // ===== SummaryAgent =====
 
-    private static final String SUMMARY_INSTRUCTION = """
-        你是执行结果汇总专家。根据多意图请求的执行结果，生成简洁自然的汇总报告。
-
-        要求：
-        1. 用自然语言向用户汇报，不要用JSON格式
-        2. 每个步骤的结果用1-2句话概括
-        3. 如果有步骤被跳过或取消，说明原因
-        4. 最后给出整体完成情况
-        """;
-
     @Bean
     public ReactAgent summaryAgent(@Qualifier("orchModel") ChatModel model) {
+        String instruction = com.mobileagent.app.util.TemplateUtils.loadTemplate("prompts/orch-summary.st");
+        log.info("[OrchAgentConfig] Summary instruction loaded from prompts/orch-summary.st");
         return ReactAgent.builder()
             .name("summarizeNode")
             .model(model)
-            .instruction(SUMMARY_INSTRUCTION)
+            .instruction(instruction)
             .outputKey("orch_outputContent")
             .build();
     }
