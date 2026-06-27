@@ -175,6 +175,8 @@ memory:
 logging:
   level:
     com.mobileagent: DEBUG    # 项目日志级别: DEBUG / INFO / WARN / ERROR
+  file:
+    name: D:/mobile-agent/mobile-ai-demo-enhanced-fix/app-debug.log
 
 # ==================== 编排Agent配置 ====================
 # 新增域只需修改此段yml，无需改Java代码

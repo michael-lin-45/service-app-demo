@@ -731,7 +731,12 @@ public class OrchestrationAgent implements DomainHandler {
                         content == null, content == null || content.isEmpty());
                     log.info("[OrchestrationAgent] ====== END STATE DUMP ======");
 
-                    stateBridge.syncFromGraph(sessionId, state);
+                    // Cleanup — all wrapped in try-catch, must never prevent returning content
+                    try {
+                        stateBridge.syncFromGraph(sessionId, state);
+                    } catch (Exception syncEx) {
+                        log.warn("[OrchestrationAgent] Failed to sync state for session={}: {}", sessionId, syncEx.getMessage());
+                    }
 
                     // 编排DONE → 清空lastDomain，让L0路由恢复，保留的L1 agent可resume
                     try {
@@ -741,6 +746,7 @@ public class OrchestrationAgent implements DomainHandler {
                         log.warn("[OrchestrationAgent] Failed to clear lastDomain for session={}: {}", sessionId, clearEx.getMessage());
                     }
 
+                    log.info("[OrchestrationAgent] Returning COMPLETE: contentLen={}", content != null ? content.length() : 0);
                     return StreamChunk.complete("ORCHESTRATION", content);
                 }
             }

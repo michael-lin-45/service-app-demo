@@ -396,7 +396,15 @@ public class OrchestrationGraphConfig {
             return "waitUser";
         }
 
-        // 0.5 Phase 2D: AUTO_RESUME — 条件性回答评估通过，自动恢复步骤（不暂停）
+        // 1. DONE check — MUST be before AUTO_RESUME, because AUTO_RESUME_STEP_ID
+        //    is never cleared and would cause stale routing to nextStep even when
+        //    all steps are completed.
+        if ("DONE".equals(orchStatus)) {
+            log.info("[OrchestrationGraphConfig.routeAfterCondition] Orchestration DONE → complete");
+            return "complete";
+        }
+
+        // 1.5 Phase 2D: AUTO_RESUME — 条件性回答评估通过，自动恢复步骤（不暂停）
         String autoResumeStepId = state.value(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, "");
         if (autoResumeStepId != null && !autoResumeStepId.isEmpty()) {
             log.info("[OrchestrationGraphConfig.routeAfterCondition] AUTO_RESUME stepId={} → nextStep (auto-resume)", autoResumeStepId);
@@ -424,13 +432,7 @@ public class OrchestrationGraphConfig {
             return "replan";
         }
 
-        // 3. 检查编排状态（orchStatus 已在步骤0声明）
-        if ("DONE".equals(orchStatus)) {
-            log.info("[OrchestrationGraphConfig.routeAfterCondition] Orchestration DONE → complete");
-            return "complete";
-        }
-
-        // 4. 检查是否还有待执行步骤
+        // 3. 检查是否还有待执行步骤（DONE已在步骤1检查，到这里说明ORCH_STATUS不是DONE）
         List<?> steps = state.value(OrchestrationStateKeys.STEPS, List.of());
         boolean hasPending = false;
         if (steps != null) {
