@@ -158,6 +158,19 @@ public class StepPreparator {
             rewrittenInput = step.getDescription(); // fallback
         }
 
+        // If this is a PENDING step (not the resumed INTERRUPTED step),
+        // append LATEST_USER_INPUT as supplementary context.
+        // Handles: user says "转1000，然后再买1000股" — "转1000" goes to TRANSFER (via L2GraphTool resume),
+        // "再买1000股" should be passed to the subsequent WEALTH_PURCHASE step.
+        if (step.getStatus() == StepStatus.PENDING) {
+            String latestUserInput = state.value(OrchestrationStateKeys.LATEST_USER_INPUT, "");
+            if (latestUserInput != null && !latestUserInput.isEmpty()) {
+                log.info("[StepPreparator] Appending LATEST_USER_INPUT to PENDING step {}: '{}'",
+                    step.getStepId(), latestUserInput);
+                rewrittenInput = rewrittenInput + "\n\n【用户补充说明】" + latestUserInput;
+            }
+        }
+
         // L1上下文领养 — step执行前，collect该domain的L1上下文，enrich rewrittenInput
         String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
         String enrichedInput = enrichWithL1Context(state, sessionId, step.getDomain(), rewrittenInput);
