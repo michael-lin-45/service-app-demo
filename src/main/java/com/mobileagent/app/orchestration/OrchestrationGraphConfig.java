@@ -114,72 +114,25 @@ public class OrchestrationGraphConfig {
             return updates;
         })); // 等待用户输入的中断点
         graph.addNode("summarizeNode", summaryAgent.asNode(true, false));
+        graph.addNode("prepareSummary", node_async(state -> {
+            log.info("[prepareSummary] Preparing summary prompt with step results");
 
-        // ===== DEBUG: 诊断 summarizeNode 输入/输出 =====
-        graph.addNode("preSummaryLog", node_async(state -> {
-            log.info("[preSummaryLog] ========== BEFORE summarizeNode ==========");
-            log.info("[preSummaryLog] State keys: {}", state.data().keySet());
-            log.info("[preSummaryLog] ORCH_STATUS={}", state.value(OrchestrationStateKeys.ORCH_STATUS, ""));
-            log.info("[preSummaryLog] CURRENT_STEP_INDEX={}", state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1));
-
-            // Log messages — summaryAgent reads these
-            Object messagesObj = state.value("messages").orElse(null);
-            if (messagesObj instanceof List<?> msgList) {
-                log.info("[preSummaryLog] messages count={}", msgList.size());
-                for (int i = 0; i < Math.min(msgList.size(), 20); i++) {
-                    Object msg = msgList.get(i);
-                    String msgStr = msg != null ? msg.toString() : "null";
-                    if (msgStr.length() > 400) msgStr = msgStr.substring(0, 400) + "...";
-                    log.info("[preSummaryLog] message[{}]: {}", i, msgStr);
-                }
-            } else {
-                log.info("[preSummaryLog] messages (non-list or null): {}", messagesObj);
-            }
-
-            // Log steps
-            Object stepsObj = state.value(OrchestrationStateKeys.STEPS).orElse(null);
-            if (stepsObj instanceof List<?> stepList) {
-                log.info("[preSummaryLog] steps count={}", stepList.size());
-                for (Object s : stepList) {
-                    String sStr = s != null ? s.toString() : "null";
-                    if (sStr.length() > 600) sStr = sStr.substring(0, 600) + "...";
-                    log.info("[preSummaryLog] step: {}", sStr);
-                }
-            }
-
-            // Log all _result keys — these are domain agent outputs
+            // 收集所有 _result key（域 Agent 输出）供诊断
             for (String key : state.data().keySet()) {
-                if (key.endsWith("_result") || key.startsWith("orch_")) {
+                if (key.endsWith("_result")) {
                     Object val = state.value(key).orElse(null);
                     String valStr = val != null ? val.toString() : "null";
-                    if (valStr.length() > 600) valStr = valStr.substring(0, 600) + "...";
-                    log.info("[preSummaryLog] STATE {} = {}", key, valStr);
+                    if (valStr.length() > 200) valStr = valStr.substring(0, 200) + "...";
+                    log.info("[prepareSummary] Step result {}: {}", key, valStr);
                 }
             }
 
-            // Log what buildSummaryPrompt WOULD produce (not yet wired into graph)
-            try {
-                Map<String, Object> promptData = summary.buildSummaryPrompt(state);
-                Object promptMsgs = promptData.get("messages");
-                log.info("[preSummaryLog] buildSummaryPrompt() would inject messages: {}", promptMsgs);
-            } catch (Exception e) {
-                log.warn("[preSummaryLog] buildSummaryPrompt() failed: {}", e.getMessage(), e);
-            }
+            // 调用 buildSummaryPrompt 生成包含步骤结果的 messages
+            Map<String, Object> summaryUpdates = summary.buildSummaryPrompt(state);
+            log.info("[prepareSummary] Injected summary prompt into messages ({} chars)",
+                summaryUpdates.containsKey("messages") ? summaryUpdates.get("messages").toString().length() : 0);
 
-            log.info("[preSummaryLog] ========== END BEFORE LOG ==========");
-            return Collections.emptyMap();
-        }));
-
-        graph.addNode("postSummaryLog", node_async(state -> {
-            log.info("[postSummaryLog] ========== AFTER summarizeNode ==========");
-            log.info("[postSummaryLog] State keys: {}", state.data().keySet());
-            Object output = state.value("orch_outputContent").orElse(null);
-            String outputStr = output != null ? output.toString() : "null";
-            if (outputStr.length() > 1000) outputStr = outputStr.substring(0, 1000) + "...";
-            log.info("[postSummaryLog] orch_outputContent = '{}' (isNull={}, isEmpty={})",
-                outputStr, output == null, output == null || output.toString().isEmpty());
-            log.info("[postSummaryLog] ========== END AFTER LOG ==========");
-            return Collections.emptyMap();
+            return summaryUpdates;
         }));
 
         // ===== 3. 动态域Agent节点 — 从 yaml 配置动态注册 =====
@@ -267,7 +220,7 @@ public class OrchestrationGraphConfig {
             Map.of("nextStep", "executeStepNode",
                    "replan", "planNode",
                    "waitUser", "waitUserNode",
-                   "complete", "preSummaryLog"));
+                   "complete", "prepareSummary"));
 
         // waitUserNode → 条件路由: 根据INPUT_CLASSIFICATION分流
         //   ANSWER → executeStepNode (恢复当前步骤)
@@ -279,10 +232,9 @@ public class OrchestrationGraphConfig {
                    "newIntent", "planNode",
                    "cancel", "conditionCheckNode"));
 
-        // DEBUG: summarizeNode 前后加诊断节点
-        graph.addEdge("preSummaryLog", "summarizeNode");
-        graph.addEdge("summarizeNode", "postSummaryLog");
-        graph.addEdge("postSummaryLog", END);
+        // prepareSummary → summarizeNode → END
+        graph.addEdge("prepareSummary", "summarizeNode");
+        graph.addEdge("summarizeNode", END);
 
         // ===== 6. 编译图 =====
         int recursionLimit = props != null && props.getGlobal() != null
@@ -434,6 +386,20 @@ public class OrchestrationGraphConfig {
 
         // 3. 检查是否还有待执行步骤（DONE已在步骤1检查，到这里说明ORCH_STATUS不是DONE）
         List<?> steps = state.value(OrchestrationStateKeys.STEPS, List.of());
+
+        // 3.5 Resume INTERRUPTED step — conditionCheckNode popped an INTERRUPTED step and set EXECUTING.
+        // Route to executeStepNode to resume it with the user's latest input.
+        // L2GraphTool will resume the L2 subgraph — if input has the answer, step completes; if not, L2 interrupts again.
+        int currentIdx = state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1);
+        if (currentIdx >= 0 && steps != null && currentIdx < steps.size()) {
+            Object stepObj = steps.get(currentIdx);
+            if (stepObj instanceof OrchestrationStep step && step.getStatus() == StepStatus.INTERRUPTED) {
+                log.info("[OrchestrationGraphConfig.routeAfterCondition] Current step INTERRUPTED → nextStep (resume with user input)");
+                return "nextStep";
+            }
+        }
+
+        // 4. Check pending steps
         boolean hasPending = false;
         if (steps != null) {
             for (Object obj : steps) {

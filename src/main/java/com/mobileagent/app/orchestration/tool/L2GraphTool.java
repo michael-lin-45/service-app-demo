@@ -63,10 +63,14 @@ public class L2GraphTool implements StateAwareToolCallback {
     private final ToolDefinition toolDefinition;
     private final com.mobileagent.app.orchestration.StepResultSinkRegistry sinkRegistry;
 
-    /** Cache: traceId:stepId → question, prevents ReactAgent infinite loop on INTERRUPTED steps */
+    /** Cache: traceId:stepId → question, prevents ReactAgent infinite loop on INTERRUPTED steps.
+     *  Input-aware: only hits when the SAME input is repeated (ReactAgent loop).
+     *  Different input (user provided new answer) clears cache and executes normally. */
     private final ConcurrentHashMap<String, String> interruptCache = new ConcurrentHashMap<>();
     /** Cache: traceId:stepId → l2ThreadId, for resume after user answers */
     private final ConcurrentHashMap<String, String> interruptThreadIdCache = new ConcurrentHashMap<>();
+    /** Cache: traceId:stepId → input that caused the interrupt, for input-aware cache hit */
+    private final ConcurrentHashMap<String, String> interruptInputCache = new ConcurrentHashMap<>();
 
     public L2GraphTool(CompiledGraph l2Graph, GraphExecutionEngine graphExecutionEngine,
                        AtomicReference<CompiledGraph> orchestrationGraphRef,
@@ -140,32 +144,40 @@ public class L2GraphTool implements StateAwareToolCallback {
             String currentStepId = readCurrentStepId(toolContext);
             log.info("[L2GraphTool] Current stepId={} | tool={}", currentStepId, toolName);
 
-            // 3.5 Interrupt cache check — if this step was already INTERRUPTED in a previous tool call
-            // within the same ReactAgent execution, return immediately without re-executing.
-            // This prevents ReactAgent infinite loop: ReactAgent sees "需要用户输入" and calls tool again,
-            // but the stepThreadMap from the first call hasn't been merged to graph state yet, so it starts
-            // a NEW execution which also returns INTERRUPTED, creating an infinite loop.
+            // 3.5 Interrupt cache check — input-aware: only hits when ReactAgent repeats the SAME input.
+            // If input changed (user provided new answer after graph resume), cache is cleared and normal execution proceeds.
             String cacheKey = traceId + ":" + currentStepId;
             if (currentStepId != null && !currentStepId.isEmpty() && interruptCache.containsKey(cacheKey)) {
-                String cachedQuestion = interruptCache.get(cacheKey);
-                String cachedThreadId = interruptThreadIdCache.get(cacheKey);
-                log.info("[L2GraphTool] Step already INTERRUPTED (cached), returning without re-executing: stepId={}, question={}, threadId={}",
-                    currentStepId, cachedQuestion, cachedThreadId);
-                Map<String, Object> cachedExtraState = ToolContextHelper.getStateForUpdate(toolContext).orElse(null);
-                if (cachedExtraState != null) {
-                    cachedExtraState.put(OrchestrationStateKeys.WAITING_QUESTION, cachedQuestion);
-                    cachedExtraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "L2_INTERRUPT");
-                    cachedExtraState.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
-                    if (currentStepId != null && !currentStepId.isEmpty() && cachedThreadId != null) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, String> stm = (Map<String, String>) cachedExtraState.getOrDefault(
-                            OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
-                        stm.put(currentStepId, cachedThreadId);
-                        cachedExtraState.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stm);
-                        cachedExtraState.put(OrchestrationStateKeys.WAITING_STEP_ID, currentStepId);
+                String cachedInput = interruptInputCache.get(cacheKey);
+                if (actualInput != null && actualInput.equals(cachedInput)) {
+                    // Same input — ReactAgent loop, return cached result without re-executing
+                    String cachedQuestion = interruptCache.get(cacheKey);
+                    String cachedThreadId = interruptThreadIdCache.get(cacheKey);
+                    log.info("[L2GraphTool] Step already INTERRUPTED (same input, cached): stepId={}, question={}",
+                        currentStepId, cachedQuestion);
+                    Map<String, Object> cachedExtraState = ToolContextHelper.getStateForUpdate(toolContext).orElse(null);
+                    if (cachedExtraState != null) {
+                        cachedExtraState.put(OrchestrationStateKeys.WAITING_QUESTION, cachedQuestion);
+                        cachedExtraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "L2_INTERRUPT");
+                        cachedExtraState.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
+                        if (currentStepId != null && !currentStepId.isEmpty() && cachedThreadId != null) {
+                            @SuppressWarnings("unchecked")
+                            Map<String, String> stm = (Map<String, String>) cachedExtraState.getOrDefault(
+                                OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
+                            stm.put(currentStepId, cachedThreadId);
+                            cachedExtraState.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stm);
+                            cachedExtraState.put(OrchestrationStateKeys.WAITING_STEP_ID, currentStepId);
+                        }
                     }
+                    return "需要用户输入: " + cachedQuestion;
+                } else {
+                    // Different input — user provided new answer, clear cache and execute normally
+                    log.info("[L2GraphTool] Input changed for cached step, clearing cache: stepId={} cachedInput='{}' newInput='{}'",
+                        currentStepId, cachedInput, actualInput);
+                    interruptCache.remove(cacheKey);
+                    interruptThreadIdCache.remove(cacheKey);
+                    interruptInputCache.remove(cacheKey);
                 }
-                return "需要用户输入: " + cachedQuestion;
             }
 
             // 4. Resume or new? — Check L2_STEP_THREAD_MAP, then step's l2ThreadId, then legacy fallback
@@ -289,7 +301,7 @@ public class L2GraphTool implements StateAwareToolCallback {
 
                 // Process result
                 String result = processOutput(output, toolContext, l2ThreadId, currentStepId);
-                updateInterruptCache(cacheKey, output, l2ThreadId, currentStepId);
+                updateInterruptCache(cacheKey, output, l2ThreadId, currentStepId, actualInput);
                 log.info("[L2GraphTool] call() END | tool={} | elapsed={}ms | resume={} | stepId={}",
                     toolName, System.currentTimeMillis() - startTime, isResume, currentStepId);
                 return result;
@@ -304,7 +316,7 @@ public class L2GraphTool implements StateAwareToolCallback {
                     .block();
 
                 String result = processOutput(output, toolContext, l2ThreadId, currentStepId);
-                updateInterruptCache(cacheKey, output, l2ThreadId, currentStepId);
+                updateInterruptCache(cacheKey, output, l2ThreadId, currentStepId, actualInput);
                 log.info("[L2GraphTool] call() END (no-sink) | tool={} | elapsed={}ms | resume={} | stepId={}",
                     toolName, System.currentTimeMillis() - startTime, isResume, currentStepId);
                 return result;
@@ -316,16 +328,18 @@ public class L2GraphTool implements StateAwareToolCallback {
         }
     }
 
-    private void updateInterruptCache(String cacheKey, WorkflowOutput output, String l2ThreadId, String stepId) {
+    private void updateInterruptCache(String cacheKey, WorkflowOutput output, String l2ThreadId, String stepId, String input) {
         if (output == null || stepId == null || cacheKey == null) return;
         if (output.getStatus() == com.mobileagent.app.data.WorkflowStatus.INTERRUPTED) {
             String question = output.getQuestion() != null ? output.getQuestion() : "";
             interruptCache.put(cacheKey, question);
             interruptThreadIdCache.put(cacheKey, l2ThreadId);
-            log.info("[L2GraphTool] Cached interrupt: key={}, question={}, threadId={}", cacheKey, question, l2ThreadId);
+            interruptInputCache.put(cacheKey, input != null ? input : "");
+            log.info("[L2GraphTool] Cached interrupt: key={}, question={}, threadId={}, input='{}'", cacheKey, question, l2ThreadId, input);
         } else if (output.getStatus() == com.mobileagent.app.data.WorkflowStatus.COMPLETED) {
             interruptCache.remove(cacheKey);
             interruptThreadIdCache.remove(cacheKey);
+            interruptInputCache.remove(cacheKey);
             log.info("[L2GraphTool] Cleared interrupt cache: key={} (step completed)", cacheKey);
         }
     }

@@ -158,10 +158,9 @@ public class StepPreparator {
             rewrittenInput = step.getDescription(); // fallback
         }
 
-        // If this is a PENDING step (not the resumed INTERRUPTED step),
-        // append LATEST_USER_INPUT as supplementary context.
-        // Handles: user says "转1000，然后再买1000股" — "转1000" goes to TRANSFER (via L2GraphTool resume),
-        // "再买1000股" should be passed to the subsequent WEALTH_PURCHASE step.
+        // Append LATEST_USER_INPUT as supplementary context for PENDING steps only.
+        // INTERRUPTED steps are re-asked (WAITING_USER), not resumed — appending
+        // NEW_INTENT input to them would confuse the ReactAgent into calling the wrong tool.
         if (step.getStatus() == StepStatus.PENDING) {
             String latestUserInput = state.value(OrchestrationStateKeys.LATEST_USER_INPUT, "");
             if (latestUserInput != null && !latestUserInput.isEmpty()) {

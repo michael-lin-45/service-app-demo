@@ -4,6 +4,7 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
@@ -51,8 +52,6 @@ public class OrchestrationSummary {
 
         log.info("[OrchestrationSummary.buildSummaryPrompt] Built summary prompt for {} steps", stepsRaw.size());
 
-        return Map.of("messages", List.of(
-            Map.of("role", "user", "content", sb.toString())
-        ));
+        return Map.of("messages", List.of(new UserMessage(sb.toString())));
     }
 }

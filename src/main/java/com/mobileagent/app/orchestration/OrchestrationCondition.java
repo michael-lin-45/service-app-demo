@@ -44,6 +44,13 @@ public class OrchestrationCondition {
     public Map<String, Object> checkAndRoute(OverAllState state) {
         Map<String, Object> updates = new LinkedHashMap<>();
 
+        // Clear one-shot signals from previous cycle — prevents stale routing.
+        // AUTO_RESUME signals are set by THIS node when a conditional answer's condition is met,
+        // consumed by routeAfterCondition (next edge), and must be cleared on the NEXT call
+        // to this node so they don't persist and cause wrong routing.
+        updates.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, "");
+        updates.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, "");
+
         // Read common state early (needed for CANCEL and INTERRUPT handling)
         int currentIdx = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
         @SuppressWarnings("unchecked")
@@ -147,16 +154,17 @@ public class OrchestrationCondition {
         }
 
         // 4. Pop top INTERRUPTED step (stack LIFO) — PRIORITY OVER PENDING
+        // Re-ask the question: the user's latest input was a NEW_INTENT (not an answer),
+        // so the INTERRUPTED step's question hasn't been answered yet.
         OrchestrationStep interruptedStep = popTopInterrupted(stepsRaw);
         if (interruptedStep != null) {
-            log.info("[OrchestrationCondition] Pop top INTERRUPTED step: stepId={}, level={}, waitingQuestion={}",
+            log.info("[OrchestrationCondition] Pop INTERRUPTED step → re-ask: stepId={}, level={}, waitingQuestion={}",
                 interruptedStep.getStepId(), interruptedStep.getLevel(), interruptedStep.getWaitingQuestion());
             updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, interruptedStep.getIndex());
             updates.put(OrchestrationStateKeys.WAITING_QUESTION,
                 interruptedStep.getWaitingQuestion() != null ? interruptedStep.getWaitingQuestion() : "");
             updates.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
             updates.put(OrchestrationStateKeys.WAITING_STEP_ID, interruptedStep.getStepId());
-            updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.INTERRUPTED.name());
             updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
             passThroughStepThreadMap(state, updates);
             return updates;
