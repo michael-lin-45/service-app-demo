@@ -188,6 +188,8 @@ public class L2GraphTool implements StateAwareToolCallback {
             //    so SSE sees streaming output in real-time.
             Sinks.Many<StreamChunk> sink = (sinkRegistry != null && traceId != null)
                 ? sinkRegistry.getSink(traceId) : null;
+            log.info("[L2GraphTool] Sink lookup: traceId={}, sinkFound={}, isResume={}, stepId={}",
+                traceId, sink != null, isResume, currentStepId);
 
             if (sink != null) {
                 // Streamable path: single subscribe, forward non-terminal to sink, capture terminal
@@ -197,6 +199,11 @@ public class L2GraphTool implements StateAwareToolCallback {
 
                 resultFlux.subscribe(
                     chunk -> {
+                        log.info("[L2GraphTool] Chunk received: tool={} type={} intent={} contentLen={} isTerminal={} replyContentLen={}",
+                            toolName, chunk.getType(), chunk.getIntent(),
+                            chunk.getContent() != null ? chunk.getContent().length() : 0,
+                            chunk.isTerminal(),
+                            chunk.getReplyContent() != null ? chunk.getReplyContent().length() : 0);
                         if (chunk.isTerminal()) {
                             terminalRef.set(chunk.toWorkflowOutput());
                             // [DEBUG-DUP] Track terminal chunk for duplicate detection
@@ -210,15 +217,19 @@ public class L2GraphTool implements StateAwareToolCallback {
                             // Streamable L2's terminal COMPLETE has no content (streamingDone), so filtered out.
                             if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
                                 var emitResult = sink.tryEmitNext(chunk);
-                                log.info("[L2GraphTool][DEBUG-DUP] Sink emit: tool={} stepId={} type={} intent={} emitResult={} contentLen={}",
+                                log.info("[L2GraphTool][DEBUG-DUP] Sink emit OK: tool={} stepId={} type={} intent={} emitResult={} contentLen={}",
                                     toolName, currentStepId, chunk.getType(), chunk.getIntent(), emitResult,
                                     chunk.getContent() != null ? chunk.getContent().length() : 0);
+                            } else {
+                                log.warn("[L2GraphTool] Terminal chunk NOT forwarded to sink (empty content): tool={} stepId={} type={} intent={} content='{}' replyContent='{}'",
+                                    toolName, currentStepId, chunk.getType(), chunk.getIntent(),
+                                    chunk.getContent(), chunk.getReplyContent());
                             }
                         } else if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
                             // Streamable L2 streaming chunks — forward as-is
                             var emitResult = sink.tryEmitNext(chunk);
                             if (emitResult.isFailure()) {
-                                log.debug("[L2GraphTool] sink.tryEmitNext failed: {} for chunk type={}", emitResult, chunk.getType());
+                                log.warn("[L2GraphTool] sink.tryEmitNext FAILED for non-terminal: {} tool={} type={}", emitResult, toolName, chunk.getType());
                             }
                         }
                     },
@@ -244,6 +255,8 @@ public class L2GraphTool implements StateAwareToolCallback {
                 return result;
             } else {
                 // Non-streamable path (no sink): simple block, same as before
+                log.warn("[L2GraphTool] NO SINK for traceId={} — L2 result will NOT be bridged to SSE! tool={} stepId={}",
+                    traceId, toolName, currentStepId);
                 WorkflowOutput output = resultFlux
                     .filter(StreamChunk::isTerminal)
                     .last()
