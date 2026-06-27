@@ -112,7 +112,9 @@ public class GlobalSessionContext {
     }
 
     public void clearLastDomain() {
-        state.data().remove("_lastDomain");
+        // state.data() returns an unmodifiable map — cannot call remove() directly.
+        // Use updateState with an expired entry so getLastDomain() returns null.
+        state.updateState(Map.of("_lastDomain", new LastDomainEntry("", 0L)));
     }
 
     // ==================== DomainState 读写 (每个域一个 OverAllState key, ReplaceStrategy) ====================

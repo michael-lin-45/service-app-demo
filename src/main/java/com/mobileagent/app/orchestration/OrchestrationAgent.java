@@ -623,7 +623,7 @@ public class OrchestrationAgent implements DomainHandler {
 
             if (rawValue instanceof NodeOutput nodeOutput && !nodeOutput.isEND()) {
                 syncState(sessionId);
-                log.debug("[OrchestrationAgent] Node completed: {}", nodeOutput.node());
+                log.info("[OrchestrationAgent] Graph node completed: {}", nodeOutput.node());
             }
             return null;
         } catch (Exception e) {
@@ -718,20 +718,34 @@ public class OrchestrationAgent implements DomainHandler {
 
                     // 正常完成
                     String content = extractTextFromState(state, "orch_outputContent");
+                    log.info("[OrchestrationAgent] ====== extractFinalResult STATE DUMP ======");
                     log.info("[OrchestrationAgent] Final state keys: {}", state.data().keySet());
-                    log.info("[OrchestrationAgent] Final orch_outputContent: {}", content);
+                    for (String key : state.data().keySet()) {
+                        Object val = state.value(key).orElse(null);
+                        String valStr = val != null ? val.toString() : "null";
+                        if (valStr.length() > 500) valStr = valStr.substring(0, 500) + "...";
+                        log.info("[OrchestrationAgent]   {} = {}", key, valStr);
+                    }
+                    log.info("[OrchestrationAgent] Final orch_outputContent: '{}'", content);
+                    log.info("[OrchestrationAgent] orch_outputContent isNull={}, isEmpty={}",
+                        content == null, content == null || content.isEmpty());
+                    log.info("[OrchestrationAgent] ====== END STATE DUMP ======");
 
                     stateBridge.syncFromGraph(sessionId, state);
 
                     // 编排DONE → 清空lastDomain，让L0路由恢复，保留的L1 agent可resume
-                    domainRouter.clearLastDomain(sessionId);
-                    log.info("[OrchestrationAgent] Orchestration DONE, cleared lastDomain for session={}", sessionId);
+                    try {
+                        domainRouter.clearLastDomain(sessionId);
+                        log.info("[OrchestrationAgent] Orchestration DONE, cleared lastDomain for session={}", sessionId);
+                    } catch (Exception clearEx) {
+                        log.warn("[OrchestrationAgent] Failed to clear lastDomain for session={}: {}", sessionId, clearEx.getMessage());
+                    }
 
                     return StreamChunk.complete("ORCHESTRATION", content);
                 }
             }
         } catch (Exception e) {
-            log.debug("[OrchestrationAgent.extractFinalResult] Error", e);
+            log.error("[OrchestrationAgent.extractFinalResult] Error reading final state", e);
         }
         return StreamChunk.complete("ORCHESTRATION", "");
     }
