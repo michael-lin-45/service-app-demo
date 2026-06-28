@@ -11,7 +11,7 @@
 5. 金额数字必须与原始请求完全一致，不得篡改
 6. index从0开始递增
 7. type固定为EXECUTE，status固定为PENDING
-8. 如果某步骤依赖前序步骤的完成，设置dependsOnStepIndex为依赖步骤的index，无依赖则为null
+8. 如果某步骤依赖前序步骤的完成，设置dependsOnStepIndex为依赖步骤的index。支持多个依赖用逗号分隔（如"1,2"表示依赖步骤1和2）。无依赖则为null。条件步骤的dependsOnStepIndex必须包含condition所引用数据的来源步骤
 
 【关键】意图选择——根据每个意图的intent_type和scope判断：
 - intent_type=OPERATION：用户明确要执行操作（买/卖/转/查），必须选对应的OPERATION意图

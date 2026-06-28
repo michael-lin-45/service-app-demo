@@ -18,7 +18,7 @@
 
 修饰符:
 - condition: 条件表达式
-- dependsOnIntent: 条件/依赖所等待的步骤意图
+- dependsOnIntent: 条件/依赖所等待的步骤意图，支持多个意图用逗号分隔（如"BILL_QUERY,WEALTH_CONSULT"表示依赖两个步骤的结果）
 - answerIfNotMet: 条件不满足时的替代回答 (仅 ANSWER+condition)
 - order: 执行优先级 (1=最先执行)
 
