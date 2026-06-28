@@ -44,13 +44,20 @@ public class OrchestrationSummary {
                 if (step.getCancelReason() != null) {
                     sb.append(" (原因: ").append(step.getCancelReason()).append(")");
                 }
+                // For SKIPPED steps with condition, explain why they were skipped
+                if (step.getStatus() == com.mobileagent.app.orchestration.model.StepStatus.SKIPPED
+                        && step.getCondition() != null && !step.getCondition().isEmpty()) {
+                    sb.append(" (跳过原因: 用户设定的条件「")
+                      .append(step.getCondition())
+                      .append("」未满足，因此未执行此步骤。必须如实告知用户是因为该条件未满足，不得编造其他理由如权限不足、系统限制等)");
+                }
                 sb.append("\n");
             }
         }
 
         sb.append("\n请用简洁自然的语言向用户汇报执行结果。");
 
-        log.info("[OrchestrationSummary.buildSummaryPrompt] Built summary prompt for {} steps", stepsRaw.size());
+        log.info("[OrchestrationSummary.buildSummaryPrompt] Summary prompt:\n{}", sb.toString());
 
         return Map.of("messages", List.of(new UserMessage(sb.toString())));
     }

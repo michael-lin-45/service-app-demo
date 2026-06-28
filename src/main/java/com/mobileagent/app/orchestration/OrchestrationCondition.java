@@ -7,6 +7,8 @@ import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
@@ -38,8 +40,10 @@ public class OrchestrationCondition {
 
     /** domain → outputKey mapping (e.g., "BILL" → "bill_result"), derived from yml config */
     private final Map<String, String> domainToOutputKey;
+    private final ChatClient conditionChatClient;
 
-    public OrchestrationCondition(OrchestrationProperties orchestrationProperties) {
+    public OrchestrationCondition(OrchestrationProperties orchestrationProperties,
+                                   @Qualifier("domainChatClient") ChatClient conditionChatClient) {
         Map<String, String> mapping = new LinkedHashMap<>();
         for (OrchestrationProperties.AgentDefinition def : orchestrationProperties.getAgents()) {
             if (def.getDomain() != null && def.getOutputKey() != null) {
@@ -47,6 +51,7 @@ public class OrchestrationCondition {
             }
         }
         this.domainToOutputKey = mapping;
+        this.conditionChatClient = conditionChatClient;
         log.info("[OrchestrationCondition] Domain→OutputKey mapping: {}", domainToOutputKey);
     }
 
@@ -472,10 +477,34 @@ public class OrchestrationCondition {
      * {@link #evaluateConditionalAnswerCondition} which scope results to
      * depended-on steps. Calling this directly with all stepResults may
      * produce false matches from unrelated step results.
+     *
+     * <p>Evaluation strategy:
+     * 1. Fast path: try code-based evaluation for simple numeric comparisons (zero latency)
+     * 2. LLM fallback: for complex/semantic conditions that code can't handle, call lightweight LLM
+     *    (only triggered when condition exists, ~300-500ms latency)
      */
     public boolean evaluateCondition(String condition, Map<String, Object> stepResults) {
         if (condition == null || condition.isEmpty()) return true;
 
+        // 1. Fast path: try code-based evaluation for simple numeric comparisons
+        Boolean codeResult = tryCodeEvaluation(condition, stepResults);
+        if (codeResult != null) {
+            log.info("[OrchestrationCondition.evaluateCondition] Code path: condition='{}' → {}", condition, codeResult);
+            return codeResult;
+        }
+
+        // 2. LLM fallback: for complex/semantic conditions
+        log.info("[OrchestrationCondition.evaluateCondition] Code path cannot evaluate '{}', falling back to LLM", condition);
+        boolean llmResult = evaluateWithLLM(condition, stepResults);
+        log.info("[OrchestrationCondition.evaluateCondition] LLM path: condition='{}' → {}", condition, llmResult);
+        return llmResult;
+    }
+
+    /**
+     * Try code-based evaluation for simple numeric comparisons.
+     * Returns null if condition is too complex for code (semantic, range, etc.).
+     */
+    private Boolean tryCodeEvaluation(String condition, Map<String, Object> stepResults) {
         try {
             String trimmed = condition.trim();
 
@@ -487,6 +516,15 @@ public class OrchestrationCondition {
                 .replaceAll("小于|低于|少于|不足", "<")
                 .replaceAll("等于|相等|一样", "==");
 
+            // Simple single comparison: field op number
+            // Only handle the simplest case — if it has AND/且/并且/、 connectors, fall through to LLM
+            if (normalized.contains("且") || normalized.contains("并且") || normalized.contains(" AND ")
+                    || (normalized.contains("、") && normalized.chars().filter(c -> c == '>' || c == '<' || c == '=').count() > 1)) {
+                // Complex condition — let LLM handle it
+                return null;
+            }
+
+            // Order matters: check >= before >, <= before <, == last
             if (normalized.contains(">=")) {
                 String[] parts = normalized.split(">=");
                 if (parts.length == 2) {
@@ -495,19 +533,19 @@ public class OrchestrationCondition {
                 }
             }
 
-            if (normalized.contains(">")) {
-                String[] parts = normalized.split(">");
-                if (parts.length == 2) {
-                    double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
-                    return compareStepResults(stepResults, threshold, (val, thresh) -> val > thresh);
-                }
-            }
-
             if (normalized.contains("<=")) {
                 String[] parts = normalized.split("<=");
                 if (parts.length == 2) {
                     double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
                     return compareStepResults(stepResults, threshold, (val, thresh) -> val <= thresh);
+                }
+            }
+
+            if (normalized.contains(">")) {
+                String[] parts = normalized.split(">");
+                if (parts.length == 2) {
+                    double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
+                    return compareStepResults(stepResults, threshold, (val, thresh) -> val > thresh);
                 }
             }
 
@@ -527,12 +565,67 @@ public class OrchestrationCondition {
                         Math.abs(val - thresh) < 0.01);
                 }
             }
+
+            // Not a simple numeric comparison — fall through to LLM
+            return null;
         } catch (Exception e) {
-            log.warn("[OrchestrationCondition.evaluateCondition] Pattern matching failed for condition: {}", condition, e);
+            log.debug("[OrchestrationCondition.tryCodeEvaluation] Code evaluation failed for '{}': {}", condition, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Evaluate condition using lightweight LLM call.
+     * Loads prompt from prompts/orch-condition-eval.st template, renders with condition + step results.
+     * Only triggered when code fast-path cannot evaluate the condition (semantic/complex conditions).
+     */
+    private boolean evaluateWithLLM(String condition, Map<String, Object> stepResults) {
+        try {
+            // Build step results summary
+            StringBuilder resultsText = new StringBuilder();
+            for (Map.Entry<String, Object> entry : stepResults.entrySet()) {
+                String val = extractTextValue(entry.getValue());
+                if (val != null && !val.isEmpty()) {
+                    // Truncate long results to keep prompt small
+                    if (val.length() > 300) val = val.substring(0, 300) + "...";
+                    resultsText.append("- ").append(entry.getKey()).append(": ").append(val).append("\n");
+                }
+            }
+
+            // Load and render template
+            String template = com.mobileagent.app.util.TemplateUtils.loadTemplate("prompts/orch-condition-eval.st");
+            String prompt = template
+                .replace("{condition}", condition)
+                .replace("{step_results}", resultsText.length() > 0 ? resultsText.toString() : "（无结果）");
+
+            String response = conditionChatClient.prompt()
+                .user(prompt)
+                .call()
+                .content();
+
+            if (response != null) {
+                String trimmed = response.trim().toLowerCase();
+                boolean result = trimmed.contains("true") && !trimmed.contains("false");
+                log.info("[OrchestrationCondition.evaluateWithLLM] condition='{}', response='{}', result={}",
+                    condition, trimmed, result);
+                return result;
+            }
+        } catch (Exception e) {
+            log.warn("[OrchestrationCondition.evaluateWithLLM] LLM evaluation failed for '{}': {}", condition, e.getMessage());
         }
 
-        log.info("[OrchestrationCondition.evaluateCondition] Condition '{}' could not be code-evaluated, defaulting to false", condition);
+        // LLM failed — default to false (safe: don't execute conditional step if we can't verify condition)
         return false;
+    }
+
+    /**
+     * Extract text value from various result types (String, Message, Number, etc.)
+     */
+    private String extractTextValue(Object value) {
+        if (value == null) return null;
+        if (value instanceof String s) return s;
+        if (value instanceof org.springframework.ai.chat.messages.Message msg) return msg.getText();
+        return value.toString();
     }
 
     @FunctionalInterface
