@@ -437,30 +437,24 @@ public class OrchestrationAgent implements DomainHandler {
                     }
                     break;
                 case "CANCEL":
-                    // Find step with matching intent — unified: has l2ThreadId → cancelSignal, else CANCELLED
-                    if (op.getIntent() != null) {
-                        for (Object o : stepsMutable) {
-                            if (o instanceof OrchestrationStep s) {
-                                if (op.getIntent().equals(s.getIntent())) {
-                                    String threadId = existingStepThreadMap.get(s.getStepId());
-                                    if (threadId != null && !threadId.isEmpty()) {
-                                        // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
-                                        s.setCancelSignal(true);
-                                        s.setRewrittenInput("用户取消该操作");
-                                        s.setL2ThreadId(threadId);
-                                        // Keep status as-is so L2GraphTool can pick it up
-                                        log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelSignal: stepId={} intent={} l2ThreadId={}",
-                                            s.getStepId(), s.getIntent(), threadId);
-                                    } else {
-                                        // No L2 subgraph — mark CANCELLED directly, will be skipped
-                                        s.setStatus(StepStatus.CANCELLED);
-                                        s.setCancelReason("用户主动取消");
-                                        log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelled: stepId={} intent={}",
-                                            s.getStepId(), s.getIntent());
-                                    }
-                                    break;
-                                }
-                            }
+                    // Cancel the current INTERRUPTED step — user is responding to its question.
+                    // CANCEL targets the INTERRUPTED step directly, no intent matching needed.
+                    // (If user wants to cancel all steps, that's CANCEL_ALL)
+                    if (interruptedStep != null) {
+                        String threadId = existingStepThreadMap.get(interruptedStep.getStepId());
+                        if (threadId != null && !threadId.isEmpty()) {
+                            // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
+                            interruptedStep.setCancelSignal(true);
+                            interruptedStep.setRewrittenInput("用户取消该操作");
+                            interruptedStep.setL2ThreadId(threadId);
+                            log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelSignal: stepId={} intent={} l2ThreadId={}",
+                                interruptedStep.getStepId(), interruptedStep.getIntent(), threadId);
+                        } else {
+                            // No L2 subgraph — mark CANCELLED directly, will be skipped
+                            interruptedStep.setStatus(StepStatus.CANCELLED);
+                            interruptedStep.setCancelReason("用户主动取消");
+                            log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelled: stepId={} intent={}",
+                                interruptedStep.getStepId(), interruptedStep.getIntent());
                         }
                     }
                     break;
@@ -801,10 +795,14 @@ public class OrchestrationAgent implements DomainHandler {
         updateData.put(OrchestrationStateKeys.STEPS, stepsMutable);
 
         // Find first cancelSignal step index (for routing when no ANSWER/INSERT)
+        // Skip COMPLETED/SKIPPED/CANCELLED steps — their cancelSignal is stale (already processed by L2GraphTool)
         int firstCancelSignalIndex = -1;
         String firstCancelSignalStepId = null;
         for (Object o : stepsMutable) {
-            if (o instanceof OrchestrationStep s && s.isCancelSignal()) {
+            if (o instanceof OrchestrationStep s && s.isCancelSignal()
+                    && s.getStatus() != StepStatus.COMPLETED
+                    && s.getStatus() != StepStatus.SKIPPED
+                    && s.getStatus() != StepStatus.CANCELLED) {
                 firstCancelSignalIndex = s.getIndex();
                 firstCancelSignalStepId = s.getStepId();
                 break;

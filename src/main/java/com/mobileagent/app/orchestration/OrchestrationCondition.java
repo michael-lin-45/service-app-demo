@@ -119,12 +119,21 @@ public class OrchestrationCondition {
         Map<String, Object> stepResults = collectStepResults(state);
         log.info("[OrchestrationCondition] stepResults available: keys={}", stepResults.keySet());
 
-        // 3. Mark current step as COMPLETED
+        // 3. Mark current step as COMPLETED or CANCELLED
+        // If cancelSignal=true, L2GraphTool processed a cancel — mark CANCELLED, not COMPLETED
         OrchestrationStep currentStep = getStep(stepsRaw, currentIdx);
         if (currentStep != null && currentStep.getStatus() == StepStatus.RUNNING) {
-            currentStep.setStatus(StepStatus.COMPLETED);
-            log.info("[OrchestrationCondition.checkAndRoute] Step {} (stepId={}) marked COMPLETED",
-                currentIdx, currentStep.getStepId());
+            if (currentStep.isCancelSignal()) {
+                currentStep.setStatus(StepStatus.CANCELLED);
+                currentStep.setCancelReason("用户主动取消");
+                currentStep.setCancelSignal(false);
+                log.info("[OrchestrationCondition.checkAndRoute] Step {} (stepId={}) marked CANCELLED (cancelSignal processed)",
+                    currentIdx, currentStep.getStepId());
+            } else {
+                currentStep.setStatus(StepStatus.COMPLETED);
+                log.info("[OrchestrationCondition.checkAndRoute] Step {} (stepId={}) marked COMPLETED",
+                    currentIdx, currentStep.getStepId());
+            }
         }
 
         // 3.5 Phase 2D: Check conditional answers — evaluate after step completion
