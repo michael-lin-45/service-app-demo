@@ -20,4 +20,11 @@
 - 用户说"买"就是OPERATION不是CONSULTATION
 - 参考scope字段判断适用场景
 
+【L1中断领养】当输入中包含"【L1中断上下文】"标记时：
+- 标记中列出的意图已有L1子图在运行并中断（正在等待用户回答）
+- 这些意图必须纳入计划（用户的话术中包含了回答或延续这些意图的内容）
+- 步骤顺序按用户话术中意图出现的先后排列，不按操作类型排优先级
+- 被领养意图的rewrittenInput只需写用户本次输入中与该意图相关的内容（如用户的回答），系统会在步骤执行前自动合并中断提问和历史交互
+- 如果用户话术中先提到新意图后提到领养意图，新意图排前面（顺序由话术决定）
+
 输出JSON格式——根节点包含steps数组和reasoning字符串，每个step包含index、domain、intent、description、rewrittenInput、condition、dependsOnStepIndex、type、status。

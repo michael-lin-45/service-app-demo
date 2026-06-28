@@ -18,18 +18,17 @@
 
 修饰符:
 - condition: 条件表达式
-- dependsOnIntent: 条件/依赖所等待的步骤意图，支持多个意图用逗号分隔（如"BILL_QUERY,WEALTH_CONSULT"表示依赖两个步骤的结果）
+- dependsOnIntent: 条件/依赖所等待的步骤意图，支持多个意图用逗号分隔表示依赖多个步骤的结果
 - answerIfNotMet: 条件不满足时的替代回答 (仅 ANSWER+condition)
-- order: 执行优先级 (1=最先执行)
+- order: 执行顺序，按用户话术中意图出现的先后顺序分配，先提到的 order 小（先执行）
 
 编排规则:
-1. 按 order 排序执行
-2. ANSWER 只能用于步骤列表中标记为"当前中断步骤"的步骤，intent 必须匹配。用户的任何新请求一律用 INSERT，不要用 ANSWER
-3. ANSWER 直接回答中断问题(无条件)时 order=1，不需要 dependsOnIntent
-4. ANSWER order>1 时必须输出 dependsOnIntent
-5. ANSWER+condition 时 dependsOnIntent 指向条件依赖的步骤，answerIfNotMet 为条件不满足时的替代回答
+1. 按 order 排序执行。order 按用户话术中意图出现的先后顺序分配，不按操作类型排优先级
+2. ANSWER 只能用于回答"当前中断步骤"的 waitingQuestion。用户输入必须直接回答该问题才可用 ANSWER；若未直接回答，即使与中断步骤意图相关，也一律用 INSERT
+3. ANSWER order>1 时必须输出 dependsOnIntent，指向排在该 ANSWER 前面的步骤 intent，确保前置步骤完成后才恢复中断步骤
+4. ANSWER+condition 时 dependsOnIntent 指向条件依赖的步骤，answerIfNotMet 为条件不满足时的替代回答
 5. MERGE 的 content 必须是与现有 rewrittenInput 合并后的完整输入
-6. INSERT 的 content 必须是自包含的完整输入。用户输入中的指代词（"再"、"也"、"还"）必须参照已完成步骤的 rewrittenInput 解析为完整信息。例：已完成步骤有"转1000给我妈"，用户说"再转1000"，INSERT content 应写"再转1000给我妈"
+6. INSERT 的 content 必须是自包含的完整输入。用户输入中的指代词（"再"、"也"、"还"）必须参照已完成步骤的 rewrittenInput 解析为完整信息
 7. INSERT + condition 时 condition 和 dependsOnIntent 必须同时出现
 8. "先做X"/"还是先X" 只产生 INSERT，不产生 CANCEL — 用户在调整执行顺序，不是取消。中断步骤保持PENDING自动恢复。只有明确取消词才产生 CANCEL
 9. "如果X就Y" 的条件必须保留为 condition，不能丢弃
