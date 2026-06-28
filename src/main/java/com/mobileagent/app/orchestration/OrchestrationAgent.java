@@ -506,6 +506,7 @@ public class OrchestrationAgent implements DomainHandler {
         insertOps.sort(Comparator.comparingInt(o -> o.getOrder() != 0 ? o.getOrder() : Integer.MAX_VALUE));
         int insertPos = currentIdx + 1; // after INTERRUPTED step
         int firstInsertIndex = -1;
+        String lastInsertedStepIdForAutoResume = null; // for ConditionalAnswer dependsOn
         for (DecomposeOperation op : insertOps) {
             OrchestrationStep newStep = createStepFromIntent(op.getIntent(), op.getContent(), interruptedStep);
             if (newStep == null) {
@@ -515,6 +516,7 @@ public class OrchestrationAgent implements DomainHandler {
             stepsMutable.add(insertPos, newStep);
             if (firstInsertIndex < 0) firstInsertIndex = insertPos;
             insertedIntentToStepId.put(op.getIntent(), newStep.getStepId());
+            lastInsertedStepIdForAutoResume = newStep.getStepId();
             insertPos++;
             log.info("[OrchestrationAgent.applyDecomposeOperations] INSERT step: stepId={}, intent={}, content={}",
                 newStep.getStepId(), newStep.getIntent(), newStep.getRewrittenInput());
@@ -531,6 +533,24 @@ public class OrchestrationAgent implements DomainHandler {
         // === Pass 2: Apply ANSWER, MERGE, CONDITION (resolve dependsOnIntent → dependsOnStepId) ===
         String answerContent = null;  // for ANSWER order=1
         boolean hasImmediateAnswer = false;
+
+        // === INSERT auto-resume: when user inserts new intent during INTERRUPTED step,
+        // the new intent executes first, then the INTERRUPTED step auto-resumes.
+        // This matches replan semantics: "先做新的，再回到原来的"。
+        // Set ConditionalAnswer (unconditional) on INTERRUPTED step, dependsOn last INSERT step.
+        // When INSERT completes, conditionCheckNode Phase 2D detects this and auto-resumes INTERRUPTED,
+        // ensuring INTERRUPTED step resumes before other PENDING steps (e.g. TRANSFER).
+        if (interruptedStep != null && !insertOps.isEmpty() && !hasImmediateAnswer
+                && interruptedStep.getConditionalAnswer() == null) {
+            ConditionalAnswer autoResume = new ConditionalAnswer();
+            autoResume.setCondition(null); // unconditional — always resume after INSERT completes
+            autoResume.setAnswerIfMet(interruptedStep.getRewrittenInput()); // keep original input
+            autoResume.setCancelIfNotMet(false);
+            autoResume.setDependsOnStepId(lastInsertedStepIdForAutoResume);
+            interruptedStep.setConditionalAnswer(autoResume);
+            log.info("[OrchestrationAgent.applyDecomposeOperations] Auto-resume ConditionalAnswer set on INTERRUPTED step: stepId={}, dependsOnStepId={} — INSERT completes → INTERRUPTED auto-resumes",
+                interruptedStep.getStepId(), lastInsertedStepIdForAutoResume);
+        }
 
         for (DecomposeOperation op : ops) {
             String type = op.getType();
