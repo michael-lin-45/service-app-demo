@@ -255,13 +255,13 @@ public class SubGraphResolver {
     }
 
     private String resolveRouteType(RoutingResult phase1Result, RoutingResult phase2,
-                                     boolean hasSuspendedAgents, Map<String, ?> suspendedAgents) {
+                                      boolean hasSuspendedAgents, Map<String, ?> suspendedAgents) {
         if (phase2.getRefinedRouteType() != null) {
             return phase2.getRefinedRouteType();
         }
-        if (phase1Result.isResume()) {
-            return "RESUME";
-        }
+        // State-based RESUME auto-upgrade: if identified intent exists in suspendedAgents,
+        // upgrade SWITCH→RESUME regardless of Phase1 result.
+        // (RESUME is no longer determined by Phase1 4B model — too hard for 4B to detect ABA pattern)
         String effectiveIntent = phase2.getIntentName();
         if (effectiveIntent != null && !"UNKNOWN".equalsIgnoreCase(effectiveIntent) && hasSuspendedAgents) {
             if (suspendedAgents.containsKey(effectiveIntent)) {

@@ -19,7 +19,7 @@ import java.util.List;
 @AllArgsConstructor
 public class RoutingResult {
 
-    /** Phase1: 意图类型 FOLLOW / SWITCH / RESUME */
+    /** Phase1: 意图类型 FOLLOW / SWITCH / CANCEL */
     private String routeType;
 
     /** Phase2: 改写后的用户输入 */
@@ -63,6 +63,10 @@ public class RoutingResult {
 
     public boolean isResume() {
         return "RESUME".equals(routeType) || "RESUME".equals(refinedRouteType);
+    }
+
+    public boolean isCancel() {
+        return "CANCEL".equals(routeType);
     }
 
     public boolean isAmbiguous() {

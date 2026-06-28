@@ -11,7 +11,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 /**
- * 上下文路由器 - Phase1: 使用LLM判断意图类型 (FOLLOW / SWITCH / RESUME)
+ * 上下文路由器 - Phase1: 使用LLM判断意图类型 (FOLLOW / SWITCH / CANCEL)
  *
  * 设计:
  * - 全部走LLM判断,不做确定性规则短路(避免误判)
@@ -19,8 +19,12 @@ import org.springframework.stereotype.Service;
  * - 不依赖AgentStateManager，由L1 Service传入状态字符串(currentAgent, pendingAgents, sessionState)
  *
  * 支持两种模板:
- * - 默认(l1-context.st): 理财L1使用,包含FOLLOW/SWITCH/RESUME三种
- * - 简化(l1-context-simple.st): 转账/账单L1使用,只有FOLLOW/SWITCH两种
+ * - 默认(l1-context.st): 理财L1使用,包含FOLLOW/SWITCH/CANCEL三种
+ * - 简化(l1-context-simple.st): 转账/账单L1使用,包含FOLLOW/SWITCH/CANCEL三种
+ *
+ * RESUME语义不再由4B模型判断(需理解ABA历史模式，4B难以胜任)，
+ * 改为SWITCH→代码自动升级：intentRouter识别意图后，若在suspendedAgents中存在则自动升级为RESUME。
+ * CANCEL语义简单(取消性关键词)，4B模型可准确识别，识别后L1直接调cancelGraph干净终止L2子图。
  */
 @Slf4j
 @Service
@@ -120,10 +124,12 @@ public class ContextRouter {
                     例: 问题"风险偏好？"，用户"稳健" → FOLLOW
                     例: 问题"转给谁？"，用户"张三" → FOLLOW
                     例: 问题"金额？"，用户"500" → FOLLOW
+                  - 取消/放弃(如"算了""不转了""取消") → CANCEL
+                    例: 问题"转给谁？"，用户"不转了" → CANCEL（取消当前操作，不是回答问题）
+                    例: 问题"金额？"，用户"算了" → CANCEL
                   - 否(用户提出了新问题/新需求/与问题无关) → SWITCH
                     例: 问题"风险偏好？"，用户"什么是风险等级" → SWITCH（不是在回答，是在反问）
                     例: 问题"转给谁？"，用户"查账单" → SWITCH（完全无关）
-                    例: 问题"金额？"，用户"算了不转了" → FOLLOW（取消=回应当前agent）
                 """.formatted(lastQuestion);
         } else {
             lastQuestionContext = "";
@@ -170,16 +176,13 @@ public class ContextRouter {
 
     private String normalizeRouteType(String routeType, boolean simpleMode) {
         if (routeType == null) return "SWITCH";
-        if (simpleMode) {
-            return switch (routeType.toUpperCase()) {
-                case "CONTINUE_FOLLOWUP", "FOLLOW" -> "FOLLOW";
-                default -> "SWITCH";
-            };
-        }
         return switch (routeType.toUpperCase()) {
             case "CONTINUE_FOLLOWUP", "FOLLOW" -> "FOLLOW";
+            case "CANCEL_OPERATION", "CANCEL" -> "CANCEL";
             case "SWITCH_DIRECT", "SWITCH_COMPLEX", "SWITCH" -> "SWITCH";
-            case "CONTINUE_RESUME", "RESUME_PENDING", "RESUME" -> "RESUME";
+            // Legacy RESUME mappings — 4B model should no longer output RESUME,
+            // but handle gracefully if it does: treat as SWITCH (auto-upgrade to RESUME happens downstream)
+            case "CONTINUE_RESUME", "RESUME_PENDING", "RESUME" -> "SWITCH";
             default -> "SWITCH";
         };
     }

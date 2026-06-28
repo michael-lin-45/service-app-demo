@@ -105,7 +105,7 @@ public class SubGraphRouter {
         String allIntentList = subGraphRegistry.getIntentListDescription();
         String scopeList = domainIntentScopeList != null ? domainIntentScopeList : allIntentList;
 
-        String mode = phase1Result.isResume() ? "RESUME" : "SWITCH";
+        String mode = phase1Result.isCancel() ? "CANCEL" : (phase1Result.isResume() ? "RESUME" : "SWITCH");
 
         return template
                 .replace("{intent_list}", scopeList)
