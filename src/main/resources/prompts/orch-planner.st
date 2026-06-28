@@ -13,11 +13,14 @@
 7. type固定为EXECUTE，status固定为PENDING
 8. 如果某步骤依赖前序步骤的完成，设置dependsOnStepIndex为依赖步骤的index。支持多个依赖用逗号分隔（如"1,2"表示依赖步骤1和2）。无依赖则为null。条件步骤的dependsOnStepIndex必须包含condition所引用数据的来源步骤
 
-【关键】意图选择——根据每个意图的intent_type和scope判断：
-- intent_type=OPERATION：用户明确要执行操作（买/卖/转/查），必须选对应的OPERATION意图
+【关键】意图选择——严格按用户原话判断，不自行推理额外步骤：
+- intent_type=OPERATION：用户明确要执行操作（买/卖/转/查），必须且只选对应的OPERATION意图
 - intent_type=QUERY：用户要查询信息，选QUERY意图
 - intent_type=CONSULTATION：用户要咨询/推荐/建议（未指定具体操作），选CONSULTATION意图
-- 用户说"买"就是OPERATION不是CONSULTATION
+- 用户说"买X"→只选WEALTH_PURCHASE，不加WEALTH_INTERPRET（用户没说"解读"就不要解读）
+- 用户说"解读X"→只选WEALTH_INTERPRET，不加WEALTH_PURCHASE
+- 用户说"推荐/咨询"→只选WEALTH_CONSULT
+- 禁止自行推理：用户没提到的意图不要加。一个动作只对应一个意图，不要拆成"先X再Y"
 - 参考scope字段判断适用场景
 
 【L1中断领养】当输入中包含"【L1中断上下文】"标记时：
