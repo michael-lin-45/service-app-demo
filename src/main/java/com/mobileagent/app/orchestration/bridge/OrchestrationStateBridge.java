@@ -35,13 +35,7 @@ public class OrchestrationStateBridge {
         view.setWaitingQuestion(graphState.<String>value(OrchestrationStateKeys.WAITING_QUESTION).orElse(null));
         view.setWaitingForStepIndex(graphState.value(OrchestrationStateKeys.WAITING_STEP_INDEX, -1));
 
-        // Sync L2 pending threadId (for L2GraphTool resume)
-        String l2PendingThreadId = graphState.<String>value(OrchestrationStateKeys.L2_PENDING_THREAD_ID).orElse(null);
-        if (l2PendingThreadId != null && !l2PendingThreadId.isEmpty()) {
-            log.debug("[OrchestrationStateBridge] L2 pending threadId synced: {}", l2PendingThreadId);
-        }
-
-        // Phase 2A: Sync L2 step→thread map
+        // Sync L2 step→thread map
         Map<?, ?> stepThreadMapRaw = (Map<?, ?>) graphState.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
         if (stepThreadMapRaw != null) {
             Map<String, String> stepThreadMap = new LinkedHashMap<>();

@@ -29,40 +29,30 @@ public class OrchestrationCondition {
     /**
      * Check conditions and determine next route.
      *
-     * <p>Priority order:
+     * <p>Priority order (decomposeByIntent refactor — no INPUT_CLASSIFICATION):
      * <ol>
-     *   <li>CANCEL / CANCEL_ALL → cancel steps, continue or DONE</li>
      *   <li>WAITING_QUESTION non-empty → mark step INTERRUPTED, WAITING_USER</li>
-     *   <li>REROUTE_SIGNAL → replan</li>
      *   <li>Mark current step COMPLETED</li>
      *   <li>Check conditional answers (Phase 2D) — if condition met → AUTO_RESUME</li>
-     *   <li>Find INTERRUPTED step (lowest level first) → resume it (NEW_INTENT return)</li>
-     *   <li>Find next PENDING step (with dependency check) → execute</li>
+     *   <li>Find next PENDING step (index order, no level) → execute</li>
+     *   <li>Pop INTERRUPTED step (index descending LIFO) → re-ask</li>
      *   <li>Nothing found → DONE</li>
      * </ol>
+     *
+     * <p>Note: CANCEL/CANCEL_ALL is now handled by decomposeByIntent in OrchestrationAgent
+     * (applies CANCEL operations to steps directly), not via INPUT_CLASSIFICATION here.
      */
     public Map<String, Object> checkAndRoute(OverAllState state) {
         Map<String, Object> updates = new LinkedHashMap<>();
 
         // Clear one-shot signals from previous cycle — prevents stale routing.
-        // AUTO_RESUME signals are set by THIS node when a conditional answer's condition is met,
-        // consumed by routeAfterCondition (next edge), and must be cleared on the NEXT call
-        // to this node so they don't persist and cause wrong routing.
         updates.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, "");
         updates.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, "");
 
-        // Read common state early (needed for CANCEL and INTERRUPT handling)
+        // Read common state early
         int currentIdx = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
         @SuppressWarnings("unchecked")
         List<?> stepsRaw = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-
-        // 0. Check CANCEL/CANCEL_ALL — must be before WAITING_QUESTION check
-        String classification = (String) state.value(OrchestrationStateKeys.INPUT_CLASSIFICATION).orElse("");
-        if ("CANCEL".equals(classification) || "CANCEL_ALL".equals(classification)) {
-            Map<String, Object> cancelUpdates = handleCancel(state, stepsRaw, currentIdx, classification);
-            passThroughStepThreadMap(state, cancelUpdates);
-            return cancelUpdates;
-        }
 
         // 1. 检查 L2 子图 interrupt — 如果有等待问题，暂停编排
         //    Mark current step as INTERRUPTED — critical for NEW_INTENT flow to find it later
@@ -96,18 +86,7 @@ public class OrchestrationCondition {
             return updates;
         }
 
-        // FIXME: 死代码 — REROUTE_SIGNAL 全代码库无人写入，此分支永远不会命中。
-        // 设计意图可能是预留域切换重路由，但实际 REROUTE 重试由 BankController 在 SSE 层处理。
-        // 重构时应评估删除此分支及相关信号定义。
-        // 2. Check reroute signal
-        String reroute = (String) state.value(OrchestrationStateKeys.REROUTE_SIGNAL).orElse("");
-        if (reroute != null && !reroute.isEmpty()) {
-            log.info("[OrchestrationCondition.checkAndRoute] Reroute signal detected: {}", reroute);
-            passThroughStepThreadMap(state, updates);
-            return updates;
-        }
-
-        // 3. Collect step results from state for condition evaluation
+        // 2. Collect step results from state for condition evaluation
         Map<String, Object> stepResults = collectStepResults(state);
         log.info("[OrchestrationCondition] stepResults available: keys={}", stepResults.keySet());
 
@@ -175,18 +154,6 @@ public class OrchestrationCondition {
             // No more PENDING steps — check for INTERRUPTED steps to re-ask
             OrchestrationStep interruptedStep = popTopInterrupted(stepsRaw);
             if (interruptedStep != null) {
-                // Supersession check: if a newer step with the same intent has COMPLETED,
-                // the INTERRUPTED step is obsolete — cancel it and continue
-                boolean superseded = isStepSuperseded(stepsRaw, interruptedStep);
-                if (superseded) {
-                    log.info("[OrchestrationCondition] INTERRUPTED step {} superseded by newer COMPLETED step with same intent — cancelling",
-                        interruptedStep.getStepId());
-                    interruptedStep.setStatus(StepStatus.SKIPPED);
-                    interruptedStep.setCancelReason("已被新步骤替代");
-                    updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
-                    passThroughStepThreadMap(state, updates);
-                    return updates;  // Re-enter conditionCheckNode to find next step
-                }
                 // Not superseded — re-ask the question
                 log.info("[OrchestrationCondition] Pop INTERRUPTED step → re-ask: stepId={}, waitingQuestion={}",
                     interruptedStep.getStepId(), interruptedStep.getWaitingQuestion());
@@ -223,73 +190,6 @@ public class OrchestrationCondition {
     }
 
     // ==================== Cancel Handling ====================
-
-    /**
-     * Handle CANCEL / CANCEL_ALL classification.
-     * <ul>
-     *   <li>CANCEL: mark INTERRUPTED step(s) as CANCELLED, continue with next PENDING step</li>
-     *   <li>CANCEL_ALL: mark all non-COMPLETED steps as CANCELLED, route to DONE</li>
-     * </ul>
-     */
-    private Map<String, Object> handleCancel(OverAllState state, List<?> stepsRaw, int currentIdx, String classification) {
-        Map<String, Object> updates = new LinkedHashMap<>();
-        boolean cancelAll = "CANCEL_ALL".equals(classification);
-
-        int cancelledCount = 0;
-        int remainingCount = 0;
-
-        for (Object obj : stepsRaw) {
-            if (!(obj instanceof OrchestrationStep step)) continue;
-
-            if (cancelAll) {
-                // Cancel all non-completed/non-skipped steps
-                if (step.getStatus() != StepStatus.COMPLETED && step.getStatus() != StepStatus.SKIPPED) {
-                    step.setStatus(StepStatus.CANCELLED);
-                    step.setCancelReason("用户主动取消");
-                    cancelledCount++;
-                }
-            } else {
-                // CANCEL: cancel the INTERRUPTED step(s) only
-                if (step.getStatus() == StepStatus.INTERRUPTED) {
-                    step.setStatus(StepStatus.CANCELLED);
-                    step.setCancelReason("用户主动取消");
-                    cancelledCount++;
-                } else if (step.getStatus() == StepStatus.PENDING || step.getStatus() == null) {
-                    remainingCount++;
-                }
-            }
-        }
-
-        // Clear interrupt state
-        updates.put(OrchestrationStateKeys.INPUT_CLASSIFICATION, ""); // consumed one-shot
-        updates.put(OrchestrationStateKeys.WAITING_QUESTION, "");
-        updates.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
-        updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
-
-        if (cancelAll || remainingCount == 0) {
-            // All cancelled → DONE
-            updates.put(OrchestrationStateKeys.ORCH_STATUS, "DONE");
-            updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1);
-            log.info("[OrchestrationCondition.handleCancel] Cancelled {} steps, no remaining → DONE", cancelledCount);
-        } else {
-            // Cancel INTERRUPTED, continue with next PENDING step
-            Map<String, Object> stepResults = collectStepResults(state);
-            int nextIdx = findNextPendingStep(stepsRaw, 0, stepResults);
-            if (nextIdx >= 0) {
-                updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, nextIdx);
-                updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
-                OrchestrationStep nextStep = getStep(stepsRaw, nextIdx);
-                updates.put(OrchestrationStateKeys.NEXT_ACTION, nextStep != null ? describeStep(nextStep) : "");
-                log.info("[OrchestrationCondition.handleCancel] Cancelled INTERRUPTED, continuing with step index={}", nextIdx);
-            } else {
-                updates.put(OrchestrationStateKeys.ORCH_STATUS, "DONE");
-                updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1);
-                log.info("[OrchestrationCondition.handleCancel] Cancelled INTERRUPTED, no more pending → DONE");
-            }
-        }
-
-        return updates;
-    }
 
     // ==================== Phase 2D: Conditional Answer Evaluation ====================
 
@@ -342,27 +242,9 @@ public class OrchestrationCondition {
     // ==================== INTERRUPTED Step Stack Recovery (LIFO) ====================
 
     /**
-     * Check if an INTERRUPTED step has been superseded by a newer COMPLETED step with the same intent.
-     * Example: Old WEALTH_PURCHASE (s-1) is INTERRUPTED. User replans with "买600股".
-     * New WEALTH_PURCHASE (s-ins-xxx) executes and COMPLETES. When old s-1 is popped,
-     * it's obsolete — the user already bought shares via the new step.
-     */
-    private boolean isStepSuperseded(List<?> steps, OrchestrationStep interruptedStep) {
-        for (Object obj : steps) {
-            if (!(obj instanceof OrchestrationStep step)) continue;
-            if (step.getIndex() <= interruptedStep.getIndex()) continue;  // only check newer steps
-            if (step.getStatus() != StepStatus.COMPLETED) continue;
-            if (step.getIntent() != null && step.getIntent().equals(interruptedStep.getIntent())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Find the top INTERRUPTED step (highest level) — stack-based recovery (LIFO).
-     * Level 0 = original plan, level 1 = first interruption, level 2 = nested interruption, etc.
-     * Resume order: level 2 → level 1 → level 0 (last interrupted, first recovered).
+     * Find the top INTERRUPTED step (highest index) — stack-based recovery (LIFO by index).
+     * DecomposeByIntent refactor: no level system. Resume order: highest index first
+     * (last inserted → first recovered).
      * Skips steps whose conditionalAnswer is pending evaluation (handled by Phase 2D).
      */
     private OrchestrationStep popTopInterrupted(List<?> steps) {
@@ -373,7 +255,7 @@ public class OrchestrationCondition {
             if (step.getConditionalAnswer() != null) {
                 continue;
             }
-            if (top == null || step.getLevel() > top.getLevel()) {
+            if (top == null || step.getIndex() > top.getIndex()) {
                 top = step;
             }
         }
@@ -551,47 +433,33 @@ public class OrchestrationCondition {
     // ==================== Step Finding ====================
 
     /**
-     * Find next PENDING step — level-based stack execution (LIFO).
-     * 
-     * <p>Architecture: uses the existing `level` field for stack-based execution.
+     * Find next PENDING step — simple index order (no level system).
+     *
+     * <p>DecomposeByIntent refactor: level system removed. Steps execute in index order.
      * <ul>
-     *   <li>Higher level (newer interruption) PENDING steps execute FIRST</li>
-     *   <li>Within the same level, steps execute in index order (same input, sequential)</li>
-     *   <li>When all PENDING at higher levels are done, lower-level PENDING steps execute</li>
-     *   <li>When all PENDING are done, INTERRUPTED steps are popped (handled by caller)</li>
+     *   <li>PENDING steps execute in ascending index order</li>
+     *   <li>Dependency check: dependsOnStepIndex must be COMPLETED before step can execute</li>
+     *   <li>Condition evaluation: condition not met → SKIPPED</li>
      * </ul>
      */
     private int findNextPendingStep(List<?> steps, int startIdx, Map<String, Object> stepResults) {
-        // 1. Collect all levels that have PENDING steps with met dependencies (descending order)
-        java.util.TreeSet<Integer> pendingLevels = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
-        for (Object obj : steps) {
-            if (!(obj instanceof OrchestrationStep step)) continue;
+        for (int i = 0; i < steps.size(); i++) {
+            OrchestrationStep step = getStep(steps, i);
+            if (step == null) continue;
             if (step.getStatus() != StepStatus.PENDING && step.getStatus() != null) continue;
-            if (!isDependencyMet(step, steps)) continue;
-            pendingLevels.add(step.getLevel());
-        }
-
-        // 2. Try each level from highest to lowest — stack-based (LIFO)
-        for (int level : pendingLevels) {
-            for (int i = 0; i < steps.size(); i++) {
-                OrchestrationStep step = getStep(steps, i);
-                if (step == null) continue;
-                if (step.getStatus() != StepStatus.PENDING && step.getStatus() != null) continue;
-                if (step.getLevel() != level) continue;
-                if (!isDependencyMet(step, steps)) {
-                    log.info("[OrchestrationCondition.findNextPendingStep] Step {} (stepId={}) SKIPPED — dependency not met (dependsOnStepIndex={})",
-                        i, step.getStepId(), step.getDependsOnStepIndex());
-                    continue;
-                }
-                if (evaluateCondition(step.getCondition(), stepResults)) {
-                    log.info("[OrchestrationCondition.findNextPendingStep] Found PENDING step: index={} level={} stepId={} domain={}",
-                        i, level, step.getStepId(), step.getDomain());
-                    return i;
-                } else {
-                    step.setStatus(StepStatus.SKIPPED);
-                    log.info("[OrchestrationCondition.findNextPendingStep] Step {} SKIPPED (condition not met: {})",
-                        i, step.getCondition());
-                }
+            if (!isDependencyMet(step, steps)) {
+                log.info("[OrchestrationCondition.findNextPendingStep] Step {} (stepId={}) SKIPPED — dependency not met (dependsOnStepIndex={})",
+                    i, step.getStepId(), step.getDependsOnStepIndex());
+                continue;
+            }
+            if (evaluateCondition(step.getCondition(), stepResults)) {
+                log.info("[OrchestrationCondition.findNextPendingStep] Found PENDING step: index={} stepId={} domain={}",
+                    i, step.getStepId(), step.getDomain());
+                return i;
+            } else {
+                step.setStatus(StepStatus.SKIPPED);
+                log.info("[OrchestrationCondition.findNextPendingStep] Step {} SKIPPED (condition not met: {})",
+                    i, step.getCondition());
             }
         }
         return -1;

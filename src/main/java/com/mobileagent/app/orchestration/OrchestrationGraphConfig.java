@@ -168,19 +168,16 @@ public class OrchestrationGraphConfig {
         }
 
         // ===== 5. 边定义 =====
-        // FIXME: START边 REPLANNING 分支是防御性兜底，暂无实际应用（打岔走waitUserNode→planNode，不经过START），重构时评估是否删除
+        // START: REPLANNING → planNode (replan fallback), 有步骤→executeStepNode, 无步骤→planNode
         graph.addConditionalEdges(START,
             edge_async(state -> {
                 String status = state.value(OrchestrationStateKeys.ORCH_STATUS, "");
                 if ("REPLANNING".equals(status)) {
-                    // FIXME: 防御性兜底，暂无实际应用 — 正常打岔流程: waitUserNode → planNode，不经过START
-                    log.info("[OrchestrationGraphConfig] START routing: REPLANNING → planNode (re-plan interruption)");
+                    log.info("[OrchestrationGraphConfig] START routing: REPLANNING → planNode");
                     return "plan";
                 }
                 List<?> steps = state.value(OrchestrationStateKeys.STEPS, List.of());
                 boolean hasSteps = steps != null && !steps.isEmpty();
-                log.info("[OrchestrationGraphConfig] START routing: hasSteps={} → {}",
-                    hasSteps, hasSteps ? "executeStepNode (resume)" : "planNode (new)");
                 return hasSteps ? "execute" : "plan";
             }),
             Map.of("plan", "planNode", "execute", "executeStepNode"));
@@ -222,14 +219,12 @@ public class OrchestrationGraphConfig {
                    "waitUser", "waitUserNode",
                    "complete", "prepareSummary"));
 
-        // waitUserNode → 条件路由: 根据INPUT_CLASSIFICATION分流
-        //   ANSWER → executeStepNode (恢复当前步骤)
-        //   NEW_INTENT / NEW_INTENT_WITH_CONDITION → planNode (打岔，重新规划)
-        //   CANCEL / CANCEL_ALL → conditionCheckNode (走取消逻辑)
+        // waitUserNode → 条件路由: 简化为2路径 (decomposeByIntent refactor)
+        //   answer → executeStepNode (恢复当前步骤)
+        //   cancel → conditionCheckNode (CANCELLED步骤被跳过，找下一个)
         graph.addConditionalEdges("waitUserNode",
             edge_async(this::routeAfterWaitUser),
             Map.of("answer", "executeStepNode",
-                   "newIntent", "planNode",
                    "cancel", "conditionCheckNode"));
 
         // prepareSummary → summarizeNode → END
@@ -272,29 +267,41 @@ public class OrchestrationGraphConfig {
     }
 
     /**
-     * waitUserNode后的路由 — 根据INPUT_CLASSIFICATION分流
+     * waitUserNode后的路由 — 简化为2路径 (decomposeByIntent refactor)
      *
-     * <p>用户回复经OrchestrationRelevance分类后写入图状态，此路由读取分类结果：
+     * <p>decomposeByIntent 在 OrchestrationAgent 中直接操作步骤状态（ANSWER/MERGE/INSERT/CANCEL等），
+     * 图恢复时只需两条路径：
      * <ul>
-     *   <li>ANSWER → executeStepNode（恢复当前INTERRUPTED步骤）</li>
-     *   <li>NEW_INTENT / NEW_INTENT_WITH_CONDITION → planNode（打岔，重新规划）</li>
-     *   <li>CANCEL / CANCEL_ALL → conditionCheckNode（走取消逻辑）</li>
+     *   <li>answer → executeStepNode（恢复当前步骤执行）</li>
+     *   <li>cancel → conditionCheckNode（CANCELLED步骤被findNextPendingStep跳过，找下一个）</li>
      * </ul>
+     *
+     * <p>NEW_INTENT 不再走 planNode 重规划 — decomposeByIntent 直接 INSERT 新步骤。
+     * REPLAN 也在 OrchestrationAgent 中处理（设 ORCH_STATUS=REPLANNING → START边路由到planNode）。
      */
     private String routeAfterWaitUser(OverAllState state) {
-        String classification = state.value(OrchestrationStateKeys.INPUT_CLASSIFICATION, "");
-        log.info("[OrchestrationGraphConfig.routeAfterWaitUser] classification={}", classification);
-
-        // Clear classification after reading (one-shot signal)
-        return switch (classification) {
-            case "ANSWER" -> "answer";
-            case "NEW_INTENT", "NEW_INTENT_WITH_CONDITION" -> "newIntent";
-            case "CANCEL", "CANCEL_ALL" -> "cancel";
-            default -> {
-                log.warn("[OrchestrationGraphConfig.routeAfterWaitUser] Unknown classification '{}', defaulting to answer", classification);
-                yield "answer";
+        // Check if any non-COMPLETED steps were CANCELLED by decomposeByIntent
+        // If CANCELLED steps exist → route to conditionCheckNode to find next step
+        @SuppressWarnings("unchecked")
+        List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+        boolean hasCancelled = false;
+        if (steps != null) {
+            for (Object obj : steps) {
+                if (obj instanceof OrchestrationStep step && step.getStatus() == StepStatus.CANCELLED) {
+                    hasCancelled = true;
+                    break;
+                }
             }
-        };
+        }
+
+        if (hasCancelled) {
+            log.info("[OrchestrationGraphConfig.routeAfterWaitUser] Cancelled steps detected → conditionCheckNode");
+            return "cancel";
+        }
+
+        // Default: answer — resume current step execution
+        log.info("[OrchestrationGraphConfig.routeAfterWaitUser] → answer (resume step execution)");
+        return "answer";
     }
 
     /**
@@ -363,28 +370,7 @@ public class OrchestrationGraphConfig {
             return "nextStep";
         }
 
-        // FIXME: 死代码 — REROUTE_SIGNAL 全代码库无人写入，此分支永远不会命中。
-        // 设计意图可能是预留域切换重路由，但实际 REROUTE 重试由 BankController 在 SSE 层处理。
-        // 重构时应评估删除此分支及相关信号定义。
-        // 1. 检查重路由信号
-        String reroute = state.value(OrchestrationStateKeys.REROUTE_SIGNAL, "");
-        if (reroute != null && !reroute.isEmpty()) {
-            log.info("[OrchestrationGraphConfig.routeAfterCondition] Reroute signal detected: {} → replan", reroute);
-            return "replan";
-        }
-
-        // FIXME: 死代码 — PARAM_FIDELITY_FAILED 全代码库无人写入 STEP_STATUS 为此值。
-        // ParameterFidelityValidator 已定义但未接入，理论上应在 L2GraphTool 中调用并设此状态触发重新规划。
-        // 重构时应评估：接入 ParameterFidelityValidator 并写入此状态，或删除此分支。
-        // 2. 检查参数保真度失败 + 重规划次数
-        int replanCount = state.value(OrchestrationStateKeys.REPLAN_COUNT, 0);
-        String stepStatus = state.value(OrchestrationStateKeys.STEP_STATUS, "");
-        if ("PARAM_FIDELITY_FAILED".equals(stepStatus) && replanCount < 2) {
-            log.info("[OrchestrationGraphConfig.routeAfterCondition] Param fidelity failed, replanCount={} → replan", replanCount);
-            return "replan";
-        }
-
-        // 3. 检查是否还有待执行步骤（DONE已在步骤1检查，到这里说明ORCH_STATUS不是DONE）
+        // 2. Check pending steps
         List<?> steps = state.value(OrchestrationStateKeys.STEPS, List.of());
 
         // 3.5 Resume INTERRUPTED step — conditionCheckNode popped an INTERRUPTED step and set EXECUTING.
@@ -449,7 +435,6 @@ public class OrchestrationGraphConfig {
             strategies.put(OrchestrationStateKeys.ORIGINAL_REQUEST, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.LATEST_USER_INPUT, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.ORCH_STATUS, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.REPLAN_COUNT, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.WAITING_QUESTION, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.INTERRUPTION_REASON, new ReplaceStrategy());
 
@@ -461,14 +446,10 @@ public class OrchestrationGraphConfig {
             strategies.put(OrchestrationStateKeys.AGENT_NAME, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.CURRENT_TOOL_CALLS, new ReplaceStrategy());
 
-            // L2 Flux 嵌入 key（v4.1 Librarian修正: 必须注册 KeyStrategy）
-            strategies.put(OrchestrationStateKeys.L2_FLUX, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.L2_ACTIVE_DOMAIN, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.L2_ACTIVE_TOOL, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.L2_SUBGRAPH_STATUS, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.L2_PENDING_THREAD_ID, new ReplaceStrategy());
+            // L2 execution status
+            strategies.put(OrchestrationStateKeys.STEP_L2_STATUS, new ReplaceStrategy());
 
-            // Phase 2A: stepId → threadId 映射 + 步骤级等待
+            // stepId → threadId 映射 + 步骤级等待
             strategies.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.WAITING_STEP_ID, new ReplaceStrategy());
 
@@ -477,19 +458,7 @@ public class OrchestrationGraphConfig {
             strategies.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, new ReplaceStrategy());
 
             // 路由信号
-            strategies.put(OrchestrationStateKeys.REROUTE_SIGNAL, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.WAITING_STEP_INDEX, new ReplaceStrategy());
-
-            // Replan signals (打岔)
-            strategies.put(OrchestrationStateKeys.REPLAN_LEVEL, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.REPLAN_INTERRUPTED_STEP_ID, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.REPLAN_CONDITIONAL_ANSWER, new ReplaceStrategy());
-
-            // Input classification signals (one-shot, read by routeAfterWaitUser)
-            strategies.put(OrchestrationStateKeys.INPUT_CLASSIFICATION, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.INPUT_NEW_INTENT, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.INPUT_CONDITION, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.INPUT_ANSWER_IF_MET, new ReplaceStrategy());
 
             // ReactAgent outputKey — 必须注册否则 output 写入丢失
             strategies.put("orch_plan", new ReplaceStrategy());

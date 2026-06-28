@@ -563,7 +563,6 @@ public class L2GraphTool implements StateAwareToolCallback {
 
 
     public CompiledGraph getL2Graph() { return l2Graph; }
-    public static String getL2FluxKey() { return OrchestrationStateKeys.L2_FLUX; }
 
     // [DEBUG-DUP] Helper for logging resume hint
     private boolean isResumeHint(ToolContext toolContext) {

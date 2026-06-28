@@ -45,12 +45,8 @@ public class KeyStrategyFactoryConfig {
             strategies.put("_cancelSignal", new ReplaceStrategy());
             strategies.put("_globalStateData", new ReplaceStrategy());
 
-            // Orchestration keys — needed for agent-framework state merging
-            strategies.put(OrchestrationStateKeys.L2_FLUX, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.L2_ACTIVE_DOMAIN, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.L2_ACTIVE_TOOL, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.L2_SUBGRAPH_STATUS, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.REROUTE_SIGNAL, new ReplaceStrategy());
+            // Orchestration keys
+            strategies.put(OrchestrationStateKeys.STEP_L2_STATUS, new ReplaceStrategy());
 
             // 动态注册: L1 域的 DomainState key
             for (DomainStateAware provider : providers) {

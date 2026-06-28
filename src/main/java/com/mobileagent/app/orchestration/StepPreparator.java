@@ -57,14 +57,10 @@ public class StepPreparator {
         @SuppressWarnings("unchecked")
         List<?> stepsRaw = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
 
-        // ===== 0. REPLANNING merge: planNode just re-planned for an interruption =====
+        // ===== 0. REPLANNING merge: planNode just re-planned (simplified — no level, no REPLAN_* signals) =====
         if ("REPLANNING".equals(orchStatus) && state.value("orch_plan").isPresent()) {
             List<OrchestrationStep> newPlannedSteps = parsePlanIntoSteps(state);
             if (newPlannedSteps != null && !newPlannedSteps.isEmpty()) {
-                int replanLevel = (int) state.value(OrchestrationStateKeys.REPLAN_LEVEL).orElse(2);
-                String interruptedStepId = (String) state.value(OrchestrationStateKeys.REPLAN_INTERRUPTED_STEP_ID).orElse("");
-                Object condAnswerObj = state.value(OrchestrationStateKeys.REPLAN_CONDITIONAL_ANSWER).orElse(null);
-
                 List<Object> merged = new ArrayList<>(stepsRaw);
                 String firstNewStepId = null;
                 // Build mapping: original plan index → new stepId (for dependsOnStepIndex remapping)
@@ -72,44 +68,41 @@ public class StepPreparator {
 
                 for (int i = 0; i < newPlannedSteps.size(); i++) {
                     OrchestrationStep ps = newPlannedSteps.get(i);
-                    ps.setLevel(replanLevel);
+                    // No level system — level field kept but unused
                     ps.setIndex(merged.size());
                     String newStepId = "s-ins-" + Integer.toHexString((int)(System.nanoTime() & 0xFFFFFF)) + "-" + i;
                     ps.setStepId(newStepId);
                     ps.setStatus(StepStatus.PENDING);
                     if (i == 0) firstNewStepId = newStepId;
-                    origIndexToNewStepId.put(ps.getIndex() - merged.size() + i, newStepId);  // original index = i
+                    origIndexToNewStepId.put(i, newStepId);
                     // Remap dependsOnStepIndex from original index to new stepId
-                    // This prevents dependency pointing to wrong step after merge (e.g., old INTERRUPTED step)
                     String dependsOn = ps.getDependsOnStepIndex();
                     if (dependsOn != null && !dependsOn.isEmpty()) {
                         try {
                             int origDepIdx = Integer.parseInt(dependsOn);
                             String depStepId = origIndexToNewStepId.get(origDepIdx);
                             if (depStepId != null) {
-                                ps.setDependsOnStepIndex(depStepId);  // use stepId instead of index
+                                ps.setDependsOnStepIndex(depStepId);
                                 log.info("[StepPreparator] Remapped dependsOnStepIndex: {} → stepId={}", origDepIdx, depStepId);
                             }
                         } catch (NumberFormatException e) {
                             // Already a stepId, no remapping needed
                         }
                     }
-                    merged.add(ps);
-                    log.info("[StepPreparator] Merged replan step: stepId={}, index={}, level={}, domain={}, intent={}, dependsOn={}",
-                        ps.getStepId(), ps.getIndex(), ps.getLevel(), ps.getDomain(), ps.getIntent(), ps.getDependsOnStepIndex());
-                }
-
-                if (condAnswerObj instanceof com.mobileagent.app.orchestration.model.ConditionalAnswer ca
-                        && firstNewStepId != null && !interruptedStepId.isEmpty()) {
-                    ca.setDependsOnStepId(firstNewStepId);
+                    // Skip same-intent old PENDING steps (simple cleanup)
                     for (Object obj : merged) {
-                        if (obj instanceof OrchestrationStep s && interruptedStepId.equals(s.getStepId())) {
-                            s.setConditionalAnswer(ca);
-                            log.info("[StepPreparator] Set ConditionalAnswer on interrupted stepId={}: dependsOn={}, condition={}",
-                                s.getStepId(), firstNewStepId, ca.getCondition());
-                            break;
+                        if (obj instanceof OrchestrationStep oldStep
+                                && oldStep.getStatus() == StepStatus.PENDING
+                                && oldStep.getIntent() != null
+                                && oldStep.getIntent().equals(ps.getIntent())) {
+                            oldStep.setStatus(StepStatus.SKIPPED);
+                            oldStep.setCancelReason("被新计划替代");
+                            log.info("[StepPreparator] SKIPPED old PENDING step: stepId={} intent={}", oldStep.getStepId(), oldStep.getIntent());
                         }
                     }
+                    merged.add(ps);
+                    log.info("[StepPreparator] Merged replan step: stepId={}, index={}, domain={}, intent={}, dependsOn={}",
+                        ps.getStepId(), ps.getIndex(), ps.getDomain(), ps.getIntent(), ps.getDependsOnStepIndex());
                 }
 
                 // Prepare the first new step for execution
@@ -133,9 +126,6 @@ public class StepPreparator {
                 updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.RUNNING.name());
                 updates.put(OrchestrationStateKeys.AGENT_NAME, firstStep.getDomain().toLowerCase() + "_agent");
                 updates.put(OrchestrationStateKeys.AGENT_PHASE, "REASONING");
-                updates.put(OrchestrationStateKeys.REPLAN_LEVEL, null);
-                updates.put(OrchestrationStateKeys.REPLAN_INTERRUPTED_STEP_ID, null);
-                updates.put(OrchestrationStateKeys.REPLAN_CONDITIONAL_ANSWER, null);
 
                 log.info("[StepPreparator] REPLANNING prepared first step: stepId={}, index={}, domain={}, intent={}",
                     firstStep.getStepId(), firstStep.getIndex(), firstStep.getDomain(), firstStep.getIntent());
@@ -173,22 +163,15 @@ public class StepPreparator {
 
         // ===== 3. Inject rewrittenInput as user message =====
         // ReactAgent expects Message objects in messages, NOT HashMap
+        // decomposeByIntent refactor: rewrittenInput is already the complete, enriched input
+        // — no LATEST_USER_INPUT append (that was the old classifyInput pattern)
         String rewrittenInput = step.getRewrittenInput();
         if (rewrittenInput == null || rewrittenInput.isEmpty()) {
             rewrittenInput = step.getDescription(); // fallback
         }
 
-        // Append LATEST_USER_INPUT as supplementary context for PENDING steps only.
-        // INTERRUPTED steps are re-asked (WAITING_USER), not resumed — appending
-        // NEW_INTENT input to them would confuse the ReactAgent into calling the wrong tool.
-        if (step.getStatus() == StepStatus.PENDING) {
-            String latestUserInput = state.value(OrchestrationStateKeys.LATEST_USER_INPUT, "");
-            if (latestUserInput != null && !latestUserInput.isEmpty()) {
-                log.info("[StepPreparator] Appending LATEST_USER_INPUT to PENDING step {}: '{}'",
-                    step.getStepId(), latestUserInput);
-                rewrittenInput = rewrittenInput + "\n\n【用户补充说明】" + latestUserInput;
-            }
-        }
+        // Enrich with context from COMPLETED steps of same intent (cross-step context inheritance)
+        rewrittenInput = enrichWithCompletedStepContext(stepsRaw, step, rewrittenInput);
 
         // L1上下文领养 — step执行前，collect该domain的L1上下文，enrich rewrittenInput
         String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
@@ -300,8 +283,7 @@ public class StepPreparator {
 
                 // Phase 2A: Generate stable stepId (s-0, s-1, s-2...)
                 step.setStepId("s-" + step.getIndex());
-                // Phase 2A: Initial plan steps get level=1
-                step.setLevel(1);
+                // No level system — level field kept but unused (default=1 from OrchestrationStep)
 
                 // Phase 2A: Parse dependsOnStepIndex (Planner may output it)
                 JsonNode dependsNode = stepNode.get("dependsOnStepIndex");
@@ -429,5 +411,49 @@ public class StepPreparator {
         // PlannerAgent may output steps as LinkedHashMap (from JSON deserialization)
         // Handle this gracefully — return null, caller should handle
         return null;
+    }
+
+    /**
+     * Enrich rewrittenInput with context from COMPLETED steps of the same intent.
+     * When a new INSERT step's content references a previous step ("再转1000"),
+     * the L2 agent needs to see the full context from the completed step
+     * (e.g., "我妈" as the recipient).
+     *
+     * Only appends context if the current step is not COMPLETED and has a
+     * matching COMPLETED step in the step list.
+     */
+    private String enrichWithCompletedStepContext(List<?> steps, OrchestrationStep currentStep, String rewrittenInput) {
+        if (steps == null || currentStep == null || currentStep.getIntent() == null) {
+            return rewrittenInput;
+        }
+        if (currentStep.getStatus() == StepStatus.COMPLETED) {
+            return rewrittenInput;
+        }
+
+        // Find COMPLETED steps with same intent
+        List<String> completedInputs = new ArrayList<>();
+        for (Object obj : steps) {
+            if (obj instanceof OrchestrationStep s) {
+                if (s.getStepId().equals(currentStep.getStepId())) continue; // skip self
+                if (currentStep.getIntent().equals(s.getIntent())
+                        && s.getStatus() == StepStatus.COMPLETED
+                        && s.getRewrittenInput() != null && !s.getRewrittenInput().isEmpty()) {
+                    completedInputs.add(s.getRewrittenInput());
+                }
+            }
+        }
+
+        if (completedInputs.isEmpty()) {
+            return rewrittenInput;
+        }
+
+        StringBuilder enriched = new StringBuilder(rewrittenInput);
+        enriched.append("\n\n【同意图已完成步骤上下文 — 请结合以下信息消除歧义后执行】");
+        for (int i = 0; i < completedInputs.size(); i++) {
+            enriched.append("\n- 已完成步骤").append(i + 1).append(": ").append(completedInputs.get(i));
+        }
+        log.info("[StepPreparator] enrichWithCompletedStepContext: intent={}, rewrittenInput=[{}], completedSteps={}",
+            currentStep.getIntent(), rewrittenInput, completedInputs.size());
+        return enriched.toString();
     }
 }
