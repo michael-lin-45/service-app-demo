@@ -72,6 +72,30 @@ public class GraphExecutionEngine {
         return resumeStreaming(graph, intent, userInput, threadId, globalStateData);
     }
 
+    /**
+     * 取消 L2 子图 — 注入 _cancelSignal=true 后 resume，让子图走 cancelExecution 干净终止
+     *
+     * <p>编排领养取消意图时调用。L2 子图检测到 _cancelSignal 后：
+     * <ol>
+     *   <li>cancelAwareExtractParams / cancelAwareAsk 拦截</li>
+     *   <li>路由到 cancelExecution 节点</li>
+     *   <li>cancelExecution 输出"操作已取消"并终止</li>
+     *   <li>GES 在 checkGraphResult 中自动清理 checkpoint</li>
+     * </ol>
+     *
+     * @param graph    L2 子图
+     * @param intent   子图意图名（用于日志和 isStreamable 判断）
+     * @param threadId L2 子图 threadId（从 ActiveAgentInfo 或 L2_STEP_THREAD_MAP 获取）
+     * @return Flux<StreamChunk> 取消结果
+     */
+    public Flux<StreamChunk> cancelGraph(CompiledGraph graph, String intent, String threadId) {
+        boolean streamable = subGraphRegistry.isStreamable(intent);
+        if (!streamable) {
+            return cancelBlocking(graph, intent, threadId);
+        }
+        return cancelStreaming(graph, intent, threadId);
+    }
+
     // ==================== 非流式路径（与原逻辑完全一致） ====================
 
     private Flux<StreamChunk> executeBlocking(CompiledGraph graph, String intent,
@@ -172,6 +196,61 @@ public class GraphExecutionEngine {
         } catch (Exception e) {
             log.error("[GraphExec] Streaming resume setup failed", e);
             return Flux.just(StreamChunk.error("恢复执行出错: " + e.getMessage()));
+        }
+    }
+
+    // ==================== Cancel + Resume 路径 ====================
+
+    private Flux<StreamChunk> cancelBlocking(CompiledGraph graph, String intent, String threadId) {
+        return Flux.defer(() -> {
+            try {
+                RunnableConfig config = threadConfig(threadId);
+                log.info("[GraphExec] Cancel blocking: intent={}, threadId={}", intent, threadId);
+
+                // 注入 _cancelSignal=true + _latestUserInput，让 L2 子图走 cancelExecution
+                Map<String, Object> updateData = new HashMap<>();
+                updateData.put("_cancelSignal", true);
+                updateData.put("_latestUserInput", "取消操作");
+                graph.updateState(config, updateData, null);
+
+                // Resume — 子图会检测 _cancelSignal 并走 cancelExecution → END
+                graph.stream(null, config).blockLast();
+
+                WorkflowOutput output = checkGraphResult(graph, config, intent);
+                return Flux.just(StreamChunk.fromWorkflowOutput(output));
+            } catch (Exception e) {
+                log.error("[GraphExec] Cancel blocking failed", e);
+                return Flux.just(StreamChunk.error("取消操作出错: " + e.getMessage()));
+            }
+        });
+    }
+
+    private Flux<StreamChunk> cancelStreaming(CompiledGraph graph, String intent, String threadId) {
+        try {
+            RunnableConfig config = threadConfig(threadId);
+            log.info("[GraphExec] Cancel streaming: intent={}, threadId={}", intent, threadId);
+
+            Map<String, Object> updateData = new HashMap<>();
+            updateData.put("_cancelSignal", true);
+            updateData.put("_latestUserInput", "取消操作");
+            graph.updateState(config, updateData, null);
+
+            return graph.graphResponseStream((Map<String, Object>) null, config)
+                .flatMap(graphResponse -> {
+                    StreamChunk chunk = mapStreamingOutput(graphResponse, intent);
+                    return chunk != null ? Flux.just(chunk) : Flux.empty();
+                })
+                .concatWith(Flux.defer(() -> {
+                    StreamChunk terminal = buildStreamingTerminalChunk(graph, config, intent);
+                    return Flux.just(terminal);
+                }))
+                .onErrorResume(e -> {
+                    log.error("[GraphExec] Cancel streaming failed", e);
+                    return Flux.just(StreamChunk.error("取消操作出错: " + e.getMessage()));
+                });
+        } catch (Exception e) {
+            log.error("[GraphExec] Cancel streaming setup failed", e);
+            return Flux.just(StreamChunk.error("取消操作出错: " + e.getMessage()));
         }
     }
 

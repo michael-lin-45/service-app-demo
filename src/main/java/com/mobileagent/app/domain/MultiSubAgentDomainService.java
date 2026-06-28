@@ -418,9 +418,11 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
     }
 
     /**
-     * 释放挂起子图资源（仅当意图在 inheritedIntents 中）
+     * 释放挂起子图所有权（仅当意图在 inheritedIntents 中）— 不 abort checkpoint
      *
-     * <p>从 suspendedAgents map 中移除匹配的条目，abort 对应 checkpoint
+     * <p>从 suspendedAgents map 中移除匹配的条目。
+     * L2 checkpoint 由 L2GraphTool 通过 _cancelSignal 让 L2 子图走 cancelExecution 干净终止，
+     * 或正常执行完毕后 GES 自动清理。
      */
     @Override
     protected void releaseSuspendedIfInherited(String sessionId, List<String> inheritedIntents) {
@@ -435,9 +437,8 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
         for (String intent : toRelease) {
             SuspendedInfo info = suspended.get(intent);
             if (info != null) {
-                log.info("[{}] Releasing inherited suspendedAgent: intent={}, threadId={}",
+                log.info("[{}] Releasing inherited suspendedAgent (checkpoint preserved for L2GraphTool): intent={}, threadId={}",
                     logTag, info.getIntent(), info.getThreadId());
-                graphExecutionEngine.abortCheckpoint(info.getIntent(), info.getThreadId());
             }
         }
 

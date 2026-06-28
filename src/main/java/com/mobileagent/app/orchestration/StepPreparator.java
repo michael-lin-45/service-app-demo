@@ -122,9 +122,9 @@ public class StepPreparator {
                     rewrittenInput = firstStep.getDescription();
                 }
 
-                // L1上下文领养 — step执行前，collect该domain的L1上下文，enrich rewrittenInput
+                // L1上下文领养 — step执行前，collect该domain的L1上下文，传threadId实现resume
                 String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
-                String enrichedInput = enrichWithL1Context(state, sessionId, firstStep.getDomain(), rewrittenInput);
+                String enrichedInput = enrichWithL1Context(state, sessionId, firstStep.getDomain(), firstStep, rewrittenInput, updates);
 
                 updates.put(OrchestrationStateKeys.STEPS, merged);
                 updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, firstStep.getIndex());
@@ -162,6 +162,22 @@ public class StepPreparator {
             }
         }
 
+        // ===== 1.5 Process cancelled L1 intents (deferred from startOrchestration) =====
+        // startOrchestration() detected cancel signals and stored cancelled L1 intents in graph state.
+        // Process them here: set cancelSignal=true on matching steps (L2GraphTool will cancel the L2 subgraph
+        // via _cancelSignal → cancelExecution), release L1 ActiveAgentInfo, then clear the key.
+        // Steps stay PENDING (not CANCELLED) so L2GraphTool can execute the cancel flow.
+        @SuppressWarnings("unchecked")
+        List<Map<String, String>> cancelledL1Raw = (List<Map<String, String>>)
+            state.value(OrchestrationStateKeys.CANCELLED_L1_INTENTS).orElse(null);
+        if (cancelledL1Raw != null && !cancelledL1Raw.isEmpty()) {
+            processCancelledL1Intents(state, cancelledL1Raw, stepsRaw, updates);
+            updates.put(OrchestrationStateKeys.CANCELLED_L1_INTENTS, List.of()); // clear after processing
+            if (!updates.containsKey(OrchestrationStateKeys.STEPS)) {
+                updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
+            }
+        }
+
         // ===== 2. Get current step =====
         int currentIndex = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
         OrchestrationStep step = getStepAtIndex(stepsRaw, currentIndex);
@@ -182,9 +198,9 @@ public class StepPreparator {
         // Enrich with context from COMPLETED steps of same intent (cross-step context inheritance)
         rewrittenInput = enrichWithCompletedStepContext(stepsRaw, step, rewrittenInput);
 
-        // L1上下文领养 — step执行前，collect该domain的L1上下文，enrich rewrittenInput
+        // L1上下文领养 — step执行前，collect该domain的L1上下文，传threadId实现resume
         String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
-        String enrichedInput = enrichWithL1Context(state, sessionId, step.getDomain(), rewrittenInput);
+        String enrichedInput = enrichWithL1Context(state, sessionId, step.getDomain(), step, rewrittenInput, updates);
 
         updates.put("messages", List.of(new UserMessage(enrichedInput)));
 
@@ -328,32 +344,43 @@ public class StepPreparator {
     // ==================== L1 Context Adoption (Step-Level) ====================
 
     /**
-     * Step级L1上下文领养 — step执行前，collect该domain的L1上下文，传递给domain Agent做合并改写
+     * Step级L1上下文领养 — step执行前，collect该domain的L1上下文，传递L1 threadId实现resume
      *
-     * <p>StepPreparator只负责收集和传递L1上下文，合并改写由domain Agent的LLM统一完成
-     * （合并改写 + 工具选择在一次LLM调用中搞定，适用于单工具和多工具场景）。
+     * <p>核心设计：L2 不感知调用者是 L1 还是 L2GraphTool，所以 L1 的 checkpoint 可以被 L2GraphTool resume。
      *
-     * <p>enrichment格式：将L1上下文以结构化方式传递，明确指示domain Agent做合并改写。
+     * <p>三件事：
+     * <ol>
+     *   <li>enrichedInput: 将L1上下文拼入rewrittenInput（保留原有逻辑）</li>
+     *   <li>threadId传递: 将L1的threadId设置到step.l2ThreadId + L2_STEP_THREAD_MAP，让L2GraphTool resume而非new</li>
+     *   <li>不abort checkpoint: 不调releaseL1Resources()，保留L2 checkpoint供resume。L1的activeAgent自然过期，编排期间L1不会被调用</li>
+     * </ol>
      *
-     * @param state           当前OverAllState（用于读取ORIGINAL_REQUEST）
+     * @param state           当前OverAllState
      * @param sessionId       session ID
-     * @param stepDomain      当前step的domain（如"TRANSFER"）
+     * @param stepDomain      当前step的domain（如"WEALTH"）
+     * @param step            当前OrchestrationStep（需要设置l2ThreadId）
      * @param rewrittenInput  PlannerAgent生成的初步rewrittenInput
+     * @param updates         状态更新Map（需要写入L2_STEP_THREAD_MAP）
      * @return enriched rewrittenInput（可能等于原rewrittenInput）
      */
-    private String enrichWithL1Context(OverAllState state, String sessionId, String stepDomain, String rewrittenInput) {
+    private String enrichWithL1Context(OverAllState state, String sessionId, String stepDomain,
+                                        OrchestrationStep step, String rewrittenInput,
+                                        Map<String, Object> updates) {
         if (sessionId == null || sessionId.isEmpty() || stepDomain == null || stepDomain.isEmpty()) {
             return rewrittenInput;
         }
 
-        // L1上下文领养（如有）— 传递给domain Agent做合并改写
+        // L1上下文领养（如有）
         try {
             DomainHandler handler = domainServiceRegistry.getHandler(stepDomain);
             if (handler != null) {
                 L1ContextSnapshot snapshot = handler.collectL1Context(sessionId);
                 if (snapshot != null && !snapshot.isEmpty()) {
+                    // === 1. enrichedInput: 保留原有的文本拼装逻辑 ===
                     StringBuilder enriched = new StringBuilder(rewrittenInput);
                     enriched.append("\n\n【L1上下文 — 请将以下信息与上方任务合并改写后再执行】");
+
+                    String l1ThreadId = null; // 只领养与step intent匹配的threadId
 
                     for (L1ContextSnapshot.ActiveContext ac : snapshot.activeContexts()) {
                         enriched.append("\n- 域: ").append(ac.domain())
@@ -369,22 +396,48 @@ public class StepPreparator {
                         if (ac.lastQuestion() != null && !ac.lastQuestion().isEmpty()) {
                             enriched.append(", 中断提问: \"").append(ac.lastQuestion()).append("\"");
                         }
+                        // 只领养与step intent匹配的threadId — 不同intent的checkpoint属于不同子图，不能cross-resume
+                        if (l1ThreadId == null && ac.threadId() != null && !ac.threadId().isEmpty()
+                                && ac.intent() != null && ac.intent().equals(step.getIntent())) {
+                            l1ThreadId = ac.threadId();
+                        }
                     }
                     for (L1ContextSnapshot.SuspendedContext sc : snapshot.suspendedContexts()) {
                         enriched.append("\n- 域: ").append(sc.domain())
                                 .append(", 挂起意图: ").append(sc.intent());
                     }
 
-                    // 释放被领养的L1资源 — 清空activeAgent（abort checkpoint），suspendedAgents保留
-                    List<String> inheritedIntents = new ArrayList<>();
-                    snapshot.activeContexts().stream()
-                        .map(L1ContextSnapshot.ActiveContext::intent)
-                        .forEach(inheritedIntents::add);
+                    // === 2. threadId传递: 设置step.l2ThreadId + L2_STEP_THREAD_MAP ===
+                    if (l1ThreadId != null && step != null) {
+                        step.setL2ThreadId(l1ThreadId);
+                        log.info("[StepPreparator] L1 threadId inherited: stepId={}, l2ThreadId={}", step.getStepId(), l1ThreadId);
 
-                    if (!inheritedIntents.isEmpty()) {
-                        handler.releaseL1Resources(sessionId, inheritedIntents);
+                        // 写入L2_STEP_THREAD_MAP，让L2GraphTool能通过stepThreadMap找到threadId
+                        @SuppressWarnings("unchecked")
+                        Map<String, String> stepThreadMap = (Map<String, String>) updates.getOrDefault(
+                            OrchestrationStateKeys.L2_STEP_THREAD_MAP,
+                            state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(new LinkedHashMap<>()));
+                        if (!(stepThreadMap instanceof LinkedHashMap)) {
+                            // 防止不可变map
+                            Map<String, String> mutable = new LinkedHashMap<>(stepThreadMap);
+                            stepThreadMap = mutable;
+                        }
+                        stepThreadMap.put(step.getStepId(), l1ThreadId);
+                        updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+                        log.info("[StepPreparator] L1 threadId written to L2_STEP_THREAD_MAP: stepId={} → threadId={}", step.getStepId(), l1ThreadId);
                     }
-                    log.info("[StepPreparator] L1 context adopted: domain={}, inheritedIntents={}", stepDomain, inheritedIntents);
+
+                    // === 3. Release L1 ownership — clear ActiveAgentInfo so domain no longer claims ownership ===
+                    // L2 checkpoint is preserved so L2GraphTool can resume it.
+                    // For cancel scenarios, L2GraphTool will set _cancelSignal to let L2 subgraph cancel cleanly,
+                    // then GES auto-clears checkpoint on completion.
+                    List<String> adoptedIntents = snapshot.activeContexts().stream()
+                        .map(L1ContextSnapshot.ActiveContext::intent)
+                        .toList();
+                    handler.releaseL1Resources(sessionId, adoptedIntents);
+
+                    log.info("[StepPreparator] L1 context adopted (resume mode): domain={}, adoptedIntents={}, l1ThreadId={}, ActiveAgentInfo released (checkpoint preserved)",
+                        stepDomain, adoptedIntents, l1ThreadId);
                     log.info("[StepPreparator] enrichWithL1Context: domain={}, rewrittenInput=[{}], enrichedResult=[{}]", stepDomain, rewrittenInput, enriched);
 
                     return enriched.toString();
@@ -395,6 +448,91 @@ public class StepPreparator {
         }
 
         return rewrittenInput;
+    }
+
+    // ==================== Cancel L1 Intent Processing ====================
+
+    /**
+     * Process cancelled L1 intents — set cancelSignal=true on matching steps + release L1 ActiveAgentInfo.
+     *
+     * <p>Called once from prepareStep() after plan parsing. Clears CANCELLED_L1_INTENTS from state
+     * after processing to ensure idempotency.
+     *
+     * <p>Design: steps with cancelSignal=true stay PENDING (not CANCELLED), so L2GraphTool
+     * can execute the cancel flow: detect cancelSignal → call GES.cancelGraph() →
+     * inject _cancelSignal=true into L2 subgraph → subgraph's cancelAwareExtractParams/cancelAwareAsk
+     * detects it → routes to cancelExecution → clean termination → GES auto-clears checkpoint.
+     *
+     * <p>Unified operation: same releaseL1Resources for both cancel and answer scenarios —
+     * clear ActiveAgentInfo, preserve L2 checkpoint (GES handles cleanup).
+     */
+    private void processCancelledL1Intents(OverAllState state, List<Map<String, String>> cancelledL1Raw,
+                                            List<?> stepsRaw, Map<String, Object> updates) {
+        String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
+
+        // Collect cancelled intent names and group by domain
+        List<String> cancelledIntentNames = new ArrayList<>();
+        Map<String, List<String>> domainToCancelledIntents = new LinkedHashMap<>();
+
+        for (Map<String, String> ci : cancelledL1Raw) {
+            String intent = ci.get("intent");
+            String domain = ci.get("domain");
+            String threadId = ci.get("threadId");
+            if (intent != null && !intent.isEmpty()) {
+                cancelledIntentNames.add(intent);
+                domainToCancelledIntents.computeIfAbsent(domain, k -> new ArrayList<>()).add(intent);
+            }
+        }
+
+        // 1. Set cancelSignal=true on matching steps + set l2ThreadId from cancelled L1 data
+        for (Object obj : stepsRaw) {
+            if (obj instanceof OrchestrationStep step) {
+                if (cancelledIntentNames.contains(step.getIntent())
+                        && step.getStatus() != StepStatus.COMPLETED
+                        && step.getStatus() != StepStatus.SKIPPED) {
+                    step.setCancelSignal(true);
+                    step.setRewrittenInput("用户取消该操作");
+                    // Set l2ThreadId from cancelled L1 data so L2GraphTool can find the checkpoint to cancel
+                    for (Map<String, String> ci : cancelledL1Raw) {
+                        if (step.getIntent().equals(ci.get("intent")) && ci.get("threadId") != null) {
+                            step.setL2ThreadId(ci.get("threadId"));
+                            // Also write to L2_STEP_THREAD_MAP
+                            @SuppressWarnings("unchecked")
+                            Map<String, String> stepThreadMap = (Map<String, String>) updates.getOrDefault(
+                                OrchestrationStateKeys.L2_STEP_THREAD_MAP,
+                                state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(new LinkedHashMap<>()));
+                            if (!(stepThreadMap instanceof LinkedHashMap)) {
+                                stepThreadMap = new LinkedHashMap<>(stepThreadMap);
+                            }
+                            stepThreadMap.put(step.getStepId(), ci.get("threadId"));
+                            updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+                            break;
+                        }
+                    }
+                    log.info("[StepPreparator] Set cancelSignal on step: stepId={}, intent={}, l2ThreadId={}",
+                        step.getStepId(), step.getIntent(), step.getL2ThreadId());
+                }
+            }
+        }
+
+        // 2. Release L1 ActiveAgentInfo for cancelled intents (clear info, preserve checkpoint)
+        for (Map.Entry<String, List<String>> entry : domainToCancelledIntents.entrySet()) {
+            String domain = entry.getKey();
+            List<String> intents = entry.getValue();
+            try {
+                DomainHandler handler = domainServiceRegistry.getHandler(domain);
+                if (handler != null) {
+                    handler.releaseL1Resources(sessionId, intents);
+                    log.info("[StepPreparator] Released L1 ActiveAgentInfo for cancelled intents: domain={}, intents={}",
+                        domain, intents);
+                }
+            } catch (Exception e) {
+                log.warn("[StepPreparator] Failed to release L1 resources for domain={}: {}", domain, e.getMessage());
+            }
+        }
+
+        log.info("[StepPreparator] Processed {} cancelled L1 intents (cancelSignal set, ActiveAgentInfo released)",
+            cancelledL1Raw.size());
     }
 
     // ==================== Helpers ====================

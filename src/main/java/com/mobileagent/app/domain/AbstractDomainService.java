@@ -264,10 +264,14 @@ public abstract class AbstractDomainService implements DomainHandler {
     }
 
     /**
-     * 释放 L1 资源 — 只释放 inheritedIntents 中的意图，其余保留
+     * 释放 L1 所有权 — 只释放 inheritedIntents 中的意图，其余保留
      *
-     * <p>编排继承的意图：清 activeAgent/suspendedAgents + abort checkpoint
-     * <p>未继承的意图：保留不动，用户编排结束后可 resume
+     * <p>编排领养的意图：清 activeAgent/suspendedAgents（不 abort L2 checkpoint）
+     * <p>未领养的意图：保留不动，用户编排结束后可 resume
+     *
+     * <p>L2 checkpoint 不在此处 abort：
+     * 由 L2GraphTool 接管后通过 _cancelSignal 让 L2 子图走 cancelExecution 干净终止，
+     * 或正常执行完毕后 GES 自动清理 checkpoint。
      */
     @Override
     public void releaseL1Resources(String sessionId, List<String> inheritedIntents) {
@@ -276,13 +280,12 @@ public abstract class AbstractDomainService implements DomainHandler {
         releaseSuspendedIfInherited(sessionId, inheritedIntents);
     }
 
-    /** 释放活跃子图资源（仅当意图在 inheritedIntents 中） */
+    /** 释放活跃子图所有权（仅当意图在 inheritedIntents 中）— 不 abort checkpoint */
     protected void releaseActiveIfInherited(String sessionId, List<String> inheritedIntents) {
         ActiveAgentInfo active = getOwnActiveAgent(sessionId);
         if (active != null && inheritedIntents.contains(active.getIntent())) {
-            log.info("[{}] Releasing inherited activeAgent: intent={}, threadId={}",
+            log.info("[{}] Releasing inherited activeAgent (checkpoint preserved for L2GraphTool): intent={}, threadId={}",
                 logTag, active.getIntent(), active.getThreadId());
-            graphExecutionEngine.abortCheckpoint(active.getIntent(), active.getThreadId());
             clearOwnActiveAgent(sessionId);
         }
     }

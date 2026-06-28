@@ -43,11 +43,15 @@ public interface DomainHandler {
     }
 
     /**
-     * 释放 L1 孤儿资源 — 编排接管后调用，清除 activeAgent/suspendedAgents + abort L2 checkpoint
+     * 释放 L1 所有权 — 编排领养后调用，清除 activeAgent/suspendedAgents 信息
      *
      * <p>领养流程的第三步（scan → enrich → release）。
      * DomainService 自行清理自己的状态，编排层不直接操作 GlobalSessionContext。
      * 只释放 inheritedIntents 中指定的意图，不在列表中的保留（用户编排结束后可resume）。
+     *
+     * <p>设计原则：编排领养 L1 后，不管 cancel 还是 answer，统一只清 agentInfo。
+     * L2 checkpoint 不在此处 abort — 由 L2GraphTool 接管后通过 _cancelSignal 让 L2 子图
+     * 自己走 cancelExecution 干净终止，或正常执行完毕后 GES 自动清理 checkpoint。
      *
      * <p>默认无操作。AbstractDomainService 覆盖实现。
      *

@@ -19,6 +19,7 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
 import org.springframework.ai.tool.definition.ToolDefinition;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
 import java.util.HashMap;
@@ -143,6 +144,12 @@ public class L2GraphTool implements StateAwareToolCallback {
             // 3. Determine current stepId — read from orchestration graph state
             String currentStepId = readCurrentStepId(toolContext);
             log.info("[L2GraphTool] Current stepId={} | tool={}", currentStepId, toolName);
+
+            // 3.1 Cancel step check — if step has cancelSignal=true, cancel the L2 subgraph via GES
+            if (currentStepId != null && !currentStepId.isEmpty() && isCancelStep(toolContext, currentStepId)) {
+                log.info("[L2GraphTool] Cancel step detected: stepId={}, calling GES cancelGraph", currentStepId);
+                return executeCancelStep(toolContext, currentStepId, traceId, actualInput);
+            }
 
             // 3.5 Interrupt cache check — input-aware: only hits when ReactAgent repeats the SAME input.
             // If input changed (user provided new answer after graph resume), cache is cleared and normal execution proceeds.
@@ -559,6 +566,144 @@ public class L2GraphTool implements StateAwareToolCallback {
             log.warn("[L2GraphTool] Failed to read stepThreadMap: {}", e.getMessage());
         }
         return null;
+    }
+
+
+    // ===== Cancel step handling =====
+
+    /**
+     * Check if the current step has cancelSignal=true — set by either:
+     * 1. StepPreparator.processCancelledL1Intents() for L1-adopted cancel intents
+     * 2. OrchestrationAgent.applyDecomposeOperations() for orchestration-decomposed cancel intents
+     *
+     * Unified cancel: doesn't care about step origin, only checks cancelSignal boolean.
+     */
+    private boolean isCancelStep(ToolContext toolContext, String stepId) {
+        if (orchestrationGraphRef == null || orchestrationGraphRef.get() == null || stepId == null) return false;
+        try {
+            String threadId = ToolContextHelper.getConfig(toolContext).flatMap(RunnableConfig::threadId).orElse(null);
+            if (threadId == null || threadId.isEmpty()) return false;
+            var snapshot = orchestrationGraphRef.get().getState(RunnableConfig.builder().threadId(threadId).build());
+            if (snapshot == null || snapshot.state() == null) return false;
+            List<?> steps = (List<?>) snapshot.state().value(OrchestrationStateKeys.STEPS).orElse(List.of());
+            for (Object obj : steps) {
+                if (obj instanceof OrchestrationStep step && stepId.equals(step.getStepId())) {
+                    return step.isCancelSignal();
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[L2GraphTool] Failed to check cancelSignal: {}", e.getMessage());
+        }
+        return false;
+    }
+
+    /**
+     * Execute cancel step — unified for both L1-adopted and orchestration-decomposed cancel.
+     * Inject _cancelSignal=true into L2 subgraph and resume, letting the subgraph's
+     * cancelAwareExtractParams/cancelAwareAsk detect it and route to cancelExecution
+     * for clean termination. GES auto-clears checkpoint on completion.
+     *
+     * <p>Cancel unification: whether the step was adopted from L1 or decomposed by orchestration,
+     * the cancel flow is identical — cancelSignal → GES.cancelGraph() → _cancelSignal → cancelExecution → END.
+     */
+    private String executeCancelStep(ToolContext toolContext, String stepId, String traceId, String actualInput) {
+        // Find the L2 threadId for this step (from stepThreadMap or step.l2ThreadId)
+        Map<String, String> stepThreadMap = readStepThreadMap(toolContext);
+        String l2ThreadId = null;
+
+        if (stepThreadMap != null && stepId != null) {
+            l2ThreadId = stepThreadMap.get(stepId);
+        }
+
+        // Fallback: check step's l2ThreadId field
+        if ((l2ThreadId == null || l2ThreadId.isEmpty()) && stepId != null) {
+            l2ThreadId = readL2ThreadIdFromStep(toolContext, stepId);
+        }
+
+        if (l2ThreadId == null || l2ThreadId.isEmpty()) {
+            // No L2 checkpoint to cancel — step has no subgraph running
+            log.info("[L2GraphTool] Cancel step has no L2 threadId, returning cancelled directly: stepId={}", stepId);
+            Map<String, Object> extraState = ToolContextHelper.getStateForUpdate(toolContext).orElse(null);
+            if (extraState != null) {
+                extraState.put(OrchestrationStateKeys.WAITING_QUESTION, "");
+                extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
+            }
+            return "操作已取消";
+        }
+
+        // Call GES cancelGraph — inject _cancelSignal=true + resume
+        String intent = extractDomainFromToolName();
+        Flux<StreamChunk> resultFlux = graphExecutionEngine.cancelGraph(l2Graph, intent, l2ThreadId);
+
+        // Single-subscription: forward non-terminal chunks to sink + capture terminal
+        Sinks.Many<StreamChunk> sink = (sinkRegistry != null && traceId != null)
+            ? sinkRegistry.getSink(traceId) : null;
+
+        if (sink != null) {
+            java.util.concurrent.atomic.AtomicReference<StreamChunk> terminalChunkRef = new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+
+            resultFlux.subscribe(
+                chunk -> {
+                    if (chunk.isTerminal()) {
+                        terminalChunkRef.set(chunk);
+                        if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
+                            sink.tryEmitNext(chunk);
+                        }
+                    } else if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
+                        sink.tryEmitNext(chunk);
+                    }
+                },
+                err -> {
+                    log.debug("[L2GraphTool] Cancel stream error: {}", err.getMessage());
+                    latch.countDown();
+                },
+                latch::countDown
+            );
+
+            try {
+                latch.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+
+            StreamChunk terminal = terminalChunkRef.get();
+            String result = (terminal != null && terminal.getContent() != null && !terminal.getContent().isEmpty())
+                ? terminal.getContent() : "操作已取消";
+
+            // Clean up stepThreadMap entry and clear WAITING state
+            Map<String, Object> extraState = ToolContextHelper.getStateForUpdate(toolContext).orElse(null);
+            if (extraState != null) {
+                if (stepId != null) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, String> stm = (Map<String, String>) extraState.getOrDefault(
+                        OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
+                    stm.remove(stepId);
+                    extraState.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stm);
+                }
+                extraState.put(OrchestrationStateKeys.WAITING_QUESTION, "");
+                extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
+            }
+
+            log.info("[L2GraphTool] Cancel step completed: stepId={}, result={}", stepId, result);
+            return result;
+        } else {
+            // No sink — simple block
+            try {
+                WorkflowOutput output = resultFlux
+                    .filter(StreamChunk::isTerminal)
+                    .last()
+                    .map(StreamChunk::toWorkflowOutput)
+                    .block();
+                String result = (output != null && output.getContent() != null && !output.getContent().isEmpty())
+                    ? output.getContent() : "操作已取消";
+                log.info("[L2GraphTool] Cancel step completed (no-sink): stepId={}, result={}", stepId, result);
+                return result;
+            } catch (Exception e) {
+                log.warn("[L2GraphTool] Cancel step failed: stepId={}, error={}", stepId, e.getMessage());
+                return "操作已取消";
+            }
+        }
     }
 
 

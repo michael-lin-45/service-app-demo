@@ -192,7 +192,7 @@ public class OrchestrationGraphConfig {
                     planObj != null ? planObj.getClass().getSimpleName() : "null",
                     planText != null ? planText.length() : 0);
                 if (planText != null && planText.length() > 0) {
-                    log.info("[OrchestrationGraphConfig] Planner output (first 500): {}", truncate(planText, 500));
+                    log.info("[OrchestrationGraphConfig] Planner output (first 2000): {}", truncate(planText, 2000));
                 }
 
                 // 检查 orch_plan（Planner 输出）—— STEPS 由 StepPreparator 在 executeStepNode 中从 orch_plan 解析
@@ -454,8 +454,9 @@ public class OrchestrationGraphConfig {
             strategies.put(OrchestrationStateKeys.WAITING_STEP_ID, new ReplaceStrategy());
 
             // Phase 2D: 条件性回答自动恢复信号
-            strategies.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, new ReplaceStrategy());
-            strategies.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, new ReplaceStrategy());
+        strategies.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, new ReplaceStrategy());
+        strategies.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, new ReplaceStrategy());
+        strategies.put(OrchestrationStateKeys.CANCELLED_L1_INTENTS, new ReplaceStrategy());
 
             // 路由信号
             strategies.put(OrchestrationStateKeys.WAITING_STEP_INDEX, new ReplaceStrategy());
