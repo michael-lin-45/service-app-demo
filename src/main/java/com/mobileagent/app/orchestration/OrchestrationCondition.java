@@ -2,6 +2,7 @@ package com.mobileagent.app.orchestration;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
+import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.StepStatus;
@@ -21,10 +22,33 @@ import java.util.*;
  *       INTERRUPTED step has a conditionalAnswer depending on it</li>
  *   <li>AUTO_RESUME signal: when conditional answer condition is met, auto-resume without waiting</li>
  * </ul>
+ *
+ * <h3>Scoped Condition Evaluation</h3>
+ * <p>Conditions are evaluated against ONLY the result of the depended-on step (via
+ * {@code dependsOnStepIndex} or {@code ConditionalAnswer.dependsOnStepId}), not ALL step results.
+ * This prevents false matches — e.g., transfer serial "TXN277519" (number 277519)
+ * incorrectly satisfying "income > 100000" when actual income is only 15086.50.
+ *
+ * <p>The domain→outputKey mapping is derived from {@code orchestration.agents[]} in yml config,
+ * NOT from naming conventions — consistent with the project's config-as-truth principle.
  */
 @Slf4j
 @Component
 public class OrchestrationCondition {
+
+    /** domain → outputKey mapping (e.g., "BILL" → "bill_result"), derived from yml config */
+    private final Map<String, String> domainToOutputKey;
+
+    public OrchestrationCondition(OrchestrationProperties orchestrationProperties) {
+        Map<String, String> mapping = new LinkedHashMap<>();
+        for (OrchestrationProperties.AgentDefinition def : orchestrationProperties.getAgents()) {
+            if (def.getDomain() != null && def.getOutputKey() != null) {
+                mapping.put(def.getDomain(), def.getOutputKey());
+            }
+        }
+        this.domainToOutputKey = mapping;
+        log.info("[OrchestrationCondition] Domain→OutputKey mapping: {}", domainToOutputKey);
+    }
 
     /**
      * Check conditions and determine next route.
@@ -197,6 +221,10 @@ public class OrchestrationCondition {
      * Find an INTERRUPTED step whose conditionalAnswer depends on the just-completed stepId,
      * and evaluate the condition.
      *
+     * <p>Supports comma-separated dependsOnStepId in ConditionalAnswer (e.g., "s-0,s-1").
+     * Only evaluates when ALL depended-on steps have completed — prevents premature
+     * condition evaluation before all required data is available.
+     *
      * <p>Returns:
      * <ul>
      *   <li>Condition met → step (for AUTO_RESUME)</li>
@@ -211,10 +239,21 @@ public class OrchestrationCondition {
             if (step.getStatus() != StepStatus.INTERRUPTED) continue;
             ConditionalAnswer ca = step.getConditionalAnswer();
             if (ca == null) continue;
-            if (!completedStepId.equals(ca.getDependsOnStepId())) continue;
 
-            // Found a match — evaluate condition
-            boolean conditionMet = evaluateCondition(ca.getCondition(), stepResults);
+            // Check if completedStepId is one of the depended-on steps
+            String dependsOnStepIds = ca.getDependsOnStepId();
+            if (dependsOnStepIds == null || dependsOnStepIds.isEmpty()) continue;
+            if (!isDependedOnBy(completedStepId, dependsOnStepIds)) continue;
+
+            // Check if ALL depended-on steps have completed
+            if (!areAllDependenciesMet(dependsOnStepIds, steps)) {
+                log.info("[OrchestrationCondition] Conditional answer not all dependencies met yet: stepId={}, dependsOn={}, completed={}",
+                    step.getStepId(), dependsOnStepIds, completedStepId);
+                continue;
+            }
+
+            // All dependencies met — evaluate condition with scoped results
+            boolean conditionMet = evaluateConditionalAnswerCondition(ca, steps, stepResults);
             log.info("[OrchestrationCondition] Conditional answer evaluation: stepId={}, condition='{}', result={}, cancelIfNotMet={}",
                 step.getStepId(), ca.getCondition(), conditionMet, ca.isCancelIfNotMet());
 
@@ -237,6 +276,28 @@ public class OrchestrationCondition {
             }
         }
         return null;
+    }
+
+    /**
+     * Check if completedStepId is one of the comma-separated depended-on stepIds.
+     */
+    private boolean isDependedOnBy(String completedStepId, String dependsOnStepIds) {
+        for (String depId : dependsOnStepIds.split("\\s*,\\s*")) {
+            if (completedStepId.equals(depId.trim())) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Check if ALL depended-on steps (comma-separated) have COMPLETED status.
+     */
+    private boolean areAllDependenciesMet(String dependsOnStepIds, List<?> steps) {
+        for (String depId : dependsOnStepIds.split("\\s*,\\s*")) {
+            if (depId.isEmpty()) continue;
+            OrchestrationStep depStep = findStepByIndexOrId(depId.trim(), steps);
+            if (depStep == null || depStep.getStatus() != StepStatus.COMPLETED) return false;
+        }
+        return true;
     }
 
     // ==================== INTERRUPTED Step Stack Recovery (LIFO) ====================
@@ -266,35 +327,151 @@ public class OrchestrationCondition {
 
     /**
      * Check if a step's dependency is met.
-     * @return true if the step has no dependency or its dependency is COMPLETED
+     * Supports comma-separated dependsOnStepIndex (e.g., "1,2" or "s-0,s-1").
+     * ALL dependencies must be COMPLETED for the step to proceed.
+     * @return true if the step has no dependency or ALL its dependencies are COMPLETED
      */
     private boolean isDependencyMet(OrchestrationStep step, List<?> allSteps) {
         String dependsOn = step.getDependsOnStepIndex();
         if (dependsOn == null || dependsOn.isEmpty()) {
             return true; // No dependency
         }
+        String[] depIdentifiers = dependsOn.split("\\s*,\\s*");
+        for (String depId : depIdentifiers) {
+            if (depId.isEmpty()) continue;
+            OrchestrationStep depStep = findStepByIndexOrId(depId, allSteps);
+            if (depStep == null || depStep.getStatus() != StepStatus.COMPLETED) {
+                return false; // At least one dependency not met
+            }
+        }
+        return true; // All dependencies met
+    }
+
+    // ==================== Scoped Condition Evaluation ====================
+
+    /**
+     * Evaluate a step's condition against scoped results.
+     * Scopes to only the results from steps that the current step depends on
+     * (via {@code dependsOnStepIndex}), preventing false matches from unrelated
+     * step results (e.g., transfer serial "TXN277519" matching "income > 100000").
+     *
+     * @param step The step whose condition to evaluate
+     * @param allSteps All orchestration steps
+     * @param allResults All step results (will be scoped before evaluation)
+     * @return true if condition is met or null/empty
+     */
+    private boolean evaluateStepCondition(OrchestrationStep step,
+                                            List<?> allSteps, Map<String, Object> allResults) {
+        Map<String, Object> scopedResults = scopeResultsForDependency(
+            step.getDependsOnStepIndex(), allSteps, allResults);
+        return evaluateCondition(step.getCondition(), scopedResults);
+    }
+
+    /**
+     * Evaluate a ConditionalAnswer's condition against scoped results.
+     * Scopes to only the results from the step(s) that the answer depends on
+     * (via {@code ConditionalAnswer.dependsOnStepId}).
+     */
+    private boolean evaluateConditionalAnswerCondition(ConditionalAnswer ca,
+                                                         List<?> allSteps, Map<String, Object> allResults) {
+        Map<String, Object> scopedResults = scopeResultsForDependency(
+            ca.getDependsOnStepId(), allSteps, allResults);
+        return evaluateCondition(ca.getCondition(), scopedResults);
+    }
+
+    /**
+     * Scope step results to only the depended-on step(s)' results.
+     *
+     * <p>Supports comma-separated dependency identifiers (e.g., "1,2" or "s-0,s-1"),
+     * enabling conditions that depend on multiple steps' results.
+     *
+     * <p>Behavior:
+     * <ul>
+     *   <li>dependsOn is null/empty → return allResults (backward compatible)</li>
+     *   <li>dependsOn is single value → scope to that step's result</li>
+     *   <li>dependsOn is comma-separated → scope to all listed steps' results</li>
+     *   <li>depended-on step not found or no outputKey mapping → return allResults (safe fallback)</li>
+     * </ul>
+     *
+     * <p>Domain→outputKey mapping is from yml config ({@code orchestration.agents[].domain + .outputKey}),
+     * NOT from naming conventions — consistent with the project's config-as-truth principle.
+     */
+    private Map<String, Object> scopeResultsForDependency(String dependsOn,
+                                                            List<?> allSteps, Map<String, Object> allResults) {
+        if (dependsOn == null || dependsOn.isEmpty()) {
+            return allResults; // No dependency — evaluate against all results
+        }
+
+        // Parse comma-separated dependency identifiers
+        String[] depIdentifiers = dependsOn.split("\\s*,\\s*");
+        Map<String, Object> scopedResults = new LinkedHashMap<>();
+        boolean anyResolved = false;
+
+        for (String depId : depIdentifiers) {
+            if (depId.isEmpty()) continue;
+
+            OrchestrationStep depStep = findStepByIndexOrId(depId, allSteps);
+            if (depStep == null) {
+                log.warn("[OrchestrationCondition] Cannot find depended-on step: {}, skipping", depId);
+                continue;
+            }
+
+            String outputKey = domainToOutputKey.get(depStep.getDomain());
+            if (outputKey == null) {
+                log.warn("[OrchestrationCondition] No outputKey mapping for domain={}, skipping step {}",
+                    depStep.getDomain(), depStep.getStepId());
+                continue;
+            }
+
+            // Add the result and its _text variant
+            if (allResults.containsKey(outputKey)) {
+                scopedResults.put(outputKey, allResults.get(outputKey));
+                anyResolved = true;
+            }
+            String textKey = outputKey + "_text";
+            if (allResults.containsKey(textKey)) {
+                scopedResults.put(textKey, allResults.get(textKey));
+            }
+        }
+
+        if (!anyResolved) {
+            log.warn("[OrchestrationCondition.scopeResultsForDependency] No results resolved for dependsOn='{}', falling back to all results", dependsOn);
+            return allResults; // Safe fallback — no scoping if nothing resolved
+        }
+
+        log.info("[OrchestrationCondition.scopeResultsForDependency] Scoped results: dependsOn='{}' → scopedKeys={}", dependsOn, scopedResults.keySet());
+        return scopedResults;
+    }
+
+    /**
+     * Find a step by index (numeric string like "1") or stepId (like "s-0").
+     */
+    private OrchestrationStep findStepByIndexOrId(String indexOrId, List<?> steps) {
+        // Try as numeric index first
         try {
-            int depIdx = Integer.parseInt(dependsOn);
-            OrchestrationStep depStep = getStep(allSteps, depIdx);
-            return depStep != null && depStep.getStatus() == StepStatus.COMPLETED;
+            int idx = Integer.parseInt(indexOrId);
+            return getStep(steps, idx);
         } catch (NumberFormatException e) {
-            // If dependsOnStepIndex is a stepId (like "s-0"), look up by stepId
-            for (Object obj : allSteps) {
-                if (!(obj instanceof OrchestrationStep s)) continue;
-                if (dependsOn.equals(s.getStepId())) {
-                    return s.getStatus() == StepStatus.COMPLETED;
+            // Not a number — search by stepId
+            for (Object obj : steps) {
+                if (obj instanceof OrchestrationStep step && indexOrId.equals(step.getStepId())) {
+                    return step;
                 }
             }
-            log.warn("[OrchestrationCondition] Cannot resolve dependency: dependsOnStepIndex='{}'", dependsOn);
-            return false;
+            return null;
         }
     }
 
-    // ==================== Condition Evaluation (existing) ====================
+    // ==================== Condition Evaluation (core logic unchanged) ====================
 
     /**
      * Evaluate a step's condition string (e.g. "余额>50000")
      * Code-first approach: try pattern matching first, LLM fallback later.
+     *
+     * <p>IMPORTANT: Callers should use {@link #evaluateStepCondition} or
+     * {@link #evaluateConditionalAnswerCondition} which scope results to
+     * depended-on steps. Calling this directly with all stepResults may
+     * produce false matches from unrelated step results.
      */
     public boolean evaluateCondition(String condition, Map<String, Object> stepResults) {
         if (condition == null || condition.isEmpty()) return true;
@@ -439,7 +616,8 @@ public class OrchestrationCondition {
      * <ul>
      *   <li>PENDING steps execute in ascending index order</li>
      *   <li>Dependency check: dependsOnStepIndex must be COMPLETED before step can execute</li>
-     *   <li>Condition evaluation: condition not met → SKIPPED</li>
+     *   <li>Condition evaluation: scoped to depended-on step's result only (not ALL results)</li>
+     *   <li>Condition not met → SKIPPED</li>
      * </ul>
      */
     private int findNextPendingStep(List<?> steps, int startIdx, Map<String, Object> stepResults) {
@@ -452,7 +630,7 @@ public class OrchestrationCondition {
                     i, step.getStepId(), step.getDependsOnStepIndex());
                 continue;
             }
-            if (evaluateCondition(step.getCondition(), stepResults)) {
+            if (evaluateStepCondition(step, steps, stepResults)) {
                 log.info("[OrchestrationCondition.findNextPendingStep] Found PENDING step: index={} stepId={} domain={}",
                     i, step.getStepId(), step.getDomain());
                 return i;
