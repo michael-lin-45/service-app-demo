@@ -688,6 +688,81 @@ public class OrchestrationAgent implements DomainHandler {
             }
         }
 
+        // === Re-sort PENDING steps after INTERRUPTED step based on LLM's order field ===
+        // When decompose produces a mix of INSERT (new steps at currentIdx+1) and MERGE (existing steps at original position),
+        // the list index may not reflect the user's intended execution order.
+        // E.g. MERGE(PURCHASE, order=2) stays at index 3, INSERT(INTERPRET, order=3) inserted at index 2
+        //      → INTERPRET executes before PURCHASE, but user said PURCHASE first.
+        // Fix: re-sort PENDING steps after INTERRUPTED step by the LLM's `order` field.
+        Map<String, Integer> stepOrderMap = new LinkedHashMap<>();
+        for (DecomposeOperation op : ops) {
+            if (op.getOrder() > 0 && op.getType() != null) {
+                switch (op.getType()) {
+                    case "INSERT":
+                        String insertStepId = insertedIntentToStepId.get(op.getIntent());
+                        if (insertStepId != null) {
+                            stepOrderMap.put(insertStepId, op.getOrder());
+                        }
+                        break;
+                    case "MERGE":
+                        if (op.getIntent() != null) {
+                            for (Object o : stepsMutable) {
+                                if (o instanceof OrchestrationStep s
+                                        && op.getIntent().equals(s.getIntent())
+                                        && (s.getStatus() == StepStatus.PENDING || s.getStatus() == StepStatus.INTERRUPTED)) {
+                                    stepOrderMap.put(s.getStepId(), op.getOrder());
+                                    break;
+                                }
+                            }
+                        }
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+
+        if (!stepOrderMap.isEmpty() && currentIdx < stepsMutable.size() - 1) {
+            List<Object> beforeCurrent = new ArrayList<>(stepsMutable.subList(0, currentIdx + 1));
+            List<Object> afterCurrent = new ArrayList<>(stepsMutable.subList(currentIdx + 1, stepsMutable.size()));
+
+            afterCurrent.sort((a, b) -> {
+                OrchestrationStep sa = a instanceof OrchestrationStep ? (OrchestrationStep) a : null;
+                OrchestrationStep sb = b instanceof OrchestrationStep ? (OrchestrationStep) b : null;
+                if (sa == null || sb == null) return 0;
+                Integer orderA = stepOrderMap.get(sa.getStepId());
+                Integer orderB = stepOrderMap.get(sb.getStepId());
+                if (orderA != null && orderB != null) return orderA.compareTo(orderB);
+                // At least one step not in this decompose batch — keep current relative position
+                return Integer.compare(sa.getIndex(), sb.getIndex());
+            });
+
+            stepsMutable.clear();
+            stepsMutable.addAll(beforeCurrent);
+            stepsMutable.addAll(afterCurrent);
+
+            // Re-index all steps after re-sort
+            for (int i = 0; i < stepsMutable.size(); i++) {
+                Object obj = stepsMutable.get(i);
+                if (obj instanceof OrchestrationStep s) {
+                    s.setIndex(i);
+                }
+            }
+
+            // Update firstInsertIndex: it may have moved after re-sort
+            if (firstInsertIndex >= 0) {
+                for (int i = currentIdx + 1; i < stepsMutable.size(); i++) {
+                    Object obj = stepsMutable.get(i);
+                    if (obj instanceof OrchestrationStep s && insertedIntentToStepId.containsValue(s.getStepId())) {
+                        firstInsertIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            log.info("[OrchestrationAgent.applyDecomposeOperations] Re-sorted steps by user order: stepOrderMap={}", stepOrderMap);
+        }
+
         // === Sanity check: did any operation actually take effect? ===
         // If all operations referenced unknown intents or matched nothing,
         // no state change happened — throw to trigger Level 3 replan.
