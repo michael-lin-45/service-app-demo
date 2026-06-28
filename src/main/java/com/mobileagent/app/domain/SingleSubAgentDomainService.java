@@ -129,7 +129,7 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
     }
 
     private Flux<StreamChunk> handleWithLastQuestion(String sessionId, String userInput,
-                                                      ActiveAgentInfo ownActive) {
+                                                       ActiveAgentInfo ownActive) {
         String currentAgent = ownActive.getIntent();
         String pendingAgents = "无";
         String chatHistory = getFormattedChatHistory(sessionId);
@@ -143,6 +143,19 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
 
         if (phase1.isFollow()) {
             return resumeActiveAgent(sessionId, userInput, ownActive);
+        }
+
+        // CANCEL: user explicitly cancels current active operation
+        if (phase1.isCancel()) {
+            var graph = subGraphRegistry.getGraph(ownActive.getIntent());
+            if (graph != null) {
+                log.info("[{}] CANCEL: cancelling activeAgent intent={}, threadId={}",
+                        logTag, ownActive.getIntent(), ownActive.getThreadId());
+                return graphExecutionEngine.cancelGraph(graph, ownActive.getIntent(), ownActive.getThreadId())
+                        .doOnNext(chunk -> handleActiveAgentState(sessionId, chunk));
+            }
+            // No graph → fallback SWITCH
+            log.info("[{}] CANCEL but no graph for intent={} → fallback to SWITCH", logTag, ownActive.getIntent());
         }
 
         RoutingResult phase2 = runSubGraphRouter(sessionId, userInput, phase1,

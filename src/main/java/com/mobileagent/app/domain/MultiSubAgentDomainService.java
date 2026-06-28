@@ -192,7 +192,24 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
                 }
             }
         });
-        log.debug("[{}] Resumed agent: session={}, intent={}", logTag, sessionId, intent);
+    }
+
+    /**
+     * Remove a specific intent from suspendedAgents — used when CANCEL cancels an active operation
+     * that was also in suspendedAgents (interrupt writes to both activeAgent + suspendedAgents).
+     */
+    private void removeOwnSuspendedAgent(String sessionId, String intent) {
+        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
+        ctx.updateDomainState(getStateKey(), ds -> {
+            Map<String, SuspendedInfo> suspended = ds.getSuspendedAgents();
+            if (suspended != null && suspended.containsKey(intent)) {
+                suspended.remove(intent);
+                log.info("[{}] Removed suspendedAgent for intent={} (CANCEL cleanup)", logTag, intent);
+                if (suspended.isEmpty()) {
+                    ds.setSuspendedAgents(null);
+                }
+            }
+        });
     }
 
     private boolean hasOwnSuspendedAgents(String sessionId) {
@@ -274,11 +291,30 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
                 }
             }
 
-            if ("RESUME".equals(phase1.getRouteType()) && !hasOwnSuspendedAgents(sessionId)) {
-                log.info("[{}] RESUME but no suspended agents → fallback to SWITCH", logTag);
+            // CANCEL: user explicitly cancels current active operation
+            // — cancelGraph injects _cancelSignal + resumes L2, L2 detects and routes to cancelExecution
+            // — clear activeAgent + suspendedAgent for the cancelled intent
+            if (phase1.isCancel()) {
+                ActiveAgentInfo activeAgent = getOwnActiveAgent(sessionId);
+                if (activeAgent != null) {
+                    var graph = subGraphRegistry.getGraph(activeAgent.getIntent());
+                    if (graph != null) {
+                        String intent = activeAgent.getIntent();
+                        String threadId = activeAgent.getThreadId();
+                        log.info("[{}] CANCEL: cancelling activeAgent intent={}, threadId={}", logTag, intent, threadId);
+
+                        // Remove from suspendedAgents if present (interrupt writes to both active+suspended)
+                        removeOwnSuspendedAgent(sessionId, intent);
+
+                        return graphExecutionEngine.cancelGraph(graph, intent, threadId)
+                                .doOnNext(chunk -> handleActiveAgentState(sessionId, chunk));
+                    }
+                }
+                // No activeAgent → fallback SWITCH (nothing to cancel)
+                log.info("[{}] CANCEL but no activeAgent → fallback to SWITCH", logTag);
                 phase1 = RoutingResult.builder()
                         .routeType("SWITCH").confidence(0.5)
-                        .reasoning("RESUME但无挂起线程,降级为新意图").build();
+                        .reasoning("CANCEL但无活跃线程,降级为新意图").build();
             }
 
             DisambiguationState disambigState = getDisambiguationState(sessionId);
