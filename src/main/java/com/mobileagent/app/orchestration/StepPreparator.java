@@ -76,18 +76,27 @@ public class StepPreparator {
                     if (i == 0) firstNewStepId = newStepId;
                     origIndexToNewStepId.put(i, newStepId);
                     // Remap dependsOnStepIndex from original index to new stepId
+                    // Supports comma-separated dependsOnStepIndex (e.g., "1,2")
                     String dependsOn = ps.getDependsOnStepIndex();
                     if (dependsOn != null && !dependsOn.isEmpty()) {
-                        try {
-                            int origDepIdx = Integer.parseInt(dependsOn);
-                            String depStepId = origIndexToNewStepId.get(origDepIdx);
-                            if (depStepId != null) {
-                                ps.setDependsOnStepIndex(depStepId);
-                                log.info("[StepPreparator] Remapped dependsOnStepIndex: {} → stepId={}", origDepIdx, depStepId);
+                        String[] depParts = dependsOn.split("\\s*,\\s*");
+                        List<String> remappedParts = new ArrayList<>();
+                        for (String depPart : depParts) {
+                            try {
+                                int origDepIdx = Integer.parseInt(depPart);
+                                String depStepId = origIndexToNewStepId.get(origDepIdx);
+                                if (depStepId != null) {
+                                    remappedParts.add(depStepId);
+                                } else {
+                                    remappedParts.add(depPart); // keep as-is if not found
+                                }
+                            } catch (NumberFormatException e) {
+                                remappedParts.add(depPart); // already a stepId
                             }
-                        } catch (NumberFormatException e) {
-                            // Already a stepId, no remapping needed
                         }
+                        String remapped = String.join(",", remappedParts);
+                        ps.setDependsOnStepIndex(remapped);
+                        log.info("[StepPreparator] Remapped dependsOnStepIndex: {} → {}", dependsOn, remapped);
                     }
                     // Skip same-intent old PENDING steps (simple cleanup)
                     for (Object obj : merged) {

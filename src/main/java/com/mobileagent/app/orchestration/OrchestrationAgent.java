@@ -664,6 +664,9 @@ public class OrchestrationAgent implements DomainHandler {
 
     /**
      * Resolve dependsOnIntent to a concrete stepId.
+     * Supports comma-separated intents (e.g., "BILL_QUERY,WEALTH_CONSULT") →
+     * comma-separated stepIds (e.g., "s-0,s-1").
+     *
      * Checks newly inserted steps first, then existing steps with matching intent.
      */
     private String resolveDependsOnStepId(String dependsOnIntent,
@@ -671,14 +674,40 @@ public class OrchestrationAgent implements DomainHandler {
                                             List<Object> stepsMutable) {
         if (dependsOnIntent == null || dependsOnIntent.isEmpty()) return null;
 
+        // Single intent — fast path
+        if (!dependsOnIntent.contains(",")) {
+            return resolveSingleDependsOnIntent(dependsOnIntent, insertedIntentToStepId, stepsMutable);
+        }
+
+        // Comma-separated intents — resolve each and join
+        String[] intents = dependsOnIntent.split("\\s*,\\s*");
+        List<String> resolvedStepIds = new ArrayList<>();
+        for (String intent : intents) {
+            if (intent.isEmpty()) continue;
+            String stepId = resolveSingleDependsOnIntent(intent, insertedIntentToStepId, stepsMutable);
+            if (stepId != null) {
+                resolvedStepIds.add(stepId);
+            } else {
+                log.warn("[OrchestrationAgent.resolveDependsOnStepId] Cannot resolve intent: {}", intent);
+            }
+        }
+        return resolvedStepIds.isEmpty() ? null : String.join(",", resolvedStepIds);
+    }
+
+    /**
+     * Resolve a single intent to its stepId.
+     */
+    private String resolveSingleDependsOnIntent(String intent,
+                                                  Map<String, String> insertedIntentToStepId,
+                                                  List<Object> stepsMutable) {
         // Check newly inserted steps first
-        String stepId = insertedIntentToStepId.get(dependsOnIntent);
+        String stepId = insertedIntentToStepId.get(intent);
         if (stepId != null) return stepId;
 
         // Check existing steps
         for (Object o : stepsMutable) {
             if (o instanceof OrchestrationStep s) {
-                if (dependsOnIntent.equals(s.getIntent())) {
+                if (intent.equals(s.getIntent())) {
                     return s.getStepId();
                 }
             }
