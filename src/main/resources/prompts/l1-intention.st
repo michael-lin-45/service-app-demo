@@ -78,6 +78,7 @@
    - 例: "解读朝朝盈" → 明确指向INTERPRET → is_ambiguous=false
 
 5. 路由判断: 意图在挂起列表中→RESUME，否则→SWITCH
+   注意: CANCEL由Phase1(ContextRouter)直接处理，不会到达Phase2。此处只需判断RESUME/SWITCH。
 
 消歧回答处理(当消歧上下文非"无"时):
 - 用户正在回答消歧追问，简短回答是对候选意图的选择
