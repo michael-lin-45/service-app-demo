@@ -40,4 +40,8 @@ public final class OrchestrationStateKeys {
     // 条件性回答自动恢复信号 (conditionCheckNode 设置, routeAfterCondition 消费, 下一轮 conditionCheckNode 清除)
     public static final String AUTO_RESUME_STEP_ID = "_autoResumeStepId";
     public static final String AUTO_RESUME_ANSWER = "_autoResumeAnswer";
+
+    // L1 取消意图领养 — scanL1Interrupts 检测到取消信号时写入，StepPreparator 消费后清除
+    // 类型: List<Map<String,String>> 每项含 intent/domain/threadId
+    public static final String CANCELLED_L1_INTENTS = "orch_cancelledL1Intents";
 }

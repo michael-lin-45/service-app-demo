@@ -29,4 +29,10 @@ public class OrchestrationStep implements Serializable {
 
     // NEW: Phase 2D — 条件性回答（打岔+条件时设置）
     private ConditionalAnswer conditionalAnswer; // 条件性回答（如"如果收入>10000就转5000"）
+
+    // NEW: Phase 2E — L1 取消意图领养信号
+    // 由 StepPreparator 在处理 CANCELLED_L1_INTENTS 时设置，
+    // L2GraphTool 检测到此信号后调用 GES cancelAndResumeGraph 接口
+    // 注入 _cancelSignal=true 到 L2 子图 state，让子图走 cancelExecution 干净终止
+    private boolean cancelSignal;
 }
