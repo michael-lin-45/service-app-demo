@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.domain.DomainHandler;
+import com.mobileagent.app.domain.L1ContextSnapshot;
 import com.mobileagent.app.orchestration.bridge.OrchestrationStateBridge;
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
@@ -18,6 +19,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
 import com.mobileagent.app.router.domain.DomainRouter;
+import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.Data;
@@ -68,6 +70,7 @@ public class OrchestrationAgent implements DomainHandler {
     private final ChatClient decomposeChatClient;
     private final SubGraphProperties subGraphProperties;
     private final ObjectMapper objectMapper;
+    private final DomainServiceRegistry domainServiceRegistry;
 
     public OrchestrationAgent(CompiledGraph orchestrationGraph,
                                OrchestrationStateService stateService,
@@ -79,7 +82,8 @@ public class OrchestrationAgent implements DomainHandler {
                                DomainRouter domainRouter,
                                @Qualifier("domainChatClient") ChatClient decomposeChatClient,
                                SubGraphProperties subGraphProperties,
-                               ObjectMapper objectMapper) {
+                               ObjectMapper objectMapper,
+                               DomainServiceRegistry domainServiceRegistry) {
         this.orchestrationGraph = orchestrationGraph;
         this.stateService = stateService;
         this.relevance = relevance;
@@ -91,6 +95,7 @@ public class OrchestrationAgent implements DomainHandler {
         this.decomposeChatClient = decomposeChatClient;
         this.subGraphProperties = subGraphProperties;
         this.objectMapper = objectMapper;
+        this.domainServiceRegistry = domainServiceRegistry;
 
         // Build agentName → outputKey map from orchestration properties
         Map<String, String> outputKeyMap = new LinkedHashMap<>();
@@ -353,8 +358,8 @@ public class OrchestrationAgent implements DomainHandler {
      *   <li>ANSWER order>1: 在INTERRUPTED步骤上设ConditionalAnswer</li>
      *   <li>MERGE: 找PENDING步骤中intent匹配的，更新rewrittenInput</li>
      *   <li>INSERT: 从yml intent查找创建新OrchestrationStep，插入INTERRUPTED步骤之后</li>
-     *   <li>CANCEL: 找intent匹配的步骤，设CANCELLED</li>
-     *   <li>CANCEL_ALL: 所有非COMPLETED/SKIPPED步骤设CANCELLED</li>
+     *   <li>CANCEL: 找intent匹配的步骤，有l2ThreadId→cancelSignal=true(归一化)，无→CANCELLED</li>
+     *   <li>CANCEL_ALL: 所有非COMPLETED/SKIPPED步骤，有l2ThreadId→cancelSignal=true，无→CANCELLED</li>
      *   <li>CONDITION: 同ANSWER + 在INTERRUPTED步骤上设condition</li>
      * </ul>
      *
@@ -391,6 +396,11 @@ public class OrchestrationAgent implements DomainHandler {
         List<DecomposeOperation> ops = new ArrayList<>(result.getOperations());
         ops.sort(Comparator.comparingInt(o -> o.getOrder() != 0 ? o.getOrder() : Integer.MAX_VALUE));
 
+        // Get current L2_STEP_THREAD_MAP for cancel unification check
+        @SuppressWarnings("unchecked")
+        Map<String, String> existingStepThreadMap = (Map<String, String>) graphState
+            .value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(new LinkedHashMap<>());
+
         // === Pass 1: Create INSERT steps, apply CANCEL/CANCEL_ALL ===
         // Map: intent → newly inserted stepId (for dependsOnIntent resolution in Pass 2)
         Map<String, String> insertedIntentToStepId = new LinkedHashMap<>();
@@ -402,27 +412,52 @@ public class OrchestrationAgent implements DomainHandler {
 
             switch (type) {
                 case "CANCEL_ALL":
-                    // Cancel all non-COMPLETED/SKIPPED steps
+                    // Cancel all non-COMPLETED/SKIPPED steps — unified: has l2ThreadId → cancelSignal, else CANCELLED
                     for (Object o : stepsMutable) {
                         if (o instanceof OrchestrationStep s) {
                             if (s.getStatus() != StepStatus.COMPLETED && s.getStatus() != StepStatus.SKIPPED) {
-                                s.setStatus(StepStatus.CANCELLED);
-                                s.setCancelReason("用户主动取消");
+                                String threadId = existingStepThreadMap.get(s.getStepId());
+                                if (threadId != null && !threadId.isEmpty()) {
+                                    // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
+                                    s.setCancelSignal(true);
+                                    s.setRewrittenInput("用户取消该操作");
+                                    s.setL2ThreadId(threadId);
+                                    // Keep status as-is (INTERRUPTED/PENDING) so L2GraphTool can pick it up
+                                    log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL_ALL cancelSignal: stepId={} intent={} l2ThreadId={}",
+                                        s.getStepId(), s.getIntent(), threadId);
+                                } else {
+                                    // No L2 subgraph — mark CANCELLED directly, will be skipped
+                                    s.setStatus(StepStatus.CANCELLED);
+                                    s.setCancelReason("用户主动取消");
+                                    log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL_ALL cancelled: stepId={} intent={}",
+                                        s.getStepId(), s.getIntent());
+                                }
                             }
                         }
                     }
-                    log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL_ALL applied");
                     break;
                 case "CANCEL":
-                    // Find step with matching intent (INTERRUPTED or PENDING), set CANCELLED
+                    // Find step with matching intent — unified: has l2ThreadId → cancelSignal, else CANCELLED
                     if (op.getIntent() != null) {
                         for (Object o : stepsMutable) {
                             if (o instanceof OrchestrationStep s) {
                                 if (op.getIntent().equals(s.getIntent())) {
-                                    s.setStatus(StepStatus.CANCELLED);
-                                    s.setCancelReason("用户主动取消");
-                                    log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL stepId={} intent={}",
-                                        s.getStepId(), s.getIntent());
+                                    String threadId = existingStepThreadMap.get(s.getStepId());
+                                    if (threadId != null && !threadId.isEmpty()) {
+                                        // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
+                                        s.setCancelSignal(true);
+                                        s.setRewrittenInput("用户取消该操作");
+                                        s.setL2ThreadId(threadId);
+                                        // Keep status as-is so L2GraphTool can pick it up
+                                        log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelSignal: stepId={} intent={} l2ThreadId={}",
+                                            s.getStepId(), s.getIntent(), threadId);
+                                    } else {
+                                        // No L2 subgraph — mark CANCELLED directly, will be skipped
+                                        s.setStatus(StepStatus.CANCELLED);
+                                        s.setCancelReason("用户主动取消");
+                                        log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelled: stepId={} intent={}",
+                                            s.getStepId(), s.getIntent());
+                                    }
                                     break;
                                 }
                             }
@@ -592,15 +627,27 @@ public class OrchestrationAgent implements DomainHandler {
         // If all operations referenced unknown intents or matched nothing,
         // no state change happened — throw to trigger Level 3 replan.
         boolean anyApplied = hasImmediateAnswer || firstInsertIndex >= 0;
+        boolean hasCancelSignalStep = false;
         if (!anyApplied) {
             // Check if CANCEL/CANCEL_ALL or MERGE actually modified anything
             for (Object o : stepsMutable) {
                 if (o instanceof OrchestrationStep s) {
                     if (s.getStatus() == StepStatus.CANCELLED
+                            || s.isCancelSignal()
                             || (s.getConditionalAnswer() != null && s.getStatus() == StepStatus.INTERRUPTED)) {
                         anyApplied = true;
-                        break;
+                        if (s.isCancelSignal()) {
+                            hasCancelSignalStep = true;
+                        }
                     }
+                }
+            }
+        } else {
+            // Also check for cancelSignal steps when ANSWER/INSERT exist
+            for (Object o : stepsMutable) {
+                if (o instanceof OrchestrationStep s && s.isCancelSignal()) {
+                    hasCancelSignalStep = true;
+                    break;
                 }
             }
         }
@@ -612,6 +659,17 @@ public class OrchestrationAgent implements DomainHandler {
         // === Update graph state ===
         Map<String, Object> updateData = new LinkedHashMap<>();
         updateData.put(OrchestrationStateKeys.STEPS, stepsMutable);
+
+        // Find first cancelSignal step index (for routing when no ANSWER/INSERT)
+        int firstCancelSignalIndex = -1;
+        String firstCancelSignalStepId = null;
+        for (Object o : stepsMutable) {
+            if (o instanceof OrchestrationStep s && s.isCancelSignal()) {
+                firstCancelSignalIndex = s.getIndex();
+                firstCancelSignalStepId = s.getStepId();
+                break;
+            }
+        }
 
         if (hasImmediateAnswer) {
             // ANSWER order=1: resume INTERRUPTED step with answer content
@@ -630,8 +688,18 @@ public class OrchestrationAgent implements DomainHandler {
             updateData.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
             updateData.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
             updateData.put("messages", List.of(new UserMessage(userInput)));
+        } else if (firstCancelSignalIndex >= 0) {
+            // No ANSWER/INSERT but cancelSignal steps exist — route to cancel step so L2GraphTool can
+            // execute executeCancelStep() → GES.cancelGraph() → clean L2 termination
+            updateData.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, firstCancelSignalIndex);
+            updateData.put(OrchestrationStateKeys.WAITING_QUESTION, "");
+            updateData.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
+            updateData.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
+            updateData.put("messages", List.of(new UserMessage(userInput)));
+            log.info("[OrchestrationAgent.applyDecomposeOperations] Routing to cancelSignal step: index={}, stepId={}",
+                firstCancelSignalIndex, firstCancelSignalStepId);
         } else {
-            // No ANSWER and no INSERT (e.g. MERGE-only, CANCEL-only) — clear WAITING_QUESTION, let graph route
+            // No ANSWER, no INSERT, no cancelSignal (e.g. MERGE-only, pure CANCEL of PENDING) — clear WAITING_QUESTION, let graph route
             updateData.put(OrchestrationStateKeys.WAITING_QUESTION, "");
             updateData.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
             updateData.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
@@ -639,7 +707,8 @@ public class OrchestrationAgent implements DomainHandler {
         }
 
         // Pass through L2_STEP_THREAD_MAP (ReplaceStrategy pattern)
-        // Also clean up: remove threadId entries for CANCELLED steps (they won't resume)
+        // Clean up: remove threadId entries for truly CANCELLED steps (no L2 to cancel, won't resume)
+        // But KEEP threadId entries for cancelSignal steps — L2GraphTool needs them to call GES.cancelGraph()
         passThroughStepThreadMap(graphState, updateData);
         @SuppressWarnings("unchecked")
         Map<String, String> stepThreadMap = (Map<String, String>) updateData.get(OrchestrationStateKeys.L2_STEP_THREAD_MAP);
@@ -647,6 +716,8 @@ public class OrchestrationAgent implements DomainHandler {
             Set<String> cancelledStepIds = new LinkedHashSet<>();
             for (Object o : stepsMutable) {
                 if (o instanceof OrchestrationStep s && s.getStatus() == StepStatus.CANCELLED) {
+                    // Only remove truly CANCELLED steps (no active L2 subgraph)
+                    // cancelSignal steps keep their threadId for L2GraphTool cancel flow
                     cancelledStepIds.add(s.getStepId());
                 }
             }
@@ -861,9 +932,10 @@ public class OrchestrationAgent implements DomainHandler {
     private Flux<StreamChunk> startOrchestration(String sessionId, String userInput) {
         log.info("[OrchestrationAgent.startOrchestration] Session={}, input={}", sessionId, userInput);
 
-        // === L1 Context Adoption: now handled by StepPreparator per-step ===
-        // StepPreparator collects L1 context for each step's domain, enriches rewrittenInput,
-        // and releases L1 resources — no need for OrchestrationAgent-level adoption.
+        // === L1 Context Scan: collect ALL interrupted L1 subgraphs across all domains ===
+        // Pass userInput for cancel signal detection — deferred release: cancelled L1 intents
+        // are NOT immediately released; instead stored in graph state for StepPreparator to handle
+        L1InterruptScanResult l1ScanResult = scanL1Interrupts(sessionId, userInput);
 
         // 创建外部状态视图
         OrchestrationStateService.OrchestrationState state = new OrchestrationStateService.OrchestrationState();
@@ -872,13 +944,38 @@ public class OrchestrationAgent implements DomainHandler {
         state.setLatestUserInput(userInput);
         stateService.saveState(sessionId, state);
 
-        // 构建 StateGraph 输入 — userInput 给 PlannerAgent（只做初步规划，改写由StepPreparator领养时做）
+        // 构建 StateGraph 输入 — userInput 给 PlannerAgent
+        // If L1 interrupts exist, append summary so PlannerAgent knows which intents are already interrupted
+        String plannerInput = userInput;
+        String l1InterruptSummary = l1ScanResult.getSummary();
+        if (l1InterruptSummary != null && !l1InterruptSummary.isEmpty()) {
+            plannerInput = userInput + "\n\n" + l1InterruptSummary;
+            log.info("[OrchestrationAgent.startOrchestration] Injected L1 interrupt context into PlannerAgent input");
+        }
+
         Map<String, Object> inputs = new LinkedHashMap<>();
-        inputs.put("messages", List.of(new UserMessage(userInput)));
-        inputs.put(OrchestrationStateKeys.ORIGINAL_REQUEST, userInput);
+        inputs.put("messages", List.of(new UserMessage(plannerInput)));
+        inputs.put(OrchestrationStateKeys.ORIGINAL_REQUEST, plannerInput);
         inputs.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
         inputs.put(OrchestrationStateKeys.ORCH_STATUS, "PLANNING");
         inputs.put(OrchestrationStateKeys.SESSION_ID, sessionId);
+
+        // Store cancelled L1 intents in graph state inputs — StepPreparator will consume them
+        // to mark matching steps as CANCELLED and release L1 resources (abort checkpoint + clear ActiveAgentInfo)
+        if (!l1ScanResult.getCancelledL1Intents().isEmpty()) {
+            List<Map<String, String>> cancelledList = l1ScanResult.getCancelledL1Intents().stream()
+                .map(c -> {
+                    Map<String, String> m = new LinkedHashMap<>();
+                    m.put("intent", c.getIntent());
+                    m.put("domain", c.getDomain());
+                    m.put("threadId", c.getThreadId());
+                    return m;
+                })
+                .toList();
+            inputs.put(OrchestrationStateKeys.CANCELLED_L1_INTENTS, cancelledList);
+            log.info("[OrchestrationAgent.startOrchestration] Stored {} cancelled L1 intents in graph state inputs",
+                cancelledList.size());
+        }
 
         // 每次新编排用唯一 threadId
         String threadId = sessionId + "-" + UUID.randomUUID().toString().substring(0, 8);
@@ -909,6 +1006,158 @@ public class OrchestrationAgent implements DomainHandler {
                 sinkRegistry.unregister(threadId);
                 return finalChunk != null ? Flux.just(finalChunk) : Flux.empty();
             }));
+    }
+
+    // ==================== L1 Interrupt Scan ====================
+
+    /**
+     * 扫描所有 domain handler 的 L1 中断上下文，构建摘要供 PlannerAgent 感知。
+     *
+     * <p>遍历 DomainServiceRegistry 中所有 handler，调用 collectL1Context(sessionId)，
+     * 汇总所有 ActiveContext（含 domain, intent, lastQuestion, userMessages），
+     * 生成结构化摘要字符串注入 PlannerAgent 输入。
+     *
+     * @return L1 中断摘要字符串，无中断时返回 null
+     */
+    private L1InterruptScanResult scanL1Interrupts(String sessionId) {
+        return scanL1Interrupts(sessionId, null);
+    }
+
+    /**
+     * 扫描所有 domain handler 的 L1 中断上下文，构建摘要供 PlannerAgent 感知。
+     *
+     * <p>遍历 DomainServiceRegistry 中所有 handler，调用 collectL1Context(sessionId)，
+     * 汇总所有 ActiveContext（含 domain, intent, lastQuestion, userMessages），
+     * 生成结构化摘要字符串注入 PlannerAgent 输入。
+     *
+     * <p>取消信号检测：如果 userInput 包含取消词（算了/取消/不要了/不X了/放弃），
+     * 则认为用户要放弃所有当前中断的 L1 意图，立即释放资源并排除出摘要。
+     * Planner 只会看到未被取消的 L1 中断（应领养的意图）。
+     *
+     * @param sessionId session ID
+     * @param userInput 用户当前输入（用于取消信号检测），null时不检测取消
+     * @return L1 中断摘要字符串，无中断时返回 null
+     */
+    /**
+     * L1 取消意图领养结果 — scanL1Interrupts 检测到取消信号时返回，
+     * startOrchestration 将其存入 graph state，StepPreparator 消费后释放 L1 资源。
+     */
+    @Data
+    static class CancelledL1Intent {
+        private final String intent;
+        private final String domain;
+        private final String threadId;
+    }
+
+    /**
+     * scanL1Interrupts 结果 — 同时返回摘要字符串和取消意图数据
+     */
+    @Data
+    static class L1InterruptScanResult {
+        private final String summary;
+        private final List<CancelledL1Intent> cancelledL1Intents;
+
+        L1InterruptScanResult(String summary, List<CancelledL1Intent> cancelledL1Intents) {
+            this.summary = summary;
+            this.cancelledL1Intents = cancelledL1Intents != null ? cancelledL1Intents : List.of();
+        }
+    }
+
+    private L1InterruptScanResult scanL1Interrupts(String sessionId, String userInput) {
+        boolean hasCancelSignal = detectCancelSignal(userInput);
+
+        List<L1ContextSnapshot.ActiveContext> allInterrupts = new ArrayList<>();
+        List<L1ContextSnapshot.ActiveContext> cancelledInterrupts = new ArrayList<>();
+
+        for (DomainHandler handler : domainServiceRegistry.getAllHandlers()) {
+            try {
+                L1ContextSnapshot snapshot = handler.collectL1Context(sessionId);
+                if (snapshot != null && !snapshot.isEmpty() && snapshot.activeContexts() != null) {
+                    if (hasCancelSignal) {
+                        cancelledInterrupts.addAll(snapshot.activeContexts());
+                    } else {
+                        allInterrupts.addAll(snapshot.activeContexts());
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("[OrchestrationAgent.scanL1Interrupts] handler={} collectL1Context failed: {}",
+                    handler.getDomainName(), e.getMessage());
+            }
+        }
+
+        // 取消信号：领养 L1 取消意图，不立即释放资源
+        // StepPreparator 会在解析 plan 后处理这些取消意图：
+        //   1. 将匹配的步骤标记为 CANCELLED
+        //   2. abort L2 checkpoint
+        //   3. release L1 ActiveAgentInfo
+        // 这保证了编排生命周期感知取消，摘要也能报告"已取消转账"
+        if (!cancelledInterrupts.isEmpty()) {
+            List<CancelledL1Intent> cancelledData = cancelledInterrupts.stream()
+                .map(ac -> new CancelledL1Intent(ac.intent(), ac.domain(), ac.threadId()))
+                .toList();
+
+            // 构建领养摘要 — 告知 Planner 这些意图需要纳入计划但标记为取消
+            StringBuilder summary = new StringBuilder();
+            summary.append("【L1中断上下文 — 以下意图已被用户明确取消，请纳入计划，系统会自动取消这些步骤】");
+            for (L1ContextSnapshot.ActiveContext ac : cancelledInterrupts) {
+                summary.append("\n- 意图: ").append(ac.intent())
+                       .append(", 域: ").append(ac.domain())
+                       .append(" (用户取消，需领养后取消)");
+            }
+            summary.append("\n注意：被取消意图的 rewrittenInput 写'用户取消该操作'即可，系统会在步骤执行前自动标记为CANCELLED并释放L1资源。");
+
+            log.info("[OrchestrationAgent.scanL1Interrupts] Adopting {} cancelled L1 interrupts (deferred release)",
+                cancelledInterrupts.size());
+            return new L1InterruptScanResult(summary.toString(), cancelledData);
+        }
+
+        if (allInterrupts.isEmpty()) {
+            return new L1InterruptScanResult(null, null);
+        }
+
+        StringBuilder summary = new StringBuilder();
+        summary.append("【L1中断上下文 — 以下意图已有L1子图中断，请结合用户话术按顺序编排，该领养的意图需纳入计划】");
+        for (L1ContextSnapshot.ActiveContext ac : allInterrupts) {
+            summary.append("\n- 意图: ").append(ac.intent());
+            summary.append(", 域: ").append(ac.domain());
+            if (ac.lastQuestion() != null && !ac.lastQuestion().isEmpty()) {
+                summary.append(", 中断提问: \"").append(ac.lastQuestion()).append("\"");
+            }
+            if (ac.userMessages() != null && !ac.userMessages().isEmpty()) {
+                summary.append(", 用户已输入: ");
+                for (String msg : ac.userMessages()) {
+                    summary.append("\"").append(msg).append("\" ");
+                }
+            }
+        }
+        summary.append("\n注意：被领养意图的 rewrittenInput 只需写用户本次输入中与该意图相关的内容，" +
+            "中断提问和用户历史交互会在步骤执行前由系统自动合并补全。");
+
+        log.info("[OrchestrationAgent.scanL1Interrupts] Found {} L1 interrupts across all domains", allInterrupts.size());
+        return new L1InterruptScanResult(summary.toString(), null);
+    }
+
+    /**
+     * 检测用户输入是否包含取消信号。
+     * 取消词：算了/取消/不要了/不X了/不想了/不用了/放弃
+     * 只有单独取消词（无新意图）时不触发——那种情况L0路由到最近活跃域，由L1处理取消。
+     * 这里只检测"取消词存在"，是否同时有新意图由L0判断路由。
+     */
+    private boolean detectCancelSignal(String userInput) {
+        if (userInput == null || userInput.isEmpty()) return false;
+        String[] cancelWords = {"算了", "取消", "不要了", "不想了", "不用了", "放弃"};
+        for (String word : cancelWords) {
+            if (userInput.contains(word)) {
+                log.info("[OrchestrationAgent.detectCancelSignal] Detected cancel signal '{}' in input", word);
+                return true;
+            }
+        }
+        // Pattern: 不X了 (e.g., 不转了, 不买了, 不查了)
+        if (userInput.matches(".*不.{1,3}了.*")) {
+            log.info("[OrchestrationAgent.detectCancelSignal] Detected cancel pattern '不X了' in input");
+            return true;
+        }
+        return false;
     }
 
     // ==================== GraphResponse 处理 ====================
