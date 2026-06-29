@@ -7,7 +7,6 @@
 {session_state}
 
 当前活跃意图: {current_agent}
-挂起的意图: {pending_agents}
 {last_question_context}
 
 ===对话历史===

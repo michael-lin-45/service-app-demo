@@ -252,12 +252,6 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
         ctx.updateDomainState(getStateKey(), ds -> ds.setDisambiguation(null));
     }
 
-    public String getPendingAgentsDescription(String sessionId) {
-        Map<String, SuspendedInfo> suspended = getAllOwnSuspended(sessionId);
-        if (suspended.isEmpty()) return "无";
-        return String.join(", ", suspended.keySet());
-    }
-
     // ==================== 主入口 ====================
 
     @Override
@@ -265,15 +259,13 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
         log.info("[{}] Handling: sessionId={}, input={}", logTag, sessionId, userInput);
 
         try {
-            String currentAgent = buildCurrentAgent(sessionId);
-            String pendingAgents = getPendingAgentsDescription(sessionId);
-
             ActiveAgentInfo activeAgentForRouting = getOwnActiveAgent(sessionId);
-            String lastQuestion = (activeAgentForRouting != null) ? activeAgentForRouting.getLastQuestion() : null;
+            boolean hasActiveAgent = activeAgentForRouting != null;
+            String lastQuestion = hasActiveAgent ? activeAgentForRouting.getLastQuestion() : null;
             String chatHistory = getFormattedChatHistory(sessionId);
 
             RoutingResult phase1 = contextRouter.route(sessionId, userInput,
-                    currentAgent, pendingAgents,
+                    buildCurrentAgent(sessionId), hasActiveAgent,
                     contextRoutingTemplatePath, domainName, chatHistory, lastQuestion);
             log.info("[{}] Phase1: routeType={}, confidence={}", logTag, phase1.getRouteType(), phase1.getConfidence());
 
@@ -283,12 +275,12 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
                     return resumeActiveAgent(sessionId, userInput, activeAgent);
                 }
 
-                if (!hasOwnSuspendedAgents(sessionId)) {
-                    log.info("[{}] FOLLOW but no context → fallback to SWITCH", logTag);
-                    phase1 = RoutingResult.builder()
-                            .routeType("SWITCH").confidence(0.5)
-                            .reasoning("FOLLOW但无活跃线程,降级为新意图").build();
-                }
+                // FOLLOW but no activeAgent (should not happen after hasActiveAgent short-circuit,
+                // but kept as defensive check)
+                log.info("[{}] FOLLOW but no activeAgent → fallback to SWITCH", logTag);
+                phase1 = RoutingResult.builder()
+                        .routeType("SWITCH").confidence(0.5)
+                        .reasoning("FOLLOW但无活跃意图,降级为新意图").build();
             }
 
             // CANCEL: user explicitly cancels current active operation
@@ -324,7 +316,6 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
 
             RoutingResolution resolution = intentResolver.resolve(sessionId, userInput, phase1, chatHistory,
                     isInDisambiguation(sessionId), disambigGroupId,
-                    hasOwnSuspendedAgents(sessionId), getAllOwnSuspended(sessionId),
                     intentRoutingTemplatePath, domainIntentScopeList);
 
             log.info("[{}] Routing resolution: status={}, intent={}, outOfDomain={}",
@@ -346,8 +337,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
                 }
             }
 
-            if (resolution.isResolved() && activeAgentForRouting != null
-                    && !"RESUME".equals(resolution.getRouteType())) {
+            if (resolution.isResolved() && activeAgentForRouting != null) {
                 String identifiedIntent = resolution.getIntentName();
                 if (identifiedIntent != null && identifiedIntent.equals(activeAgentForRouting.getIntent())) {
                     log.info("[{}] Auto-upgrade SWITCH→FOLLOW: identifiedIntent={} matches activeAgent.intent={}",
@@ -386,17 +376,17 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
 
     // ==================== 路由执行 ====================
 
+    /**
+     * 执行路由决议: intent在suspendedAgents中→resume，否则→switch new
+     * RESUME由代码根据suspendedAgents状态决定，不由LLM输出。
+     */
     private Flux<StreamChunk> executeRoute(String sessionId, RoutingResolution resolution) {
-        if (!"RESUME".equals(resolution.getRouteType())
-                && getOwnSuspendedAgent(sessionId, resolution.getIntentName()) != null) {
-            log.info("[{}] Auto-upgrade {}→RESUME for suspended intent={}",
-                    logTag, resolution.getRouteType(), resolution.getIntentName());
-            return handleResume(sessionId, resolution.getIntentName(), resolution.getRewrittenInput());
+        String intent = resolution.getIntentName();
+        if (getOwnSuspendedAgent(sessionId, intent) != null) {
+            log.info("[{}] RESUME: intent={} in suspendedAgents", logTag, intent);
+            return handleResume(sessionId, intent, resolution.getRewrittenInput());
         }
-        return switch (resolution.getRouteType()) {
-            case "RESUME" -> handleResume(sessionId, resolution.getIntentName(), resolution.getRewrittenInput());
-            default -> handleSwitchNew(sessionId, resolution.getIntentName(), resolution.getRewrittenInput());
-        };
+        return handleSwitchNew(sessionId, intent, resolution.getRewrittenInput());
     }
 
     private Flux<StreamChunk> handleSwitchNew(String sessionId, String intent, String rewrittenInput) {

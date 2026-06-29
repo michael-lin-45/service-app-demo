@@ -12,7 +12,6 @@
 {session_state}
 
 当前意图: {intent_name}
-挂起的意图: {pending_agents}
 
 消歧上下文: {disambig_context}
 
@@ -77,8 +76,8 @@
    - 例: "推荐理财""帮我选理财" → 明确指向CONSULT → is_ambiguous=false
    - 例: "解读朝朝盈" → 明确指向INTERPRET → is_ambiguous=false
 
-5. 路由判断: 意图在挂起列表中→RESUME，否则→SWITCH
-   注意: CANCEL由Phase1(ContextRouter)直接处理，不会到达Phase2。此处只需判断RESUME/SWITCH。
+5. 路由判断: 统一输出SWITCH即可。RESUME由系统根据挂起意图自动判断，不需要LLM决定。
+   注意: CANCEL由Phase1(ContextRouter)直接处理，不会到达Phase2。
 
 消歧回答处理(当消歧上下文非"无"时):
 - 用户正在回答消歧追问，简短回答是对候选意图的选择
@@ -91,10 +90,7 @@
   "intent_name": "意图名/组名/UNKNOWN",
   "rewritten_input": "改写后的自包含描述",
   "belongs_to_domain": true,
-  "route_type": "SWITCH | RESUME",
-  "resume_target": "RESUME时填意图名,否则null",
   "confidence": 0.0-1.0,
   "is_ambiguous": false,
-  "candidate_intents": [],
-  "group_id": null
+  "candidate_intents": []
 }
