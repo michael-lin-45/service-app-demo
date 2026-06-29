@@ -87,16 +87,4 @@ public class OrchestrationRelevance {
         log.info("[OrchestrationRelevance] COMPLEX (needs decomposeByIntent): '{}'", trimmed);
         return ClassificationResult.complex();
     }
-
-    // ==================== Legacy API (backward compatibility) ====================
-
-    /**
-     * Legacy API — returns true only for ANSWER classification.
-     */
-    public boolean isRelevant(String userInput, String waitingQuestion) {
-        if (waitingQuestion == null || waitingQuestion.isEmpty()) return true;
-        if (userInput == null || userInput.isBlank()) return false;
-        ClassificationResult result = classifyInput(userInput, waitingQuestion);
-        return result.getType() == InputClassification.ANSWER;
-    }
 }

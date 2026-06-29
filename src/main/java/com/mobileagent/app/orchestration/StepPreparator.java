@@ -8,7 +8,6 @@ import com.mobileagent.app.domain.L1ContextSnapshot;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.StepStatus;
-import com.mobileagent.app.orchestration.model.StepType;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.Message;
@@ -68,7 +67,6 @@ public class StepPreparator {
 
                 for (int i = 0; i < newPlannedSteps.size(); i++) {
                     OrchestrationStep ps = newPlannedSteps.get(i);
-                    // No level system — level field kept but unused
                     ps.setIndex(merged.size());
                     String newStepId = "s-ins-" + Integer.toHexString((int)(System.nanoTime() & 0xFFFFFF)) + "-" + i;
                     ps.setStepId(newStepId);
@@ -282,18 +280,10 @@ public class StepPreparator {
                 JsonNode condNode = stepNode.get("condition");
                 step.setCondition((condNode == null || condNode.isNull() || condNode.asText("").isEmpty())
                     ? null : condNode.asText());
-                // type: default EXECUTE
-                String typeStr = stepNode.path("type").asText("EXECUTE");
-                try {
-                    step.setType(StepType.valueOf(typeStr));
-                } catch (IllegalArgumentException e) {
-                    step.setType(StepType.EXECUTE);
-                }
                 step.setStatus(StepStatus.PENDING);
 
                 // Phase 2A: Generate stable stepId (s-0, s-1, s-2...)
                 step.setStepId("s-" + step.getIndex());
-                // No level system — level field kept but unused (default=1 from OrchestrationStep)
 
                 // Phase 2A: Parse dependsOnStepIndex (Planner may output it)
                 JsonNode dependsNode = stepNode.get("dependsOnStepIndex");

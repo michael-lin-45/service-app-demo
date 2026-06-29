@@ -12,12 +12,13 @@ import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.domain.L1ContextSnapshot;
 import com.mobileagent.app.orchestration.bridge.OrchestrationStateBridge;
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
-import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
+import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.memory.GlobalSessionContext;
+import com.mobileagent.app.memory.GlobalSessionStateStore;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
-import com.mobileagent.app.orchestration.model.StepType;
 import com.mobileagent.app.router.domain.DomainRouter;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import com.mobileagent.app.util.JsonParseUtils;
@@ -62,49 +63,39 @@ public class OrchestrationAgent implements DomainHandler {
     private final OrchestrationStateService stateService;
     private final OrchestrationRelevance relevance;
     private final OrchestrationStateBridge stateBridge;
-    private final Map<String, String> domainToAgentMap;
-    private final Map<String, String> agentOutputKeyMap;  // agentName → outputKey
     private final StepResultSinkRegistry sinkRegistry;
-    private final OrchestrationProperties orchestrationProperties;
     private final DomainRouter domainRouter;
     private final ChatClient decomposeChatClient;
     private final SubGraphProperties subGraphProperties;
     private final ObjectMapper objectMapper;
     private final DomainServiceRegistry domainServiceRegistry;
+    private final GlobalSessionStateStore globalSessionStore;
+    private final OrchestrationProperties orchestrationProperties;
 
     public OrchestrationAgent(CompiledGraph orchestrationGraph,
                                OrchestrationStateService stateService,
                                OrchestrationRelevance relevance,
                                OrchestrationStateBridge stateBridge,
-                               Map<String, String> domainToAgentMap,
-                               OrchestrationProperties orchestrationProperties,
                                StepResultSinkRegistry sinkRegistry,
                                DomainRouter domainRouter,
                                @Qualifier("domainChatClient") ChatClient decomposeChatClient,
                                SubGraphProperties subGraphProperties,
                                ObjectMapper objectMapper,
-                               DomainServiceRegistry domainServiceRegistry) {
+                               DomainServiceRegistry domainServiceRegistry,
+                               GlobalSessionStateStore globalSessionStore,
+                               OrchestrationProperties orchestrationProperties) {
         this.orchestrationGraph = orchestrationGraph;
         this.stateService = stateService;
         this.relevance = relevance;
         this.stateBridge = stateBridge;
-        this.domainToAgentMap = domainToAgentMap;
         this.sinkRegistry = sinkRegistry;
-        this.orchestrationProperties = orchestrationProperties;
         this.domainRouter = domainRouter;
         this.decomposeChatClient = decomposeChatClient;
         this.subGraphProperties = subGraphProperties;
         this.objectMapper = objectMapper;
         this.domainServiceRegistry = domainServiceRegistry;
-
-        // Build agentName → outputKey map from orchestration properties
-        Map<String, String> outputKeyMap = new LinkedHashMap<>();
-        for (OrchestrationProperties.AgentDefinition def : orchestrationProperties.getAgents()) {
-            if (def.getOutputKey() != null) {
-                outputKeyMap.put(def.getName(), def.getOutputKey());
-            }
-        }
-        this.agentOutputKeyMap = outputKeyMap;
+        this.globalSessionStore = globalSessionStore;
+        this.orchestrationProperties = orchestrationProperties;
     }
 
     // ==================== DomainHandler 实现 ====================
@@ -981,8 +972,6 @@ public class OrchestrationAgent implements DomainHandler {
         step.setDescription(intentConfig.getDescription());
         step.setRewrittenInput(content);
         step.setStatus(StepStatus.PENDING);
-        step.setType(StepType.EXECUTE);
-        step.setLevel(interruptedStep != null ? interruptedStep.getLevel() + 1 : 2);
         return step;
     }
 
@@ -1040,7 +1029,6 @@ public class OrchestrationAgent implements DomainHandler {
                                             String userInput, Map<String, Object> resumeData) {
         // Update external state
         extState.setStatus(OrchestrationStatus.EXECUTING);
-        extState.setLatestUserInput(userInput);
         stateService.saveState(sessionId, extState);
 
         RunnableConfig config = RunnableConfig.builder().threadId(graphThreadId).build();
@@ -1094,8 +1082,6 @@ public class OrchestrationAgent implements DomainHandler {
         // 创建外部状态视图
         OrchestrationStateService.OrchestrationState state = new OrchestrationStateService.OrchestrationState();
         state.setStatus(OrchestrationStatus.PLANNING);
-        state.setOriginalRequest(userInput);          // 原始请求（用于展示）
-        state.setLatestUserInput(userInput);
         stateService.saveState(sessionId, state);
 
         // 构建 StateGraph 输入 — userInput 给 PlannerAgent
@@ -1105,6 +1091,17 @@ public class OrchestrationAgent implements DomainHandler {
         if (l1InterruptSummary != null && !l1InterruptSummary.isEmpty()) {
             plannerInput = userInput + "\n\n" + l1InterruptSummary;
             log.info("[OrchestrationAgent.startOrchestration] Injected L1 interrupt context into PlannerAgent input");
+        }
+
+        // Inject conversation history from GlobalSessionContext so PlannerAgent can resolve
+        // references like "刚才推荐的" — needs to know what was recommended in previous turns
+        int orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
+        String conversationHistory = globalSessionStore.getOrCreate(sessionId)
+            .formatRecentItems(orchMaxMessages);
+        if (conversationHistory != null && !"(无历史对话)".equals(conversationHistory)) {
+            plannerInput = plannerInput + "\n\n【对话历史】\n" + conversationHistory;
+            log.info("[OrchestrationAgent.startOrchestration] Injected {} messages of conversation history into PlannerAgent input",
+                orchMaxMessages);
         }
 
         Map<String, Object> inputs = new LinkedHashMap<>();
@@ -1173,10 +1170,6 @@ public class OrchestrationAgent implements DomainHandler {
      *
      * @return L1 中断摘要字符串，无中断时返回 null
      */
-    private L1InterruptScanResult scanL1Interrupts(String sessionId) {
-        return scanL1Interrupts(sessionId, null);
-    }
-
     /**
      * 扫描所有 domain handler 的 L1 中断上下文，构建摘要供 PlannerAgent 感知。
      *
@@ -1340,64 +1333,7 @@ public class OrchestrationAgent implements DomainHandler {
     }
 
     /**
-     * Extract the just-completed step's result from graph state.
-     * Called when conditionCheckNode completes — at this point, the current step's
-     * result is available in the graph state (e.g. transfer_result, wealth_result).
-     */
-    private String extractCompletedStepResult(String sessionId) {
-        try {
-            OrchestrationStateService.OrchestrationState extState =
-                stateService.getOrCheckExpired(sessionId);
-            if (extState == null || extState.getGraphThreadId() == null) return null;
-
-            RunnableConfig config = RunnableConfig.builder().threadId(extState.getGraphThreadId()).build();
-            var snapshot = orchestrationGraph.getState(config);
-            if (snapshot == null || snapshot.state() == null) return null;
-            OverAllState state = snapshot.state();
-
-            // Find the current step and its domain
-            int currentIdx = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(-1);
-            List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-            if (steps == null || currentIdx < 0 || currentIdx >= steps.size()) return null;
-
-            Object stepObj = steps.get(currentIdx);
-            if (!(stepObj instanceof OrchestrationStep step)) return null;
-
-            // Only emit result for COMPLETED steps (not INTERRUPTED)
-            if (step.getStatus() != StepStatus.COMPLETED) return null;
-
-            // Find the outputKey for this step's domain agent
-            String agentName = domainToAgentMap.get(step.getDomain());
-            if (agentName == null) return null;
-
-            String outputKey = agentOutputKeyMap.get(agentName);
-            if (outputKey == null) return null;
-
-            String resultText = extractTextFromState(state, outputKey);
-            if (resultText != null && !resultText.isEmpty()) {
-                log.info("[OrchestrationAgent] Emitting step result chunk: stepId={}, domain={}, outputKey={}",
-                    step.getStepId(), step.getDomain(), outputKey);
-                return resultText;
-            }
-            return null;
-        } catch (Exception e) {
-            log.debug("[OrchestrationAgent.extractCompletedStepResult] Error: {}", e.getMessage());
-            return null;
-        }
-    }
-
-    /** 对用户关心的节点产出进度提示，内部节点返回null（不产出chunk） */
-    private static String describeNodeProgress(String nodeName) {
-        if (nodeName == null) return null;
-        return switch (nodeName) {
-            case "planNode" -> "正在制定执行计划...";
-            case "summarizeNode" -> "正在生成汇总报告...";
-            default -> null;
-        };
-    }
-
-    /**
-     * Flux 完成后提取最终结果 — 优先检测 INTERRUPTED + 方案③上下文
+     * Flux 完成后提取最终结果 — 优先检测 INTERRUPTED + sink桥接上下文
      */
     private StreamChunk extractFinalResult(String sessionId, String threadId) {
         try {
@@ -1484,58 +1420,6 @@ public class OrchestrationAgent implements DomainHandler {
         } catch (Exception e) {
             log.debug("[OrchestrationAgent.saveWaitingQuestionToStep] Error: {}", e.getMessage());
         }
-    }
-
-    /**
-     * Phase 2A: Build context prefix from recently completed steps (方案③).
-     * E.g. "本月收入8,500元。"
-     */
-    private String buildContextPrefix(OverAllState state) {
-        try {
-            List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-            if (steps == null) return "";
-
-            // Find the most recently completed step with a result
-            for (int i = steps.size() - 1; i >= 0; i--) {
-                Object obj = steps.get(i);
-                if (!(obj instanceof OrchestrationStep step)) continue;
-                if (step.getStatus() == StepStatus.COMPLETED && step.getRewrittenInput() != null) {
-                    // Check for a result in stepResults
-                    String resultKey = step.getDomain().toLowerCase() + "_result";
-                    Object result = state.value(resultKey).orElse(null);
-                    if (result != null) {
-                        String resultText = (result instanceof org.springframework.ai.chat.messages.Message msg)
-                            ? msg.getText() : result.toString();
-                        if (resultText != null && !resultText.isEmpty()) {
-                            // Truncate to reasonable length
-                            if (resultText.length() > 100) {
-                                resultText = resultText.substring(0, 100) + "...";
-                            }
-                            return resultText + "。";
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.debug("[OrchestrationAgent.buildContextPrefix] Error: {}", e.getMessage());
-        }
-        return "";
-    }
-
-    private String describeCurrentStep(OverAllState state) {
-        try {
-            int currentIdx = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
-            List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-            if (steps != null && currentIdx >= 0 && currentIdx < steps.size()) {
-                Object obj = steps.get(currentIdx);
-                if (obj instanceof OrchestrationStep step) {
-                    return step.getDescription() != null ? step.getDescription() : step.getIntent();
-                }
-            }
-        } catch (Exception e) {
-            // ignore
-        }
-        return "当前操作";
     }
 
     /** Extract current step's domain for INTERRUPTED intent — matches L0/L1/L2 pattern */
