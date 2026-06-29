@@ -437,23 +437,52 @@ public class OrchestrationAgent implements DomainHandler {
                     }
                     break;
                 case "CANCEL":
-                    // Cancel the current INTERRUPTED step — user is responding to its question.
-                    // CANCEL targets the INTERRUPTED step directly, no intent matching needed.
-                    // (If user wants to cancel all steps, that's CANCEL_ALL)
-                    if (interruptedStep != null) {
+                    // Cancel a specific step by intent — find the matching step, not just interruptedStep.
+                    if (op.getIntent() != null) {
+                        // Find the step matching op.getIntent()
+                        OrchestrationStep cancelTarget = null;
+                        for (Object o : stepsMutable) {
+                            if (o instanceof OrchestrationStep s
+                                    && op.getIntent().equals(s.getIntent())
+                                    && s.getStatus() != StepStatus.COMPLETED
+                                    && s.getStatus() != StepStatus.SKIPPED
+                                    && s.getStatus() != StepStatus.CANCELLED) {
+                                cancelTarget = s;
+                                break;
+                            }
+                        }
+                        if (cancelTarget != null) {
+                            String threadId = existingStepThreadMap.get(cancelTarget.getStepId());
+                            if (threadId != null && !threadId.isEmpty()) {
+                                // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
+                                cancelTarget.setCancelSignal(true);
+                                cancelTarget.setRewrittenInput("用户取消该操作");
+                                cancelTarget.setL2ThreadId(threadId);
+                                log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelSignal: stepId={} intent={} l2ThreadId={}",
+                                    cancelTarget.getStepId(), cancelTarget.getIntent(), threadId);
+                            } else {
+                                // No L2 subgraph — mark CANCELLED directly, will be skipped
+                                cancelTarget.setStatus(StepStatus.CANCELLED);
+                                cancelTarget.setCancelReason("用户主动取消");
+                                log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelled: stepId={} intent={}",
+                                    cancelTarget.getStepId(), cancelTarget.getIntent());
+                            }
+                        } else {
+                            log.warn("[OrchestrationAgent.applyDecomposeOperations] CANCEL: no active step found for intent={}", op.getIntent());
+                        }
+                    } else if (interruptedStep != null) {
+                        // No intent specified — cancel the interrupted step (backward compatible)
                         String threadId = existingStepThreadMap.get(interruptedStep.getStepId());
                         if (threadId != null && !threadId.isEmpty()) {
-                            // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
                             interruptedStep.setCancelSignal(true);
                             interruptedStep.setRewrittenInput("用户取消该操作");
                             interruptedStep.setL2ThreadId(threadId);
-                            log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelSignal: stepId={} intent={} l2ThreadId={}",
+                            log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelSignal (no intent): stepId={} intent={} l2ThreadId={}",
                                 interruptedStep.getStepId(), interruptedStep.getIntent(), threadId);
                         } else {
-                            // No L2 subgraph — mark CANCELLED directly, will be skipped
                             interruptedStep.setStatus(StepStatus.CANCELLED);
                             interruptedStep.setCancelReason("用户主动取消");
-                            log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelled: stepId={} intent={}",
+                            log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelled (no intent): stepId={} intent={}",
                                 interruptedStep.getStepId(), interruptedStep.getIntent());
                         }
                     }
@@ -844,12 +873,10 @@ public class OrchestrationAgent implements DomainHandler {
             updateData.put("messages", List.of(new UserMessage(userInput)));
         }
 
-        // Pass through L2_STEP_THREAD_MAP (ReplaceStrategy pattern)
         // Clean up: remove threadId entries for truly CANCELLED steps (no L2 to cancel, won't resume)
         // But KEEP threadId entries for cancelSignal steps — L2GraphTool needs them to call GES.cancelGraph()
-        passThroughStepThreadMap(graphState, updateData);
         @SuppressWarnings("unchecked")
-        Map<String, String> stepThreadMap = (Map<String, String>) updateData.get(OrchestrationStateKeys.L2_STEP_THREAD_MAP);
+        Map<String, String> stepThreadMap = (Map<String, String>) graphState.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
         if (stepThreadMap != null) {
             Set<String> cancelledStepIds = new LinkedHashSet<>();
             for (Object o : stepsMutable) {
@@ -860,7 +887,10 @@ public class OrchestrationAgent implements DomainHandler {
                 }
             }
             if (!cancelledStepIds.isEmpty()) {
-                stepThreadMap.keySet().removeAll(cancelledStepIds);
+                // Must create a mutable copy for removal, then put into updateData
+                Map<String, String> mutableMap = new LinkedHashMap<>(stepThreadMap);
+                mutableMap.keySet().removeAll(cancelledStepIds);
+                updateData.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, mutableMap);
                 log.info("[OrchestrationAgent.applyDecomposeOperations] Cleaned {} cancelled stepIds from L2_STEP_THREAD_MAP",
                     cancelledStepIds.size());
             }
@@ -1038,20 +1068,6 @@ public class OrchestrationAgent implements DomainHandler {
                 sinkRegistry.unregister(graphThreadId);
                 return finalChunk != null ? Flux.just(finalChunk) : Flux.empty();
             }));
-    }
-
-    /**
-     * Pass through L2_STEP_THREAD_MAP from current state to updates.
-     * Framework ReplaceStrategy clears registered keys not in node output,
-     * so we must explicitly carry forward any state we want to preserve.
-     */
-    private void passThroughStepThreadMap(OverAllState state, Map<String, Object> updates) {
-        if (!updates.containsKey(OrchestrationStateKeys.L2_STEP_THREAD_MAP)) {
-            Object stepThreadMap = state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
-            if (stepThreadMap != null) {
-                updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
-            }
-        }
     }
 
     // ==================== 编排生命周期 ====================

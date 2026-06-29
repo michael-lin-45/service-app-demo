@@ -139,7 +139,6 @@ public class StepPreparator {
                 log.info("[StepPreparator] REPLANNING prepared first step: stepId={}, index={}, domain={}, intent={}",
                     firstStep.getStepId(), firstStep.getIndex(), firstStep.getDomain(), firstStep.getIntent());
 
-                passThroughStepThreadMap(state, updates);
                 return updates;
             } else {
                 log.warn("[StepPreparator] REPLANNING but planNode produced no steps — aborting");
@@ -220,21 +219,7 @@ public class StepPreparator {
             step.getIndex(), stepsRaw.size(), step.getDomain(), step.getIntent(),
             describeStep(step));
 
-        passThroughStepThreadMap(state, updates);
         return updates;
-    }
-
-    /**
-     * Pass through L2_STEP_THREAD_MAP — ReplaceStrategy clears keys not in node output.
-     * Same pattern as OrchestrationCondition.passThroughStepThreadMap().
-     */
-    private void passThroughStepThreadMap(OverAllState state, Map<String, Object> updates) {
-        if (!updates.containsKey(OrchestrationStateKeys.L2_STEP_THREAD_MAP)) {
-            Object stepThreadMap = state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
-            if (stepThreadMap != null) {
-                updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
-            }
-        }
     }
 
     // ==================== Plan Parsing ====================

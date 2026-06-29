@@ -111,7 +111,6 @@ public class OrchestrationCondition {
                     currentStep.getStepId());
             }
             updates.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
-            passThroughStepThreadMap(state, updates);
             return updates;
         }
 
@@ -164,7 +163,6 @@ public class OrchestrationCondition {
                     conditionalStep.setConditionalAnswer(null);
                     conditionalStep.setStatus(StepStatus.RUNNING);
                     updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
-                    passThroughStepThreadMap(state, updates);
                     return updates;
                 }
             }
@@ -201,7 +199,6 @@ public class OrchestrationCondition {
                 updates.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
                 updates.put(OrchestrationStateKeys.WAITING_STEP_ID, interruptedStep.getStepId());
                 updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
-                passThroughStepThreadMap(state, updates);
                 return updates;
             }
 
@@ -211,20 +208,6 @@ public class OrchestrationCondition {
         }
 
         return updates;
-    }
-
-    /**
-     * Pass through L2_STEP_THREAD_MAP from current state to updates.
-     * Framework ReplaceStrategy clears registered keys not in node output,
-     * so we must explicitly carry forward any state we want to preserve.
-     */
-    private void passThroughStepThreadMap(OverAllState state, Map<String, Object> updates) {
-        if (!updates.containsKey(OrchestrationStateKeys.L2_STEP_THREAD_MAP)) {
-            Object stepThreadMap = state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
-            if (stepThreadMap != null) {
-                updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
-            }
-        }
     }
 
     // ==================== Cancel Handling ====================
