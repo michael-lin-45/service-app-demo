@@ -135,6 +135,11 @@ public class OrchestrationCondition {
             }
         }
 
+        // 3.1 Collapse pure condition-evaluation steps: if a PENDING step has the same intent
+        //     as its dependsOn step AND has a condition field, it's a redundant "condition evaluation"
+        //     step produced by the planner — evaluate the condition directly and mark COMPLETED/SKIPPED.
+        collapseRedundantConditionSteps(stepsRaw, stepResults);
+
         // 3.5 Phase 2D: Check conditional answers — evaluate after step completion
         if (currentStep != null) {
             OrchestrationStep conditionalStep = findConditionalAnswerTarget(stepsRaw, currentStep.getStepId(), stepResults);
@@ -318,6 +323,47 @@ public class OrchestrationCondition {
             }
         }
         return top;
+    }
+
+    // ==================== Redundant Condition Step Collapse ====================
+
+    /**
+     * Collapse redundant "condition evaluation" steps produced by the planner.
+     *
+     * <p>When the planner creates a separate step like "判断收入是否>10000" (same intent as
+     * the data-source step, with a condition field), that step would be routed to L2 again,
+     * producing duplicate output. This method detects such steps and resolves them inline:
+     * evaluate the condition directly and mark COMPLETED or SKIPPED — no L2 call needed.
+     *
+     * <p>Detection rule: step has a condition AND its dependsOn step has the same intent.
+     */
+    private void collapseRedundantConditionSteps(List<?> steps, Map<String, Object> stepResults) {
+        for (Object obj : steps) {
+            if (!(obj instanceof OrchestrationStep step)) continue;
+            if (step.getStatus() != StepStatus.PENDING) continue;
+            if (step.getCondition() == null || step.getCondition().isEmpty()) continue;
+            if (step.getDependsOnStepIndex() == null || step.getDependsOnStepIndex().isEmpty()) continue;
+
+            // Check if the depended-on step has the same intent
+            String[] depIds = step.getDependsOnStepIndex().split("\\s*,\\s*");
+            boolean sameIntentAsDep = false;
+            for (String depId : depIds) {
+                if (depId.isEmpty()) continue;
+                OrchestrationStep depStep = findStepByIndexOrId(depId, steps);
+                if (depStep != null && step.getIntent() != null && step.getIntent().equals(depStep.getIntent())) {
+                    sameIntentAsDep = true;
+                    break;
+                }
+            }
+
+            if (sameIntentAsDep) {
+                boolean met = evaluateStepCondition(step, steps, stepResults);
+                step.setStatus(met ? StepStatus.COMPLETED : StepStatus.SKIPPED);
+                if (!met) step.setCancelReason("条件不满足: " + step.getCondition());
+                log.info("[OrchestrationCondition] Collapsed redundant condition step: stepId={}, intent={}, condition='{}', result={}",
+                    step.getStepId(), step.getIntent(), step.getCondition(), met ? "COMPLETED" : "SKIPPED");
+            }
+        }
     }
 
     // ==================== Dependency Check ====================
