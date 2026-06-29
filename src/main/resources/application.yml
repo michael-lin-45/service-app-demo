@@ -187,7 +187,6 @@ orchestration:
   agents:
     - name: transfer_agent
       domain: TRANSFER          # ← 自动推导: routing.intents 中 domain=TRANSFER → transferGraph → 1个L2GraphTool
-      model: orchModel
       instruction: |
         你是转账领域专家。根据用户输入，选择合适的工具执行转账相关操作。
         可用工具：transfer（转账操作）。
@@ -198,7 +197,6 @@ orchestration:
 
     - name: bill_agent
       domain: BILL              # ← 自动推导: routing.intents 中 domain=BILL → billQueryGraph → 1个L2GraphTool
-      model: orchModel
       instruction: |
         你是账单查询专家。根据用户输入，使用工具查询账单信息。
         可用工具：bill_query（查询账单）。
@@ -208,7 +206,6 @@ orchestration:
 
     - name: wealth_agent
       domain: WEALTH            # ← 自动推导: routing.intents 中 domain=WEALTH → wealthConsultGraph+wealthInterpretGraph+wealthPurchaseGraph → 3个L2GraphTool
-      model: orchModel
       instruction: |
         你是理财领域专家。根据用户输入，选择合适的工具执行理财相关操作。
         可用工具：wealth_consult（理财咨询推荐）、wealth_interpret（理财产品解读）、wealth_purchase（购买理财产品）。
@@ -224,9 +221,6 @@ orchestration:
   # ★ 不再需要 routing 段 — domain→agent 映射从 agents[].domain + agents[].name 自动推导 ★
 
   global:
-    planner-model: orchPlannerModel
-    summary-model: orchModel
-    agent-model: orchModel
     recursion-limit: 50
     timeout-seconds: 300
-    observability-enabled: true
+    orch-max-messages: 6
