@@ -11,9 +11,6 @@ import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
-import com.mobileagent.app.orchestration.security.L2SecurityCheck;
-import com.mobileagent.app.orchestration.security.SecurityCheckContext;
-import com.mobileagent.app.orchestration.security.SecurityCheckResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ToolContext;
@@ -60,7 +57,6 @@ public class L2GraphTool implements StateAwareToolCallback {
     private final AtomicReference<CompiledGraph> orchestrationGraphRef;
     private final String toolName;
     private final String toolDescription;
-    private final List<L2SecurityCheck> securityChecks;
     private final ToolDefinition toolDefinition;
     private final com.mobileagent.app.orchestration.StepResultSinkRegistry sinkRegistry;
 
@@ -75,37 +71,16 @@ public class L2GraphTool implements StateAwareToolCallback {
 
     public L2GraphTool(CompiledGraph l2Graph, GraphExecutionEngine graphExecutionEngine,
                        AtomicReference<CompiledGraph> orchestrationGraphRef,
-                       String toolName, String toolDescription, List<L2SecurityCheck> securityChecks) {
-        this(l2Graph, graphExecutionEngine, orchestrationGraphRef, toolName, toolDescription, securityChecks, null);
-    }
-
-    public L2GraphTool(CompiledGraph l2Graph, GraphExecutionEngine graphExecutionEngine,
-                       AtomicReference<CompiledGraph> orchestrationGraphRef,
-                       String toolName, String toolDescription, List<L2SecurityCheck> securityChecks,
+                       String toolName, String toolDescription,
                        com.mobileagent.app.orchestration.StepResultSinkRegistry sinkRegistry) {
         this.l2Graph = l2Graph;
         this.graphExecutionEngine = graphExecutionEngine;
         this.orchestrationGraphRef = orchestrationGraphRef;
         this.toolName = toolName;
         this.toolDescription = toolDescription;
-        this.securityChecks = securityChecks != null ? securityChecks : List.of();
         this.sinkRegistry = sinkRegistry;
         this.toolDefinition = DefaultToolDefinition.builder()
             .name(toolName).description(toolDescription).inputSchema(DEFAULT_INPUT_SCHEMA).build();
-    }
-
-    // Legacy constructors
-    public L2GraphTool(CompiledGraph l2Graph, String toolName, String toolDescription, List<L2SecurityCheck> securityChecks) {
-        this(l2Graph, null, null, toolName, toolDescription, securityChecks);
-    }
-
-    public L2GraphTool(CompiledGraph l2Graph, AtomicReference<CompiledGraph> orchestrationGraphRef,
-                       String toolName, String toolDescription, List<L2SecurityCheck> securityChecks) {
-        this(l2Graph, null, orchestrationGraphRef, toolName, toolDescription, securityChecks);
-    }
-
-    public L2GraphTool(CompiledGraph l2Graph, String toolName, String toolDescription) {
-        this(l2Graph, null, null, toolName, toolDescription, List.of());
     }
 
     // ===== ToolCallback interface =====
@@ -131,17 +106,7 @@ public class L2GraphTool implements StateAwareToolCallback {
             Map<String, Object> inputs = parseToolInput(toolInput);
             String actualInput = (String) inputs.getOrDefault("user_input", "");
 
-            // 2. Security checks
-            for (L2SecurityCheck check : securityChecks) {
-                SecurityCheckResult result = check.check(SecurityCheckContext.builder()
-                    .domain(extractDomainFromToolName()).toolName(toolName)
-                    .sessionId(traceId).userInput(toolInput).parsedParams(inputs).build());
-                if (!result.isPassed()) {
-                    return "安全检查未通过: " + result.getMessage();
-                }
-            }
-
-            // 3. Determine current stepId — read from orchestration graph state
+            // 2. Determine current stepId — read from orchestration graph state
             String currentStepId = readCurrentStepId(toolContext);
             log.info("[L2GraphTool] Current stepId={} | tool={}", currentStepId, toolName);
 
@@ -158,6 +123,9 @@ public class L2GraphTool implements StateAwareToolCallback {
                 String cachedInput = interruptInputCache.get(cacheKey);
                 if (actualInput != null && actualInput.equals(cachedInput)) {
                     // Same input — ReactAgent loop, return cached result without re-executing
+                    // Return empty string so ReactAgent stops calling this tool (empty tool result
+                    // = no actionable content → agent exits tool loop). The WAITING_QUESTION is already
+                    // written into state below, so conditionCheckNode will pick it up and route to WAITING_USER.
                     String cachedQuestion = interruptCache.get(cacheKey);
                     String cachedThreadId = interruptThreadIdCache.get(cacheKey);
                     log.info("[L2GraphTool] Step already INTERRUPTED (same input, cached): stepId={}, question={}",
@@ -176,7 +144,7 @@ public class L2GraphTool implements StateAwareToolCallback {
                             cachedExtraState.put(OrchestrationStateKeys.WAITING_STEP_ID, currentStepId);
                         }
                     }
-                    return "需要用户输入: " + cachedQuestion;
+                    return "";
                 } else {
                     // Different input — user provided new answer, clear cache and execute normally
                     log.info("[L2GraphTool] Input changed for cached step, clearing cache: stepId={} cachedInput='{}' newInput='{}'",
@@ -706,8 +674,6 @@ public class L2GraphTool implements StateAwareToolCallback {
         }
     }
 
-
-    public CompiledGraph getL2Graph() { return l2Graph; }
 
     // [DEBUG-DUP] Helper for logging resume hint
     private boolean isResumeHint(ToolContext toolContext) {
