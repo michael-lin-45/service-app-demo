@@ -72,14 +72,10 @@ public class OrchestrationProperties {
         private String name;
         /** 所属领域 — 对应 routing.domains 的 key，同时用于从 routing.intents 自动推导默认 L2GraphTool */
         private String domain;
-        /** 使用的ChatModel Bean名 */
-        private String model;
         /** Agent指令 */
         private String instruction;
         /** 额外工具列表（跨域工具或同域额外graph，本域工具由 routing.intents 自动推导） */
         private List<ToolDefinition> tools = new ArrayList<>();
-        /** Hook类名列表（通过ApplicationContext动态创建） */
-        private List<String> hooks = new ArrayList<>();
         /** 输出到OverAllState的key名 */
         private String outputKey;
     }
@@ -100,19 +96,11 @@ public class OrchestrationProperties {
 
     @Data
     public static class GlobalConfig {
-        /** PlannerAgent使用的ChatModel Bean名 */
-        private String plannerModel = "orchPlannerModel";
-        /** SummaryAgent使用的ChatModel Bean名（默认与agentModel相同） */
-        private String summaryModel = "orchModel";
-        /** 域Agent使用的ChatModel Bean名（默认，可被agent级别覆盖） */
-        private String agentModel = "orchModel";
         /** 编排图递归限制 */
         private int recursionLimit = 50;
         /** 编排图超时（秒） */
         private int timeoutSeconds = 300;
-        /** 是否启用可观测性 */
-        private boolean observabilityEnabled = true;
-        /** 是否启用L1上下文领养 — 编排接管时自动扫描L1直达链路的上下文并注入PlannerAgent */
-        private boolean adoptL1Context = true;
+        /** 编排层获取对话历史的条数（用于PlannerAgent解析指代，如"刚才推荐的"） */
+        private int orchMaxMessages = 6;
     }
 }
