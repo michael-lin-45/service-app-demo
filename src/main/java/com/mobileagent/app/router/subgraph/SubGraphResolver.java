@@ -76,26 +76,24 @@ public class SubGraphResolver {
                                                     String intentRoutingTemplatePath,
                                                     String domainIntentScopeList) {
         String currentAgent = phase1Result.getRouteType() != null ? phase1Result.getRouteType() : "无";
-        String sessionState = "Phase1路由: " + phase1Result.getRouteType();
-        String disambigContext = "无";
 
         RoutingResult phase2 = subGraphRouter.rewriteAndIdentify(sessionId, userInput, phase1Result,
-                currentAgent, sessionState, disambigContext,
+                currentAgent, null, null,
                 intentRoutingTemplatePath, chatHistory, domainIntentScopeList);
         log.info("[SubGraphResolver] Phase2: intent={}, ambiguous={}, confidence={}, candidates={}",
                 phase2.getIntentName(), phase2.isAmbiguous(), phase2.getConfidence(), phase2.getCandidateIntents());
 
         if (phase2.isAmbiguous() && phase2.getCandidateIntents() != null && !phase2.getCandidateIntents().isEmpty()) {
-            if (phase2.getConfidence() < highConfidenceBypass) {
-                String groupId = resolveGroupId(phase2.getCandidateIntents());
-                if (groupId != null && subGraphRegistry.getGroup(groupId) != null) {
-                    log.info("[SubGraphResolver] Disambiguation: ambiguous + low confidence ({}) < bypass ({})",
-                            phase2.getConfidence(), highConfidenceBypass);
-                    return triggerDisambiguation(groupId, phase2);
-                }
+            // 模型主动标了is_ambiguous=true且有候选意图 → 直接触发消歧，不信任confidence
+            String groupId = resolveGroupId(phase2.getCandidateIntents());
+            if (groupId != null && subGraphRegistry.getGroup(groupId) != null) {
+                log.info("[SubGraphResolver] Disambiguation: model flagged ambiguous, candidates={}, confidence={} (bypass ignored)",
+                        phase2.getCandidateIntents(), phase2.getConfidence());
+                return triggerDisambiguation(groupId, phase2);
             }
-            log.info("[SubGraphResolver] Ambiguous but high confidence ({}) >= bypass ({}), trusting top intent: {}",
-                    phase2.getConfidence(), highConfidenceBypass, phase2.getIntentName());
+            // 候选意图不属于任何已知消歧组 → 信任首选意图
+            log.info("[SubGraphResolver] Ambiguous but candidates not in any known group, trusting top intent: {}",
+                    phase2.getIntentName());
         }
 
         String effectiveIntent = phase2.getIntentName();
@@ -174,7 +172,6 @@ public class SubGraphResolver {
         }
 
         String currentAgent = "消歧模式";
-        String sessionState = "消歧中: 意图组=" + disambiguationGroupId;
 
         StringBuilder sb = new StringBuilder();
         sb.append("系统追问: \"").append(group.getDisambiguationQuestion()).append("\"\n");
@@ -193,7 +190,7 @@ public class SubGraphResolver {
         RoutingResult rePhase1 = RoutingResult.builder()
                 .routeType("SWITCH").confidence(0.8).reasoning("消歧回答重新识别").build();
         RoutingResult phase2 = subGraphRouter.rewriteAndIdentify(sessionId, userInput, rePhase1,
-                currentAgent, sessionState, disambigContext,
+                currentAgent, null, disambigContext,
                 intentRoutingTemplatePath, chatHistory, domainIntentScopeList);
         log.info("[SubGraphResolver] Disambiguation re-identify: intent={}, ambiguous={}, confidence={}",
                 phase2.getIntentName(), phase2.isAmbiguous(), phase2.getConfidence());

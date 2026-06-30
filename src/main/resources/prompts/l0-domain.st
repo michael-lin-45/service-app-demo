@@ -180,3 +180,5 @@ ORCHESTRATION案例:
   "unsupported_feature": "当domain=UNSUPPORTED时填写具体功能名，否则null",
   "confidence": 0.0-1.0
 }
+
+/no_think

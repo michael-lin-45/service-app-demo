@@ -195,13 +195,11 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
 
     private RoutingResult runSubGraphRouter(String sessionId, String userInput, RoutingResult phase1,
                                            String currentAgent) {
-        String sessionState = "Phase1路由: " + phase1.getRouteType();
-        String disambigContext = "无";
         String domainIntentScopeList = subGraphRegistry.getDomainIntentScopeDescription(List.of(intent));
         String chatHistory = getFormattedChatHistory(sessionId);
 
         RoutingResult phase2 = subGraphRouter.rewriteAndIdentify(sessionId, userInput, phase1,
-                currentAgent, sessionState, disambigContext,
+                currentAgent, null, null,
                 intentRoutingTemplatePath, chatHistory, domainIntentScopeList);
         log.info("[{}] Phase2 SubGraphRouter: intent={}, belongsToDomain={}, rewritten=[{}]",
                 logTag, phase2.getIntentName(), phase2.isBelongsToDomain(), phase2.getRewrittenInput());

@@ -59,3 +59,5 @@
   "route_type": "FOLLOW | CANCEL | SWITCH",
   "confidence": 0.0-1.0
 }
+
+/no_think

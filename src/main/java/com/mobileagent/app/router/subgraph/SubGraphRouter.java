@@ -105,21 +105,23 @@ public class SubGraphRouter {
         String allIntentList = subGraphRegistry.getIntentListDescription();
         String scopeList = domainIntentScopeList != null ? domainIntentScopeList : allIntentList;
 
-        String mode = phase1Result.isCancel() ? "CANCEL" : "SWITCH";
+        // Disambiguation section: only inject when disambigContext has real content
+        String disambigSection = "";
+        if (disambigContext != null && !"无".equals(disambigContext) && !disambigContext.isBlank()) {
+            disambigSection = "\n消歧回答处理:\n"
+                + "- 用户正在回答消歧追问，简短回答是对候选意图的选择\n"
+                + "- 必须将用户回答映射到候选意图之一\n"
+                + "- 明确选择后不再标记is_ambiguous=true\n"
+                + "- 回答与候选意图都不相关 → intent_name=UNKNOWN\n"
+                + "\n消歧上下文:\n" + disambigContext;
+        }
 
         return template
-                .replace("{intent_list}", scopeList)
                 .replace("{intent_scope_list}", scopeList)
-                .replace("{all_intent_list}", allIntentList)
                 .replace("{message}", userInput)
-                .replace("{mode}", mode)
-                .replace("{intent_name}", currentAgent)
-                .replace("{last_agent_description}", currentAgent)
-                .replace("{last_agent_summary}", sessionState)
-                .replace("{session_state}", sessionState)
-                .replace("{disambig_context}", disambigContext)
                 .replace("{chat_history}", chatHistory)
-                .replace("{domain_name}", "");
+                .replace("{domain_name}", "")
+                .replace("{disambig_section}", disambigSection);
     }
 
     private RoutingResult parseRewriteResponse(String content, RoutingResult phase1Result) {
