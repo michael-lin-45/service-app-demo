@@ -66,8 +66,7 @@
 
 严格输出JSON，不要输出其他内容:
 {
-  "route_type": "FOLLOW | CANCEL | SWITCH",
-  "confidence": 0.0-1.0
+  "route_type": "FOLLOW | CANCEL | SWITCH"
 }
 
 /no_think

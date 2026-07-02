@@ -10,6 +10,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.Map;
+
 /**
  * 多模型配置 - L0/L1/L2各层独立ChatClient
  *
@@ -40,7 +42,17 @@ public class ModelConfig {
             @Value("${models.domain.api-key}") String apiKey,
             @Value("${models.domain.model}") String model) {
         log.info("[ModelConfig] domainChatModel: baseUrl={}, model={}", baseUrl, model);
-        return buildChatModel(baseUrl, apiKey, model);
+        OpenAiApi api = OpenAiApi.builder()
+                .baseUrl(baseUrl)
+                .apiKey(apiKey)
+                .build();
+        return OpenAiChatModel.builder()
+                .openAiApi(api)
+                .defaultOptions(OpenAiChatOptions.builder()
+                        .model(model)
+                        .extraBody(Map.of("enable_thinking", false))
+                        .build())
+                .build();
     }
 
     @Bean("domainChatClient")

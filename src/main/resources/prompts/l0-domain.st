@@ -177,8 +177,7 @@ ORCHESTRATION案例:
 严格输出JSON:
 {
   "domain": "WEALTH | TRANSFER | BILL | ORCHESTRATION | UNSUPPORTED | CHAT",
-  "unsupported_feature": "当domain=UNSUPPORTED时填写具体功能名，否则null",
-  "confidence": 0.0-1.0
+  "unsupported_feature": "当domain=UNSUPPORTED时填写具体功能名，否则null"
 }
 
 /no_think

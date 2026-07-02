@@ -44,7 +44,6 @@
   "intent_name": "意图名/UNKNOWN",
   "rewritten_input": "改写后的自包含描述",
   "belongs_to_domain": true,
-  "confidence": 0.0-1.0,
   "is_ambiguous": false,
   "candidate_intents": []
 }
