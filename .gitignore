@@ -36,5 +36,6 @@ build/
 *.log
 *.gz
 *.txt
+!docs/**/*.txt
 *.ps1
 tmp_body.json
