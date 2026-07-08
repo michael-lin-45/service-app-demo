@@ -31,3 +31,10 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Logs and temp files ###
+*.log
+*.gz
+*.txt
+*.ps1
+tmp_body.json
