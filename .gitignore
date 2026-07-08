@@ -39,3 +39,4 @@ build/
 !docs/**/*.txt
 *.ps1
 tmp_body.json
+.omo/
