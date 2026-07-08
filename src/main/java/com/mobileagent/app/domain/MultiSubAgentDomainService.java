@@ -298,7 +298,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
                         // Remove from suspendedAgents if present (interrupt writes to both active+suspended)
                         removeOwnSuspendedAgent(sessionId, intent);
 
-                        return graphExecutionEngine.cancelGraph(graph, intent, threadId)
+                        return graphExecutionEngine.cancelGraph(graph, intent, threadId, userInput)
                                 .doOnNext(chunk -> handleActiveAgentState(sessionId, chunk));
                     }
                 }

@@ -599,9 +599,9 @@ public class L2GraphTool implements StateAwareToolCallback {
             return "操作已取消";
         }
 
-        // Call GES cancelGraph — inject _cancelSignal=true + resume
+        // Call GES cancelGraph — inject _cancelSignal + resume with user input
         String intent = extractDomainFromToolName();
-        Flux<StreamChunk> resultFlux = graphExecutionEngine.cancelGraph(l2Graph, intent, l2ThreadId);
+        Flux<StreamChunk> resultFlux = graphExecutionEngine.cancelGraph(l2Graph, intent, l2ThreadId, actualInput);
 
         // Single-subscription: forward non-terminal chunks to sink + capture terminal
         Sinks.Many<StreamChunk> sink = (sinkRegistry != null && traceId != null)

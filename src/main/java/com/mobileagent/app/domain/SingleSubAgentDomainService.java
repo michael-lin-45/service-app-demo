@@ -150,7 +150,7 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
             if (graph != null) {
                 log.info("[{}] CANCEL: cancelling activeAgent intent={}, threadId={}",
                         logTag, ownActive.getIntent(), ownActive.getThreadId());
-                return graphExecutionEngine.cancelGraph(graph, ownActive.getIntent(), ownActive.getThreadId())
+                return graphExecutionEngine.cancelGraph(graph, ownActive.getIntent(), ownActive.getThreadId(), userInput)
                         .doOnNext(chunk -> handleActiveAgentState(sessionId, chunk));
             }
             // No graph → fallback SWITCH
