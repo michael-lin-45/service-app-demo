@@ -173,6 +173,7 @@ public class ModelConfig {
                 .openAiApi(api)
                 .defaultOptions(OpenAiChatOptions.builder()
                         .model(model)
+                        .extraBody(Map.of("enable_thinking", false))
                         .build())
                 .build();
     }

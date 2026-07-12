@@ -86,7 +86,14 @@
 			<optional>true</optional>
 		</dependency>
 
-		<!-- Redis (memory.type=redis时使用) -->
+		<!-- Memory Starter (Phase 0: extracted from memory branch, pruned per D5/D6) -->
+		<dependency>
+			<groupId>com.mobilebank</groupId>
+			<artifactId>mobile-bank-memory-starter</artifactId>
+			<version>1.0.0-SNAPSHOT</version>
+		</dependency>
+
+		<!-- Redis (memory.storage.hot=REDIS时使用，Redisson依赖) -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-data-redis</artifactId>

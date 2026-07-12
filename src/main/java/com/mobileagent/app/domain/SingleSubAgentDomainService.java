@@ -3,8 +3,7 @@ package com.mobileagent.app.domain;
 import com.mobileagent.app.data.RoutingResult;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.memory.model.ActiveAgentInfo;
-import com.mobileagent.app.memory.GlobalSessionContext;
-import com.mobileagent.app.memory.GlobalSessionStateStore;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.router.subgraph.ContextRouter;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.router.subgraph.SubGraphRouter;
@@ -66,7 +65,7 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
         private SubGraphRouter subGraphRouter;
         private GraphExecutionEngine graphExecutionEngine;
         private SubGraphRegistry subGraphRegistry;
-        private GlobalSessionStateStore globalSessionStore;
+        private MemorySessionStateStoreAdapter globalSessionStore;
         private long activeAgentExpireMinutes = 20;
         private int l1DomainPairs = 6;
 
@@ -81,7 +80,7 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
         public Builder subGraphRouter(SubGraphRouter subGraphRouter) { this.subGraphRouter = subGraphRouter; return this; }
         public Builder graphExecutionEngine(GraphExecutionEngine graphExecutionEngine) { this.graphExecutionEngine = graphExecutionEngine; return this; }
         public Builder subGraphRegistry(SubGraphRegistry subGraphRegistry) { this.subGraphRegistry = subGraphRegistry; return this; }
-        public Builder globalSessionStore(GlobalSessionStateStore globalSessionStore) { this.globalSessionStore = globalSessionStore; return this; }
+        public Builder globalSessionStore(MemorySessionStateStoreAdapter globalSessionStore) { this.globalSessionStore = globalSessionStore; return this; }
         public Builder activeAgentExpireMinutes(long activeAgentExpireMinutes) { this.activeAgentExpireMinutes = activeAgentExpireMinutes; return this; }
         public Builder l1DomainPairs(int l1DomainPairs) { this.l1DomainPairs = l1DomainPairs; return this; }
 
@@ -216,8 +215,7 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
 
     @Override
     public void clearSession(String sessionId) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        ctx.updateDomainState(getStateKey(), ds -> {
+        globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> {
             ds.setActiveAgent(null);
             ds.setSuspendedAgents(null);
             ds.setDisambiguation(null);

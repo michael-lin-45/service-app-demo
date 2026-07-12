@@ -1,0 +1,32 @@
+# ===================================================================
+# Mobile Bank Memory Starter — 默认配置
+# D6 pruned: removed SQLite, VectorStore, Embedding sections
+# Cold storage defaults to InMemory (not SQLite)
+# ===================================================================
+memory:
+
+  # ---------- 存储后端类型 ----------
+  storage:
+    hot: IN_MEMORY       # 热存储: IN_MEMORY / REDIS
+    cold: IN_MEMORY      # 冷存储: IN_MEMORY (默认; SQLite 可选，需自行添加依赖)
+
+  # ---------- 会话管理 ----------
+  session:
+    idle-threshold-ms: 1800000     # 30分钟空闲超时
+    evict-interval-ms: 60000       # 清理间隔(毫秒)
+    max-context-chars: 4000        # 最大上下文字符数限制
+
+  # ---------- 压缩策略 ----------
+  compression:
+    business-agent-level: ""       # 空=不启用业务 agent 级别压缩
+
+  # ---------- 层级存储策略 ----------
+  level-policies:
+    L0:
+      strategy: HOT_FOR_SPECIFIC_TYPES
+      hot-types: [USER, AGENT, AGENT_SUMMARY]
+    L1:
+      strategy: COLD_ONLY
+    L2:
+      strategy: HOT_FOR_SPECIFIC_TYPES
+      hot-types: [AGENT, AGENT_SUMMARY]

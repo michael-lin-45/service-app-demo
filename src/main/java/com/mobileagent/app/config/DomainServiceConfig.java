@@ -5,8 +5,7 @@ import com.mobileagent.app.domain.ChatService;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.domain.MultiSubAgentDomainService;
 import com.mobileagent.app.domain.SingleSubAgentDomainService;
-import com.mobileagent.app.memory.DomainStateAware;
-import com.mobileagent.app.memory.GlobalSessionStateStore;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.execution.GraphExecutionEngine;
 import com.mobileagent.app.orchestration.OrchestrationAgent;
 import com.mobileagent.app.router.subgraph.ContextRouter;
@@ -28,29 +27,11 @@ import java.util.List;
  *
  * 每个Bean构建后注册到DomainServiceRegistry，供BankController统一分发。
  *
- * DomainStateAware 注册 Bean 是轻量级的无依赖对象,
- * 仅声明 OverAllState 中的 key/strategy/initialState, 与 domain service 本身解耦,
- * 避免 domain service → GlobalSessionStateStore → KeyStrategyFactory → domain service 的循环依赖。
+ * D8: DomainStateAware beans 已删除 — DomainState 不再存储在 OverAllState,
+ * 改由 MemoryAwareGlobalSessionContext 委托到 MemorySessionState.params 管理。
  */
 @Configuration
 public class DomainServiceConfig {
-
-    // ==================== 域状态注册 (零依赖, 供 KeyStrategyFactory 自动收集) ====================
-
-    @Bean
-    public DomainStateAware transferDomainStateAware() {
-        return DomainStateAware.of("_transferState", "TRANSFER");
-    }
-
-    @Bean
-    public DomainStateAware billDomainStateAware() {
-        return DomainStateAware.of("_billState", "BILL");
-    }
-
-    @Bean
-    public DomainStateAware wealthDomainStateAware() {
-        return DomainStateAware.of("_wealthState", "WEALTH");
-    }
 
     // ==================== 转账 (1-1: TRANSFER) ====================
 
@@ -60,7 +41,7 @@ public class DomainServiceConfig {
             SubGraphRouter subGraphRouter,
             GraphExecutionEngine graphExecutionEngine,
             SubGraphRegistry subGraphRegistry,
-            GlobalSessionStateStore globalSessionStore,
+            MemorySessionStateStoreAdapter globalSessionStore,
             DomainServiceRegistry domainServiceRegistry,
             @Value("${routing.history.l1-max-pairs:6}") int l1MaxPairs) {
         SingleSubAgentDomainService service = SingleSubAgentDomainService.builder()
@@ -88,7 +69,7 @@ public class DomainServiceConfig {
             SubGraphRouter subGraphRouter,
             GraphExecutionEngine graphExecutionEngine,
             SubGraphRegistry subGraphRegistry,
-            GlobalSessionStateStore globalSessionStore,
+            MemorySessionStateStoreAdapter globalSessionStore,
             DomainServiceRegistry domainServiceRegistry,
             @Value("${routing.history.l1-max-pairs:6}") int l1MaxPairs) {
         SingleSubAgentDomainService service = SingleSubAgentDomainService.builder()
@@ -116,7 +97,7 @@ public class DomainServiceConfig {
             SubGraphResolver intentResolver,
             GraphExecutionEngine graphExecutionEngine,
             SubGraphRegistry subGraphRegistry,
-            GlobalSessionStateStore globalSessionStore,
+            MemorySessionStateStoreAdapter globalSessionStore,
             DomainServiceRegistry domainServiceRegistry,
             @Value("${routing.history.l1-max-pairs:6}") int l1MaxPairs) {
         MultiSubAgentDomainService service = MultiSubAgentDomainService.builder()

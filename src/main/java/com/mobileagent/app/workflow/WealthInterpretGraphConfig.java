@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -50,12 +51,13 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
     private final SubGraphRegistry subGraphRegistry;
 
     public WealthInterpretGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
-                                         SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
-                                         MockBankingService mockBankingService,
-                                         @Qualifier("wealthInterpretChatClient") ChatClient wealthInterpretChatClient,
-                                         ObjectMapper objectMapper,
-                                         SubGraphRegistry subGraphRegistry) {
-        super(chatModel, objectMapper, subGraphCheckpointSaverFactory);
+                                          SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
+                                          MockBankingService mockBankingService,
+                                          @Qualifier("wealthInterpretChatClient") ChatClient wealthInterpretChatClient,
+                                          ObjectMapper objectMapper,
+                                          SubGraphRegistry subGraphRegistry,
+                                          MemorySessionStateStoreAdapter adapter) {
+        super(chatModel, objectMapper, subGraphCheckpointSaverFactory, adapter);
         this.mockBankingService = mockBankingService;
         this.wealthInterpretChatClient = wealthInterpretChatClient;
         this.subGraphRegistry = subGraphRegistry;
@@ -205,11 +207,13 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
             // Map中的Flux值会被NodeExecutor.getEmbedFlux()自动检测
             // 每个ChatResponse → StreamingOutput(GRAPH_NODE_STREAMING) → StreamChunk.chunk()
             result.put("streaming_output", responseFlux);
+            result.put("_summaryContent", "解读了理财产品" + (productName != null ? productName : ""));
         } catch (Exception e) {
             log.warn("[WealthInterpretGraph.executeWealthInterpret] LLM streaming init failed, falling back to mock", e);
             // 降级: 使用mock服务返回完整结果(非流式)
             MockBankingService.WealthInterpretResult interpretResult = mockBankingService.wealthInterpret(productName);
             result.put("_outputContent", interpretResult.message());
+            result.put("_summaryContent", interpretResult.summary());
         }
 
         return result;

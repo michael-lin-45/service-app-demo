@@ -6,8 +6,7 @@ import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.memory.model.ActiveAgentInfo;
 import com.mobileagent.app.memory.model.DisambiguationState;
 import com.mobileagent.app.memory.model.DomainState;
-import com.mobileagent.app.memory.GlobalSessionContext;
-import com.mobileagent.app.memory.GlobalSessionStateStore;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.memory.model.SuspendedInfo;
 import com.mobileagent.app.router.subgraph.ContextRouter;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
@@ -72,7 +71,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
         private SubGraphResolver intentResolver;
         private GraphExecutionEngine graphExecutionEngine;
         private SubGraphRegistry subGraphRegistry;
-        private GlobalSessionStateStore globalSessionStore;
+        private MemorySessionStateStoreAdapter globalSessionStore;
         private String contextRoutingTemplatePath;
         private String intentRoutingTemplatePath;
         private String rejectedMessage;
@@ -89,7 +88,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
         public Builder intentResolver(SubGraphResolver intentResolver) { this.intentResolver = intentResolver; return this; }
         public Builder graphExecutionEngine(GraphExecutionEngine graphExecutionEngine) { this.graphExecutionEngine = graphExecutionEngine; return this; }
         public Builder subGraphRegistry(SubGraphRegistry subGraphRegistry) { this.subGraphRegistry = subGraphRegistry; return this; }
-        public Builder globalSessionStore(GlobalSessionStateStore globalSessionStore) { this.globalSessionStore = globalSessionStore; return this; }
+        public Builder globalSessionStore(MemorySessionStateStoreAdapter globalSessionStore) { this.globalSessionStore = globalSessionStore; return this; }
         public Builder contextRoutingTemplatePath(String contextRoutingTemplatePath) { this.contextRoutingTemplatePath = contextRoutingTemplatePath; return this; }
         public Builder intentRoutingTemplatePath(String intentRoutingTemplatePath) { this.intentRoutingTemplatePath = intentRoutingTemplatePath; return this; }
         public Builder rejectedMessage(String rejectedMessage) { this.rejectedMessage = rejectedMessage; return this; }
@@ -119,8 +118,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
     // ==================== suspendedAgents管理 ====================
 
     private void suspendOwnAgent(String sessionId, String intent, String threadId) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        ctx.updateDomainState(getStateKey(), ds -> {
+        globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> {
             Map<String, SuspendedInfo> suspended = ds.getSuspendedAgents();
 
             if (suspended.containsKey(intent)) {
@@ -146,13 +144,12 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
     }
 
     private SuspendedInfo getOwnSuspendedAgent(String sessionId, String intent) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        DomainState ds = ctx.getDomainState(getStateKey());
+        DomainState ds = globalSessionStore.getDomainState(sessionId, getStateKey());
         if (ds == null || ds.getSuspendedAgents() == null) return null;
 
         SuspendedInfo info = ds.getSuspendedAgents().get(intent);
         if (info != null && info.isExpired()) {
-            ctx.updateDomainState(getStateKey(), d -> {
+            globalSessionStore.updateDomainState(sessionId, getStateKey(), d -> {
                 if (d.getSuspendedAgents() != null) {
                     d.getSuspendedAgents().remove(intent);
                     if (d.getSuspendedAgents().isEmpty()) {
@@ -166,8 +163,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
     }
 
     private Map<String, SuspendedInfo> getAllOwnSuspended(String sessionId) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        DomainState ds = ctx.getDomainState(getStateKey());
+        DomainState ds = globalSessionStore.getDomainState(sessionId, getStateKey());
         if (ds == null || ds.getSuspendedAgents() == null || ds.getSuspendedAgents().isEmpty()) {
             return Collections.emptyMap();
         }
@@ -175,15 +171,14 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
         // 惰性清理过期项
         ds.getSuspendedAgents().entrySet().removeIf(e -> e.getValue().isExpired());
         if (ds.getSuspendedAgents().isEmpty()) {
-            ctx.updateDomainState(getStateKey(), d -> d.setSuspendedAgents(null));
+            globalSessionStore.updateDomainState(sessionId, getStateKey(), d -> d.setSuspendedAgents(null));
             return Collections.emptyMap();
         }
         return Collections.unmodifiableMap(new HashMap<>(ds.getSuspendedAgents()));
     }
 
     private void resumeOwnAgent(String sessionId, String intent) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        ctx.updateDomainState(getStateKey(), ds -> {
+        globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> {
             Map<String, SuspendedInfo> suspended = ds.getSuspendedAgents();
             if (suspended != null) {
                 suspended.remove(intent);
@@ -199,8 +194,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
      * that was also in suspendedAgents (interrupt writes to both activeAgent + suspendedAgents).
      */
     private void removeOwnSuspendedAgent(String sessionId, String intent) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        ctx.updateDomainState(getStateKey(), ds -> {
+        globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> {
             Map<String, SuspendedInfo> suspended = ds.getSuspendedAgents();
             if (suspended != null && suspended.containsKey(intent)) {
                 suspended.remove(intent);
@@ -213,8 +207,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
     }
 
     private boolean hasOwnSuspendedAgents(String sessionId) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        DomainState ds = ctx.getDomainState(getStateKey());
+        DomainState ds = globalSessionStore.getDomainState(sessionId, getStateKey());
         if (ds == null || ds.getSuspendedAgents() == null || ds.getSuspendedAgents().isEmpty()) {
             return false;
         }
@@ -222,7 +215,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
         // 惰性清理过期项
         ds.getSuspendedAgents().entrySet().removeIf(e -> e.getValue().isExpired());
         if (ds.getSuspendedAgents().isEmpty()) {
-            ctx.updateDomainState(getStateKey(), d -> d.setSuspendedAgents(null));
+            globalSessionStore.updateDomainState(sessionId, getStateKey(), d -> d.setSuspendedAgents(null));
             return false;
         }
         return true;
@@ -231,25 +224,21 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
     // ==================== 消歧管理 ====================
 
     private boolean isInDisambiguation(String sessionId) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        DomainState ds = ctx.getDomainState(getStateKey());
+        DomainState ds = globalSessionStore.getDomainState(sessionId, getStateKey());
         return ds != null && ds.getDisambiguation() != null;
     }
 
     private void setDisambiguationState(String sessionId, DisambiguationState state) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        ctx.updateDomainState(getStateKey(), ds -> ds.setDisambiguation(state));
+        globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> ds.setDisambiguation(state));
     }
 
     private DisambiguationState getDisambiguationState(String sessionId) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        DomainState ds = ctx.getDomainState(getStateKey());
+        DomainState ds = globalSessionStore.getDomainState(sessionId, getStateKey());
         return ds != null ? ds.getDisambiguation() : null;
     }
 
     private void clearDisambiguationState(String sessionId) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        ctx.updateDomainState(getStateKey(), ds -> ds.setDisambiguation(null));
+        globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> ds.setDisambiguation(null));
     }
 
     // ==================== 主入口 ====================
@@ -422,9 +411,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
 
         setOwnActiveAgent(sessionId, intent, threadId);
 
-        Map<String, Object> globalStateData = globalSessionStore.getOrCreate(sessionId).data();
-
-        return graphExecutionEngine.resumeGraph(graph, intent, userInput, threadId, globalStateData)
+        return graphExecutionEngine.resumeGraph(graph, intent, userInput, threadId)
                 .doOnNext(chunk -> handleActiveAgentState(sessionId, chunk));
     }
 
@@ -469,8 +456,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
         }
 
         if (!toRelease.isEmpty()) {
-            GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-            ctx.updateDomainState(getStateKey(), ds -> {
+            globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> {
                 Map<String, SuspendedInfo> sus = ds.getSuspendedAgents();
                 if (sus != null) {
                     toRelease.forEach(sus::remove);
@@ -500,8 +486,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
 
     @Override
     public void clearSession(String sessionId) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        ctx.updateDomainState(getStateKey(), ds -> {
+        globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> {
             ds.setActiveAgent(null);
             ds.setSuspendedAgents(null);
             ds.setDisambiguation(null);

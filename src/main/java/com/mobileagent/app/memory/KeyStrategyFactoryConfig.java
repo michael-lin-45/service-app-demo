@@ -16,24 +16,24 @@ import java.util.Map;
 /**
  * KeyStrategyFactory 配置 — 将 factory 作为独立 Bean
  *
- * GlobalSessionStateStore 和 RedisGlobalSessionRepository 都可以注入此 Bean。
- * DomainStateAware 实现来自 DomainServiceConfig 中的轻量注册 Bean (零依赖), 无循环依赖。
+ * D8: DomainState keys 不再注册到 OverAllState (已迁移到 MemorySessionState.params)
+ * 仅保留 L2 子图框架所需的公共 keys。
  */
 @Slf4j
 @Configuration
 public class KeyStrategyFactoryConfig {
 
     @Bean
-    public KeyStrategyFactory globalKeyStrategyFactory(List<DomainStateAware> domainStateProviders) {
-        log.info("[KeyStrategyFactory] Created with {} domain providers", domainStateProviders.size());
-        return createKeyStrategyFactory(domainStateProviders);
+    public KeyStrategyFactory globalKeyStrategyFactory() {
+        log.info("[KeyStrategyFactory] Created (D8: domain state keys removed, managed by MemorySessionState.params)");
+        return createKeyStrategyFactory();
     }
 
-    private KeyStrategyFactory createKeyStrategyFactory(List<DomainStateAware> providers) {
+    private KeyStrategyFactory createKeyStrategyFactory() {
         return () -> {
             Map<String, KeyStrategy> strategies = new HashMap<>();
 
-            // 公共 keys
+            // 公共 keys (L2 子图框架所需)
             strategies.put("messages", new AppendStrategy());
             strategies.put("_lastDomain", new ReplaceStrategy());
             strategies.put("_latestUserInput", new ReplaceStrategy());
@@ -43,17 +43,13 @@ public class KeyStrategyFactoryConfig {
             strategies.put("_outputType", new ReplaceStrategy());
             strategies.put("_isFinal", new ReplaceStrategy());
             strategies.put("_cancelSignal", new ReplaceStrategy());
-            strategies.put("_globalStateData", new ReplaceStrategy());
+            strategies.put("_sessionId", new ReplaceStrategy());
+            strategies.put("_summaryContent", new ReplaceStrategy());
 
             // Orchestration keys
             strategies.put(OrchestrationStateKeys.STEP_L2_STATUS, new ReplaceStrategy());
 
-            // 动态注册: L1 域的 DomainState key
-            for (DomainStateAware provider : providers) {
-                strategies.put(provider.getStateKey(), provider.getStateStrategy());
-                log.info("[KeyStrategyFactory] Registered domain state key: {} ({})",
-                        provider.getStateKey(), provider.getClass().getSimpleName());
-            }
+            // D8: DomainState keys 不再注册到 OverAllState — 已迁移到 MemorySessionState.params
 
             return strategies;
         };

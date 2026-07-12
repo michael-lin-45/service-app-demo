@@ -195,7 +195,7 @@ public class L2GraphTool implements StateAwareToolCallback {
                     toolName, currentStepId, l2ThreadId, resumeInput,
                     (actualInput != null && !actualInput.isEmpty()) ? "actualInput" : "LATEST_USER_INPUT");
                 clearPendingInExtraState(toolContext, currentStepId);
-                resultFlux = graphExecutionEngine.resumeGraph(l2Graph, toolName.toUpperCase(), resumeInput, l2ThreadId, null);
+                resultFlux = graphExecutionEngine.resumeGraph(l2Graph, toolName.toUpperCase(), resumeInput, l2ThreadId);
             } else {
                 l2ThreadId = traceId + "-" + toolName + "-" + (currentStepId != null ? currentStepId : "anon")
                     + "-" + System.currentTimeMillis();
@@ -204,6 +204,7 @@ public class L2GraphTool implements StateAwareToolCallback {
                 gesInput.put("messages", actualInput);
                 gesInput.put("_latestUserInput", actualInput);
                 gesInput.put("_question", null);
+                gesInput.put("_sessionId", readSessionId(toolContext));
                 resultFlux = graphExecutionEngine.executeGraph(l2Graph, toolName.toUpperCase(), gesInput, l2ThreadId);
             }
 
@@ -472,6 +473,24 @@ public class L2GraphTool implements StateAwareToolCallback {
             log.warn("[L2GraphTool] Failed to read current stepId: {}", e.getMessage());
         }
         return null;
+    }
+
+    /**
+     * Read sessionId from orchestration graph state.
+     * SESSION_ID is stored in graph state inputs by OrchestrationAgent.startOrchestration().
+     */
+    private String readSessionId(ToolContext toolContext) {
+        if (orchestrationGraphRef == null || orchestrationGraphRef.get() == null) return null;
+        try {
+            String threadId = ToolContextHelper.getConfig(toolContext).flatMap(RunnableConfig::threadId).orElse(null);
+            if (threadId == null || threadId.isEmpty()) return null;
+            var snapshot = orchestrationGraphRef.get().getState(RunnableConfig.builder().threadId(threadId).build());
+            if (snapshot == null || snapshot.state() == null) return null;
+            return snapshot.state().value(OrchestrationStateKeys.SESSION_ID, "");
+        } catch (Exception e) {
+            log.warn("[L2GraphTool] Failed to read sessionId: {}", e.getMessage());
+            return null;
+        }
     }
 
     /**

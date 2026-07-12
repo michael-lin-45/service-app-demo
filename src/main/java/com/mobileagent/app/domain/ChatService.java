@@ -1,7 +1,7 @@
 package com.mobileagent.app.domain;
 
 import com.mobileagent.app.data.StreamChunk;
-import com.mobileagent.app.memory.GlobalSessionStateStore;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -22,11 +22,11 @@ import reactor.core.publisher.Flux;
 public class ChatService implements DomainHandler {
 
     private final ChatClient chatChatClient;
-    private final GlobalSessionStateStore globalSessionStore;
+    private final MemorySessionStateStoreAdapter globalSessionStore;
     private final int chatMaxPairs;
 
     public ChatService(@Qualifier("chatChatClient") ChatClient chatChatClient,
-                       GlobalSessionStateStore globalSessionStore,
+                       MemorySessionStateStoreAdapter globalSessionStore,
                        @Value("${routing.history.chat-max-pairs:10}") int chatMaxPairs) {
         this.chatChatClient = chatChatClient;
         this.globalSessionStore = globalSessionStore;
@@ -40,7 +40,7 @@ public class ChatService implements DomainHandler {
         try {
             long startMs = System.currentTimeMillis();
 
-            String chatHistory = globalSessionStore.getOrCreate(sessionId).formatRecentMessages(chatMaxPairs);
+            String chatHistory = globalSessionStore.formatRecentMessages(sessionId, chatMaxPairs);
 
             var promptBuilder = chatChatClient.prompt()
                     .system(SYSTEM_PROMPT);

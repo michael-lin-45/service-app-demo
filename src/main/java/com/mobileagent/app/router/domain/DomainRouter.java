@@ -2,7 +2,7 @@ package com.mobileagent.app.router.domain;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.SubGraphProperties;
-import com.mobileagent.app.memory.GlobalSessionStateStore;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.orchestration.OrchestrationStateService;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.util.JsonParseUtils;
@@ -35,14 +35,14 @@ public class DomainRouter {
     private static final String ORCHESTRATION_DOMAIN = "ORCHESTRATION";
 
     private final ChatClient domainChatClient;
-    private final GlobalSessionStateStore globalSessionStore;
+    private final MemorySessionStateStoreAdapter globalSessionStore;
     private final ObjectMapper objectMapper;
     private final int l0MaxPairs;
     private final long lastDomainExpireMinutes;
     private final OrchestrationStateService orchStateService;
 
     public DomainRouter(@Qualifier("domainChatClient") ChatClient domainChatClient,
-                        GlobalSessionStateStore globalSessionStore,
+                        MemorySessionStateStoreAdapter globalSessionStore,
                         SubGraphProperties routingProperties,
                         ObjectMapper objectMapper,
                         @org.springframework.beans.factory.annotation.Value("${routing.history.l0-max-pairs:10}") int l0MaxPairs,
@@ -201,18 +201,18 @@ public class DomainRouter {
 
     private void updateLastDomain(String sessionId, String domain) {
         long expireAt = System.currentTimeMillis() + lastDomainExpireMinutes * 60 * 1000;
-        globalSessionStore.getOrCreate(sessionId).setLastDomain(domain, expireAt);
+        globalSessionStore.setLastDomain(sessionId, domain, expireAt);
         log.debug("[DomainRouter] Updated lastDomain: session={}, domain={}", sessionId, domain);
     }
 
     private String formatLastDomainContext(String sessionId) {
-        String domain = globalSessionStore.getOrCreate(sessionId).getLastDomain();
+        String domain = globalSessionStore.getLastDomain(sessionId);
         if (domain == null) return "(无)";
         return "最近活跃领域: " + domain;
     }
 
     public void clearLastDomain(String sessionId) {
-        globalSessionStore.getOrCreate(sessionId).clearLastDomain();
+        globalSessionStore.clearLastDomain(sessionId);
     }
 
     private String formatExcludedDomainsContext(Set<String> excludedDomains) {
@@ -223,7 +223,7 @@ public class DomainRouter {
     // ==================== Prompt构建 ====================
 
     private String formatChatHistory(String sessionId) {
-        return globalSessionStore.getOrCreate(sessionId).formatRecentMessages(l0MaxPairs);
+        return globalSessionStore.formatRecentMessages(sessionId, l0MaxPairs);
     }
 
     private String buildDomainPrompt(String userInput, String chatHistory, String lastDomainContext,

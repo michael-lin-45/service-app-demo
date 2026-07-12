@@ -14,8 +14,7 @@ import com.mobileagent.app.orchestration.bridge.OrchestrationStateBridge;
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
-import com.mobileagent.app.memory.GlobalSessionContext;
-import com.mobileagent.app.memory.GlobalSessionStateStore;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
@@ -69,7 +68,7 @@ public class OrchestrationAgent implements DomainHandler {
     private final SubGraphProperties subGraphProperties;
     private final ObjectMapper objectMapper;
     private final DomainServiceRegistry domainServiceRegistry;
-    private final GlobalSessionStateStore globalSessionStore;
+    private final MemorySessionStateStoreAdapter globalSessionStore;
     private final OrchestrationProperties orchestrationProperties;
 
     public OrchestrationAgent(CompiledGraph orchestrationGraph,
@@ -82,7 +81,7 @@ public class OrchestrationAgent implements DomainHandler {
                                SubGraphProperties subGraphProperties,
                                ObjectMapper objectMapper,
                                DomainServiceRegistry domainServiceRegistry,
-                               GlobalSessionStateStore globalSessionStore,
+                               MemorySessionStateStoreAdapter globalSessionStore,
                                OrchestrationProperties orchestrationProperties) {
         this.orchestrationGraph = orchestrationGraph;
         this.stateService = stateService;
@@ -1096,8 +1095,7 @@ public class OrchestrationAgent implements DomainHandler {
         // Inject conversation history from GlobalSessionContext so PlannerAgent can resolve
         // references like "刚才推荐的" — needs to know what was recommended in previous turns
         int orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
-        String conversationHistory = globalSessionStore.getOrCreate(sessionId)
-            .formatRecentItems(orchMaxMessages);
+        String conversationHistory = globalSessionStore.formatRecentItems(sessionId, orchMaxMessages);
         if (conversationHistory != null && !"(无历史对话)".equals(conversationHistory)) {
             plannerInput = plannerInput + "\n\n【对话历史】\n" + conversationHistory;
             log.info("[OrchestrationAgent.startOrchestration] Injected {} messages of conversation history into PlannerAgent input",

@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -44,8 +45,9 @@ public class TransferGraphConfig extends AbstractGraphConfig {
                                  SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
                                  MockBankingService mockBankingService,
                                  ObjectMapper objectMapper,
-                                 SubGraphRegistry subGraphRegistry) {
-        super(chatModel, objectMapper, subGraphCheckpointSaverFactory);
+                                 SubGraphRegistry subGraphRegistry,
+                                 MemorySessionStateStoreAdapter adapter) {
+        super(chatModel, objectMapper, subGraphCheckpointSaverFactory, adapter);
         this.mockBankingService = mockBankingService;
         this.subGraphRegistry = subGraphRegistry;
     }
@@ -245,6 +247,7 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         result.put("_outputContent", transferResult.message());
         result.put("_outputType", "CONFIRMATION");
         result.put("_isFinal", true);
+        result.put("_summaryContent", transferResult.summary());
         return result;
     }
 

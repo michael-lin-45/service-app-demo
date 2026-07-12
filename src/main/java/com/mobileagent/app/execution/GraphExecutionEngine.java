@@ -63,13 +63,12 @@ public class GraphExecutionEngine {
      * 恢复执行Graph — 统一返回 Flux<StreamChunk>
      */
     public Flux<StreamChunk> resumeGraph(CompiledGraph graph, String intent,
-                                          String userInput, String threadId,
-                                          Map<String, Object> globalStateData) {
+                                           String userInput, String threadId) {
         boolean streamable = subGraphRegistry.isStreamable(intent);
         if (!streamable) {
-            return resumeBlocking(graph, intent, userInput, threadId, globalStateData);
+            return resumeBlocking(graph, intent, userInput, threadId);
         }
-        return resumeStreaming(graph, intent, userInput, threadId, globalStateData);
+        return resumeStreaming(graph, intent, userInput, threadId);
     }
 
     /**
@@ -97,7 +96,7 @@ public class GraphExecutionEngine {
             log.error("[GraphExec] Cancel: failed to inject _cancelSignal, intent={}, threadId={}", intent, threadId, e);
         }
         // cancel信号已注入，走标准resume流程（userInput照常传递）
-        return resumeGraph(graph, intent, userInput, threadId, null);
+        return resumeGraph(graph, intent, userInput, threadId);
     }
 
     // ==================== 非流式路径（与原逻辑完全一致） ====================
@@ -120,17 +119,13 @@ public class GraphExecutionEngine {
     }
 
     private Flux<StreamChunk> resumeBlocking(CompiledGraph graph, String intent,
-                                              String userInput, String threadId,
-                                              Map<String, Object> globalStateData) {
+                                               String userInput, String threadId) {
         return Flux.defer(() -> {
             try {
                 RunnableConfig config = threadConfig(threadId);
                 log.info("[GraphExec] Blocking resume: intent={}, threadId={}", intent, threadId);
 
                 Map<String, Object> updateData = new HashMap<>();
-                if (globalStateData != null && !globalStateData.isEmpty()) {
-                    updateData.put("_globalStateData", globalStateData);
-                }
                 updateData.put("_latestUserInput", userInput);
                 updateData.put("_threadId", threadId);
                 RunnableConfig updatedConfig = graph.updateState(config, updateData, null);
@@ -174,16 +169,12 @@ public class GraphExecutionEngine {
     }
 
     private Flux<StreamChunk> resumeStreaming(CompiledGraph graph, String intent,
-                                               String userInput, String threadId,
-                                               Map<String, Object> globalStateData) {
+                                                String userInput, String threadId) {
         try {
             RunnableConfig config = threadConfig(threadId);
             log.info("[GraphExec] Streaming resume: intent={}, threadId={}", intent, threadId);
 
             Map<String, Object> updateData = new HashMap<>();
-            if (globalStateData != null && !globalStateData.isEmpty()) {
-                updateData.put("_globalStateData", globalStateData);
-            }
             updateData.put("_latestUserInput", userInput);
             updateData.put("_threadId", threadId);
             RunnableConfig updatedConfig = graph.updateState(config, updateData, null);
@@ -359,7 +350,16 @@ public class GraphExecutionEngine {
                     ? (String) currentState.value("_outputContent").orElse("操作已完成")
                     : "操作已完成";
 
-            log.info("[GraphExec] Graph completed: content={}", content);
+            // D16: 提取 _summaryContent (L2子图产生的业务摘要, 供未来 markBusinessCompleted 使用)
+            String summaryContent = currentState != null
+                    ? (String) currentState.value("_summaryContent").orElse(null)
+                    : null;
+            if (summaryContent != null && !summaryContent.isEmpty()) {
+                log.info("[GraphExec] Graph completed: content={}, summary={}", content, summaryContent);
+            } else {
+                log.info("[GraphExec] Graph completed: content={}", content);
+            }
+
             clearCheckpoint(graph, config, intent);
 
             return WorkflowOutput.completed(intent, content);

@@ -6,8 +6,7 @@ import com.mobileagent.app.data.RoutingResult;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.memory.model.ActiveAgentInfo;
 import com.mobileagent.app.memory.model.DomainState;
-import com.mobileagent.app.memory.GlobalSessionContext;
-import com.mobileagent.app.memory.GlobalSessionStateStore;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.execution.GraphExecutionEngine;
 import com.mobileagent.app.router.subgraph.ContextRouter;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
@@ -43,7 +42,7 @@ public abstract class AbstractDomainService implements DomainHandler {
     protected final ContextRouter contextRouter;
     protected final GraphExecutionEngine graphExecutionEngine;
     protected final SubGraphRegistry subGraphRegistry;
-    protected final GlobalSessionStateStore globalSessionStore;
+    protected final MemorySessionStateStoreAdapter globalSessionStore;
     protected final long activeAgentExpireMinutes;
     protected final int l1DomainPairs;
 
@@ -66,7 +65,7 @@ public abstract class AbstractDomainService implements DomainHandler {
                                     ContextRouter contextRouter,
                                     GraphExecutionEngine graphExecutionEngine,
                                     SubGraphRegistry subGraphRegistry,
-                                    GlobalSessionStateStore globalSessionStore,
+                                    MemorySessionStateStoreAdapter globalSessionStore,
                                     long activeAgentExpireMinutes,
                                     int l1DomainPairs) {
         this.domainName = domainName;
@@ -90,13 +89,12 @@ public abstract class AbstractDomainService implements DomainHandler {
     // ==================== activeAgent管理 (通过 GlobalSessionContext.updateDomainState) ====================
 
     protected ActiveAgentInfo getOwnActiveAgent(String sessionId) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        DomainState ds = ctx.getDomainState(getStateKey());
+        DomainState ds = globalSessionStore.getDomainState(sessionId, getStateKey());
         if (ds == null || ds.getActiveAgent() == null) return null;
 
         ActiveAgentInfo active = ds.getActiveAgent();
         if (active.isExpired()) {
-            ctx.updateDomainState(getStateKey(), d -> d.setActiveAgent(null));
+            globalSessionStore.updateDomainState(sessionId, getStateKey(), d -> d.setActiveAgent(null));
             log.info("[{}] ActiveAgent expired: session={}, intent={}", logTag, sessionId, active.getIntent());
             return null;
         }
@@ -104,20 +102,18 @@ public abstract class AbstractDomainService implements DomainHandler {
     }
 
     protected void setOwnActiveAgent(String sessionId, String intent, String threadId) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
         if (intent == null) {
-            ctx.updateDomainState(getStateKey(), ds -> ds.setActiveAgent(null));
+            globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> ds.setActiveAgent(null));
         } else {
             long now = System.currentTimeMillis();
             long expiresAt = now + activeAgentExpireMinutes * 60 * 1000;
-            ctx.updateDomainState(getStateKey(), ds ->
+            globalSessionStore.updateDomainState(sessionId, getStateKey(), ds ->
                     ds.setActiveAgent(new ActiveAgentInfo(intent, threadId, now, expiresAt)));
         }
     }
 
     protected void clearOwnActiveAgent(String sessionId) {
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        ctx.updateDomainState(getStateKey(), ds -> ds.setActiveAgent(null));
+        globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> ds.setActiveAgent(null));
     }
 
     /**
@@ -129,8 +125,7 @@ public abstract class AbstractDomainService implements DomainHandler {
      */
     protected void appendUserMessageToActiveAgent(String sessionId, String message) {
         if (message == null || message.isEmpty()) return;
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        ctx.updateDomainState(getStateKey(), ds -> {
+        globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> {
             if (ds.getActiveAgent() != null) {
                 ds.getActiveAgent().getUserMessages().add(message);
             }
@@ -142,7 +137,7 @@ public abstract class AbstractDomainService implements DomainHandler {
 
     /** 从 GlobalSessionContext.messages 获取最近X对消息 */
     protected String getFormattedChatHistory(String sessionId) {
-        return globalSessionStore.getOrCreate(sessionId).formatRecentMessages(l1DomainPairs);
+        return globalSessionStore.formatRecentMessages(sessionId, l1DomainPairs);
     }
 
     // ==================== activeAgent状态管理 ====================
@@ -153,15 +148,19 @@ public abstract class AbstractDomainService implements DomainHandler {
         ActiveAgentInfo active = getOwnActiveAgent(sessionId);
         if (active == null) return;
 
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
         if (chunk.getType() == ChunkType.INTERRUPTED && chunk.getQuestion() != null) {
-            ctx.updateDomainState(getStateKey(), ds -> {
+            globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> {
                 if (ds.getActiveAgent() != null) {
                     ds.getActiveAgent().setLastQuestion(chunk.getQuestion());
                 }
             });
         } else if (chunk.getType() == ChunkType.COMPLETE) {
-            ctx.updateDomainState(getStateKey(), ds -> {
+            // D16: L2 完成时写 AGENT_SUMMARY 到 MemorySessionState
+            String summary = chunk.getContent() != null ? chunk.getContent() : "操作已完成";
+            globalSessionStore.markBusinessCompleted(sessionId, domainName, active.getIntent(),
+                    active.getThreadId(), "L2", summary);
+
+            globalSessionStore.updateDomainState(sessionId, getStateKey(), ds -> {
                 if (ds.getActiveAgent() != null) {
                     ds.getActiveAgent().setLastQuestion(null);
                 }
@@ -194,10 +193,8 @@ public abstract class AbstractDomainService implements DomainHandler {
 
         appendUserMessageToActiveAgent(sessionId, userInput);
 
-        Map<String, Object> globalStateData = globalSessionStore.getOrCreate(sessionId).data();
-
         return graphExecutionEngine.resumeGraph(graph, active.getIntent(), userInput,
-                        active.getThreadId(), globalStateData)
+                        active.getThreadId())
                 .doOnNext(chunk -> handleActiveAgentState(sessionId, chunk));
     }
 
@@ -221,12 +218,7 @@ public abstract class AbstractDomainService implements DomainHandler {
         input.put("messages", rewrittenInput);
         input.put("_latestUserInput", rewrittenInput);
         input.put("_question", null);
-
-        Map<String, Object> globalData = globalSessionStore.getOrCreate(sessionId).data();
-        if (globalData != null && !globalData.isEmpty()) {
-            input.put("_globalStateData", globalData);
-            log.debug("[{}] Injected global OverAllState data: keys={}", logTag, globalData.keySet());
-        }
+        input.put("_sessionId", sessionId);
 
         return input;
     }

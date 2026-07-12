@@ -3,8 +3,7 @@ package com.mobileagent.app.controller;
 import com.mobileagent.app.data.ChunkType;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.domain.DomainHandler;
-import com.mobileagent.app.memory.GlobalSessionContext;
-import com.mobileagent.app.memory.GlobalSessionStateStore;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.infrastructure.SseOutputAdapter;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import com.mobileagent.app.router.domain.DomainRouter;
@@ -49,12 +48,12 @@ public class BankController {
 
     private final DomainRouter domainRouter;
     private final DomainServiceRegistry domainServiceRegistry;
-    private final GlobalSessionStateStore globalSessionStore;
+    private final MemorySessionStateStoreAdapter globalSessionStore;
     private final SseOutputAdapter sseAdapter;
 
     public BankController(DomainRouter domainRouter,
                           DomainServiceRegistry domainServiceRegistry,
-                          GlobalSessionStateStore globalSessionStore,
+                          MemorySessionStateStoreAdapter globalSessionStore,
                           SseOutputAdapter sseAdapter) {
         this.domainRouter = domainRouter;
         this.domainServiceRegistry = domainServiceRegistry;
@@ -97,12 +96,11 @@ public class BankController {
         Set<String> excludedDomains = new HashSet<>();
         AtomicInteger rerouteCount = new AtomicInteger(0);
 
-        GlobalSessionContext ctx = globalSessionStore.getOrCreate(sessionId);
-        ctx.addUserMessage(userInput);
+        globalSessionStore.addUserMessage(sessionId, userInput);
 
         // 创建Accumulator用于积累Chunk的回复
         AtomicReference<String> currentDomainRef = new AtomicReference<>();
-        AssistantAccumulator accumulator = new AssistantAccumulator(ctx, currentDomainRef);
+        AssistantAccumulator accumulator = new AssistantAccumulator(sessionId, globalSessionStore, currentDomainRef);
 
         return dispatchWithReroute(sessionId, userInput, excludedDomains, rerouteCount, currentDomainRef)
                 .doOnNext(accumulator::onChunk);
@@ -208,12 +206,15 @@ public class BankController {
      * 累积 CHUNK → 终结 chunk 时写入 messages
      */
     public static class AssistantAccumulator {
-        private final GlobalSessionContext ctx;
+        private final String sessionId;
+        private final MemorySessionStateStoreAdapter sessionStore;
         private final AtomicReference<String> domainRef;
         private final StringBuilder accumulator = new StringBuilder();
 
-        public AssistantAccumulator(GlobalSessionContext ctx, AtomicReference<String> domainRef) {
-            this.ctx = ctx;
+        public AssistantAccumulator(String sessionId, MemorySessionStateStoreAdapter sessionStore,
+                                     AtomicReference<String> domainRef) {
+            this.sessionId = sessionId;
+            this.sessionStore = sessionStore;
             this.domainRef = domainRef;
         }
 
@@ -226,7 +227,7 @@ public class BankController {
                         ? accumulator.toString()
                         : chunk.getReplyContent();
                 if (fullReply != null && !fullReply.isEmpty()) {
-                    ctx.addAssistantMessage(fullReply);
+                    sessionStore.addAssistantMessage(sessionId, fullReply);
                 }
             }
         }

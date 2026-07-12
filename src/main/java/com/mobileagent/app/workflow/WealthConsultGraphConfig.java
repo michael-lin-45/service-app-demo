@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -41,11 +42,12 @@ public class WealthConsultGraphConfig extends AbstractGraphConfig {
     private final SubGraphRegistry subGraphRegistry;
 
     public WealthConsultGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
-                                      SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
-                                      MockBankingService mockBankingService,
-                                      ObjectMapper objectMapper,
-                                      SubGraphRegistry subGraphRegistry) {
-        super(chatModel, objectMapper, subGraphCheckpointSaverFactory);
+                                       SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
+                                       MockBankingService mockBankingService,
+                                       ObjectMapper objectMapper,
+                                       SubGraphRegistry subGraphRegistry,
+                                       MemorySessionStateStoreAdapter adapter) {
+        super(chatModel, objectMapper, subGraphCheckpointSaverFactory, adapter);
         this.mockBankingService = mockBankingService;
         this.subGraphRegistry = subGraphRegistry;
     }
@@ -222,6 +224,7 @@ public class WealthConsultGraphConfig extends AbstractGraphConfig {
         result.put("_outputContent", consultResult.message());
         result.put("_outputType", "TEXT");
         result.put("_isFinal", true);
+        result.put("_summaryContent", consultResult.summary());
         return result;
     }
 

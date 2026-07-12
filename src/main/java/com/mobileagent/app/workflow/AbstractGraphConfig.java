@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.alibaba.cloud.ai.graph.action.AsyncEdgeAction;
 import com.alibaba.cloud.ai.graph.action.AsyncNodeAction;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
@@ -66,6 +67,7 @@ public abstract class AbstractGraphConfig {
     protected final ChatModel chatModel;
     protected final ObjectMapper objectMapper;
     protected final SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory;
+    protected final MemorySessionStateStoreAdapter adapter;
 
     /**
      * 自动收集的interrupt节点列表 - 由askNode()自动填充, 无需手写interruptBefore数组
@@ -77,10 +79,12 @@ public abstract class AbstractGraphConfig {
 
     protected AbstractGraphConfig(ChatModel chatModel,
                                    ObjectMapper objectMapper,
-                                   SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory) {
+                                   SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
+                                   MemorySessionStateStoreAdapter adapter) {
         this.chatModel = chatModel;
         this.objectMapper = objectMapper;
         this.subGraphCheckpointSaverFactory = subGraphCheckpointSaverFactory;
+        this.adapter = adapter;
     }
 
     // ==================== 子类必须实现 ====================
@@ -325,6 +329,7 @@ public abstract class AbstractGraphConfig {
         result.put("_isFinal", true);
         result.put("_cancelSignal", null);
         result.put("_question", null);
+        result.put("_summaryContent", "用户取消了操作");
         if (cleanupResult != null && !cleanupResult.isEmpty()) {
             result.putAll(cleanupResult);
         }
@@ -490,7 +495,8 @@ public abstract class AbstractGraphConfig {
             strategies.put("_outputType", new ReplaceStrategy());
             strategies.put("_isFinal", new ReplaceStrategy());
             strategies.put("_cancelSignal", new ReplaceStrategy());
-            strategies.put("_globalStateData", new ReplaceStrategy());
+            strategies.put("_sessionId", new ReplaceStrategy());
+            strategies.put("_summaryContent", new ReplaceStrategy());
             // 子类自定义keys
             registerCustomKeys(strategies);
             return strategies;

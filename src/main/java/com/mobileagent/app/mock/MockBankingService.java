@@ -258,18 +258,42 @@ public class MockBankingService {
     }
 
     public record TransferResult(boolean success, String receiver, BigDecimal amount,
-                                  String purpose, String txnId, String message) {}
+                                  String purpose, String txnId, String message, String summary) {
+        public TransferResult(boolean success, String receiver, BigDecimal amount,
+                              String purpose, String txnId, String message) {
+            this(success, receiver, amount, purpose, txnId, message, "完成了转账操作");
+        }
+    }
 
     public record BillQueryResult(boolean success, String timePeriod, String expenseType,
-                                   List<BillItem> items, BigDecimal total, String message) {}
+                                   List<BillItem> items, BigDecimal total, String message, String summary) {
+        public BillQueryResult(boolean success, String timePeriod, String expenseType,
+                               List<BillItem> items, BigDecimal total, String message) {
+            this(success, timePeriod, expenseType, items, total, message, "查询了账单信息");
+        }
+    }
 
     public record BillItem(String type, BigDecimal amount, LocalDate date) {}
 
-    public record WealthConsultResult(boolean success, String riskLevel, String focusArea, String message) {}
+    public record WealthConsultResult(boolean success, String riskLevel, String focusArea, String message, String summary) {
+        public WealthConsultResult(boolean success, String riskLevel, String focusArea, String message) {
+            this(success, riskLevel, focusArea, message, "咨询了理财产品推荐");
+        }
+    }
 
-    public record WealthInterpretResult(boolean success, String productName, String message) {}
+    public record WealthInterpretResult(boolean success, String productName, String message, String summary) {
+        public WealthInterpretResult(boolean success, String productName, String message) {
+            this(success, productName, message, "解读了理财产品");
+        }
+    }
 
     public record WealthPurchaseResult(boolean success, String productName, BigDecimal shareCount,
                                         BigDecimal unitPrice, BigDecimal totalAmount,
-                                        String orderId, String message) {}
+                                        String orderId, String message, String summary) {
+        public WealthPurchaseResult(boolean success, String productName, BigDecimal shareCount,
+                                    BigDecimal unitPrice, BigDecimal totalAmount,
+                                    String orderId, String message) {
+            this(success, productName, shareCount, unitPrice, totalAmount, orderId, message, "购买了理财产品");
+        }
+    }
 }
