@@ -1,7 +1,5 @@
 package com.mobileagent.app.memory;
 
-import com.alibaba.cloud.ai.graph.KeyStrategyFactory;
-import com.alibaba.cloud.ai.graph.OverAllState;
 import com.mobilebank.memory.IntentKey;
 import com.mobilebank.memory.MemoryStoreService;
 import com.mobilebank.memory.session.MemorySessionManager;
@@ -11,333 +9,278 @@ import com.mobilebank.memory.message.MessageType;
 import com.mobilebank.memory.message.MemoryRecord;
 import com.mobileagent.app.memory.model.DomainState;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
- * MemorySessionStateStoreAdapter — Aggregate Root (D1)
+ * MemorySessionStateStoreAdapter — 纯委托层 (D1/D2/D9/D14)
  *
- * 替代 GlobalSessionStateStore，统一管理:
- * 1. OverAllState (L2 子图框架 keys) — 走 KeyStrategyFactory 注册
- * 2. MemorySessionManager (消息持久化 + DomainState) — 走 memory-starter
+ * 所有操作委托到 MemorySessionManager + MemoryStoreService。
+ * 不持有 OverAllState，不持有 GlobalSessionContext（已删除）。
  *
- * D11: GlobalSessionRepository 已删除，session 存储内化为 ConcurrentHashMap
- *
- * 写穿透 (write-through):
- * - addUserMessage / addAssistantMessage → 同时写 OverAllState.messages + MemorySessionManager
- * - formatRecentMessages → 优先从 MemorySessionManager 读取（D17: 可按 MessageType 过滤）
- * - domainState 操作 → 走 MemorySessionState.params (D8: DomainState 迁移出 OverAllState)
+ * D1: MemorySessionManager is Aggregate Root
+ * D2: 编排状态(messages/lastDomain/domainState) 全部迁入 MemorySessionState
+ * D9: globalKeyStrategyFactory 中 session 级 key 注册已删除
+ * D14: data()/value() 已随 GlobalSessionContext 删除
  */
 @Slf4j
 @Component
 public class MemorySessionStateStoreAdapter {
 
-    private final KeyStrategyFactory keyStrategyFactory;
     private final MemorySessionManager<SessionStateInterface> memorySessionManager;
     private final MemoryStoreService memoryStoreService;
-    private final int maxStoredPairs;
 
-    /** D11: 内化 session 存储 — 替代 GlobalSessionRepository */
-    private final ConcurrentHashMap<String, GlobalSessionContext> sessionStore = new ConcurrentHashMap<>();
+    /** D2: lastDomain 存储 — 迁移自 OverAllState._lastDomain，与 Memory 分支一致 */
+    private final ConcurrentHashMap<String, Map<String, Object>> sessionData = new ConcurrentHashMap<>();
+
+    /** D2: lastDomain record — 迁移自 GlobalSessionContext.LastDomainEntry */
+    public record LastDomainEntry(String domain, long expireAt) {
+        boolean isExpired() {
+            return System.currentTimeMillis() > expireAt;
+        }
+    }
 
     public MemorySessionStateStoreAdapter(
-            @Qualifier("globalKeyStrategyFactory") KeyStrategyFactory keyStrategyFactory,
             MemorySessionManager<SessionStateInterface> memorySessionManager,
-            MemoryStoreService memoryStoreService,
-            @Value("${routing.history.max-stored-pairs:20}") int maxStoredPairs) {
-        this.keyStrategyFactory = keyStrategyFactory;
+            MemoryStoreService memoryStoreService) {
         this.memorySessionManager = memorySessionManager;
         this.memoryStoreService = memoryStoreService;
-        this.maxStoredPairs = maxStoredPairs;
-        log.info("[MemorySessionStateStoreAdapter] Initialized, memorySessionManager={}, maxStoredPairs={}",
-                memorySessionManager.getClass().getSimpleName(), maxStoredPairs);
+        log.info("[MemorySessionStateStoreAdapter] Initialized as pure delegation layer (D1/D2/D9/D14)");
     }
 
-    // ==================== GlobalSessionContext 管理 ====================
+    // ==================== 消息写入 (D1: 委托到 MemorySessionManager) ====================
 
-    /** 获取或创建 session 的 GlobalSessionContext */
-    public GlobalSessionContext getOrCreate(String sessionId) {
-        GlobalSessionContext ctx = sessionStore.get(sessionId);
-        if (ctx != null) return ctx;
-        return createAndStore(sessionId);
-    }
-
-    private GlobalSessionContext createAndStore(String sessionId) {
-        log.info("[MemorySessionStateStoreAdapter] Creating new GlobalSessionContext for sessionId={}", sessionId);
-
-        OverAllState state = new OverAllState();
-        state.registerKeyAndStrategy(keyStrategyFactory.apply());
-
-        // D1: 同时创建 MemorySessionManager 中的 session（消息持久化通道）
-        SessionStateInterface memoryState = memorySessionManager.getOrCreateSession(sessionId);
-
-        GlobalSessionContext ctx = new MemoryAwareGlobalSessionContext(
-                sessionId, state, maxStoredPairs, memoryState, memoryStoreService);
-        sessionStore.put(sessionId, ctx);
-        return ctx;
-    }
-
-    // ==================== Session-level API (sessionId 作为第一个参数) ====================
-
-    /** 写穿透: 用户消息 */
+    /** 写穿透: 用户消息 — 写 MemorySessionState + 持久化 */
     public void addUserMessage(String sessionId, String content) {
-        getOrCreate(sessionId).addUserMessage(content);
+        MemorySessionState state = ensureSession(sessionId);
+        ensureUserId(state, sessionId);
+        MemoryRecord record = new MemoryRecord("user", content, "L0", null, null, null, LocalDateTime.now());
+        record.setSessionId(sessionId);
+        record.setUserId(state.getUserId());
+        state.addMessage(record);
+        persistToHot(state, record);
+        log.debug("[Adapter] addUserMessage: sessionId={}", sessionId);
     }
 
-    /** 写穿透: 助手消息 */
+    /** 写穿透: 助手消息 — 写 MemorySessionState + 持久化 */
     public void addAssistantMessage(String sessionId, String content) {
-        getOrCreate(sessionId).addAssistantMessage(content);
+        MemorySessionState state = ensureSession(sessionId);
+        ensureUserId(state, sessionId);
+        MemoryRecord record = new MemoryRecord("assistant", content, "L0", null, null, null, LocalDateTime.now());
+        record.setSessionId(sessionId);
+        record.setUserId(state.getUserId());
+        state.addMessage(record);
+        persistToHot(state, record);
+        log.debug("[Adapter] addAssistantMessage: sessionId={}", sessionId);
     }
 
-    /** 格式化最近对话历史 */
+    // ==================== 消息读取 (D2: 从 MemorySessionState 读取，不走 OverAllState) ====================
+
+    /** 格式化最近对话历史 — 从 MemorySessionState.getCompressedMessages() 读取 */
     public String formatRecentMessages(String sessionId, int maxPairs) {
-        return getOrCreate(sessionId).formatRecentMessages(maxPairs);
+        return formatHistory(sessionId, maxPairs, null);
     }
 
-    /** 格式化最近N条消息 */
+    /** 格式化最近N条消息 — 直接读 messageQueue */
     public String formatRecentItems(String sessionId, int maxItems) {
-        return getOrCreate(sessionId).formatRecentItems(maxItems);
+        MemorySessionState state = getSession(sessionId);
+        if (state == null) return "(无历史对话)";
+
+        List<MemoryRecord> records = new ArrayList<>(state.getMessageQueue());
+        if (records.isEmpty()) return "(无历史对话)";
+
+        int start = Math.max(0, records.size() - maxItems);
+        List<MemoryRecord> recent = records.subList(start, records.size());
+        return formatRecords(recent);
     }
 
     /** 获取格式化聊天历史 (D17: 按 MessageType 过滤) */
-    public String getFormattedChatHistory(String sessionId, int maxPairs, java.util.Set<MessageType> msgTypes) {
-        GlobalSessionContext ctx = getOrCreate(sessionId);
-        if (ctx instanceof MemoryAwareGlobalSessionContext mactx) {
-            return mactx.getFormattedChatHistory(maxPairs, msgTypes);
-        }
-        return ctx.formatRecentMessages(maxPairs);
+    public String getFormattedChatHistory(String sessionId, int maxPairs, Set<MessageType> msgTypes) {
+        return formatHistory(sessionId, maxPairs, msgTypes);
     }
+
+    // ==================== lastDomain 管理 (D2: 迁移自 OverAllState._lastDomain) ====================
 
     /** 设置最近路由领域 */
     public void setLastDomain(String sessionId, String domain, long expireAt) {
-        getOrCreate(sessionId).setLastDomain(domain, expireAt);
+        Map<String, Object> data = sessionData.computeIfAbsent(sessionId, k -> new ConcurrentHashMap<>());
+        data.put("_lastDomain", new LastDomainEntry(domain, expireAt));
     }
 
     /** 获取最近路由领域 */
     public String getLastDomain(String sessionId) {
-        return getOrCreate(sessionId).getLastDomain();
+        Map<String, Object> data = sessionData.get(sessionId);
+        if (data == null) return null;
+        Object obj = data.get("_lastDomain");
+        LastDomainEntry entry = obj instanceof LastDomainEntry e ? e : null;
+        if (entry == null || entry.isExpired()) return null;
+        return entry.domain();
     }
 
     /** 清除最近路由领域 */
     public void clearLastDomain(String sessionId) {
-        getOrCreate(sessionId).clearLastDomain();
-    }
-
-    /** 读取 DomainState */
-    public DomainState getDomainState(String sessionId, String stateKey) {
-        return getOrCreate(sessionId).getDomainState(stateKey);
-    }
-
-    /** 更新 DomainState */
-    public void updateDomainState(String sessionId, String stateKey, Consumer<DomainState> modifier) {
-        getOrCreate(sessionId).updateDomainState(stateKey, modifier);
-    }
-
-    /** 标记业务完成 (D16) */
-    public void markBusinessCompleted(String sessionId, String domain, String agent, String agentId, String agentLevel, String summary) {
-        GlobalSessionContext ctx = getOrCreate(sessionId);
-        if (ctx instanceof MemoryAwareGlobalSessionContext mactx) {
-            mactx.markBusinessCompleted(domain, agent, agentId, agentLevel, summary);
+        Map<String, Object> data = sessionData.get(sessionId);
+        if (data != null) {
+            data.remove("_lastDomain");
         }
+    }
+
+    // ==================== DomainState 读写 (D8: 走 MemorySessionState.params) ====================
+
+    private static final String DOMAIN_STATE_KEY = "domainState";
+
+    /** 读取 DomainState — 从 MemorySessionState.params 读取 (D8) */
+    public DomainState getDomainState(String sessionId, String stateKey) {
+        MemorySessionState state = getSession(sessionId);
+        if (state == null) return null;
+        String domain = domainKeyFromStateKey(stateKey);
+        Map<String, Object> domainParams = state.getParams().get(IntentKey.of(domain, "_state"));
+        if (domainParams == null) return null;
+        Object obj = domainParams.get(DOMAIN_STATE_KEY);
+        if (obj instanceof DomainState ds) return ds;
+        return null;
+    }
+
+    /** 更新 DomainState — read-modify-write 封装 (D8) */
+    public synchronized void updateDomainState(String sessionId, String stateKey, Consumer<DomainState> modifier) {
+        MemorySessionState state = ensureSession(sessionId);
+        String domain = domainKeyFromStateKey(stateKey);
+        Map<String, Object> domainParams = state.getParams()
+                .computeIfAbsent(IntentKey.of(domain, "_state"), k -> new java.util.HashMap<>());
+        DomainState ds = (DomainState) domainParams.computeIfAbsent(
+                DOMAIN_STATE_KEY, k -> new DomainState(domain));
+        modifier.accept(ds);
+        log.trace("[Adapter] updateDomainState: domain={}", domain);
+    }
+
+    // ==================== D16: 业务完成标记 ====================
+
+    /** 标记业务完成 — 写 AGENT_SUMMARY 到 MemorySessionState + 持久化 */
+    public void markBusinessCompleted(String sessionId, String domain, String agent, String agentId, String agentLevel, String summary) {
+        MemorySessionState state = getSession(sessionId);
+        if (state == null) return;
+        state.markBusinessCompleted(domain, agent, agentId, agentLevel, summary);
+        log.debug("[Adapter] markBusinessCompleted: domain={}, agent={}", domain, agent);
     }
 
     // ==================== Session 生命周期 ====================
 
-    /** 清理 session (BankController.clearSession 时调用) */
+    /** 清理 session */
     public void clearSession(String sessionId) {
-        sessionStore.remove(sessionId);
+        memorySessionManager.updateSession(sessionId, s -> {
+            if (s instanceof MemorySessionState mss) {
+                mss.getMessageQueue().clear();
+            }
+        });
+        sessionData.remove(sessionId);
         memoryStoreService.deleteMessagesBySession(sessionId);
-        log.info("[MemorySessionStateStoreAdapter] Cleared session: sessionId={}", sessionId);
+        log.info("[Adapter] Cleared session: sessionId={}", sessionId);
     }
 
-    /**
-     * MemoryAwareGlobalSessionContext — 扩展 GlobalSessionContext，添加写穿透
-     *
-     * D1: 消息写入时同时写入 MemorySessionManager (持久化通道)
-     * D8: DomainState 迁移到 MemorySessionState.params (不再走 OverAllState)
-     * D16: markBusinessCompleted → 写 AGENT_SUMMARY 到 MemorySessionState
-     */
-    public static class MemoryAwareGlobalSessionContext extends GlobalSessionContext {
+    // ==================== 内部方法 ====================
 
-        private static final String DOMAIN_STATE_KEY = "domainState";
-
-        private final SessionStateInterface memoryState;
-        private final MemoryStoreService storeService;
-
-        public MemoryAwareGlobalSessionContext(String sessionId, OverAllState state,
-                                                int maxStoredPairs,
-                                                SessionStateInterface memoryState,
-                                                MemoryStoreService storeService) {
-            super(sessionId, state, maxStoredPairs);
-            this.memoryState = memoryState;
-            this.storeService = storeService;
+    /** 获取或创建 MemorySessionState */
+    private MemorySessionState ensureSession(String sessionId) {
+        SessionStateInterface state = memorySessionManager.getOrCreateSession(sessionId);
+        if (state instanceof MemorySessionState mss) {
+            return mss;
         }
+        // fallback: 不应该发生，但防御性处理
+        log.warn("[Adapter] Session is not MemorySessionState: sessionId={}, type={}", sessionId, state.getClass().getSimpleName());
+        return null;
+    }
 
-        /**
-         * D1: 写穿透 — 用户消息同时写入 OverAllState.messages + MemorySessionManager
-         *
-         * BankController 调用时 domain=null, level="L0", agent=null（路由前未知）
-         */
-        @Override
-        public void addUserMessage(String content) {
-            // 原有通道: OverAllState
-            super.addUserMessage(content);
-            // 新通道: MemorySessionManager (持久化)
-            writeToMemory(MessageType.USER, content, null, "L0", null, null);
+    /** 获取已有 MemorySessionState (不创建) */
+    private MemorySessionState getSession(String sessionId) {
+        SessionStateInterface state = memorySessionManager.getSession(sessionId);
+        if (state instanceof MemorySessionState mss) {
+            return mss;
         }
+        return null;
+    }
 
-        /**
-         * D1: 写穿透 — 助手消息同时写入 OverAllState.messages + MemorySessionManager
-         */
-        @Override
-        public void addAssistantMessage(String content) {
-            // 原有通道: OverAllState
-            super.addAssistantMessage(content);
-            // 新通道: MemorySessionManager (持久化)
-            writeToMemory(MessageType.ASSISTANT, content, null, "L0", null, null);
+    /** 确保 userId 不为空 — 持久化需要 userId */
+    private void ensureUserId(MemorySessionState state, String sessionId) {
+        if (state.getUserId() == null || state.getUserId().isEmpty()) {
+            String userId = "user_" + sessionId.replace("-", "_");
+            state.setUserId(userId);
         }
+    }
 
-        // ==================== D8: DomainState 迁移到 MemorySessionState.params ====================
-
-        /**
-         * D8: 读取 DomainState — 从 MemorySessionState.params 读取 (不再走 OverAllState)
-         *
-         * 存储结构: params[IntentKey.of(domain, "_state")]["domainState"] = DomainState POJO
-         * POJO by reference, 零序列化开销
-         */
-        @Override
-        public DomainState getDomainState(String stateKey) {
-            String domain = domainKeyFromStateKey(stateKey);
-            Map<String, Object> domainParams = memoryState.getParams()
-                    .get(IntentKey.of(domain, "_state"));
-            if (domainParams == null) return null;
-            Object obj = domainParams.get(DOMAIN_STATE_KEY);
-            if (obj instanceof DomainState ds) return ds;
-            return null;
+    /** 持久化到热存储 */
+    private void persistToHot(MemorySessionState state, MemoryRecord record) {
+        try {
+            memoryStoreService.saveToHotOnlySync(state, record.getMsgType(), record.getContent(),
+                    record.getAgentLevel(), record.getDomain(), record.getAgent(), record.getAgentId());
+        } catch (Exception e) {
+            log.warn("[Adapter] persistToHot failed: {}", e.getMessage());
+            // 不阻断主流程 — 持久化失败不应影响业务
         }
+    }
 
-        /**
-         * D8: 更新 DomainState — read-modify-write 封装 (不再走 OverAllState)
-         *
-         * 与原 GlobalSessionContext.updateDomainState() 签名完全一致，
-         * 所有 20+ 调用点无需修改。
-         *
-         * DomainState 是 mutable POJO，modifier 就地修改，
-         * computeIfAbsent 保证首次访问时自动创建。
-         */
-        @Override
-        public synchronized void updateDomainState(String stateKey, Consumer<DomainState> modifier) {
-            String domain = domainKeyFromStateKey(stateKey);
-            Map<String, Object> domainParams = memoryState.getParams()
-                    .computeIfAbsent(IntentKey.of(domain, "_state"), k -> new java.util.HashMap<>());
-            DomainState ds = (DomainState) domainParams.computeIfAbsent(
-                    DOMAIN_STATE_KEY, k -> new DomainState(domain));
-            modifier.accept(ds);
-            log.trace("[MemoryAwareGlobalSessionContext] updateDomainState: domain={}", domain);
-        }
+    /** 格式化聊天历史 (公共逻辑) — 直接读 messageQueue，不走 getCompressedMessages 的缓存层 */
+    private String formatHistory(String sessionId, int maxPairs, Set<MessageType> msgTypes) {
+        MemorySessionState state = getSession(sessionId);
+        if (state == null) return "(无历史对话)";
 
-        /** 从 stateKey 反推 domain 名: "_transferState" → "TRANSFER" */
-        private static String domainKeyFromStateKey(String stateKey) {
-            if (stateKey.startsWith("_") && stateKey.endsWith("State")) {
-                return stateKey.substring(1, stateKey.length() - 5).toUpperCase();
-            }
-            return stateKey;
-        }
+        // D2 fix: 直接读 messageQueue（短期记忆），不走 getCompressedMessages（有缓存，addMessage 后不失效）
+        List<MemoryRecord> records = new ArrayList<>(state.getMessageQueue());
+        if (records.isEmpty()) return "(无历史对话)";
 
-        /**
-         * D16: 标记业务完成 — 写 AGENT_SUMMARY 到 MemorySessionState
-         *
-         * @param domain    域名, 如 "TRANSFER"
-         * @param agent     智能体名
-         * @param agentId   智能体ID
-         * @param agentLevel 层级, 如 "L2"
-         * @param summary   摘要内容
-         */
-        public void markBusinessCompleted(String domain, String agent, String agentId,
-                                           String agentLevel, String summary) {
-            memoryState.markBusinessCompleted(domain, agent, agentId, agentLevel, summary);
-            log.debug("[MemoryAwareGlobalSessionContext] markBusinessCompleted: domain={}, agent={}", domain, agent);
-        }
-
-        /**
-         * D17: 从 MemorySessionManager 获取格式化的聊天历史
-         *
-         * @param maxPairs  最大对话对数
-         * @param msgTypes  消息类型过滤 (如 EnumSet.of(USER, AGENT))
-         * @return 格式化的聊天历史字符串
-         */
-        public String getFormattedChatHistory(int maxPairs, java.util.Set<MessageType> msgTypes) {
-            List<MemoryRecord> records = memoryState.getCompressedMessages(null);
-            // 按 msgTypes 过滤
-            List<MemoryRecord> filtered = records.stream()
+        // 按 msgTypes 过滤
+        List<MemoryRecord> filtered;
+        if (msgTypes == null || msgTypes.isEmpty()) {
+            // 默认: 只保留 user/assistant/agent/agent_summary
+            filtered = records.stream()
                     .filter(r -> {
-                        if (msgTypes == null || msgTypes.isEmpty()) return true;
-                        return msgTypes.stream().anyMatch(mt -> mt.getValue().equals(r.getMsgType()));
+                        String type = r.getMsgType();
+                        return "user".equals(type) || "assistant".equals(type)
+                                || "agent".equals(type) || "agent_summary".equals(type);
                     })
                     .toList();
-
-            if (filtered.isEmpty()) return "(无历史对话)";
-
-            // 格式化为 "用户: xxx\n助手: xxx" 的对话对
-            StringBuilder sb = new StringBuilder();
-            int pairCount = 0;
-            for (MemoryRecord record : filtered) {
-                if (pairCount >= maxPairs) break;
-                String prefix = switch (record.getMsgType()) {
-                    case "user" -> "用户";
-                    case "assistant" -> "助手";
-                    case "agent" -> "智能体";
-                    case "agent_summary" -> "摘要";
-                    case "system" -> "系统";
-                    default -> record.getMsgType();
-                };
-                sb.append(prefix).append(": ").append(record.getContent()).append("\n");
-                if ("user".equals(record.getMsgType()) || "assistant".equals(record.getMsgType())) {
-                    // 完整的一问一答算一对
-                    // 简化处理: 每个 user 或 assistant 消息后都可能是一个对话的结束
-                }
-            }
-
-            // 简化: 返回最近 maxPairs*2 条过滤后的消息
-            int maxItems = maxPairs * 2;
-            List<MemoryRecord> recent = filtered.size() > maxItems
-                    ? filtered.subList(filtered.size() - maxItems, filtered.size())
-                    : filtered;
-
-            StringBuilder result = new StringBuilder();
-            for (MemoryRecord record : recent) {
-                String prefix = switch (record.getMsgType()) {
-                    case "user" -> "用户";
-                    case "assistant" -> "助手";
-                    case "agent" -> "智能体";
-                    case "agent_summary" -> "摘要";
-                    case "system" -> "系统";
-                    default -> record.getMsgType();
-                };
-                result.append(prefix).append(": ").append(record.getContent()).append("\n");
-            }
-            return result.toString().trim();
+        } else {
+            filtered = records.stream()
+                    .filter(r -> msgTypes.stream().anyMatch(mt -> mt.getValue().equals(r.getMsgType())))
+                    .toList();
         }
 
-        private void writeToMemory(MessageType msgType, String content,
-                                    String domain, String level, String agent, String agentId) {
-            try {
-                MemorySessionState state = new MemorySessionState(getSessionId());
-                state.setUserId(memoryState.getUserId());
-                storeService.saveToHotOnlySync(state, msgType.getValue(), content,
-                        level, domain, agent, agentId);
-                log.debug("[MemoryAwareGlobalSessionContext] writeToMemory: msgType={}, sessionId={}", msgType, getSessionId());
-            } catch (Exception e) {
-                log.warn("[MemoryAwareGlobalSessionContext] writeToMemory failed: {}", e.getMessage());
-                // 不阻断主流程 — 持久化失败不应影响业务
-            }
+        if (filtered.isEmpty()) return "(无历史对话)";
+
+        int maxItems = maxPairs * 2;
+        int start = Math.max(0, filtered.size() - maxItems);
+        List<MemoryRecord> recent = filtered.subList(start, filtered.size());
+        return formatRecords(recent);
+    }
+
+    /** 格式化记录列表为 "角色: 内容\n" 格式 */
+    private String formatRecords(List<MemoryRecord> records) {
+        StringBuilder sb = new StringBuilder();
+        for (MemoryRecord record : records) {
+            String prefix = switch (record.getMsgType()) {
+                case "user" -> "用户";
+                case "assistant" -> "助手";
+                case "agent" -> "智能体";
+                case "agent_summary" -> "摘要";
+                case "system" -> "系统";
+                default -> record.getMsgType();
+            };
+            sb.append(prefix).append(": ").append(record.getContent()).append("\n");
         }
+        return sb.toString().trim();
+    }
+
+    /** 从 stateKey 反推 domain 名: "_transferState" → "TRANSFER" */
+    private static String domainKeyFromStateKey(String stateKey) {
+        if (stateKey.startsWith("_") && stateKey.endsWith("State")) {
+            return stateKey.substring(1, stateKey.length() - 5).toUpperCase();
+        }
+        return stateKey;
     }
 }

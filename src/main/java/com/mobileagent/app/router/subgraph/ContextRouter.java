@@ -51,7 +51,7 @@ public class ContextRouter {
      * @param hasActiveAgent 是否存在活跃意图(用于短路判断，避免魔法字符串)
      * @param templatePath 提示词模板路径
      * @param domainName 领域名称
-     * @param chatHistory 已格式化的对话历史字符串(由调用方从GlobalSessionContext.messages获取)
+     * @param chatHistory 已格式化的对话历史字符串(由调用方从MemorySessionStateStoreAdapter获取)
      * @param lastQuestion 子智能体最后的提问，null表示无
      * @return 路由结果(至少包含routeType)
      */

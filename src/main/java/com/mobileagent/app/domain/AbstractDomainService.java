@@ -25,12 +25,12 @@ import java.util.concurrent.ThreadLocalRandom;
  *
  * 核心设计（threadId独立架构 + 全局OverAllState注入）:
  * - 每次新执行(SWITCH/首次)生成独立threadId: sessionId + "-" + intent + "-" + hexSuffix
- * - ActiveAgentInfo/SuspendedInfo存储在GlobalSessionContext.state的DomainState中
- * - L1每次调用L2时(execute/resume)，将当前Session的GlobalSessionContext.data()注入L2
+ * - ActiveAgentInfo/SuspendedInfo存储在MemorySessionStateStoreAdapter的DomainState中
+ * - L1每次调用L2时(execute/resume)，将当前Session的MemorySessionState数据注入L2
  * - L2图的KeyStrategyFactory作为白名单，"想用就用，不想用不用"
  *
  * 对话历史:
- * - 统一使用 GlobalSessionContext.messages 存取对话历史
+ * - 统一使用 MemorySessionStateStoreAdapter 存取对话历史
  * - L1 只读，BankController 统一写入
  */
 @Slf4j
@@ -86,7 +86,7 @@ public abstract class AbstractDomainService implements DomainHandler {
         return "_" + domainKey.toLowerCase() + "State";
     }
 
-    // ==================== activeAgent管理 (通过 GlobalSessionContext.updateDomainState) ====================
+    // ==================== activeAgent管理 (通过 MemorySessionStateStoreAdapter.updateDomainState) ====================
 
     protected ActiveAgentInfo getOwnActiveAgent(String sessionId) {
         DomainState ds = globalSessionStore.getDomainState(sessionId, getStateKey());
@@ -135,7 +135,7 @@ public abstract class AbstractDomainService implements DomainHandler {
 
     // ==================== 对话历史 ====================
 
-    /** 从 GlobalSessionContext.messages 获取最近X对消息 */
+    /** 从 MemorySessionStateStoreAdapter 获取最近X对消息 */
     protected String getFormattedChatHistory(String sessionId) {
         return globalSessionStore.formatRecentMessages(sessionId, l1DomainPairs);
     }

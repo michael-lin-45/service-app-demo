@@ -27,7 +27,7 @@ import java.util.Map;
  *   chat          - L1 闲聊 (ChatService)
  *   wealthInterpret - L2 理财产品解读(流式)
  *
- * 对话历史统一使用 GlobalSessionContext.messages,
+ * 对话历史统一使用 MemorySessionStateStoreAdapter,
  * 不再使用 Spring AI ChatMemory。
  */
 @Slf4j

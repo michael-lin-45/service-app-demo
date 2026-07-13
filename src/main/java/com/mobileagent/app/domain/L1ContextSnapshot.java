@@ -8,7 +8,7 @@ import java.util.List;
  * <p>设计原则：
  * <ul>
  *   <li>DomainService 自己知道自己的状态，由它自己报告</li>
- *   <li>OrchestrationAgent 不需要知道 GlobalSessionContext 的内部结构</li>
+ *   <li>OrchestrationAgent 不需要知道 MemorySessionStateStoreAdapter 的内部结构</li>
  *   <li>每个域独立报告，编排层只负责汇总和注入</li>
  * </ul>
  *

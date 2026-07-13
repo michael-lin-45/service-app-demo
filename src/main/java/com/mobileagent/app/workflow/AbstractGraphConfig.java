@@ -537,7 +537,7 @@ public abstract class AbstractGraphConfig {
      * 从L2子图的OverAllState中提取业务数据快照
      *
      * L2子图执行中断或完成时, L1域服务调用此方法将L2的业务数据打包为Map,
-     * 再封装为SubAgentState写回GlobalSessionContext的DomainState.subAgents中。
+     * 再封装为SubAgentState写回MemorySessionStateStoreAdapter的DomainState.subAgents中。
      *
      * 各子图只需覆盖此方法, 声明自己关心的state key即可:
      *   @Override

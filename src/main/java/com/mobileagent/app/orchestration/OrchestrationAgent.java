@@ -1092,7 +1092,7 @@ public class OrchestrationAgent implements DomainHandler {
             log.info("[OrchestrationAgent.startOrchestration] Injected L1 interrupt context into PlannerAgent input");
         }
 
-        // Inject conversation history from GlobalSessionContext so PlannerAgent can resolve
+        // Inject conversation history from MemorySessionStateStoreAdapter so PlannerAgent can resolve
         // references like "刚才推荐的" — needs to know what was recommended in previous turns
         int orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
         String conversationHistory = globalSessionStore.formatRecentItems(sessionId, orchMaxMessages);

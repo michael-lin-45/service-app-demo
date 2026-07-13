@@ -10,7 +10,7 @@ import java.util.Map;
  * L2 子图数据快照
  *
  * L2 子图执行中有自己的 OverAllState, 子图结束前将关键数据打包为 SubAgentState
- * 写回 GlobalSessionContext 的 DomainState.subAgents 中。
+ * 写回 MemorySessionStateStoreAdapter 的 DomainState.subAgents 中。
  *
  * 设计:
  * - name: 子图名称 (intent name)

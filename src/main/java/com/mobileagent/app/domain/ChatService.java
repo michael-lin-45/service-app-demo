@@ -15,7 +15,7 @@ import reactor.core.publisher.Flux;
  * - 无ContextRouter, 无SubGraphRouter, 无RoutingService
  * - 无activeThread, 无suspendedAgents
  * - 直接用ChatClient与用户对话
- * - 从 GlobalSessionContext.messages 读取对话历史
+ * - 从 MemorySessionStateStoreAdapter 读取对话历史
  */
 @Slf4j
 @Service

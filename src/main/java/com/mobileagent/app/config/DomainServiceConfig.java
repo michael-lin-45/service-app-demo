@@ -28,7 +28,7 @@ import java.util.List;
  * 每个Bean构建后注册到DomainServiceRegistry，供BankController统一分发。
  *
  * D8: DomainStateAware beans 已删除 — DomainState 不再存储在 OverAllState,
- * 改由 MemoryAwareGlobalSessionContext 委托到 MemorySessionState.params 管理。
+ * 改由 MemorySessionStateStoreAdapter 委托到 MemorySessionState.params 管理。
  */
 @Configuration
 public class DomainServiceConfig {

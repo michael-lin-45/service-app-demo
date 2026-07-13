@@ -49,7 +49,7 @@ public class SubGraphRouter {
      * @param sessionState 会话状态描述
      * @param disambigContext 消歧上下文
      * @param templatePath 提示词模板路径
-     * @param chatHistory 已格式化的对话历史字符串(由调用方从GlobalSessionContext.messages获取)
+     * @param chatHistory 已格式化的对话历史字符串(由调用方从MemorySessionStateStoreAdapter获取)
      * @param domainIntentScopeList 本领域意图的范围描述
      * @return 包含意图名称、改写后输入、归属判断的完整路由结果
      */

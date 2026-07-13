@@ -31,7 +31,7 @@ public interface DomainHandler {
      * 自报告 L1 上下文 — 编排接管时调用，让每个 DomainService 报告自己的活跃/挂起状态
      *
      * <p>设计原则：DomainService 自己知道自己的状态，由它自己报告，
-     * OrchestrationAgent 不需要知道 GlobalSessionContext 的内部结构。
+     * OrchestrationAgent 不需要知道 MemorySessionStateStoreAdapter 的内部结构。
      *
      * <p>默认返回空快照。AbstractDomainService 覆盖实现。
      *
@@ -46,7 +46,7 @@ public interface DomainHandler {
      * 释放 L1 所有权 — 编排领养后调用，清除 activeAgent/suspendedAgents 信息
      *
      * <p>领养流程的第三步（scan → enrich → release）。
-     * DomainService 自行清理自己的状态，编排层不直接操作 GlobalSessionContext。
+     * DomainService 自行清理自己的状态，编排层不直接操作 MemorySessionStateStoreAdapter。
      * 只释放 inheritedIntents 中指定的意图，不在列表中的保留（用户编排结束后可resume）。
      *
      * <p>设计原则：编排领养 L1 后，不管 cancel 还是 answer，统一只清 agentInfo。

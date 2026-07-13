@@ -50,7 +50,7 @@ public class SubGraphResolver {
     /**
      * 路由决策 - 统一入口
      *
-     * @param chatHistory 已格式化的对话历史字符串(由调用方从GlobalSessionContext.messages获取)
+     * @param chatHistory 已格式化的对话历史字符串(由调用方从MemorySessionStateStoreAdapter获取)
      * @param domainIntentScopeList 本领域意图的范围描述(含intentType+scope)，供belongs_to_domain判断
      */
     public RoutingResolution resolve(String sessionId, String userInput, RoutingResult phase1Result,
