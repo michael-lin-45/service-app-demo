@@ -17,6 +17,8 @@ public class MemoryProperties {
     private Session session = new Session();
     private Map<String, LevelPolicyConfig> levelPolicies = new HashMap<>();
     private Compression compression = new Compression();
+    private Sqlite sqlite = new Sqlite();
+    private Strategy strategy = new Strategy();
 
     public Storage getStorage() { return storage; }
     public void setStorage(Storage storage) { this.storage = storage; }
@@ -26,6 +28,10 @@ public class MemoryProperties {
     public void setLevelPolicies(Map<String, LevelPolicyConfig> levelPolicies) { this.levelPolicies = levelPolicies; }
     public Compression getCompression() { return compression; }
     public void setCompression(Compression compression) { this.compression = compression; }
+    public Sqlite getSqlite() { return sqlite; }
+    public void setSqlite(Sqlite sqlite) { this.sqlite = sqlite; }
+    public Strategy getStrategy() { return strategy; }
+    public void setStrategy(Strategy strategy) { this.strategy = strategy; }
 
     public static class Storage {
         private StorageType hot;
@@ -64,5 +70,24 @@ public class MemoryProperties {
         public void setHotTypes(List<String> hotTypes) { this.hotTypes = hotTypes; }
         public List<String> getColdTypes() { return coldTypes; }
         public void setColdTypes(List<String> coldTypes) { this.coldTypes = coldTypes; }
+    }
+
+    public static class Sqlite {
+        /** SQLite 数据库文件路径，例如 "data/memory.db" 或 ":memory:" (内存模式) */
+        private String url = "jdbc:sqlite:data/memory.db";
+        public String getUrl() { return url; }
+        public void setUrl(String url) { this.url = url; }
+    }
+
+    /**
+     * 消息保存策略 — explicit 与 advisor 互斥
+     * - explicit (默认): 业务代码手动调 Adapter 显式保存 user/assistant/agent_summary
+     * - advisor: MemoryAutoSaveAdvisor 拦截 ChatClient 调用自动保存 system/user/assistant
+     */
+    public static class Strategy {
+        private String active = "explicit";
+        public String getActive() { return active; }
+        public void setActive(String active) { this.active = active; }
+        public boolean isAdvisor() { return "advisor".equalsIgnoreCase(active); }
     }
 }
