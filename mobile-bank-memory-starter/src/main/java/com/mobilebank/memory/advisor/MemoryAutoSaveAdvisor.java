@@ -1,7 +1,6 @@
 package com.mobilebank.memory.advisor;
 
 import com.mobilebank.memory.MemoryStoreService;
-import com.mobilebank.memory.config.LevelSavePolicy;
 import com.mobilebank.memory.message.MemoryRecord;
 import com.mobilebank.memory.message.MessageType;
 import com.mobilebank.memory.session.MemorySessionState;
@@ -17,29 +16,26 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatResponse;
 import reactor.core.publisher.Flux;
 
-import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 
 /**
- * ChatClientPersistAdvisor — unified memory-persistence advisor for Spring AI ChatClient.
+ * MemoryAutoSaveAdvisor — 拦截 ChatClient 调用自动保存消息到 Memory
  *
- * <p>Merges the former {@code ChatMemoryAdvisor} (context management + manual save) and
- * {@code SpringAiMemoryAdvisor} (Spring AI CallAdvisor/StreamAdvisor wiring) into a single
- * class. The save logic is inlined directly, eliminating the indirection through separate
- * advisor instances.</p>
+ * <p>与 explicit 模式互斥。当 memory.strategy.active=advisor 时激活：
+ * - 注册到 ChatClient.defaultAdvisors，自动拦截每次 ChatClient 调用
+ * - 在 adviseCall/adviseStream 中自动保存 system prompt、user input、assistant response
+ * - LevelSavePolicy 决策由 MemoryStoreService.save() 内部闭环</p>
  *
  * <p>Implements both {@link CallAdvisor} and {@link StreamAdvisor} so it can be registered
  * as a single advisor in a {@code ChatClient} pipeline.</p>
  */
-public class ChatClientPersistAdvisor implements CallAdvisor, StreamAdvisor {
+public class MemoryAutoSaveAdvisor implements CallAdvisor, StreamAdvisor {
 
-    private static final Logger log = LoggerFactory.getLogger(ChatClientPersistAdvisor.class);
+    private static final Logger log = LoggerFactory.getLogger(MemoryAutoSaveAdvisor.class);
 
     private static final ThreadLocal<String> latestDomainHolder = new ThreadLocal<>();
 
     private final MemoryStoreService storeService;
-    private final Map<String, LevelSavePolicy> levelPolicies;
 
     // ==================== RequestContext (inlined from ChatMemoryAdvisor) ====================
 
@@ -78,15 +74,10 @@ public class ChatClientPersistAdvisor implements CallAdvisor, StreamAdvisor {
 
     // ==================== Constructors ====================
 
-    public ChatClientPersistAdvisor(MemoryStoreService storeService) {
-        this(storeService, Collections.emptyMap());
-    }
-
-    public ChatClientPersistAdvisor(MemoryStoreService storeService, Map<String, LevelSavePolicy> levelPolicies) {
+    public MemoryAutoSaveAdvisor(MemoryStoreService storeService) {
         this.storeService = storeService;
-        this.levelPolicies = levelPolicies != null ? levelPolicies : Collections.emptyMap();
-        log.info("[ChatClientPersistAdvisor] initialized with storeService={}, levelPolicies={}",
-                storeService.getClass().getSimpleName(), this.levelPolicies.keySet());
+        log.info("[MemoryAutoSaveAdvisor] initialized with storeService={}",
+                storeService.getClass().getSimpleName());
     }
 
     // ==================== Param management ====================
@@ -119,7 +110,7 @@ public class ChatClientPersistAdvisor implements CallAdvisor, StreamAdvisor {
     // ==================== Advisor metadata ====================
 
     @Override
-    public String getName() { return "ChatClientPersistAdvisor"; }
+    public String getName() { return "MemoryAutoSaveAdvisor"; }
 
     @Override
     public int getOrder() { return 0; }
@@ -222,19 +213,19 @@ public class ChatClientPersistAdvisor implements CallAdvisor, StreamAdvisor {
 
     public void saveUserMessage(String content) {
         RequestContext ctx = getContext();
-        if (ctx == null) { log.warn("[ChatClientPersistAdvisor] No context set, cannot save user message"); return; }
+        if (ctx == null) { log.warn("[MemoryAutoSaveAdvisor] No context set, cannot save user message"); return; }
         saveMessage(content, MessageType.USER, ctx);
     }
 
     public void saveSystemMessage(String content) {
         RequestContext ctx = getContext();
-        if (ctx == null) { log.warn("[ChatClientPersistAdvisor] No context set, cannot save system message"); return; }
+        if (ctx == null) { log.warn("[MemoryAutoSaveAdvisor] No context set, cannot save system message"); return; }
         saveMessage(content, MessageType.SYSTEM, ctx);
     }
 
     public void saveAssistantMessage(String content) {
         RequestContext ctx = getContext();
-        if (ctx == null) { log.warn("[ChatClientPersistAdvisor] No context set, cannot save assistant message"); return; }
+        if (ctx == null) { log.warn("[MemoryAutoSaveAdvisor] No context set, cannot save assistant message"); return; }
         saveMessage(content, MessageType.ASSISTANT, ctx);
     }
 
@@ -242,18 +233,12 @@ public class ChatClientPersistAdvisor implements CallAdvisor, StreamAdvisor {
 
     private void saveMessage(String content, MessageType msgType, RequestContext ctx) {
         if (content == null || content.isEmpty()) { return; }
-        LevelSavePolicy policy = levelPolicies.getOrDefault(ctx.agentLevel(), LevelSavePolicy.hotForUserAndAgent());
         MemorySessionState state = new MemorySessionState(ctx.sessionId());
         state.setUserId(ctx.userId());
-        if (policy.shouldSaveToHot(msgType)) {
-            storeService.saveToHotOnlySync(state, msgType.getValue(), content,
-                    ctx.agentLevel(), ctx.domain(), ctx.agent(), ctx.agentId());
-        }
-        if (policy.shouldSaveToCold(msgType)) {
-            storeService.saveToColdOnly(state, msgType.getValue(), content,
-                    ctx.agentLevel(), ctx.domain(), ctx.agent(), ctx.agentId());
-        }
-        log.debug("[ChatClientPersistAdvisor] saved msgType={}, agentLevel={}", msgType, ctx.agentLevel());
+        // LevelSavePolicy 决策由 MemoryStoreService.save() 内部闭环，Advisor 无需关心 hot/cold
+        storeService.save(state, msgType.getValue(), content,
+                ctx.agentLevel(), ctx.domain(), ctx.agent(), ctx.agentId());
+        log.debug("[MemoryAutoSaveAdvisor] saved msgType={}, agentLevel={}", msgType, ctx.agentLevel());
     }
 
     // ==================== Load methods ====================
