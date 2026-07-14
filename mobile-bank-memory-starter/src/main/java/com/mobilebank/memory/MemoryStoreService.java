@@ -1,6 +1,7 @@
 package com.mobilebank.memory;
 
-import com.mobilebank.memory.compress.CompensationRecord;
+import com.mobilebank.memory.config.LevelSavePolicy;
+import com.mobilebank.memory.message.MessageType;
 import com.mobilebank.memory.message.MemoryRecord;
 import com.mobilebank.memory.session.SessionStateInterface;
 import org.slf4j.Logger;
@@ -9,15 +10,24 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 
+/**
+ * Memory 存储服务 — hot/cold 双存储 + LevelSavePolicy 驱动写入决策
+ *
+ * 写入路径:
+ *   save() — 主入口，内部查 LevelSavePolicy 决定 hot-only 或 hot+cold
+ *   saveToHotOnlySync() — 显式只写 hot（不查 policy）
+ *   saveToHotAndCold() — 显式双写（不查 policy，由内部调用）
+ *
+ * 读取路径:
+ *   loadRecentRecords/loadRecentRecordsBySessionId/loadRecordsByDomain — 读 hot
+ *   loadArchivedRecords/loadArchivedRecordsByDomain/loadArchivedRecordsBySessionId — 读 cold
+ *
+ * Adapter 层只调 save()，不需要知道 hot/cold 的存在。
+ * LevelSavePolicy 在 Memory-starter 内部闭环。
+ */
 @Service
 public class MemoryStoreService {
 
@@ -25,104 +35,88 @@ public class MemoryStoreService {
 
     private static final int MAX_RETRY_COUNT = 3;
     private static final long RETRY_DELAY_MS = 500;
-    private static final int MAX_COMPENSATION_RECORDS = 1000;
-    private static final long COMPENSATION_TTL_HOURS = 24;
-    private static final long COMPENSATION_CLEAN_INTERVAL_MINUTES = 60;
 
     private final MemoryRepository hotRepository;
     private final MemoryRepository coldRepository;
-    private final ConcurrentHashMap<String, CompensationRecord> compensationRecords = new ConcurrentHashMap<>();
-    private final ScheduledExecutorService compensationCleaner = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "compensation-cleaner");
-        t.setDaemon(true);
-        return t;
-    });
+    private final Map<String, LevelSavePolicy> levelPolicies;
+    private final boolean coldStoragePersistent;
 
+    /**
+     * @param hotRepository  热存储
+     * @param coldRepository 冷存储
+     * @param levelPolicies  LevelSavePolicy 映射 (agentLevel → policy)，由 MemoryAutoConfiguration 注入
+     * @param coldStoragePersistent 冷存储是否有持久化能力（决定是否写 cold）
+     */
     public MemoryStoreService(@Qualifier("hotRepository") MemoryRepository hotRepository,
-                              @Qualifier("coldRepository") MemoryRepository coldRepository) {
+                              @Qualifier("coldRepository") MemoryRepository coldRepository,
+                              Map<String, LevelSavePolicy> levelPolicies,
+                              boolean coldStoragePersistent) {
         this.hotRepository = hotRepository;
         this.coldRepository = coldRepository;
-        startCompensationCleaner();
-        log.info("[MemoryStoreService] initialized with hot={}, cold={}",
-                hotRepository.getStorageType(), coldRepository.getStorageType());
+        this.levelPolicies = levelPolicies != null ? levelPolicies : Map.of();
+        this.coldStoragePersistent = coldStoragePersistent;
+        log.info("[MemoryStoreService] initialized with hot={}, cold={}, coldPersistent={}, levelPolicies={}",
+                hotRepository.getStorageType(), coldRepository.getStorageType(),
+                coldStoragePersistent, this.levelPolicies.keySet());
     }
 
-    private void startCompensationCleaner() {
-        compensationCleaner.scheduleAtFixedRate(() -> {
-            try { cleanExpiredCompensationRecords(); } catch (Exception e) { log.error("[MemoryStoreService] compensation cleaner error", e); }
-        }, COMPENSATION_CLEAN_INTERVAL_MINUTES, COMPENSATION_CLEAN_INTERVAL_MINUTES, TimeUnit.MINUTES);
-        log.info("[MemoryStoreService] compensation cleaner started, interval={}min, ttl={}h, maxRecords={}",
-                COMPENSATION_CLEAN_INTERVAL_MINUTES, COMPENSATION_TTL_HOURS, MAX_COMPENSATION_RECORDS);
-    }
+    // ==================== 主写入入口 (Adapter 层调用) ====================
 
-    private void cleanExpiredCompensationRecords() {
-        if (compensationRecords.isEmpty()) { return; }
-        LocalDateTime expiryThreshold = LocalDateTime.now().minusHours(COMPENSATION_TTL_HOURS);
-        int initialSize = compensationRecords.size();
-        Iterator<Map.Entry<String, CompensationRecord>> iterator = compensationRecords.entrySet().iterator();
-        while (iterator.hasNext()) {
-            Map.Entry<String, CompensationRecord> entry = iterator.next();
-            CompensationRecord record = entry.getValue();
-            boolean expired = record.getCreateTime().isBefore(expiryThreshold);
-            boolean maxRetriesExceeded = record.getRetryCount() >= MAX_RETRY_COUNT * 2;
-            if (expired || maxRetriesExceeded) {
-                iterator.remove();
-                log.warn("[MemoryStoreService] removed expired compensation record: id={}, age={}h, retries={}",
-                        entry.getKey(),
-                        java.time.Duration.between(record.getCreateTime(), java.time.LocalDateTime.now()).toHours(),
-                        record.getRetryCount());
+    /**
+     * 智能写入 — 内部查 LevelSavePolicy 决定写 hot-only 还是 hot+cold
+     *
+     * 决策逻辑:
+     * 1. 如果 coldStoragePersistent=false (InMemory, 无持久化意义) → 只写 hot
+     * 2. 根据 agentLevel 查 LevelSavePolicy:
+     *    - shouldSaveToHot(msgType) → 写 hot
+     *    - shouldSaveToCold(msgType) 且 coldStoragePersistent → 写 cold
+     * 3. 如果无匹配 policy → 默认写 hot-only
+     *
+     * Adapter 层不需要关心 hot/cold 的存在，只需调 save()。
+     */
+    public void save(SessionStateInterface state, String msgType, String content,
+                     String agentLevel, String domain, String agent, String agentId) {
+        if (!coldStoragePersistent) {
+            // 冷存储无持久化能力，只写 hot
+            saveToHotOnlySync(state, msgType, content, agentLevel, domain, agent, agentId);
+            return;
+        }
+
+        // 查 LevelSavePolicy
+        LevelSavePolicy policy = levelPolicies.get(agentLevel);
+        if (policy == null) {
+            policy = LevelSavePolicy.defaultPolicy();
+        }
+
+        MessageType messageType = parseMessageType(msgType);
+        boolean saveHot = policy.shouldSaveToHot(messageType);
+        boolean saveCold = policy.shouldSaveToCold(messageType);
+
+        MemoryRecord record = null;
+        if (saveHot) {
+            saveToHotOnlySync(state, msgType, content, agentLevel, domain, agent, agentId);
+        }
+        if (saveCold && coldStoragePersistent) {
+            // cold 写入需要 record，如果 hot 已创建则复用
+            if (saveHot) {
+                record = createRecord(state, msgType, content, agentLevel, domain, agent, agentId);
+            } else {
+                record = createRecord(state, msgType, content, agentLevel, domain, agent, agentId);
             }
+            saveToColdWithRetry(record);
         }
-        if (compensationRecords.size() > MAX_COMPENSATION_RECORDS) {
-            List<Map.Entry<String, CompensationRecord>> sorted = compensationRecords.entrySet().stream()
-                    .sorted((a, b) -> a.getValue().getCreateTime().compareTo(b.getValue().getCreateTime()))
-                    .toList();
-            int toRemove = compensationRecords.size() - MAX_COMPENSATION_RECORDS;
-            for (int i = 0; i < toRemove; i++) { compensationRecords.remove(sorted.get(i).getKey()); }
-            log.warn("[MemoryStoreService] trimmed compensation records from {} to {} (max exceeded)",
-                    initialSize, MAX_COMPENSATION_RECORDS);
+
+        if (!saveHot && !saveCold) {
+            log.debug("[MemoryStoreService] policy excludes msgType={} at agentLevel={}, skipping save", msgType, agentLevel);
         }
-        int cleaned = initialSize - compensationRecords.size();
-        if (cleaned > 0) { log.info("[MemoryStoreService] cleaned {} compensation records, remaining: {}", cleaned, compensationRecords.size()); }
     }
 
-    public void shutdown() {
-        compensationCleaner.shutdown();
-        try {
-            if (!compensationCleaner.awaitTermination(5, TimeUnit.SECONDS)) { compensationCleaner.shutdownNow(); }
-        } catch (InterruptedException e) {
-            compensationCleaner.shutdownNow();
-            Thread.currentThread().interrupt();
-        }
-        log.info("[MemoryStoreService] shutdown completed");
-    }
+    // ==================== 显式写入方法 (内部或特殊场景) ====================
 
-    public void saveToHotAndCold(SessionStateInterface state, String msgType, String content,
-                                  String agentLevel, String domain, String agent, String agentId) {
-        MemoryRecord record = createRecord(state, msgType, content, agentLevel, domain, agent, agentId);
-        boolean hotSaved = false;
-        try { hotRepository.saveMessageAsync(record); hotSaved = true; } catch (Exception e) { log.error("[MemoryStoreService] hot storage save failed: {}", e.getMessage()); }
-        boolean coldSaved = saveToColdWithRetry(record);
-        if (!hotSaved || !coldSaved) {
-            recordCompensation(record, "saveMessage");
-            log.warn("[MemoryStoreService] save incomplete, record added to compensation: sessionId={}, msgType={}, hotSaved={}, coldSaved={}",
-                    state.getSessionId(), msgType, hotSaved, coldSaved);
-        }
-        log.debug("[MemoryStoreService] saved to hot+cold: sessionId={}, msgType={}", state.getSessionId(), msgType);
-    }
-
-    public void saveToColdOnly(SessionStateInterface state, String msgType, String content,
-                                String agentLevel, String domain, String agent, String agentId) {
-        MemoryRecord record = createRecord(state, msgType, content, agentLevel, domain, agent, agentId);
-        boolean coldSaved = saveToColdWithRetry(record);
-        if (!coldSaved) {
-            recordCompensation(record, "saveMessage");
-            log.warn("[MemoryStoreService] cold storage save failed (cold only), record added to compensation: sessionId={}, msgType={}",
-                    state.getSessionId(), msgType);
-        }
-        log.debug("[MemoryStoreService] saved to cold only: sessionId={}, msgType={}", state.getSessionId(), msgType);
-    }
-
+    /**
+     * 显式只写 hot — 不查 LevelSavePolicy
+     * 适用于: cold 不可用、或明确只需要 hot 的场景
+     */
     public void saveToHotOnlySync(SessionStateInterface state, String msgType, String content,
                                    String agentLevel, String domain, String agent, String agentId) {
         MemoryRecord record = createRecord(state, msgType, content, agentLevel, domain, agent, agentId);
@@ -130,39 +124,44 @@ public class MemoryStoreService {
         log.debug("[MemoryStoreService] saved to hot only sync: sessionId={}, msgType={}", state.getSessionId(), msgType);
     }
 
-    private boolean saveToColdWithRetry(MemoryRecord record) {
-        int retryCount = 0;
-        Exception lastException = null;
-        while (retryCount < MAX_RETRY_COUNT) {
-            try { coldRepository.saveMessageAsync(record); return true; }
-            catch (Exception e) {
-                lastException = e;
-                retryCount++;
-                log.warn("[MemoryStoreService] cold storage save attempt {} failed: {}", retryCount, e.getMessage());
-                if (retryCount < MAX_RETRY_COUNT) {
-                    try { TimeUnit.MILLISECONDS.sleep(RETRY_DELAY_MS * retryCount); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
-                }
-            }
+    /**
+     * 显式双写 — 不查 LevelSavePolicy，直接写 hot + cold
+     * 适用于: 内部补偿、强制归档等场景
+     */
+    public void saveToHotAndCold(SessionStateInterface state, String msgType, String content,
+                                  String agentLevel, String domain, String agent, String agentId) {
+        MemoryRecord record = createRecord(state, msgType, content, agentLevel, domain, agent, agentId);
+        hotRepository.saveMessageSync(record);
+        if (coldStoragePersistent) {
+            saveToColdWithRetry(record);
         }
-        log.error("[MemoryStoreService] cold storage save failed after {} attempts: {}", MAX_RETRY_COUNT,
-                lastException != null ? lastException.getMessage() : "unknown");
-        return false;
+        log.debug("[MemoryStoreService] saved to hot+cold: sessionId={}, msgType={}", state.getSessionId(), msgType);
     }
 
-    private void recordCompensation(MemoryRecord record, String operationType) {
-        if (compensationRecords.size() >= MAX_COMPENSATION_RECORDS) {
-            cleanExpiredCompensationRecords();
-            if (compensationRecords.size() >= MAX_COMPENSATION_RECORDS) {
-                log.error("[MemoryStoreService] compensation records full ({}), dropping record: sessionId={}, msgType={}",
-                        MAX_COMPENSATION_RECORDS, record.getSessionId(), record.getMsgType());
-                return;
-            }
-        }
-        String compensationId = UUID.randomUUID().toString();
-        compensationRecords.put(compensationId, new CompensationRecord(compensationId, record, operationType));
-        log.info("[MemoryStoreService] compensation record created: id={}, sessionId={}, operation={}",
-                compensationId, record.getSessionId(), operationType);
+    // ==================== Cold 读取路径 (Phase 3) ====================
+
+    /**
+     * 从冷存储加载最近消息 — 跨会话恢复、cold→hot fallback 用
+     */
+    public List<MemoryRecord> loadArchivedRecords(String userId, int limit) {
+        return coldRepository.loadRecentMessages(userId, limit);
     }
+
+    /**
+     * 从冷存储按域加载消息
+     */
+    public List<MemoryRecord> loadArchivedRecordsByDomain(String userId, String domain, int limit) {
+        return coldRepository.loadMessagesByDomain(userId, domain, limit);
+    }
+
+    /**
+     * 从冷存储按会话加载消息
+     */
+    public List<MemoryRecord> loadArchivedRecordsBySessionId(String sessionId, int limit) {
+        return coldRepository.loadMessagesBySessionId(sessionId, limit);
+    }
+
+    // ==================== Hot 读取路径 ====================
 
     public List<MemoryRecord> loadRecentRecords(String userId, int limit) {
         return hotRepository.loadRecentMessages(userId, limit);
@@ -180,6 +179,8 @@ public class MemoryStoreService {
         return hotRepository.loadParams(userId);
     }
 
+    // ==================== 删除/清理 ====================
+
     public void deleteMessagesBySession(String sessionId) {
         hotRepository.deleteMessagesBySession(sessionId);
         coldRepository.deleteMessagesBySession(sessionId);
@@ -192,11 +193,58 @@ public class MemoryStoreService {
         log.debug("[MemoryStoreService] cleared messages for userId: {}", userId);
     }
 
+    // ==================== 内部方法 ====================
+
+    /**
+     * Cold 写入 — 带重试 (3次, 递增延迟)
+     * InMemory cold 不会失败；SQLite cold 可能瞬时失败（锁冲突），重试可覆盖。
+     */
+    private boolean saveToColdWithRetry(MemoryRecord record) {
+        int retryCount = 0;
+        Exception lastException = null;
+        while (retryCount < MAX_RETRY_COUNT) {
+            try {
+                coldRepository.saveMessageSync(record);
+                return true;
+            } catch (Exception e) {
+                lastException = e;
+                retryCount++;
+                log.warn("[MemoryStoreService] cold storage save attempt {} failed: {}", retryCount, e.getMessage());
+                if (retryCount < MAX_RETRY_COUNT) {
+                    try { Thread.sleep(RETRY_DELAY_MS * retryCount); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                }
+            }
+        }
+        log.error("[MemoryStoreService] cold storage save failed after {} attempts: {}", MAX_RETRY_COUNT,
+                lastException != null ? lastException.getMessage() : "unknown");
+        return false;
+    }
+
     private MemoryRecord createRecord(SessionStateInterface state, String msgType, String content,
                                        String agentLevel, String domain, String agent, String agentId) {
         MemoryRecord record = new MemoryRecord(msgType, content, agentLevel, domain, agent, agentId, LocalDateTime.now());
         record.setSessionId(state.getSessionId());
         record.setUserId(state.getUserId());
         return record;
+    }
+
+    private MessageType parseMessageType(String msgType) {
+        if (msgType == null) return MessageType.AGENT;
+        try {
+            return MessageType.valueOf(msgType.toUpperCase());
+        } catch (IllegalArgumentException e) {
+            // 兼容字符串值: "user" → USER, "agent_summary" → AGENT_SUMMARY
+            for (MessageType mt : MessageType.values()) {
+                if (mt.getValue().equalsIgnoreCase(msgType)) {
+                    return mt;
+                }
+            }
+            return MessageType.AGENT;
+        }
+    }
+
+    /** 冷存储是否有持久化能力 — 供外部查询 */
+    public boolean isColdStoragePersistent() {
+        return coldStoragePersistent;
     }
 }
