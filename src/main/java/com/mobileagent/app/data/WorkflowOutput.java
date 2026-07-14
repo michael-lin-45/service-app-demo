@@ -44,11 +44,25 @@ public class WorkflowOutput {
     @JsonIgnore
     private String rerouteHint;
 
+    /** D16: 结构化业务摘要 — 供 Memory 写入 agent_summary，不暴露给前端 */
+    @JsonIgnore
+    private String summary;
+
     public static WorkflowOutput completed(String intent, String content) {
         return WorkflowOutput.builder()
                 .status(WorkflowStatus.COMPLETED)
                 .intent(intent)
                 .content(content)
+                .build();
+    }
+
+    /** D16: 含结构化业务摘要的完成 */
+    public static WorkflowOutput completed(String intent, String content, String summary) {
+        return WorkflowOutput.builder()
+                .status(WorkflowStatus.COMPLETED)
+                .intent(intent)
+                .content(content)
+                .summary(summary)
                 .build();
     }
 

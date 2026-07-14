@@ -155,8 +155,9 @@ public abstract class AbstractDomainService implements DomainHandler {
                 }
             });
         } else if (chunk.getType() == ChunkType.COMPLETE) {
-            // D16: L2 完成时写 AGENT_SUMMARY 到 MemorySessionState
-            String summary = chunk.getContent() != null ? chunk.getContent() : "操作已完成";
+            // D16: 优先用 summaryContent (结构化业务摘要)，fallback 到 content (完整输出)
+            String summary = chunk.getSummary() != null ? chunk.getSummary() : chunk.getContent();
+            if (summary == null) summary = "操作已完成";
             globalSessionStore.markBusinessCompleted(sessionId, domainName, active.getIntent(),
                     active.getThreadId(), "L2", summary);
 

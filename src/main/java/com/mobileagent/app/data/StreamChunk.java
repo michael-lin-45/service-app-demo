@@ -52,6 +52,10 @@ public class StreamChunk {
     @JsonIgnore
     private String rerouteHint;
 
+    /** D16: 结构化业务摘要 — 供 Memory 写入 agent_summary，不暴露给前端 */
+    @JsonIgnore
+    private String summary;
+
     // ==================== 工厂方法 ====================
 
     /** 流式文本增量 — content承载增量文本 */
@@ -59,14 +63,24 @@ public class StreamChunk {
         return StreamChunk.builder().type(ChunkType.CHUNK).intent(intent).content(text).build();
     }
 
-    /** 非流式完成 — content承载完整文本 */
+    /** 非流式完成 — content承载完整文本，summary承载结构化业务摘要 */
     public static StreamChunk complete(String intent, String content) {
         return StreamChunk.builder().type(ChunkType.COMPLETE).intent(intent).content(content).build();
+    }
+
+    /** 非流式完成 — 含 summary (D16) */
+    public static StreamChunk complete(String intent, String content, String summary) {
+        return StreamChunk.builder().type(ChunkType.COMPLETE).intent(intent).content(content).summary(summary).build();
     }
 
     /** 流式完成 — 只是结束信号，不带content */
     public static StreamChunk streamingDone(String intent) {
         return StreamChunk.builder().type(ChunkType.COMPLETE).intent(intent).build();
+    }
+
+    /** 流式完成 — 结束信号 + 结构化业务摘要 (D16)，不带content */
+    public static StreamChunk streamingDone(String intent, String summary) {
+        return StreamChunk.builder().type(ChunkType.COMPLETE).intent(intent).summary(summary).build();
     }
 
     /** 中断 */

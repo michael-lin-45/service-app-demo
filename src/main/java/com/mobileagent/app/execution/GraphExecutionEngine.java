@@ -276,8 +276,14 @@ public class GraphExecutionEngine {
                 return StreamChunk.interrupted(intent, question);
             }
 
-            // 正常完成 — 不带content，只是结束信号
+            // 正常完成 — 不带content，只是结束信号；D16: 传播 summaryContent
+            String summaryContent = state != null
+                    ? (String) state.value("_summaryContent").orElse(null)
+                    : null;
             clearCheckpoint(graph, config, intent);
+            if (summaryContent != null && !summaryContent.isEmpty()) {
+                return StreamChunk.streamingDone(intent, summaryContent);
+            }
             return StreamChunk.streamingDone(intent);
 
         } catch (Exception e) {
@@ -350,7 +356,7 @@ public class GraphExecutionEngine {
                     ? (String) currentState.value("_outputContent").orElse("操作已完成")
                     : "操作已完成";
 
-            // D16: 提取 _summaryContent (L2子图产生的业务摘要, 供未来 markBusinessCompleted 使用)
+            // D16: 提取 _summaryContent (L2子图产生的业务摘要, 供 markBusinessCompleted 使用)
             String summaryContent = currentState != null
                     ? (String) currentState.value("_summaryContent").orElse(null)
                     : null;
@@ -362,6 +368,10 @@ public class GraphExecutionEngine {
 
             clearCheckpoint(graph, config, intent);
 
+            // D16: 传播 summaryContent 到 WorkflowOutput，供 AbstractDomainService 写 Memory
+            if (summaryContent != null && !summaryContent.isEmpty()) {
+                return WorkflowOutput.completed(intent, content, summaryContent);
+            }
             return WorkflowOutput.completed(intent, content);
 
         } catch (Exception e) {

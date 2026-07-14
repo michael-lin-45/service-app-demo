@@ -261,7 +261,10 @@ public class MockBankingService {
                                   String purpose, String txnId, String message, String summary) {
         public TransferResult(boolean success, String receiver, BigDecimal amount,
                               String purpose, String txnId, String message) {
-            this(success, receiver, amount, purpose, txnId, message, "完成了转账操作");
+            this(success, receiver, amount, purpose, txnId, message,
+                 "TRANSFER_OK: receiver=" + receiver + ", amount=" + amount
+                 + (purpose != null ? ", purpose=" + purpose : "")
+                 + ", txnId=" + txnId);
         }
     }
 
@@ -269,7 +272,11 @@ public class MockBankingService {
                                    List<BillItem> items, BigDecimal total, String message, String summary) {
         public BillQueryResult(boolean success, String timePeriod, String expenseType,
                                List<BillItem> items, BigDecimal total, String message) {
-            this(success, timePeriod, expenseType, items, total, message, "查询了账单信息");
+            this(success, timePeriod, expenseType, items, total, message,
+                 "BILL_QUERY: period=" + timePeriod
+                 + ", type=" + (expenseType != null ? expenseType : "支出")
+                 + ", itemCount=" + items.size()
+                 + ", total=" + total);
         }
     }
 
@@ -277,13 +284,15 @@ public class MockBankingService {
 
     public record WealthConsultResult(boolean success, String riskLevel, String focusArea, String message, String summary) {
         public WealthConsultResult(boolean success, String riskLevel, String focusArea, String message) {
-            this(success, riskLevel, focusArea, message, "咨询了理财产品推荐");
+            this(success, riskLevel, focusArea, message,
+                 "WEALTH_CONSULT: riskLevel=" + riskLevel + ", focusArea=" + focusArea);
         }
     }
 
     public record WealthInterpretResult(boolean success, String productName, String message, String summary) {
         public WealthInterpretResult(boolean success, String productName, String message) {
-            this(success, productName, message, "解读了理财产品");
+            this(success, productName, message,
+                 "WEALTH_INTERPRET: product=" + productName);
         }
     }
 
@@ -293,7 +302,12 @@ public class MockBankingService {
         public WealthPurchaseResult(boolean success, String productName, BigDecimal shareCount,
                                     BigDecimal unitPrice, BigDecimal totalAmount,
                                     String orderId, String message) {
-            this(success, productName, shareCount, unitPrice, totalAmount, orderId, message, "购买了理财产品");
+            this(success, productName, shareCount, unitPrice, totalAmount, orderId, message,
+                 "WEALTH_PURCHASE: product=" + productName
+                 + ", shares=" + shareCount
+                 + ", unitPrice=" + unitPrice
+                 + ", totalAmount=" + totalAmount
+                 + ", orderId=" + orderId);
         }
     }
 }
