@@ -156,11 +156,36 @@ tool-timeout:
 memory:
   storage:
     hot: IN_MEMORY          # 热存储类型 (IN_MEMORY|REDIS) — SubGraphCheckpointSaverConfig + MemoryAutoConfiguration 消费
-    cold: IN_MEMORY         # 冷存储类型 (IN_MEMORY) — MemoryAutoConfiguration 消费
+    cold: IN_MEMORY         # 冷存储类型 (IN_MEMORY|SQLITE) — SQLITE 时 coldStoragePersistent=true, 自动创建 SQLite DataSource+JdbcTemplate+SqliteColdRepository
   conversation:
     recent-days: 30         # 对话历史保留天数
   domain:
     top-k: 5                # 域状态Top-K保留数量
+  # LevelSavePolicy: 每个 agentLevel 的写入策略
+  # strategy: HOT_ONLY | HOT_AND_COLD | COLD_ONLY | HOT_FOR_SPECIFIC_TYPES
+  # hot-types/cold-types: 仅 HOT_FOR_SPECIFIC_TYPES 时需要，指定哪些 MessageType 写 hot/cold
+  level-policies:
+    L0:
+      strategy: HOT_ONLY
+      hot-types:
+        - USER
+        - AGENT
+        - AGENT_SUMMARY
+    L1:
+      strategy: HOT_FOR_SPECIFIC_TYPES
+      hot-types:
+        - USER
+        - AGENT
+        - AGENT_SUMMARY
+      cold-types:
+        - AGENT_SUMMARY
+    L2:
+      strategy: HOT_AND_COLD
+  # 消息保存策略 — explicit 与 advisor 互斥
+  # - explicit (默认): 业务代码手动调 Adapter 保存 user/assistant/agent_summary
+  # - advisor: MemoryAutoSaveAdvisor 拦截 ChatClient 调用自动保存 system/user/assistant
+  strategy:
+    active: explicit
 
 # ==================== 日志配置 ====================
 logging:
