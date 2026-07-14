@@ -144,8 +144,34 @@ public class MemorySessionManager<S extends SessionStateInterface> {
         }
     }
 
+    /**
+     * 加载历史消息 — hot 优先，hot 为空时 cold→hot fallback
+     *
+     * 流程:
+     * 1. 从 hot 加载当前 session 的消息
+     * 2. 如果 hot 为空 且 cold 有持久化能力 → 从 cold 加载并 promote 到 hot
+     * 3. 加载 params（hot）
+     * 4. rebuildAfterLoad
+     */
     protected void loadHistory(S state, String userId) {
+        // Step 1: 从 hot 加载
         List<MemoryRecord> history = storeService.loadRecentRecordsBySessionId(state.getSessionId(), state.getMaxQueueSize());
+
+        // Step 2: cold→hot fallback — hot 为空时从冷存储恢复
+        if (history.isEmpty() && userId != null && storeService.isColdStoragePersistent()) {
+            List<MemoryRecord> archived = storeService.loadArchivedRecordsBySessionId(state.getSessionId(), state.getMaxQueueSize());
+            if (!archived.isEmpty()) {
+                log.info("[MemorySessionManager] cold→hot fallback: promoting {} archived records for sessionId={}",
+                        archived.size(), state.getSessionId());
+                // promote: 写入 hot 并加入 messageQueue
+                for (MemoryRecord record : archived) {
+                    storeService.saveToHotOnlySync(state, record.getMsgType(), record.getContent(),
+                            record.getAgentLevel(), record.getDomain(), record.getAgent(), record.getAgentId());
+                }
+                history = archived;
+            }
+        }
+
         state.getMessageQueue().clear();
         state.getMessageQueue().addAll(history);
         state.setParams(storeService.loadParams(userId));
