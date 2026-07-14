@@ -65,7 +65,7 @@ public class MemorySessionStateStoreAdapter {
         record.setSessionId(sessionId);
         record.setUserId(state.getUserId());
         state.addMessage(record);
-        persistToHot(state, record);
+        persist(state, record);
         log.debug("[Adapter] addUserMessage: sessionId={}", sessionId);
     }
 
@@ -77,7 +77,7 @@ public class MemorySessionStateStoreAdapter {
         record.setSessionId(sessionId);
         record.setUserId(state.getUserId());
         state.addMessage(record);
-        persistToHot(state, record);
+        persist(state, record);
         log.debug("[Adapter] addAssistantMessage: sessionId={}", sessionId);
     }
 
@@ -167,6 +167,15 @@ public class MemorySessionStateStoreAdapter {
         MemorySessionState state = getSession(sessionId);
         if (state == null) return;
         state.markBusinessCompleted(domain, agent, agentId, agentLevel, summary);
+        // markBusinessCompleted 在内存中添加了 agent_summary record，需要持久化
+        // 取最新的一条 agent_summary（刚添加的）进行 persist
+        List<MemoryRecord> queue = state.getMessageQueue();
+        if (!queue.isEmpty()) {
+            MemoryRecord last = queue.get(queue.size() - 1);
+            if ("agent_summary".equals(last.getMsgType())) {
+                persist(state, last);
+            }
+        }
         log.debug("[Adapter] markBusinessCompleted: domain={}, agent={}", domain, agent);
     }
 
@@ -214,13 +223,13 @@ public class MemorySessionStateStoreAdapter {
         }
     }
 
-    /** 持久化到热存储 */
-    private void persistToHot(MemorySessionState state, MemoryRecord record) {
+    /** 持久化消息 — 内部由 MemoryStoreService.save() 根据 LevelSavePolicy 决定写 hot-only 或 hot+cold */
+    private void persist(MemorySessionState state, MemoryRecord record) {
         try {
-            memoryStoreService.saveToHotOnlySync(state, record.getMsgType(), record.getContent(),
+            memoryStoreService.save(state, record.getMsgType(), record.getContent(),
                     record.getAgentLevel(), record.getDomain(), record.getAgent(), record.getAgentId());
         } catch (Exception e) {
-            log.warn("[Adapter] persistToHot failed: {}", e.getMessage());
+            log.warn("[Adapter] persist failed: {}", e.getMessage());
             // 不阻断主流程 — 持久化失败不应影响业务
         }
     }

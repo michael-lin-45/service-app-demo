@@ -1,11 +1,13 @@
 package com.mobileagent.app.config;
 
+import com.mobilebank.memory.advisor.MemoryAutoSaveAdvisor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -27,12 +29,18 @@ import java.util.Map;
  *   chat          - L1 闲聊 (ChatService)
  *   wealthInterpret - L2 理财产品解读(流式)
  *
- * 对话历史统一使用 MemorySessionStateStoreAdapter,
- * 不再使用 Spring AI ChatMemory。
+ * Advisor 模式:
+ *   当 memory.strategy.active=advisor 时，MemoryAutoSaveAdvisor bean 存在，
+ *   自动注册到所有 ChatClient 的 defaultAdvisors，拦截 ChatClient 调用自动保存消息。
+ *   explicit 模式下 advisor 为 null，不注册。
  */
 @Slf4j
 @Configuration
 public class ModelConfig {
+
+    /** Advisor 模式时自动注入，explicit 模式下为 null */
+    @Autowired(required = false)
+    private MemoryAutoSaveAdvisor memoryAutoSaveAdvisor;
 
     // ==================== domain: L0 领域路由 ====================
 
@@ -57,7 +65,7 @@ public class ModelConfig {
 
     @Bean("domainChatClient")
     public ChatClient domainChatClient(@org.springframework.beans.factory.annotation.Qualifier("domainChatModel") ChatModel chatModel) {
-        return ChatClient.builder(chatModel).build();
+        return buildChatClient(chatModel);
     }
 
     // ==================== context: L1 上下文路由 ====================
@@ -73,7 +81,7 @@ public class ModelConfig {
 
     @Bean("contextChatClient")
     public ChatClient contextChatClient(@org.springframework.beans.factory.annotation.Qualifier("contextChatModel") ChatModel chatModel) {
-        return ChatClient.builder(chatModel).build();
+        return buildChatClient(chatModel);
     }
 
     // ==================== intent: L1 意图识别+改写 ====================
@@ -89,7 +97,7 @@ public class ModelConfig {
 
     @Bean("intentChatClient")
     public ChatClient intentChatClient(@org.springframework.beans.factory.annotation.Qualifier("intentChatModel") ChatModel chatModel) {
-        return ChatClient.builder(chatModel).build();
+        return buildChatClient(chatModel);
     }
 
     // ==================== paramExtract: L2 子Graph提参 ====================
@@ -105,7 +113,7 @@ public class ModelConfig {
 
     @Bean("paramExtractChatClient")
     public ChatClient paramExtractChatClient(@org.springframework.beans.factory.annotation.Qualifier("paramExtractChatModel") ChatModel chatModel) {
-        return ChatClient.builder(chatModel).build();
+        return buildChatClient(chatModel);
     }
 
     // ==================== wealthInterpret: L2 理财产品解读(流式) ====================
@@ -121,7 +129,7 @@ public class ModelConfig {
 
     @Bean("wealthInterpretChatClient")
     public ChatClient wealthInterpretChatClient(@org.springframework.beans.factory.annotation.Qualifier("wealthInterpretChatModel") ChatModel chatModel) {
-        return ChatClient.builder(chatModel).build();
+        return buildChatClient(chatModel);
     }
 
     // ==================== chat: L1 闲聊 ====================
@@ -137,7 +145,7 @@ public class ModelConfig {
 
     @Bean("chatChatClient")
     public ChatClient chatChatClient(@org.springframework.beans.factory.annotation.Qualifier("chatChatModel") ChatModel chatModel) {
-        return ChatClient.builder(chatModel).build();
+        return buildChatClient(chatModel);
     }
 
     // ==================== orch-planner: 编排规划模型 ====================
@@ -176,5 +184,15 @@ public class ModelConfig {
                         .extraBody(Map.of("enable_thinking", false))
                         .build())
                 .build();
+    }
+
+    /** 构建 ChatClient — advisor 模式时注册 MemoryAutoSaveAdvisor */
+    private ChatClient buildChatClient(ChatModel chatModel) {
+        ChatClient.Builder builder = ChatClient.builder(chatModel);
+        if (memoryAutoSaveAdvisor != null) {
+            builder.defaultAdvisors(memoryAutoSaveAdvisor);
+            log.debug("[ModelConfig] registered MemoryAutoSaveAdvisor for ChatClient");
+        }
+        return builder.build();
     }
 }

@@ -46,6 +46,10 @@ public class BankController {
     @org.springframework.beans.factory.annotation.Value("${routing.reroute.max-attempts:2}")
     private int maxRerouteAttempts;
 
+    /** advisor 模式时 Advisor 自动拦截保存 user/assistant，无需手动写 */
+    @org.springframework.beans.factory.annotation.Value("${memory.strategy.active:explicit}")
+    private String memoryStrategy;
+
     private final DomainRouter domainRouter;
     private final DomainServiceRegistry domainServiceRegistry;
     private final MemorySessionStateStoreAdapter globalSessionStore;
@@ -96,11 +100,16 @@ public class BankController {
         Set<String> excludedDomains = new HashSet<>();
         AtomicInteger rerouteCount = new AtomicInteger(0);
 
-        globalSessionStore.addUserMessage(sessionId, userInput);
+        // explicit 模式: 手动写 user/assistant; advisor 模式: Advisor 自动拦截，无需手动写
+        boolean advisorMode = "advisor".equalsIgnoreCase(memoryStrategy);
 
         // 创建Accumulator用于积累Chunk的回复
         AtomicReference<String> currentDomainRef = new AtomicReference<>();
-        AssistantAccumulator accumulator = new AssistantAccumulator(sessionId, globalSessionStore, currentDomainRef);
+        AssistantAccumulator accumulator = new AssistantAccumulator(sessionId, globalSessionStore, currentDomainRef, advisorMode);
+
+        if (!advisorMode) {
+            globalSessionStore.addUserMessage(sessionId, userInput);
+        }
 
         return dispatchWithReroute(sessionId, userInput, excludedDomains, rerouteCount, currentDomainRef)
                 .doOnNext(accumulator::onChunk);
@@ -204,18 +213,21 @@ public class BankController {
      * 流式助手消息累积器
      *
      * 累积 CHUNK → 终结 chunk 时写入 messages
+     * advisor 模式下跳过手动写 assistant（由 Advisor 自动拦截）
      */
     public static class AssistantAccumulator {
         private final String sessionId;
         private final MemorySessionStateStoreAdapter sessionStore;
         private final AtomicReference<String> domainRef;
+        private final boolean advisorMode;
         private final StringBuilder accumulator = new StringBuilder();
 
         public AssistantAccumulator(String sessionId, MemorySessionStateStoreAdapter sessionStore,
-                                     AtomicReference<String> domainRef) {
+                                     AtomicReference<String> domainRef, boolean advisorMode) {
             this.sessionId = sessionId;
             this.sessionStore = sessionStore;
             this.domainRef = domainRef;
+            this.advisorMode = advisorMode;
         }
 
         public void onChunk(StreamChunk chunk) {
@@ -226,7 +238,7 @@ public class BankController {
                 String fullReply = accumulator.length() > 0
                         ? accumulator.toString()
                         : chunk.getReplyContent();
-                if (fullReply != null && !fullReply.isEmpty()) {
+                if (fullReply != null && !fullReply.isEmpty() && !advisorMode) {
                     sessionStore.addAssistantMessage(sessionId, fullReply);
                 }
             }

@@ -43,18 +43,22 @@ public class MemoryAutoConfiguration {
 
     @Bean("coldRepository")
     @ConditionalOnMissingBean(name = "coldRepository")
-    public MemoryRepository coldRepository(MemoryProperties properties) {
-        StorageType storageType = properties.getStorage().getCold();
-        log.info("[MemoryAutoConfiguration] Creating ColdRepository with type: {}", storageType);
-        // D6: SQLite cold storage removed — cold defaults to InMemory
+    @ConditionalOnProperty(prefix = "memory.storage", name = "cold", havingValue = "IN_MEMORY", matchIfMissing = true)
+    public MemoryRepository inMemoryColdRepository(MemoryProperties properties) {
+        log.info("[MemoryAutoConfiguration] Creating InMemoryColdRepository");
         return new InMemoryColdRepository();
     }
 
     @Bean
     public MemoryStoreService memoryStoreService(@Qualifier("hotRepository") MemoryRepository hotRepository,
-                                                   @Qualifier("coldRepository") MemoryRepository coldRepository) {
-        log.info("[MemoryAutoConfiguration] Creating MemoryStoreService");
-        return new MemoryStoreService(hotRepository, coldRepository);
+                                                    @Qualifier("coldRepository") MemoryRepository coldRepository,
+                                                    Map<String, LevelSavePolicy> levelPolicies,
+                                                    MemoryProperties properties) {
+        // cold 存储是否有持久化能力：由 storage.cold 配置决定
+        StorageType coldType = properties.getStorage().getCold();
+        boolean coldPersistent = coldType != null && coldType.isPersistent();
+        log.info("[MemoryAutoConfiguration] Creating MemoryStoreService, coldPersistent={}", coldPersistent);
+        return new MemoryStoreService(hotRepository, coldRepository, levelPolicies, coldPersistent);
     }
 
     @Bean
@@ -89,9 +93,21 @@ public class MemoryAutoConfiguration {
         return LevelSavePolicyFactory.createPolicies(properties);
     }
 
-    // D6: ChatClientPersistAdvisor bean removed from auto-configuration
-    // It will be created by the main project's configuration (ChatClientPersistAdvisor in Phase 2)
-    // D13: SpringAiMemoryAdvisor + ChatMemoryAdvisor merged into ChatClientPersistAdvisor
+    // ==================== Advisor 模式 (memory.strategy.active=advisor 时激活) ====================
+
+    /**
+     * MemoryAutoSaveAdvisor — 拦截 ChatClient 调用自动保存 system/user/assistant
+     *
+     * <p>与 explicit 模式互斥:
+     * - explicit (默认): 不创建此 bean，业务代码手动调 Adapter 保存
+     * - advisor: 创建此 bean，注册到 ChatClient defaultAdvisors 自动拦截
+     */
+    @Bean
+    @ConditionalOnProperty(prefix = "memory.strategy", name = "active", havingValue = "advisor")
+    public com.mobilebank.memory.advisor.MemoryAutoSaveAdvisor chatClientPersistAdvisor(MemoryStoreService storeService) {
+        log.info("[MemoryAutoConfiguration] Creating MemoryAutoSaveAdvisor (advisor mode)");
+        return new com.mobilebank.memory.advisor.MemoryAutoSaveAdvisor(storeService);
+    }
 
     // ==================== Redis 热存储 (隔离 — Redisson 不在 classpath 时不加载) ====================
 
@@ -117,6 +133,54 @@ public class MemoryAutoConfiguration {
             log.info("[MemoryAutoConfiguration] Creating RedisHotRepository");
             return new com.mobilebank.memory.repository.RedisHotRepository(
                     redissonClient, objectMapper != null ? objectMapper : new ObjectMapper(), 200);
+        }
+    }
+
+    // ==================== SQLite 冷存储 (隔离 — JDBC/SQLite 不在 classpath 时不加载) ====================
+
+    /**
+     * SQLite 冷存储配置 — 独立嵌套 @Configuration + @ConditionalOnClass
+     *
+     * 必须用嵌套类隔离: 如果 spring-boot-starter-jdbc 或 sqlite-jdbc 不在 classpath,
+     * Spring 不会加载此类, 避免 NoClassDefFoundError
+     *
+     * 启用条件: memory.storage.cold=SQLITE
+     */
+    @Configuration
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnClass(name = {
+            "org.springframework.jdbc.core.JdbcTemplate",
+            "org.sqlite.JDBC"
+    })
+    public static class DatabaseColdRepositoryConfig {
+
+        private static final Logger log = LoggerFactory.getLogger(DatabaseColdRepositoryConfig.class);
+
+        @Autowired(required = false)
+        private ObjectMapper objectMapper;
+
+        @Bean
+        @ConditionalOnProperty(prefix = "memory.storage", name = "cold", havingValue = "SQLITE")
+        public javax.sql.DataSource memorySqliteDataSource(MemoryProperties properties) {
+            String url = properties.getSqlite().getUrl();
+            log.info("[DatabaseColdRepositoryConfig] Creating SQLite DataSource: {}", url);
+            org.sqlite.SQLiteDataSource ds = new org.sqlite.SQLiteDataSource();
+            ds.setUrl(url);
+            return ds;
+        }
+
+        @Bean
+        @ConditionalOnProperty(prefix = "memory.storage", name = "cold", havingValue = "SQLITE")
+        public org.springframework.jdbc.core.JdbcTemplate memoryJdbcTemplate(javax.sql.DataSource memorySqliteDataSource) {
+            log.info("[DatabaseColdRepositoryConfig] Creating JdbcTemplate for SQLite");
+            return new org.springframework.jdbc.core.JdbcTemplate(memorySqliteDataSource);
+        }
+
+        @Bean("coldRepository")
+        @ConditionalOnProperty(prefix = "memory.storage", name = "cold", havingValue = "SQLITE")
+        public MemoryRepository databaseColdRepository(org.springframework.jdbc.core.JdbcTemplate memoryJdbcTemplate) {
+            log.info("[MemoryAutoConfiguration] Creating DatabaseColdRepository");
+            return new com.mobilebank.memory.repository.DatabaseColdRepository(
+                    memoryJdbcTemplate, objectMapper != null ? objectMapper : new ObjectMapper());
         }
     }
 }
