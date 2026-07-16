@@ -74,9 +74,14 @@ public class SubGraphRegistry {
     @PostConstruct
     public void init() {
         // 从 application.yml 读取意图配置并注册(不含graph,graph由各GraphConfig自注册)
+        // 只注册有 graph-bean 的 intent（L2 可路由的）；无 graph-bean 的 intent（Skill 类型）由编排层直接读取 yml
         for (SubGraphProperties.SubGraphConfigProps props : routingProperties.getIntents()) {
-            register(props.getName(), props.getDescription(), props.getParamSchema(),
-                    props.isWriteOp(), props.getIntentType(), props.getScope());
+            if (props.getGraphBean() != null && !props.getGraphBean().isEmpty()) {
+                register(props.getName(), props.getDescription(), props.getParamSchema(),
+                        props.isWriteOp(), props.getIntentType(), props.getScope());
+            } else {
+                log.info("[SubGraphRegistry] Skipping non-L2 intent: {} (no graph-bean, consumed by orchestration)", props.getName());
+            }
         }
 
         // 从 application.yml 读取意图组配置并注册
@@ -134,12 +139,44 @@ public class SubGraphRegistry {
         return registry.containsKey(name);
     }
 
+    /**
+     * 检查意图是否是 Skill-only（在 yml 中定义但无 graph-bean，不在 L1 registry 中）
+     * 用于 SubGraphResolver 判断是否需要 REROUTE 到 ORCHESTRATION
+     */
+    public boolean isSkillOnlyIntent(String name) {
+        if (name == null) return false;
+        // Not in L1 registry, but defined in yml (check routingProperties)
+        if (registry.containsKey(name)) return false; // L2 intent, not skill-only
+        for (SubGraphProperties.SubGraphConfigProps props : routingProperties.getIntents()) {
+            if (name.equals(props.getName())) {
+                // Defined in yml but not in registry → must be skill-only (no graph-bean)
+                return true;
+            }
+        }
+        return false;
+    }
+
     // --- 意图组管理 ---
 
     public void registerGroup(String groupId, String displayName,
                               List<String> intentNames, String disambiguationQuestion) {
-        groups.put(groupId, new IntentGroup(groupId, displayName, intentNames, disambiguationQuestion));
-        log.debug("[SubGraphRegistry] Registered intent group: {} -> {}", groupId, intentNames);
+        // Filter: only include L2 intents (registered in registry, i.e. have graph-bean)
+        // Skill-only intents (not in registry) are invisible to L1 disambiguation
+        List<String> l2Intents = intentNames.stream()
+                .filter(registry::containsKey)
+                .toList();
+        if (l2Intents.isEmpty()) {
+            log.info("[SubGraphRegistry] Skipping intent group {}: all intents are Skill-only (no L2)", groupId);
+            return;
+        }
+        if (l2Intents.size() < intentNames.size()) {
+            List<String> skillOnly = intentNames.stream()
+                    .filter(name -> !registry.containsKey(name))
+                    .toList();
+            log.info("[SubGraphRegistry] Intent group {} has Skill-only intents filtered from L1 disambiguation: {}", groupId, skillOnly);
+        }
+        groups.put(groupId, new IntentGroup(groupId, displayName, l2Intents, disambiguationQuestion));
+        log.debug("[SubGraphRegistry] Registered intent group: {} -> {}", groupId, l2Intents);
     }
 
     /** 查找意图所属的组(如果该意图属于某个歧义组) */

@@ -1,0 +1,285 @@
+package com.mobileagent.app.workflow;
+
+import com.alibaba.cloud.ai.graph.*;
+import com.alibaba.cloud.ai.graph.exception.GraphStateException;
+import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.mock.MockBankingService;
+import com.mobileagent.app.router.registry.SubGraphRegistry;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static com.alibaba.cloud.ai.graph.StateGraph.END;
+import static com.alibaba.cloud.ai.graph.StateGraph.START;
+import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+
+/**
+ * 产品对比Graph配置 - 结构化多维度对比
+ *
+ * 节点流程:
+ * START → extractParams → paramRouter → askProduct1 (interruptBefore)
+ *                                    ↘ askProduct2 (interruptBefore)
+ *                                    ↘ executePortfolioCompare → END
+ *                                    ↘ cancelExecution → END (_cancelSignal)
+ * askProduct1/askProduct2 → paramRouter (循环)
+ */
+@Slf4j
+@Configuration
+public class PortfolioCompareGraphConfig extends AbstractGraphConfig {
+
+    private final MockBankingService mockBankingService;
+    private final SubGraphRegistry subGraphRegistry;
+
+    public PortfolioCompareGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
+                                        SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
+                                        MockBankingService mockBankingService,
+                                        ObjectMapper objectMapper,
+                                        SubGraphRegistry subGraphRegistry,
+                                        MemorySessionStateStoreAdapter adapter) {
+        super(chatModel, objectMapper, subGraphCheckpointSaverFactory, adapter);
+        this.mockBankingService = mockBankingService;
+        this.subGraphRegistry = subGraphRegistry;
+    }
+
+    @Override
+    protected String getGraphName() {
+        return "PortfolioCompareGraph";
+    }
+
+    @Override
+    protected String getCancelDetectionContext() {
+        return "正在向用户询问要对比的产品";
+    }
+
+    @Override
+    protected List<String> getCancelKeywords() {
+        List<String> keywords = new ArrayList<>(super.getCancelKeywords());
+        keywords.addAll(List.of("不比较了", "取消对比"));
+        return keywords;
+    }
+
+    @Override
+    protected void registerCustomKeys(Map<String, KeyStrategy> strategies) {
+        strategies.put("compare.product1", new ReplaceStrategy());
+        strategies.put("compare.product2", new ReplaceStrategy());
+    }
+
+    @Bean("portfolioCompareGraph")
+    public CompiledGraph portfolioCompareGraph() throws GraphStateException {
+        Map<String, String> paramEdges = new HashMap<>(Map.of(
+                "ASK_PRODUCT1", "askProduct1",
+                "ASK_PRODUCT2", "askProduct2",
+                "ALL_GOOD", "executePortfolioCompare"
+        ));
+        addCancelEdge(paramEdges);
+
+        StateGraph graph = new StateGraph(createKeyStrategyFactory())
+                .addNode("extractParams", node_async(this::extractParamsNode))
+                .addNode("paramRouter", node_async(this::paramRouterNode))
+                .addNode("askProduct1", askNode("askProduct1", this::askProduct1Logic))
+                .addNode("askProduct2", askNode("askProduct2", this::askProduct2Logic))
+                .addNode("executePortfolioCompare", node_async(this::executePortfolioCompareNode))
+                .addEdge(START, "extractParams")
+                .addEdge("extractParams", "paramRouter")
+                .addConditionalEdges("paramRouter", createCancelAwareRouter(), paramEdges)
+                .addEdge("executePortfolioCompare", END);
+
+        addCancelNode(graph);
+
+        // ask节点条件路由
+        addAskConditionalEdges(graph, "askProduct1");
+        addAskConditionalEdges(graph, "askProduct2");
+
+        CompiledGraph compiled = graph.compile(createInterruptCompileConfig());
+        subGraphRegistry.bindGraph("WEALTH_PORTFOLIO_COMPARE", compiled);
+
+        log.info("[PortfolioCompareGraph] Compiled successfully with interruptBefore + ask→END + cancel routing");
+        return compiled;
+    }
+
+    // ==================== 节点实现 ====================
+
+    private Map<String, Object> extractParamsNode(OverAllState state) {
+        Map<String, Object> cancelResult = cancelAwareExtractParams(state);
+        if (cancelResult != null) return cancelResult;
+
+        String userInput = getLatestInput(state);
+        log.info("[PortfolioCompareGraph.extractParams] userInput={}", userInput);
+
+        Map<String, Object> result = new HashMap<>();
+        try {
+            Map<String, Object> extracted = callExtractModel(userInput);
+            mergeExtractedWithoutOverwrite(result, extracted, state);
+            log.info("[PortfolioCompareGraph.extractParams] extracted: {}", extracted);
+        } catch (Exception e) {
+            log.error("[PortfolioCompareGraph.extractParams] LLM extraction failed", e);
+        }
+        return result;
+    }
+
+    private Map<String, Object> paramRouterNode(OverAllState state) {
+        Map<String, Object> cancelResult = cancelAwareParamRouter(state);
+        if (cancelResult != null) return cancelResult;
+
+        String product1 = getStringValue(state, "compare.product1");
+        String product2 = getStringValue(state, "compare.product2");
+
+        Map<String, Object> result = new HashMap<>();
+        if (product1 == null || product1.isEmpty()) {
+            result.put("_question", "请问您想对比的第一个产品是什么？");
+            result.put("_paramName", "ASK_PRODUCT1");
+            log.info("[PortfolioCompareGraph.paramRouter] Missing product1 → ASK_PRODUCT1");
+        } else if (product2 == null || product2.isEmpty()) {
+            result.put("_question", "请问您想对比的第二个产品是什么？");
+            result.put("_paramName", "ASK_PRODUCT2");
+            log.info("[PortfolioCompareGraph.paramRouter] Missing product2 → ASK_PRODUCT2");
+        } else {
+            result.put("_question", null);
+            result.put("_paramName", "ALL_GOOD");
+            log.info("[PortfolioCompareGraph.paramRouter] All params present → ALL_GOOD");
+        }
+        return result;
+    }
+
+    private Map<String, Object> askProduct1Logic(OverAllState state) {
+        String userInput = getLatestInput(state);
+        log.info("[PortfolioCompareGraph.askProduct1] userInput={}", userInput);
+
+        Map<String, Object> result = new HashMap<>();
+        if (userInput == null || userInput.isEmpty()) {
+            log.info("[PortfolioCompareGraph.askProduct1] No user input, will route to END");
+            return result;
+        }
+
+        try {
+            Map<String, Object> extracted = callExtractModel(userInput);
+            String product1 = (String) extracted.get("compare.product1");
+            if (product1 != null && !product1.isEmpty()) {
+                result.put("compare.product1", product1);
+                log.info("[PortfolioCompareGraph.askProduct1] Extracted product1={}", product1);
+            }
+            // 用户可能一次性说了两个产品
+            String product2 = (String) extracted.get("compare.product2");
+            if (product2 != null && !product2.isEmpty()) {
+                result.put("compare.product2", product2);
+                log.info("[PortfolioCompareGraph.askProduct1] Also extracted product2={}", product2);
+            }
+        } catch (Exception e) {
+            log.error("[PortfolioCompareGraph.askProduct1] Extraction failed", e);
+        }
+        result.put("_latestUserInput", "");
+        return result;
+    }
+
+    private Map<String, Object> askProduct2Logic(OverAllState state) {
+        String userInput = getLatestInput(state);
+        log.info("[PortfolioCompareGraph.askProduct2] userInput={}", userInput);
+
+        Map<String, Object> result = new HashMap<>();
+        if (userInput == null || userInput.isEmpty()) {
+            log.info("[PortfolioCompareGraph.askProduct2] No user input, will route to END");
+            return result;
+        }
+
+        try {
+            Map<String, Object> extracted = callExtractModel(userInput);
+            String product2 = (String) extracted.get("compare.product2");
+            if (product2 != null && !product2.isEmpty()) {
+                result.put("compare.product2", product2);
+                log.info("[PortfolioCompareGraph.askProduct2] Extracted product2={}", product2);
+            }
+            String product1 = (String) extracted.get("compare.product1");
+            if (product1 != null && !product1.isEmpty()) {
+                result.put("compare.product1", product1);
+                log.info("[PortfolioCompareGraph.askProduct2] Also extracted product1={}", product1);
+            }
+        } catch (Exception e) {
+            log.error("[PortfolioCompareGraph.askProduct2] Extraction failed", e);
+        }
+        result.put("_latestUserInput", "");
+        return result;
+    }
+
+    private Map<String, Object> executePortfolioCompareNode(OverAllState state) {
+        String product1 = getStringValue(state, "compare.product1");
+        String product2 = getStringValue(state, "compare.product2");
+
+        log.info("[PortfolioCompareGraph.executePortfolioCompare] product1={}, product2={}", product1, product2);
+
+        MockBankingService.PortfolioCompareResult compareResult = mockBankingService.portfolioCompare(product1, product2);
+
+        Map<String, Object> result = new HashMap<>();
+        result.put("_outputContent", compareResult.message());
+        result.put("_outputType", "TEXT");
+        result.put("_isFinal", true);
+        result.put("_summaryContent", compareResult.summary());
+        return result;
+    }
+
+    // ==================== SubAgent数据快照 ====================
+
+    @Override
+    protected Map<String, Object> extractSubAgentDataSnapshot(OverAllState state) {
+        Map<String, Object> data = new HashMap<>();
+        String product1 = getStringValue(state, "compare.product1");
+        if (product1 != null && !product1.isEmpty()) data.put("product1", product1);
+        String product2 = getStringValue(state, "compare.product2");
+        if (product2 != null && !product2.isEmpty()) data.put("product2", product2);
+        return data;
+    }
+
+    // ==================== PortfolioCompare特有方法 ====================
+
+    @Override
+    protected String buildExtractPrompt(String userInput) {
+        return """
+            你是一个银行理财产品对比参数提取器。从用户输入中提取要对比的产品名称。
+
+            用户输入: %s
+
+            提取规则:
+            - product1: 第一个产品名称,保留用户的原始表述
+              常见产品: 稳利宝、汇添富、天天利、安心宝、科技成长基金、新能源进取基金、稳利宝稳健版、优选理财组合A
+            - product2: 第二个产品名称,保留用户的原始表述
+            - 如果用户只提到了一个产品,则product2为null
+            - 如果用户用"和""与""对比""比较"等连接词提到了两个产品,分别提取
+              · "稳利宝和汇添富" → product1="稳利宝", product2="汇添富"
+              · "对比天天利和安心宝" → product1="天天利", product2="安心宝"
+            - 只提取用户明确提到的产品名称,不猜测
+
+            严格输出JSON:
+            {
+              "product1": "第一个产品名称或null",
+              "product2": "第二个产品名称或null"
+            }
+            """.formatted(userInput);
+    }
+
+    @Override
+    protected Map<String, Object> parseExtractResult(String content) {
+        Map<String, Object> result = new HashMap<>();
+        try {
+            String json = extractJson(content);
+            var node = objectMapper.readTree(json);
+            String product1 = node.has("product1") && !node.get("product1").isNull()
+                    ? node.get("product1").asText() : null;
+            if (product1 != null && !product1.isEmpty()) result.put("compare.product1", product1);
+            String product2 = node.has("product2") && !node.get("product2").isNull()
+                    ? node.get("product2").asText() : null;
+            if (product2 != null && !product2.isEmpty()) result.put("compare.product2", product2);
+        } catch (Exception e) {
+            log.warn("[PortfolioCompareGraph] Failed to parse extract result: {}", content, e);
+        }
+        return result;
+    }
+}

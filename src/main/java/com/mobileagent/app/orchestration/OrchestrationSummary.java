@@ -55,6 +55,32 @@ public class OrchestrationSummary {
             }
         }
 
+        // Append step result summaries for completed steps
+        @SuppressWarnings("unchecked")
+        Map<String, Object> stepResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(Map.of());
+        if (!stepResults.isEmpty()) {
+            List<String> resultSummaries = new ArrayList<>();
+            for (Map.Entry<String, Object> entry : stepResults.entrySet()) {
+                String key = entry.getKey();
+                // Only include stepId-keyed summaries (structured, not _text duplicates)
+                if (key.startsWith("s-") && !key.endsWith("_text")) {
+                    Object val = entry.getValue();
+                    if (val != null) {
+                        String text = val instanceof String s ? s : val.toString();
+                        if (!text.isEmpty()) {
+                            resultSummaries.add(key + ": " + text);
+                        }
+                    }
+                }
+            }
+            if (!resultSummaries.isEmpty()) {
+                sb.append("\n各步骤执行结果：\n");
+                for (String s : resultSummaries) {
+                    sb.append("- ").append(s).append("\n");
+                }
+            }
+        }
+
         sb.append("\n请用简洁自然的语言向用户汇报执行结果。");
 
         log.info("[OrchestrationSummary.buildSummaryPrompt] Summary prompt:\n{}", sb.toString());

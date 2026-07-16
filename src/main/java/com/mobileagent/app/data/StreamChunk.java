@@ -129,7 +129,7 @@ public class StreamChunk {
     /** 转换为WorkflowOutput — 仅用于Accept: application/json场景 */
     public WorkflowOutput toWorkflowOutput() {
         return switch (type) {
-            case COMPLETE -> WorkflowOutput.completed(intent, content);
+            case COMPLETE -> WorkflowOutput.completed(intent, content, summary);
             case INTERRUPTED -> WorkflowOutput.interrupted(intent, question);
             case DISAMBIGUATION -> WorkflowOutput.disambiguation(question, candidateIntents);
             case ERROR -> WorkflowOutput.error(errorMessage);
@@ -141,7 +141,7 @@ public class StreamChunk {
     /** 从WorkflowOutput转换 — 非流式路径GES内部使用 */
     public static StreamChunk fromWorkflowOutput(WorkflowOutput output) {
         return switch (output.getStatus()) {
-            case COMPLETED -> complete(output.getIntent(), output.getContent());
+            case COMPLETED -> complete(output.getIntent(), output.getContent(), output.getSummary());
             case INTERRUPTED -> interrupted(output.getIntent(), output.getQuestion());
             case DISAMBIGUATION -> disambiguation(output.getQuestion(), output.getCandidateIntents());
             case ERROR -> error(output.getErrorMessage());

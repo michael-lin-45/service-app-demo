@@ -1,16 +1,23 @@
 package com.mobileagent.app.orchestration;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
+import com.alibaba.cloud.ai.graph.agent.Builder;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.alibaba.cloud.ai.graph.agent.hook.AgentHook;
+import com.alibaba.cloud.ai.graph.agent.hook.skills.SkillsAgentHook;
+import com.alibaba.cloud.ai.graph.skills.registry.filesystem.FileSystemSkillRegistry;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.data.SubGraphProperties.SubGraphConfigProps;
 import com.mobileagent.app.orchestration.bridge.OrchestrationStateBridge;
 import com.mobileagent.app.orchestration.hook.ProgressTraceHook;
+import com.mobileagent.app.orchestration.interceptor.SkillStepToolInterceptor;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties.AgentDefinition;
+import com.mobileagent.app.orchestration.tool.AskUserTool;
 import com.mobileagent.app.orchestration.tool.L2GraphTool;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -63,7 +70,7 @@ public class OrchAgentConfig {
     @Bean
     public ReactAgent plannerAgent(@Qualifier("orchPlannerModel") ChatModel model,
                                     SubGraphProperties routingProps) {
-        // 从 routing.intents 动态生成可用域/意图列表（包含 intent-type，供 PlannerAgent 选择意图）
+        // 从 routing.intents 动态生成可用域/意图列表（包含 intent-type + prerequisites，供 PlannerAgent 选择意图）
         StringBuilder domainIntentList = new StringBuilder();
         for (SubGraphConfigProps intent : routingProps.getIntents()) {
             domainIntentList.append("- 域: ").append(intent.getDomain())
@@ -73,12 +80,36 @@ public class OrchAgentConfig {
             if (intent.getScope() != null && !intent.getScope().isEmpty()) {
                 domainIntentList.append(", 适用场景: ").append(intent.getScope());
             }
+            if ("SKILL".equals(intent.getIntentType()) && intent.getPrerequisites() != null && !intent.getPrerequisites().isEmpty()) {
+                domainIntentList.append(", 前置: ").append(String.join(", ", intent.getPrerequisites()));
+            }
             domainIntentList.append("\n");
         }
 
-        // 从 prompts/orch-planner.st 加载 instruction 模板，注入动态意图列表
+        // 校验: prerequisites 只允许 SKILL 类型意图配置，OPERATION/QUERY/CONSULTATION 不应有前置依赖
+        for (SubGraphConfigProps intent : routingProps.getIntents()) {
+            if (intent.getPrerequisites() != null && !intent.getPrerequisites().isEmpty()
+                    && !"SKILL".equals(intent.getIntentType())) {
+                log.warn("[OrchAgentConfig] Intent '{}' has prerequisites but intent-type='{}' (not SKILL) — prerequisites only apply to SKILL type, ignoring",
+                    intent.getName(), intent.getIntentType());
+            }
+        }
+
+        // 从 routing.domains 生成域描述列表（供 PlannerAgent 理解各域能力全景）
+        StringBuilder domainDescList = new StringBuilder();
+        for (Map.Entry<String, SubGraphProperties.DomainProps> entry : routingProps.getDomains().entrySet()) {
+            String domainName = entry.getKey();
+            SubGraphProperties.DomainProps domainProps = entry.getValue();
+            if (domainProps.getDescription() != null && !domainProps.getDescription().isEmpty()) {
+                domainDescList.append("- ").append(domainName).append(": ").append(domainProps.getDescription()).append("\n");
+            }
+        }
+
+        // 从 prompts/orch-planner.st 加载 instruction 模板，注入动态意图列表 + 域描述
         String template = com.mobileagent.app.util.TemplateUtils.loadTemplate("prompts/orch-planner.st");
-        String instruction = template.replace("{intents}", domainIntentList.toString());
+        String instruction = template
+            .replace("{domains}", domainDescList.toString())
+            .replace("{intents}", domainIntentList.toString());
         log.info("[OrchAgentConfig] Planner instruction loaded from prompts/orch-planner.st with {} intents", routingProps.getIntents().size());
 
         return ReactAgent.builder()
@@ -123,18 +154,31 @@ public class OrchAgentConfig {
             .filter(i -> i.getDomain() != null && !i.getDomain().isEmpty())
             .collect(Collectors.groupingBy(SubGraphConfigProps::getDomain, LinkedHashMap::new, Collectors.toList()));
 
+        // Build intent → intentType cache for L2GraphTool SKILL guard
+        Map<String, String> intentTypeCache = new LinkedHashMap<>();
+        for (SubGraphConfigProps intent : routingProps.getIntents()) {
+            if (intent.getName() != null && intent.getIntentType() != null) {
+                intentTypeCache.put(intent.getName(), intent.getIntentType());
+            }
+        }
+
         Map<String, ReactAgent> agents = new LinkedHashMap<>();
         for (AgentDefinition def : props.getAgents()) {
             try {
-                List<L2GraphTool> allTools = new ArrayList<>();
+                List<ToolCallback> allTools = new ArrayList<>();
 
                 // 1. 从 routing.intents 自动推导本域工具
                 String domain = def.getDomain();
                 if (domain != null && !domain.isEmpty()) {
                     List<SubGraphConfigProps> domainIntents = intentsByDomain.getOrDefault(domain, List.of());
                     // 按 graphBean 去重，保留每个 graphBean 的第一个 intent 信息
+                    // SKILL 类型意图不绑定 L2GraphTool（由 StepPreparator 注入 Skill 内容 + ReactAgent 综合）
                     Map<String, SubGraphConfigProps> graphToFirstIntent = new LinkedHashMap<>();
                     for (SubGraphConfigProps intent : domainIntents) {
+                        if ("SKILL".equals(intent.getIntentType())) {
+                            log.debug("[OrchAgentConfig] Intent '{}' is SKILL type, skipping L2GraphTool derivation", intent.getName());
+                            continue;
+                        }
                         String gb = intent.getGraphBean();
                         if (gb != null && !gb.isEmpty()) {
                             graphToFirstIntent.putIfAbsent(gb, intent);
@@ -159,7 +203,7 @@ public class OrchAgentConfig {
                             ? firstIntent.getDescription()
                             : "执行" + domain.toLowerCase() + "操作";
 
-                        allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, toolName, toolDesc, sinkRegistry));
+                        allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, toolName, toolDesc, sinkRegistry, intentTypeCache));
                         log.info("[OrchAgentConfig] Auto-derived tool: {} → graphBean={} (from routing.intents domain={})",
                             toolName, graphBeanName, domain);
                     }
@@ -180,26 +224,57 @@ public class OrchAgentConfig {
                             graphBeanName, td.getName());
                         continue;
                     }
-                    allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, td.getName(), td.getDescription(), sinkRegistry));
+                    allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, td.getName(), td.getDescription(), sinkRegistry, intentTypeCache));
                     log.info("[OrchAgentConfig] Extra tool: {} → graphBean={}", td.getName(), graphBeanName);
                 }
 
-                // 3. 跳过无工具的 agent
-                if (allTools.isEmpty()) {
-                    log.warn("[OrchAgentConfig] Agent '{}' (domain='{}') has no tools — no matching routing.intents + no extra tools. Skipping.",
+                // 3. 跳过无工具且无 skills 的 agent
+                boolean hasSkills = def.getSkills() != null && def.getSkills().getDirectory() != null
+                        && !def.getSkills().getDirectory().isEmpty();
+                if (allTools.isEmpty() && !hasSkills) {
+                    log.warn("[OrchAgentConfig] Agent '{}' (domain='{}') has no tools and no skills — skipping.",
                         def.getName(), domain);
                     continue;
                 }
 
-                // 4. 构建 ReactAgent
-                ReactAgent agent = ReactAgent.builder()
+                // 3.5 为 Skill agent 添加 ask_user 工具 — 与 L2GraphTool 相同模式：传入 orchestrationGraphRef + sinkRegistry
+                if (hasSkills) {
+                    allTools.add(new AskUserTool(orchestrationGraphRef, sinkRegistry));
+                    log.info("[OrchAgentConfig] Added AskUserTool for Skill agent: {}", def.getName());
+                }
+
+                // 4. 构建 hooks 列表
+                List<AgentHook> agentHooks = new ArrayList<>();
+                agentHooks.add(progressTraceHook);
+
+                if (hasSkills) {
+                    SkillsAgentHook skillsHook = buildSkillsHook(def);
+                    agentHooks.add(skillsHook);
+                    // ★ 调试：验证 hook tools 是否包含 read_skill
+                    List<ToolCallback> hookTools = skillsHook.getTools();
+                    log.info("[OrchAgentConfig] SkillsAgentHook added for agent '{}': directory={}, autoReload={}, hookTools={}",
+                        def.getName(), def.getSkills().getDirectory(), def.getSkills().isAutoReload(),
+                        hookTools.stream().map(t -> t.getToolDefinition().name()).collect(Collectors.joining(", ")));
+                    // ★ 调试：验证 SkillRegistry 是否加载了技能
+                    log.info("[OrchAgentConfig] SkillsAgentHook skillCount={}, skills={}",
+                        skillsHook.getSkillCount(),
+                        skillsHook.listSkills().stream().map(m -> m.getName()).collect(Collectors.joining(", ")));
+                }
+
+                // 5. 构建 ReactAgent
+                Builder agentBuilder = ReactAgent.builder()
                     .name(def.getName())
                     .model(chatModel)
                     .instruction(def.getInstruction())
-                    .tools(allTools.toArray(new org.springframework.ai.tool.ToolCallback[0]))
-                    .hooks(List.of(progressTraceHook))
-                    .outputKey(def.getOutputKey())
-                    .build();
+                    .hooks(agentHooks)
+                    .interceptors(List.of(new SkillStepToolInterceptor(intentTypeCache)))
+                    .outputKey(def.getOutputKey());
+
+                if (!allTools.isEmpty()) {
+                    agentBuilder.tools(allTools.toArray(new ToolCallback[0]));
+                }
+
+                ReactAgent agent = agentBuilder.build();
 
                 agents.put(def.getName(), agent);
                 int autoCount = domain != null && intentsByDomain.containsKey(domain)
@@ -211,6 +286,19 @@ public class OrchAgentConfig {
                     : 0;
                 log.info("[OrchAgentConfig] Created agent: name={} domain={} tools={} ({} auto + {} extra) outputKey={}",
                     def.getName(), domain, allTools.size(), autoCount, allTools.size() - autoCount, def.getOutputKey());
+
+                // ★ 打印 intent→tool 映射关系（调试必备）
+                if (domain != null && intentsByDomain.containsKey(domain)) {
+                    log.info("[OrchAgentConfig] ── {} intent→tool mapping ──", def.getName());
+                    for (SubGraphConfigProps intentCfg : intentsByDomain.get(domain)) {
+                        String toolName = "SKILL(no-tool)";
+                        if (!"SKILL".equals(intentCfg.getIntentType()) && intentCfg.getGraphBean() != null) {
+                            toolName = intentCfg.getName().toLowerCase() + " → " + intentCfg.getGraphBean();
+                        }
+                        log.info("[OrchAgentConfig]   intent={} type={} → tool={}",
+                            intentCfg.getName(), intentCfg.getIntentType(), toolName);
+                    }
+                }
             } catch (Exception e) {
                 log.error("[OrchAgentConfig] Failed to create domain agent: name={}", def.getName(), e);
             }
@@ -236,6 +324,34 @@ public class OrchAgentConfig {
         }
         log.info("[OrchAgentConfig] Domain→Agent mapping: {}", mapping);
         return mapping;
+    }
+
+    // ===== Skills Hook Builder =====
+
+    /**
+     * 构建 SkillsAgentHook — 从 yml 的 skills 配置创建 FileSystemSkillRegistry + SkillsAgentHook。
+     *
+     * <p>SkillsAgentHook 提供：
+     * <ul>
+     *   <li>getTools() → [read_skill, search_skills, disable_skill] — ReactAgent LLM 可调用</li>
+     *   <li>getModelInterceptors() → [SkillsInterceptor] — 渐进式披露，read_skill 后动态注入 groupedTools</li>
+     * </ul>
+     *
+     * <p>DefaultBuilder 会自动合并 hook tools 和 builder tools，并按名去重。
+     * 所以即使 .tools() 为空（纯 Skill agent），read_skill/search_skills/disable_skill 仍然可用。
+     */
+    private SkillsAgentHook buildSkillsHook(AgentDefinition def) {
+        OrchestrationProperties.SkillsConfig skillsConfig = def.getSkills();
+        String directory = skillsConfig.getDirectory();
+
+        FileSystemSkillRegistry registry = FileSystemSkillRegistry.builder()
+            .projectSkillsDirectory(directory)
+            .build();
+
+        return SkillsAgentHook.builder()
+            .skillRegistry(registry)
+            .autoReload(skillsConfig.isAutoReload())
+            .build();
     }
 
     // ===== SummaryAgent =====

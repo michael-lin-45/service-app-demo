@@ -1,6 +1,9 @@
 package com.mobileagent.app.orchestration;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.mobileagent.app.data.StreamChunk;
+import com.mobileagent.app.data.SubGraphProperties;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
@@ -10,6 +13,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
+import reactor.core.publisher.Sinks;
 
 import java.util.*;
 
@@ -33,6 +37,14 @@ import java.util.*;
  *
  * <p>The domain→outputKey mapping is derived from {@code orchestration.agents[]} in yml config,
  * NOT from naming conventions — consistent with the project's config-as-truth principle.
+ *
+ * <h3>统一 Summary 写入 (类比 L1 AbstractDomainService)</h3>
+ * <p>conditionCheckNode 是编排路径的统一 summary 写入点 — 步骤 COMPLETED 时：
+ * <ul>
+ *   <li>写 STEP_RESULTS（供后续步骤引用 + 条件评估）</li>
+ *   <li>写 Memory agent_summary（供 L0/PlannerAgent 对话历史读取，类比 L1 的 markBusinessCompleted）</li>
+ * </ul>
+ * 这样 L2GraphTool 和 Skill 工具在同一层被统一处理，不需要各自写 Memory。
  */
 @Slf4j
 @Component
@@ -40,10 +52,17 @@ public class OrchestrationCondition {
 
     /** domain → outputKey mapping (e.g., "BILL" → "bill_result"), derived from yml config */
     private final Map<String, String> domainToOutputKey;
+    /** intent → intentType mapping (e.g., "BILL_ACCOUNT_QUERY" → "QUERY", "SPENDING_PATTERN_ANALYSIS" → "SKILL") */
+    private final Map<String, String> intentTypeCache;
     private final ChatClient conditionChatClient;
+    private final MemorySessionStateStoreAdapter globalSessionStore;
+    private final StepResultSinkRegistry sinkRegistry;
 
     public OrchestrationCondition(OrchestrationProperties orchestrationProperties,
-                                   @Qualifier("domainChatClient") ChatClient conditionChatClient) {
+                                   SubGraphProperties subGraphProperties,
+                                   @Qualifier("domainChatClient") ChatClient conditionChatClient,
+                                   MemorySessionStateStoreAdapter globalSessionStore,
+                                   StepResultSinkRegistry sinkRegistry) {
         Map<String, String> mapping = new LinkedHashMap<>();
         for (OrchestrationProperties.AgentDefinition def : orchestrationProperties.getAgents()) {
             if (def.getDomain() != null && def.getOutputKey() != null) {
@@ -51,8 +70,21 @@ public class OrchestrationCondition {
             }
         }
         this.domainToOutputKey = mapping;
+
+        // Build intent → intentType cache from routing.intents (yml single source of truth)
+        Map<String, String> typeCache = new LinkedHashMap<>();
+        for (SubGraphProperties.SubGraphConfigProps props : subGraphProperties.getIntents()) {
+            if (props.getName() != null && props.getIntentType() != null) {
+                typeCache.put(props.getName(), props.getIntentType());
+            }
+        }
+        this.intentTypeCache = typeCache;
+
         this.conditionChatClient = conditionChatClient;
+        this.globalSessionStore = globalSessionStore;
+        this.sinkRegistry = sinkRegistry;
         log.info("[OrchestrationCondition] Domain→OutputKey mapping: {}", domainToOutputKey);
+        log.info("[OrchestrationCondition] IntentType cache: {}", intentTypeCache);
     }
 
     /**
@@ -132,6 +164,63 @@ public class OrchestrationCondition {
                 currentStep.setStatus(StepStatus.COMPLETED);
                 log.info("[OrchestrationCondition.checkAndRoute] Step {} (stepId={}) marked COMPLETED",
                     currentIdx, currentStep.getStepId());
+
+                // Write STEP_RESULTS from STEP_SUMMARIES — structured summaries for condition evaluation + step context
+                @SuppressWarnings("unchecked")
+                Map<String, String> stepSummaries = (Map<String, String>) state.value(OrchestrationStateKeys.STEP_SUMMARIES).orElse(new LinkedHashMap<>());
+                String summary = stepSummaries.get(currentStep.getStepId());
+                if (summary != null && !summary.isEmpty()) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> existingResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(new LinkedHashMap<>());
+                    Map<String, Object> mutableResults = new LinkedHashMap<>(existingResults);
+                    // Key by stepId — for StepPreparator step context injection
+                    mutableResults.put(currentStep.getStepId(), summary);
+                    // Key by outputKey — for condition evaluation (overrides narrative with structured summary)
+                    String outputKey = domainToOutputKey.get(currentStep.getDomain());
+                    if (outputKey != null && !outputKey.isEmpty()) {
+                        mutableResults.put(outputKey, summary);
+                        mutableResults.put(outputKey + "_text", summary);
+                    }
+                    updates.put(OrchestrationStateKeys.STEP_RESULTS, mutableResults);
+                    // ★ 打印每个 step_result 全文（调试必备）
+                    log.info("[OrchestrationCondition] ========== STEP_RESULT for stepId={} intent={} ==========",
+                        currentStep.getStepId(), currentStep.getIntent());
+                    log.info("[OrchestrationCondition]   outputKey={}  summaryLen={}  content:\n{}",
+                        outputKey, summary.length(), summary);
+                    log.info("[OrchestrationCondition] ========== END STEP_RESULT ==========");
+
+                    // ★ SKILL 步骤补推 COMPLETE 到 SSE — L2 步骤由 L2GraphTool 推，不重复
+                    // 用 yml intent-type 判断：SKILL 类型才补推，L2(QUERY/CONSULTATION/OPERATION) 不推
+                    String intentType = intentTypeCache.getOrDefault(currentStep.getIntent(), "");
+                    if ("SKILL".equals(intentType)) {
+                        String skillIntent = currentStep.getIntent() != null ? currentStep.getIntent() : "ORCHESTRATION";
+                        Sinks.Many<StreamChunk> sink = sinkRegistry.getAnyActiveSink();
+                        if (sink != null) {
+                            var emitResult = sink.tryEmitNext(StreamChunk.complete(skillIntent, summary));
+                            log.info("[OrchestrationCondition] SKILL SSE COMPLETE: intent={}, stepId={}, contentLen={}, emitResult={}",
+                                skillIntent, currentStep.getStepId(), summary.length(), emitResult);
+                        } else {
+                            log.warn("[OrchestrationCondition] No sink for SKILL SSE: stepId={}, intent={}",
+                                currentStep.getStepId(), currentStep.getIntent());
+                        }
+                    }
+
+                    // 统一 summary 写入 Memory — 类比 L1 AbstractDomainService.markBusinessCompleted()
+                    // conditionCheckNode 是编排路径的统一写入点，L2/Skill/未来步骤类型完成后都经过此处
+                    String sessionId = (String) state.value(OrchestrationStateKeys.SESSION_ID).orElse("");
+                    if (sessionId != null && !sessionId.isEmpty()) {
+                        globalSessionStore.markBusinessCompleted(
+                            sessionId,
+                            currentStep.getDomain(),
+                            currentStep.getIntent(),
+                            currentStep.getStepId(),
+                            "ORCH_STEP",
+                            summary
+                        );
+                        log.info("[OrchestrationCondition] Wrote Memory agent_summary: stepId={}, domain={}, intent={}, summaryLen={}",
+                            currentStep.getStepId(), currentStep.getDomain(), currentStep.getIntent(), summary.length());
+                    }
+                }
             }
         }
 

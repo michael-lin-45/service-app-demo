@@ -61,28 +61,35 @@ public class DomainServiceConfig {
         return service;
     }
 
-    // ==================== 账单 (1-1: BILL_QUERY) ====================
+    // ==================== 账单 (1-N: BILL_QUERY + BILL_ACCOUNT_QUERY) ====================
 
     @Bean("billDomainService")
-    public SingleSubAgentDomainService billDomainService(
+    public MultiSubAgentDomainService billDomainService(
             ContextRouter contextRouter,
-            SubGraphRouter subGraphRouter,
+            SubGraphResolver intentResolver,
             GraphExecutionEngine graphExecutionEngine,
             SubGraphRegistry subGraphRegistry,
             MemorySessionStateStoreAdapter globalSessionStore,
             DomainServiceRegistry domainServiceRegistry,
             @Value("${routing.history.l1-max-pairs:6}") int l1MaxPairs) {
-        SingleSubAgentDomainService service = SingleSubAgentDomainService.builder()
+        MultiSubAgentDomainService service = MultiSubAgentDomainService.builder()
                 .domainName("账单")
                 .logTag("BillService")
                 .domainKey("BILL")
-                .intent("BILL_QUERY")
-                .intentDescription("账单查询")
                 .contextRouter(contextRouter)
-                .subGraphRouter(subGraphRouter)
+                .intentResolver(intentResolver)
                 .graphExecutionEngine(graphExecutionEngine)
                 .subGraphRegistry(subGraphRegistry)
                 .globalSessionStore(globalSessionStore)
+                .contextRoutingTemplatePath("prompts/l1-context.st")
+                .intentRoutingTemplatePath("prompts/l1-intention.st")
+                .rejectedMessage("该功能暂不支持，目前仅支持账单查询和账户余额查询")
+                .handledIntents(List.of(
+                        new AbstractDomainService.IntentInfo("BILL_QUERY", "账单明细查询"),
+                        new AbstractDomainService.IntentInfo("BILL_ACCOUNT_QUERY", "账户余额查询")
+                ))
+                .maxSuspendedDepth(2)
+                .suspendedExpireMinutes(20)
                 .l1DomainPairs(l1MaxPairs)
                 .build();
         domainServiceRegistry.register("BILL", service);

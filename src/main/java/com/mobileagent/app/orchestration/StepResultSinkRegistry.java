@@ -57,4 +57,18 @@ public class StepResultSinkRegistry {
         log.info("[StepResultSinkRegistry][DEBUG-DUP] getFlux: graphThreadId={}, exists={}", graphThreadId, sink != null);
         return sink != null ? sink.asFlux() : Flux.empty();
     }
+
+    /**
+     * 获取任意一个活跃的 sink — 供 conditionCheckNode 推 SKILL 步骤 COMPLETE 事件。
+     * 编排期间通常只有一个活跃 sink（key = graphThreadId）。
+     */
+    public Sinks.Many<StreamChunk> getAnyActiveSink() {
+        // 通常只有一个活跃 sink
+        var entry = sinks.entrySet().stream().findFirst();
+        if (entry.isPresent()) {
+            log.debug("[StepResultSinkRegistry] getAnyActiveSink: found threadId={}", entry.get().getKey());
+            return entry.get().getValue();
+        }
+        return null;
+    }
 }

@@ -24,6 +24,24 @@ public class ProgressTraceHook extends AgentHook {
 
         log.info("[ProgressTraceHook] {} 开始推理, messages={}", agentName, msgCount);
 
+        // 打印 state 所有 key，确认 skill 列表注入位置
+        try {
+            java.lang.reflect.Field dataField = state.getClass().getDeclaredField("data");
+            dataField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = (Map<String, Object>) dataField.get(state);
+            log.info("[ProgressTraceHook] {} state data keys: {}", agentName, data.keySet());
+            for (Map.Entry<String, Object> entry : data.entrySet()) {
+                Object val = entry.getValue();
+                if (val == null) continue;
+                String valStr = val.toString();
+                if (valStr.length() > 500) valStr = valStr.substring(0, 500) + "...(truncated, total=" + val.toString().length() + ")";
+                log.info("[ProgressTraceHook] {} state[{}] = {}", agentName, entry.getKey(), valStr);
+            }
+        } catch (Exception e) {
+            log.warn("[ProgressTraceHook] {} failed to reflect state: {}", agentName, e.getMessage());
+        }
+
         return CompletableFuture.completedFuture(Map.of(
             OrchestrationStateKeys.AGENT_PHASE, "REASONING",
             OrchestrationStateKeys.AGENT_NAME, agentName

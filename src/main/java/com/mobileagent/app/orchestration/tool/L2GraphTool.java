@@ -59,6 +59,8 @@ public class L2GraphTool implements StateAwareToolCallback {
     private final String toolDescription;
     private final ToolDefinition toolDefinition;
     private final com.mobileagent.app.orchestration.StepResultSinkRegistry sinkRegistry;
+    /** intent → intentType mapping, used to block SKILL steps from calling L2 tools */
+    private final Map<String, String> intentTypeCache;
 
     /** Cache: traceId:stepId → question, prevents ReactAgent infinite loop on INTERRUPTED steps.
      *  Input-aware: only hits when the SAME input is repeated (ReactAgent loop).
@@ -72,13 +74,15 @@ public class L2GraphTool implements StateAwareToolCallback {
     public L2GraphTool(CompiledGraph l2Graph, GraphExecutionEngine graphExecutionEngine,
                        AtomicReference<CompiledGraph> orchestrationGraphRef,
                        String toolName, String toolDescription,
-                       com.mobileagent.app.orchestration.StepResultSinkRegistry sinkRegistry) {
+                       com.mobileagent.app.orchestration.StepResultSinkRegistry sinkRegistry,
+                       Map<String, String> intentTypeCache) {
         this.l2Graph = l2Graph;
         this.graphExecutionEngine = graphExecutionEngine;
         this.orchestrationGraphRef = orchestrationGraphRef;
         this.toolName = toolName;
         this.toolDescription = toolDescription;
         this.sinkRegistry = sinkRegistry;
+        this.intentTypeCache = intentTypeCache != null ? intentTypeCache : Map.of();
         this.toolDefinition = DefaultToolDefinition.builder()
             .name(toolName).description(toolDescription).inputSchema(DEFAULT_INPUT_SCHEMA).build();
     }
@@ -109,6 +113,19 @@ public class L2GraphTool implements StateAwareToolCallback {
             // 2. Determine current stepId — read from orchestration graph state
             String currentStepId = readCurrentStepId(toolContext);
             log.info("[L2GraphTool] Current stepId={} | tool={}", currentStepId, toolName);
+
+            // 2.5 SKILL step guard — SKILL steps must use read_skill, not L2 tools.
+            // ReactAgent may ignore the user-message instruction and call L2 tools by name matching.
+            // Block at tool level: return a clear directive so the ReactAgent calls read_skill instead.
+            if (currentStepId != null && !currentStepId.isEmpty()) {
+                String stepIntent = readStepIntent(toolContext, currentStepId);
+                if (stepIntent != null && "SKILL".equals(intentTypeCache.get(stepIntent))) {
+                    log.warn("[L2GraphTool] BLOCKED: SKILL step called L2 tool! stepId={}, intent={}, tool={}. Redirecting to read_skill.",
+                        currentStepId, stepIntent, toolName);
+                    return "❌ 错误：本步骤的任务名是 \"" + stepIntent + "\"，与 Available Skills 中的技能名相同，应优先调用 read_skill(\"" + stepIntent + "\") 获取技能方法论后按方法论执行。"
+                        + "L2 工具 " + toolName + " 不适用于此步骤。请先尝试 read_skill，若执行失败再考虑其他工具。";
+                }
+            }
 
             // 3.1 Cancel step check — if step has cancelSignal=true, cancel the L2 subgraph via GES
             if (currentStepId != null && !currentStepId.isEmpty() && isCancelStep(toolContext, currentStepId)) {
@@ -186,14 +203,23 @@ public class L2GraphTool implements StateAwareToolCallback {
 
             if (isResume) {
                 l2ThreadId = pendingL2ThreadId;
-                // Use actualInput (ReactAgent's focused tool call) for resume instead of LATEST_USER_INPUT.
-                // LATEST_USER_INPUT may contain info for multiple steps (e.g., "给笑阿姨，再买朝朝盈股"),
-                // which can confuse the L2 graph's extractParams and cause wrong parameter extraction.
-                // actualInput is already focused by the ReactAgent on the current step's intent.
-                String resumeInput = (actualInput != null && !actualInput.isEmpty()) ? actualInput : readUserRawInput(toolContext, actualInput);
+                // Resume: use the user's direct answer (step.rewrittenInput) instead of actualInput.
+                //
+                // 【架构原则】NEW 和 Resume 的输入来源不同：
+                // - NEW (首次执行): actualInput = ReactAgent 改写后的内容（含前置步骤上下文）
+                //   → extractParams 可以一次提取多个参数，减少追问
+                // - Resume: 用户回答的那句话（如"45"），从 step.rewrittenInput 读取
+                //   → L2 Graph 的 askXxx 节点从 _latestUserInput 提取参数
+                //
+                // 为什么不用 actualInput 做 resume？
+                // actualInput 是 ReactAgent 改写后的（如"用户45岁，总资产128650元..."），
+                // 不是用户直接说的原话。L2 Graph 有 checkpoint，知道自己的上下文，
+                // 只需要用户的回答，不需要 ReactAgent 再加上下文。
+                String userAnswer = readStepRewrittenInput(toolContext, currentStepId);
+                String resumeInput = (userAnswer != null && !userAnswer.isEmpty()) ? userAnswer : actualInput;
                 log.info("[L2GraphTool] RESUMING via GES | tool={} | stepId={} | threadId={} | userInput={} | source={}",
                     toolName, currentStepId, l2ThreadId, resumeInput,
-                    (actualInput != null && !actualInput.isEmpty()) ? "actualInput" : "LATEST_USER_INPUT");
+                    (userAnswer != null && !userAnswer.isEmpty()) ? "stepRewrittenInput" : "actualInput(fallback)");
                 clearPendingInExtraState(toolContext, currentStepId);
                 resultFlux = graphExecutionEngine.resumeGraph(l2Graph, toolName.toUpperCase(), resumeInput, l2ThreadId);
             } else {
@@ -363,6 +389,19 @@ public class L2GraphTool implements StateAwareToolCallback {
                 if (removed != null) {
                     log.info("[L2GraphTool] Removed stepId={} from L2_STEP_THREAD_MAP (completed)", stepId);
                 }
+
+                // Write structured summary to STEP_SUMMARIES for Memory + downstream steps
+                String summary = output.getSummary();
+                if (summary != null && !summary.isEmpty()) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, String> stepSummaries = (Map<String, String>) extraState.getOrDefault(
+                        OrchestrationStateKeys.STEP_SUMMARIES, new LinkedHashMap<>());
+                    stepSummaries.put(stepId, summary);
+                    extraState.put(OrchestrationStateKeys.STEP_SUMMARIES, stepSummaries);
+                    log.info("[L2GraphTool] Wrote STEP_SUMMARIES for stepId={}, summaryLen={}", stepId, summary.length());
+                } else {
+                    log.debug("[L2GraphTool] No summary in WorkflowOutput for stepId={}", stepId);
+                }
             }
             // NOTE: No longer clearing L2_PENDING_THREAD_ID (legacy global key removed).
             // stepThreadMap removal above is sufficient.
@@ -475,6 +514,28 @@ public class L2GraphTool implements StateAwareToolCallback {
         return null;
     }
 
+    /** Read the intent of a specific step by stepId from orchestration graph state */
+    private String readStepIntent(ToolContext toolContext, String stepId) {
+        if (orchestrationGraphRef == null || orchestrationGraphRef.get() == null) return null;
+        try {
+            String threadId = ToolContextHelper.getConfig(toolContext).flatMap(RunnableConfig::threadId).orElse(null);
+            if (threadId == null || threadId.isEmpty()) return null;
+            var snapshot = orchestrationGraphRef.get().getState(RunnableConfig.builder().threadId(threadId).build());
+            if (snapshot == null || snapshot.state() == null) return null;
+            List<?> steps = (List<?>) snapshot.state().value(OrchestrationStateKeys.STEPS).orElse(List.of());
+            if (steps != null) {
+                for (Object obj : steps) {
+                    if (obj instanceof OrchestrationStep step && stepId.equals(step.getStepId())) {
+                        return step.getIntent();
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("[L2GraphTool] Failed to read step intent: {}", e.getMessage());
+        }
+        return null;
+    }
+
     /**
      * Read sessionId from orchestration graph state.
      * SESSION_ID is stored in graph state inputs by OrchestrationAgent.startOrchestration().
@@ -529,6 +590,38 @@ public class L2GraphTool implements StateAwareToolCallback {
             }
         } catch (Exception e) {
             log.warn("[L2GraphTool] Failed to read l2ThreadId from step: {}", e.getMessage());
+        }
+        return null;
+    }
+
+    /**
+     * Read rewrittenInput from the OrchestrationStep — the user's direct answer to the interrupt question.
+     * Used for L2 resume: the L2 subgraph has checkpoint and knows its own context,
+     * it only needs the user's answer, not ReactAgent's rewritten version.
+     */
+    private String readStepRewrittenInput(ToolContext toolContext, String stepId) {
+        if (orchestrationGraphRef == null || orchestrationGraphRef.get() == null || stepId == null) return null;
+        try {
+            String threadId = ToolContextHelper.getConfig(toolContext).flatMap(RunnableConfig::threadId).orElse(null);
+            if (threadId == null || threadId.isEmpty()) return null;
+            var snapshot = orchestrationGraphRef.get().getState(RunnableConfig.builder().threadId(threadId).build());
+            if (snapshot == null || snapshot.state() == null) return null;
+            List<?> steps = (List<?>) snapshot.state().value(OrchestrationStateKeys.STEPS).orElse(List.of());
+            if (steps != null) {
+                for (Object obj : steps) {
+                    if (obj instanceof OrchestrationStep step && stepId.equals(step.getStepId())) {
+                        String rewrittenInput = step.getRewrittenInput();
+                        if (rewrittenInput != null && !rewrittenInput.isEmpty()) {
+                            log.info("[L2GraphTool] Read step rewrittenInput for resume: stepId={}, rewrittenInput='{}'",
+                                stepId, rewrittenInput.length() > 200 ? rewrittenInput.substring(0, 200) + "..." : rewrittenInput);
+                            return rewrittenInput;
+                        }
+                        return null;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[L2GraphTool] Failed to read step rewrittenInput: {}", e.getMessage());
         }
         return null;
     }

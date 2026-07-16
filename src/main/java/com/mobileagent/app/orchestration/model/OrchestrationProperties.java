@@ -78,6 +78,18 @@ public class OrchestrationProperties {
         private List<ToolDefinition> tools = new ArrayList<>();
         /** 输出到OverAllState的key名 */
         private String outputKey;
+        /** Skills配置 — 启用 Spring AI Alibaba Skills 框架（read_skill/search_skills/disable_skill + SkillsInterceptor） */
+        private SkillsConfig skills;
+    }
+
+    // ==================== Skills 配置 ====================
+
+    @Data
+    public static class SkillsConfig {
+        /** SKILL.md 文件所在目录路径 */
+        private String directory;
+        /** 是否自动重载 SKILL.md（开发模式） */
+        private boolean autoReload = false;
     }
 
     // ==================== Tool定义（仅用于跨域/额外工具） ====================

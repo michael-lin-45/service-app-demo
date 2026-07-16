@@ -87,6 +87,14 @@ routing:
       is-write-op: false
       intent-type: QUERY
       scope: "账单/消费/收支明细查询"
+    - name: BILL_ACCOUNT_QUERY
+      domain: BILL
+      graph-bean: accountBalanceGraph
+      description: "查询账户综合信息（余额、持仓、应收）"
+      param-schema: "无"
+      is-write-op: false
+      intent-type: QUERY
+      scope: "账户余额、持仓明细（股票/理财/基金/保险）、近3个月应收情况"
     - name: WEALTH_CONSULT
       domain: WEALTH
       graph-bean: wealthConsultGraph
@@ -111,24 +119,82 @@ routing:
       is-write-op: true
       intent-type: OPERATION
       scope: "理财产品购买操作，买入指定理财产品的指定份额"
+    - name: WEALTH_RISK_ASSESSMENT
+      domain: WEALTH
+      graph-bean: riskAssessmentGraph
+      description: "风险评估问卷"
+      param-schema: "年龄段, 收入稳定性, 投资经验, 亏损承受力"
+      is-write-op: false
+      intent-type: CONSULTATION
+      scope: "正式风险承受能力评估问卷，合规要求的标准化问卷+评分算法"
+    - name: WEALTH_PORTFOLIO_COMPARE
+      domain: WEALTH
+      graph-bean: portfolioCompareGraph
+      description: "产品/组合结构化对比"
+      param-schema: "产品1名称, 产品2名称"
+      is-write-op: false
+      intent-type: CONSULTATION
+      scope: "多维度对比产品或组合的收益、风险、期限、流动性"
+    - name: WEALTH_MARKET_SCAN
+      domain: WEALTH
+      description: "市场产品扫描"
+      param-schema: "风险偏好, 关注领域(可选)"
+      is-write-op: false
+      intent-type: SKILL
+      skill-name: WEALTH_MARKET_SCAN
+      scope: "根据风险画像扫描筛选适合的理财产品"
+      prerequisites: [WEALTH_RISK_ASSESSMENT]
+    - name: WEALTH_PORTFOLIO_RECOMMENDATION
+      domain: WEALTH
+      description: "投资组合推荐"
+      param-schema: "风险等级, 可投资金额, 投资期限"
+      is-write-op: false
+      intent-type: SKILL
+      skill-name: WEALTH_PORTFOLIO_RECOMMENDATION
+      scope: "构建多元化理财组合推荐方案"
+      prerequisites: [WEALTH_RISK_ASSESSMENT, WEALTH_MARKET_SCAN]
+    - name: WEALTH_PLANNING_REPORT
+      domain: WEALTH
+      description: "理财规划报告"
+      param-schema: "规划目标, 相关信息"
+      is-write-op: false
+      intent-type: SKILL
+      skill-name: WEALTH_PLANNING_REPORT
+      scope: "综合前序分析生成理财规划报告"
+      prerequisites: [WEALTH_RISK_ASSESSMENT, WEALTH_MARKET_SCAN, WEALTH_PORTFOLIO_RECOMMENDATION]
+    - name: SPENDING_PATTERN_ANALYSIS
+      domain: BILL
+      description: "收支模式分析"
+      param-schema: "时间范围(可选)"
+      is-write-op: false
+      intent-type: SKILL
+      skill-name: SPENDING_PATTERN_ANALYSIS
+      scope: "分析用户收支模式、评估收入稳定性、计算储蓄率，为理财规划提供财务依据"
 
   # 意图消歧组 — 多个意图共享关键词时需要消歧追问
   # 当LLM无法区分具体意图时, 系统向用户追问以明确意图
   intent-groups:
     - group-id: WEALTH                          # 组ID(大写, L1可能返回此组名而非具体意图)
       display-name: "理财"                       # 组显示名(消歧追问时使用)
-      intent-names: [WEALTH_CONSULT, WEALTH_INTERPRET, WEALTH_PURCHASE]   # 组内意图列表
-      disambiguation-question: "请问您需要理财咨询还是理财产品解读？"  # 消歧追问话术
+      intent-names: [WEALTH_CONSULT, WEALTH_INTERPRET, WEALTH_PURCHASE, WEALTH_RISK_ASSESSMENT, WEALTH_PORTFOLIO_COMPARE, WEALTH_MARKET_SCAN, WEALTH_PORTFOLIO_RECOMMENDATION, WEALTH_PLANNING_REPORT]   # 组内意图列表
+      disambiguation-question: "请问您需要理财咨询、产品解读、风险评估、产品对比还是理财规划？"  # 消歧追问话术
+    - group-id: BILL                             # BILL域现在有3个意图，需要消歧
+      display-name: "账单"
+      intent-names: [BILL_QUERY, BILL_ACCOUNT_QUERY, SPENDING_PATTERN_ANALYSIS]
+      disambiguation-question: "请问您要查询账户综合信息、查询账单明细还是分析收支模式？"
 
   # 领域关键词 — DomainRouter确定性路由使用
   # 新增领域只需在此添加关键词, 无需改Java代码
   domains:
     TRANSFER:
+      description: "资金转账 — 转账给他人或理财产品"
       keywords: ["转账", "转钱", "汇款", "打款", "付款", "转给", "打给", "赚钱给", "打钱给", "转", "汇给"]   # 转账领域关键词
     BILL:
-      keywords: ["账单", "明细", "消费", "支出", "收入", "收支", "开销", "流水", "开支"]                     # 账单领域关键词
+      description: "账单查询 — 账户余额与持仓、账单明细、收支模式分析"
+      keywords: ["账单", "明细", "消费", "支出", "收入", "收支", "开销", "流水", "开支", "余额", "账户", "账户余额", "可用余额", "总资产"]                     # 账单领域关键词
     WEALTH:
-      keywords: ["理财", "投资", "收益", "基金", "推荐", "咨询", "解读", "股票", "购买", "买入", "买理财"]                             # 理财领域关键词
+      description: "理财 — 产品咨询解读与购买、风险评估、组合推荐、理财规划报告"
+      keywords: ["理财", "投资", "收益", "基金", "推荐", "咨询", "解读", "股票", "购买", "买入", "买理财", "分析", "评估", "规划", "组合", "风险", "配置", "对比", "比较", "风险评估", "风险问卷", "产品对比"]                             # 理财领域关键词
     UNSUPPORTED:
       keywords: ["贷款", "信用卡", "活动", "积分", "开户", "挂失", "存款", "保险"]                           # 不支持的领域关键词(触发UNSUPPORTED回复)
 
@@ -181,6 +247,12 @@ memory:
         - AGENT_SUMMARY
     L2:
       strategy: HOT_AND_COLD
+    ORCH_STEP:
+      strategy: HOT_FOR_SPECIFIC_TYPES
+      hot-types:
+        - AGENT_SUMMARY
+      cold-types:
+        - AGENT_SUMMARY
   # 消息保存策略 — explicit 与 advisor 互斥
   # - explicit (默认): 业务代码手动调 Adapter 保存 user/assistant/agent_summary
   # - advisor: MemoryAutoSaveAdvisor 拦截 ChatClient 调用自动保存 system/user/assistant
@@ -212,26 +284,73 @@ orchestration:
       output-key: transfer_result
 
     - name: bill_agent
-      domain: BILL              # ← 自动推导: routing.intents 中 domain=BILL → billQueryGraph → 1个L2GraphTool
+      domain: BILL              # ← 自动推导: routing.intents 中 domain=BILL → billQueryGraph + accountBalanceGraph → 2个L2GraphTool
       instruction: |
-        你是账单查询专家。根据用户输入，使用工具查询账单信息。
-        可用工具：bill_query（查询账单）。
+        你是账单和账户查询专家。根据用户输入，选择合适的方式执行操作。
+
+        ## 查询操作（使用L2工具）
+        可用工具：bill_query（查询账单明细）、bill_account_query（查询账户余额）。
         注意：工具调用会返回"工具调用中"的占位字符串，这是正常的，不需要重复调用。
-        【L1上下文合并规则】当用户输入中包含"L1上下文"时，你必须将其中的信息与当前任务合并改写后再调用工具。
+
+        ## 分析操作（使用Skills技能）
+        当用户需要消费分析时，先调用 read_skill(skill_name) 加载对应技能文档，按文档指引执行：
+        - 消费模式分析 → read_skill("spending-pattern-analysis")
+
+        执行技能时，如需用户补充信息，使用 ask_user 工具向用户提问。
+
+        【L1上下文合并规则】当用户输入中包含"L1上下文"时，你必须将其中的信息与当前任务合并改写后，再选择合适的方式调用。
+      skills:
+        directory: skills/bill
+        auto-reload: true
       output-key: bill_result
 
     - name: wealth_agent
-      domain: WEALTH            # ← 自动推导: routing.intents 中 domain=WEALTH → wealthConsultGraph+wealthInterpretGraph+wealthPurchaseGraph → 3个L2GraphTool
+      domain: WEALTH            # ← 自动推导: routing.intents 中 domain=WEALTH → L2GraphTool自动创建
       instruction: |
-        你是理财领域专家。根据用户输入，选择合适的工具执行理财相关操作。
-        可用工具：wealth_consult（理财咨询推荐）、wealth_interpret（理财产品解读）、wealth_purchase（购买理财产品）。
+        你是理财领域专家。根据用户输入，选择合适的方式执行理财相关操作。
+
+        ## 交易型操作（使用L2工具）
+        可用工具：wealth_consult（理财咨询推荐）、wealth_interpret（理财产品解读）、wealth_purchase（购买理财产品）、
+        wealth_risk_assessment（正式风险评估问卷）、wealth_portfolio_compare（产品对比）。
         注意：工具调用会返回"工具调用中"的占位字符串，这是正常的，不需要重复调用。
-        【L1上下文合并规则】当用户输入中包含"L1上下文"时，你必须将其中的信息与当前任务合并改写后，再选择合适的工具调用。
+
+        ## 简单意图 vs 复杂意图（重要！）
+        根据步骤的意图类型，决定执行方式：
+
+        **简单意图**（直接调一个工具/Skill即可）：
+        - 查询类（BILL_ACCOUNT_QUERY、WEALTH_CONSULT）→ 直接调 L2 工具
+        - 交易类（WEALTH_PURCHASE）→ 直接调 L2 工具
+        - 解读类（WEALTH_INTERPRET）→ 直接调 L2 工具
+        - 对比类（WEALTH_PORTFOLIO_COMPARE）→ 直接调 L2 工具
+        - 单项扫描（WEALTH_MARKET_SCAN）→ read_skill + wealth_consult
+
+        **复杂意图**（必须组合多个 Skill 和 L2 工具，不能只调一个就输出）：
+        - WEALTH_PLANNING_REPORT（理财规划）→ 以下3步缺一不可：
+          1. 读 read_skill("financial-planning-report") + read_skill("portfolio-recommendation") 了解报告结构和配置方法论
+          2. 调用 wealth_consult 获取真实产品数据（传入风险等级、投资期限等参数）
+          3. 综合生成包含真实产品推荐的理财规划报告
+        - WEALTH_PORTFOLIO_RECOMMENDATION（组合推荐）→ 以下2步缺一不可：
+          1. 读 read_skill("portfolio-recommendation") 了解配置方法论
+          2. 调用 wealth_consult 获取真实产品数据
+        - 类似的"规划/报告/分析"类意图 → 必须读Skill方法论 + 调L2工具获取真实数据，禁止凭空编造推荐
+
+        禁止：不调 wealth_consult 就直接编造产品推荐——报告中的产品必须来自 wealth_consult 返回的真实数据。
+
+        ## 风险评估工具调用规则（重要！）
+        调用 wealth_risk_assessment 时，必须将输入中已有的用户画像信息一起传入，减少重复提问。
+        示例：如果【已完成步骤摘要】中包含用户年龄、资产、收入等信息，调用时应改写为：
+        "用户45-60岁，总资产128650元，收入稳定，请进行风险评估"
+        而不是简单的"进行风险评估问卷"。传入的信息越多，L2问卷需要追问的就越少。
+
+        【L1上下文合并规则】当用户输入中包含"L1上下文"时，你必须将其中的信息与当前任务合并改写后，再选择合适的方式调用。
+      skills:
+        directory: skills/wealth
+        auto-reload: true
       # 如需跨域工具（如查询余额辅助理财决策），在此添加:
       # tools:
-      #   - name: bill_query
-      #     graph-bean: billQueryGraph
-      #     description: 查询余额（跨域辅助工具）
+      #   - name: bill_account_query
+      #     graph-bean: accountBalanceGraph
+      #     description: 查询账户余额（跨域辅助工具）
       output-key: wealth_result
 
   # ★ 不再需要 routing 段 — domain→agent 映射从 agents[].domain + agents[].name 自动推导 ★

@@ -60,7 +60,6 @@ public class OrchestrationAgent implements DomainHandler {
 
     private final CompiledGraph orchestrationGraph;
     private final OrchestrationStateService stateService;
-    private final OrchestrationRelevance relevance;
     private final OrchestrationStateBridge stateBridge;
     private final StepResultSinkRegistry sinkRegistry;
     private final DomainRouter domainRouter;
@@ -73,7 +72,6 @@ public class OrchestrationAgent implements DomainHandler {
 
     public OrchestrationAgent(CompiledGraph orchestrationGraph,
                                OrchestrationStateService stateService,
-                               OrchestrationRelevance relevance,
                                OrchestrationStateBridge stateBridge,
                                StepResultSinkRegistry sinkRegistry,
                                DomainRouter domainRouter,
@@ -85,7 +83,6 @@ public class OrchestrationAgent implements DomainHandler {
                                OrchestrationProperties orchestrationProperties) {
         this.orchestrationGraph = orchestrationGraph;
         this.stateService = stateService;
-        this.relevance = relevance;
         this.stateBridge = stateBridge;
         this.sinkRegistry = sinkRegistry;
         this.domainRouter = domainRouter;
@@ -132,18 +129,20 @@ public class OrchestrationAgent implements DomainHandler {
         return "编排";
     }
 
-    // ==================== WAITING_USER: decomposeByIntent 4级fallback链 ====================
+    // ==================== WAITING_USER: decomposeByIntent 3级fallback链 ====================
 
     /**
-     * WAITING_USER 状态下的处理 — decomposeByIntent 4级fallback链
+     * WAITING_USER 状态下的处理 — 3级fallback链
      *
-     * <p>4级fallback设计确保任何用户输入都能被处理：
+     * <p>3级fallback设计确保任何用户输入都能被处理：
      * <ol>
-     *   <li>Level 1 (0ms): classifyInput 快速旁路 — 纯数字/确认词 → 直接ANSWER恢复</li>
-     *   <li>Level 2 (LLM ~500ms): decomposeByIntent — LLM拆解为操作列表，直接操作步骤状态</li>
-     *   <li>Level 3 (LLM ~2-5s): replan fallback — 清空orch_plan, ORCH_STATUS=REPLANNING, 重新规划</li>
-     *   <li>Level 4 (0ms): 终端fallback — 全量输入作为ANSWER传给当前中断步骤</li>
+     *   <li>decomposeByIntent (LLM ~500ms): LLM拆解为操作列表，直接操作步骤状态</li>
+     *   <li>replan fallback (LLM ~2-5s): 清空orch_plan, ORCH_STATUS=REPLANNING, 重新规划</li>
+     *   <li>terminal fallback (0ms): 全量输入作为ANSWER传给当前中断步骤</li>
      * </ol>
+     *
+     * <p>注意：已移除基于规则匹配的快速旁路，因为字符匹配容易误判，
+     * 统一由 LLM 的 decomposeByIntent 处理所有输入更可靠。
      */
     private Flux<StreamChunk> handleWaitingUser(String sessionId, String userInput,
                                                    OrchestrationStateService.OrchestrationState extState) {
@@ -154,52 +153,40 @@ public class OrchestrationAgent implements DomainHandler {
             return startOrchestration(sessionId, userInput);
         }
 
-        // === Level 1: Fast bypass (0ms) — pure numbers/confirmations → ANSWER ===
-        OrchestrationRelevance.ClassificationResult classification =
-            relevance.classifyInput(userInput, waitingQuestion);
-        if (classification.getType() == OrchestrationRelevance.InputClassification.ANSWER) {
-            log.info("[OrchestrationAgent.handleWaitingUser] Level 1: ANSWER fast bypass for input='{}'", userInput);
-            Map<String, Object> resumeData = new LinkedHashMap<>();
-            resumeData.put("messages", List.of(new UserMessage(userInput)));
-            resumeData.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
-            resumeData.put(OrchestrationStateKeys.WAITING_QUESTION, "");
-            return resumeGraph(sessionId, graphThreadId, extState, userInput, resumeData);
-        }
-
-        // === Level 2: decomposeByIntent (LLM ~500ms) — main path ===
+        // === decomposeByIntent (LLM ~500ms) — main path ===
         DecomposeResult decomposeResult = null;
         try {
             decomposeResult = decomposeByIntent(graphThreadId, userInput);
         } catch (Exception e) {
-            log.warn("[OrchestrationAgent.handleWaitingUser] Level 2 decomposeByIntent exception: {}", e.getMessage());
+            log.warn("[OrchestrationAgent.handleWaitingUser] decomposeByIntent exception: {}", e.getMessage());
         }
 
         if (decomposeResult != null && !decomposeResult.isNeedsReplan()) {
-            log.info("[OrchestrationAgent.handleWaitingUser] Level 2: applying {} decompose operations",
+            log.info("[OrchestrationAgent.handleWaitingUser] decomposeByIntent: applying {} operations",
                 decomposeResult.getOperations().size());
             try {
                 applyDecomposeOperations(graphThreadId, userInput, decomposeResult);
                 // State already updated via updateState — resume with null resumeData
                 return resumeGraph(sessionId, graphThreadId, extState, userInput, null);
             } catch (Exception e) {
-                log.warn("[OrchestrationAgent.handleWaitingUser] Level 2 applyDecomposeOperations failed: {}, falling to Level 3",
+                log.warn("[OrchestrationAgent.handleWaitingUser] applyDecomposeOperations failed: {}, falling to replan",
                     e.getMessage(), e);
             }
         }
 
-        // === Level 3: replan fallback (LLM ~2-5s) ===
+        // === replan fallback (LLM ~2-5s) ===
         // decomposeByIntent failed OR returned needsReplan=true
-        log.info("[OrchestrationAgent.handleWaitingUser] Level 3: replan fallback");
+        log.info("[OrchestrationAgent.handleWaitingUser] replan fallback");
         try {
             Map<String, Object> replanData = buildReplanData(graphThreadId, userInput);
             return resumeGraph(sessionId, graphThreadId, extState, userInput, replanData);
         } catch (Exception e) {
-            log.warn("[OrchestrationAgent.handleWaitingUser] Level 3 buildReplanData failed: {}, falling to Level 4",
+            log.warn("[OrchestrationAgent.handleWaitingUser] replan failed: {}, falling to terminal fallback",
                 e.getMessage());
         }
 
-        // === Level 4: Terminal fallback (0ms) — pass full input as ANSWER ===
-        log.info("[OrchestrationAgent.handleWaitingUser] Level 4: terminal fallback (pass as ANSWER)");
+        // === terminal fallback (0ms) — pass full input as ANSWER ===
+        log.info("[OrchestrationAgent.handleWaitingUser] terminal fallback (pass as ANSWER)");
         Map<String, Object> fallbackData = new LinkedHashMap<>();
         fallbackData.put("messages", List.of(new UserMessage(userInput)));
         fallbackData.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
@@ -207,7 +194,7 @@ public class OrchestrationAgent implements DomainHandler {
         return resumeGraph(sessionId, graphThreadId, extState, userInput, fallbackData);
     }
 
-    // ==================== Level 2: decomposeByIntent ====================
+    // ==================== decomposeByIntent ====================
 
     /**
      * 调用LLM拆解用户输入为有序操作列表
@@ -585,8 +572,39 @@ public class OrchestrationAgent implements DomainHandler {
                         hasImmediateAnswer = true;
                         // Update INTERRUPTED step's rewrittenInput with answer content
                         // (StepPreparator reads rewrittenInput, not LATEST_USER_INPUT)
+                        log.info("[OrchestrationAgent.applyDecomposeOperations] ANSWER order=1: interruptedStep={}, stepId={}, intent={}, l2ThreadId={}, waitingQuestion={}, op.content='{}'",
+                            interruptedStep != null, interruptedStep != null ? interruptedStep.getStepId() : "null",
+                            interruptedStep != null ? interruptedStep.getIntent() : "null",
+                            interruptedStep != null ? interruptedStep.getL2ThreadId() : "null",
+                            interruptedStep != null ? interruptedStep.getWaitingQuestion() : "null",
+                            op.getContent());
                         if (interruptedStep != null && op.getContent() != null) {
-                            interruptedStep.setRewrittenInput(op.getContent());
+                            // Skill steps (no L2 subgraph): accumulate Q&A history for multi-round ask_user.
+                            // L2 steps: replace rewrittenInput (L2 subgraph has its own checkpoint/resume context).
+                            // Distinction: step.l2ThreadId == null → Skill step, l2ThreadId != null → L2 step.
+                            String l2ThreadId = interruptedStep.getL2ThreadId();
+                            String currentQuestion = interruptedStep.getWaitingQuestion();
+                            String oldRewrittenInput = interruptedStep.getRewrittenInput();
+
+                            if (l2ThreadId == null && currentQuestion != null && !currentQuestion.isEmpty()) {
+                                // Skill step with ask_user: accumulate Q&A so ReactAgent sees full history on resume
+                                String qaEntry = currentQuestion + " → " + op.getContent();
+                                String existingInput = interruptedStep.getRewrittenInput();
+                                if (existingInput != null && existingInput.contains(" → ")) {
+                                    // Already has accumulated Q&A entries, append new entry
+                                    interruptedStep.setRewrittenInput(existingInput + "\n" + qaEntry);
+                                } else {
+                                    // First round: start Q&A accumulation
+                                    interruptedStep.setRewrittenInput(qaEntry);
+                                }
+                                log.info("[OrchestrationAgent] Skill step Q&A accumulated: stepId={}, entry={}",
+                                    interruptedStep.getStepId(), qaEntry);
+                            } else {
+                                // L2 step or no waitingQuestion: replace as before
+                                interruptedStep.setRewrittenInput(op.getContent());
+                                log.info("[OrchestrationAgent] L2 step setRewrittenInput: stepId={}, oldInput='{}', newInput='{}'",
+                                    interruptedStep.getStepId(), oldRewrittenInput, op.getContent());
+                            }
                         }
                         // For CONDITION, also set ConditionalAnswer on INTERRUPTED step
                         if ("CONDITION".equals(type) && interruptedStep != null) {
@@ -1321,7 +1339,12 @@ public class OrchestrationAgent implements DomainHandler {
 
             if (rawValue instanceof NodeOutput nodeOutput && !nodeOutput.isEND()) {
                 syncState(sessionId);
-                log.info("[OrchestrationAgent] Graph node completed: {}", nodeOutput.node());
+                // Only log meaningful nodes (domain agent, condition, step, wait)
+                String nodeName = nodeOutput.node();
+                if (nodeName.contains("agent") || nodeName.contains("condition") || nodeName.contains("step")
+                    || nodeName.contains("wait")) {
+                    log.info("[OrchestrationAgent] Graph node completed: {}", nodeName);
+                }
             }
             return null;
         } catch (Exception e) {
@@ -1350,10 +1373,8 @@ public class OrchestrationAgent implements DomainHandler {
 
                         stateBridge.syncFromGraph(sessionId, state);
 
-                        // Use step's domain as INTERRUPTED intent — same as L0/L1/L2 pattern
-                        // No context prefix — step results already surfaced via COMPLETE chunks
-                        // from L2GraphTool sink bridge; repeating them would duplicate content
-                        String interruptIntent = extractStepDomain(state);
+                        // Use step's intent — 前端需要知道是哪个具体步骤在问问题
+                        String interruptIntent = extractStepIntent(state);
                         return StreamChunk.interrupted(interruptIntent, waitingQuestion);
                     }
 
@@ -1420,16 +1441,19 @@ public class OrchestrationAgent implements DomainHandler {
         }
     }
 
-    /** Extract current step's domain for INTERRUPTED intent — matches L0/L1/L2 pattern */
-    private String extractStepDomain(OverAllState state) {
+    /** Extract current step's specific intent (e.g., WEALTH_RISK_ASSESSMENT) for INTERRUPTED events */
+    private String extractStepIntent(OverAllState state) {
         try {
             int currentIdx = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
             List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
             if (steps != null && currentIdx >= 0 && currentIdx < steps.size()) {
                 Object obj = steps.get(currentIdx);
                 if (obj instanceof OrchestrationStep step) {
+                    // 优先用具体 intent（WEALTH_RISK_ASSESSMENT），fallback 到 domain（WEALTH）
+                    String intent = step.getIntent();
+                    if (intent != null && !intent.isEmpty()) return intent;
                     String domain = step.getDomain();
-                    return (domain != null && !domain.isEmpty()) ? domain : "ORCHESTRATION";
+                    if (domain != null && !domain.isEmpty()) return domain;
                 }
             }
         } catch (Exception e) {

@@ -3,8 +3,11 @@ package com.mobileagent.app.orchestration;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.domain.L1ContextSnapshot;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.StepStatus;
@@ -26,6 +29,10 @@ import java.util.*;
  * parse orch_plan JSON into List&lt;OrchestrationStep&gt; and write to STEPS.
  * This solves the chicken-and-egg problem: planNode routing checks orch_plan,
  * but STEPS (needed by domain agents) is only populated here.
+ *
+ * <h3>Memory Injection (Phase 2)</h3>
+ * <p>When resuming an INTERRUPTED step, injects conversation history from Memory
+ * so the ReactAgent knows what was previously asked and answered.
  */
 @Slf4j
 @Component
@@ -34,9 +41,57 @@ public class StepPreparator {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     private final DomainServiceRegistry domainServiceRegistry;
+    private final MemorySessionStateStoreAdapter globalSessionStore;
+    private final int orchMaxMessages;
+    private final SubGraphProperties routingProps;
 
-    public StepPreparator(DomainServiceRegistry domainServiceRegistry) {
+    /** 缓存 intent → intentType 映射，避免每次 prepareStep 都遍历 */
+    private Map<String, String> intentTypeCache;
+    /** 缓存 intent → skillName 映射，SKILL 类型步骤用 read_skill 加载 */
+    private Map<String, String> intentSkillNameCache;
+
+    public StepPreparator(DomainServiceRegistry domainServiceRegistry,
+                          MemorySessionStateStoreAdapter globalSessionStore,
+                          OrchestrationProperties orchestrationProperties,
+                          SubGraphProperties routingProps) {
         this.domainServiceRegistry = domainServiceRegistry;
+        this.globalSessionStore = globalSessionStore;
+        this.orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
+        this.routingProps = routingProps;
+    }
+
+    /** 判断步骤是否为 SKILL 类型意图 */
+    private boolean isSkillIntent(String intent) {
+        if (intentTypeCache == null) {
+            intentTypeCache = new HashMap<>();
+            for (SubGraphProperties.SubGraphConfigProps props : routingProps.getIntents()) {
+                if (props.getName() != null && props.getIntentType() != null) {
+                    intentTypeCache.put(props.getName(), props.getIntentType());
+                }
+            }
+        }
+        return "SKILL".equals(intentTypeCache.get(intent));
+    }
+
+    /** 获取 SKILL 意图对应的 skill 名（如 WEALTH_MARKET_SCAN → market-product-scan）*/
+    private String getSkillName(String intent) {
+        if (intentSkillNameCache == null) {
+            intentSkillNameCache = new HashMap<>();
+            for (SubGraphProperties.SubGraphConfigProps props : routingProps.getIntents()) {
+                if (props.getName() != null && props.getSkillName() != null) {
+                    intentSkillNameCache.put(props.getName(), props.getSkillName());
+                }
+            }
+        }
+        return intentSkillNameCache.get(intent);
+    }
+
+    /** 判断是否有前序步骤结果可用 */
+    private boolean hasPriorStepResults(OverAllState state) {
+        @SuppressWarnings("unchecked")
+        Map<String, Object> stepResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(Map.of());
+        if (stepResults.isEmpty()) return false;
+        return stepResults.keySet().stream().anyMatch(k -> k.startsWith("s-") && !k.endsWith("_text"));
     }
 
     /**
@@ -128,7 +183,7 @@ public class StepPreparator {
                 updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, firstStep.getIndex());
                 updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
                 updates.put(OrchestrationStateKeys.WAITING_STEP_ID, ""); // clear so L2GraphTool uses CURRENT_STEP_INDEX
-                updates.put("messages", List.of(new UserMessage(enrichedInput)));
+        updates.put("messages", List.of(new UserMessage(enrichedInput)));
                 updates.put(OrchestrationStateKeys.CURRENT_ACTION, describeStep(firstStep));
                 updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.RUNNING.name());
                 updates.put(OrchestrationStateKeys.AGENT_NAME, firstStep.getDomain().toLowerCase() + "_agent");
@@ -191,15 +246,108 @@ public class StepPreparator {
         if (rewrittenInput == null || rewrittenInput.isEmpty()) {
             rewrittenInput = step.getDescription(); // fallback
         }
+        log.info("[StepPreparator] Step resume debug: stepId={}, intent={}, status={}, l2ThreadId={}, waitingQuestion={}, rewrittenInput='{}'",
+            step.getStepId(), step.getIntent(), step.getStatus(), step.getL2ThreadId(), step.getWaitingQuestion(), rewrittenInput);
+
+        // ★ 注入步骤边界指令 — 告诉 ReactAgent 它只是编排计划中的一个节点，完成即停
+        String stepBoundary = String.format(
+            "【步骤边界】你是编排计划的第 %d/%d 步（stepId=%s, intent=%s）。完成本步骤任务后立即输出结果，不要继续追问或执行额外操作。不要试图完成其他步骤的工作。本步骤完成后系统会自动调度下一步。",
+            step.getIndex() + 1, stepsRaw.size(), step.getStepId(), step.getIntent());
+        rewrittenInput = rewrittenInput + "\n\n" + stepBoundary;
 
         // Enrich with context from COMPLETED steps of same intent (cross-step context inheritance)
         rewrittenInput = enrichWithCompletedStepContext(stepsRaw, step, rewrittenInput);
+
+        // Enrich with structured summaries from prior completed steps (STEP_RESULTS)
+        rewrittenInput = enrichWithPriorStepResults(state, step, rewrittenInput);
+
+        // SKILL 意图 → 任务名=技能名，优先 read_skill(任务名) 加载方法论，L2 工具兜底
+        if (isSkillIntent(step.getIntent())) {
+            String skillName = getSkillName(step.getIntent());
+            String skillInstruction;
+            if (skillName != null) {
+                // 核心逻辑：任务 intent 名 = Available Skills 中的技能名 → 优先 read_skill(任务名)
+                skillInstruction = "\n\n🔒【SKILL执行指令】\n"
+                    + "1. 本步骤的任务名是 \"" + skillName + "\"，这与系统 Available Skills 列表中的技能名完全相同。\n"
+                    + "2. 你必须优先调用 read_skill(\"" + skillName + "\") 来获取该技能的方法论，拿到方法论后严格按方法论中的步骤和分析维度执行本步骤任务。\n"
+                    + "3. 只有在 read_skill 执行失败时，才可尝试其他工具（如 L2 工具）作为兜底。\n"
+                    + "4. 禁止使用 AskUserTool 向用户提问。\n";
+                if (hasPriorStepResults(state)) {
+                    skillInstruction += "5. 前序步骤已提供充足数据，直接基于已有数据按技能方法论分析并输出结果。数据有缺口时基于已有信息做合理推断。\n";
+                } else {
+                    skillInstruction += "5. 如果数据有缺口，基于已有信息做合理推断即可。\n";
+                }
+            } else {
+                // 无 skillName 配置 — 降级：任务名本身即技能名
+                skillInstruction = "\n\n🔒【SKILL执行指令】\n"
+                    + "1. 本步骤是 SKILL 类型，任务名 \"" + step.getIntent() + "\" 即为 Available Skills 列表中的技能名。\n"
+                    + "2. 你必须优先调用 read_skill(\"" + step.getIntent() + "\") 来获取该技能的方法论，拿到方法论后严格按方法论执行。\n"
+                    + "3. 只有在 read_skill 执行失败时，才可尝试其他工具作为兜底。\n"
+                    + "4. 禁止使用 AskUserTool 向用户提问。数据有缺口时基于已有信息做合理推断即可。\n";
+            }
+            rewrittenInput = rewrittenInput + skillInstruction;
+            log.info("[StepPreparator] Injected SKILL instruction for stepId={}, intent={}, skillName={}",
+                step.getStepId(), step.getIntent(), skillName);
+        }
 
         // L1上下文领养 — step执行前，collect该domain的L1上下文，传threadId实现resume
         String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
         String enrichedInput = enrichWithL1Context(state, sessionId, step.getDomain(), step, rewrittenInput, updates);
 
+        // 5. Resume 上下文注入 — L2 Graph 与 Skill 的架构差异决定了不同的 resume 策略
+        //
+        // 【L2 Graph resume】有状态：L2 subgraph 有 checkpoint，interrupt 时保存了完整对话状态。
+        // resume 时 GES 通过 _latestUserInput 注入用户回答，L2 Graph 内部 node 从 checkpoint 恢复，
+        // 自己知道问了什么、用户答了什么。StepPreparator 只需把 rewrittenInput（用户回答）直接传给
+        // ReactAgent，ReactAgent 调 L2GraphTool 时把用户回答传给 GES，L2 Graph 正常 resume。
+        // 如果对 L2 步骤也注入 waitingQuestion 上下文（如"【你问了…】用户回答: 45"），
+        // ReactAgent 会把这个包装后的文本传给 L2GraphTool，导致 L2 拿到错误输入。
+        //
+        // 【Skill resume】无状态：Skill 跑在 ReactAgent 上，ReactAgent 每次 resume 是新的一轮推理，
+        // 没有 checkpoint 保留之前的问答上下文。如果不注入 waitingQuestion，
+        // ReactAgent 不知道之前问了什么，会重复提问 → 死循环。
+        // 所以 Skill 步骤需要注入"你问了什么 + 用户答了什么"的上下文。
+        //
+        // 判断依据：step.l2ThreadId != null → L2 步骤（有 subgraph checkpoint），
+        //           step.l2ThreadId == null → Skill 步骤（ReactAgent 无状态）。
+        boolean resumingFromInterrupt = step.getStatus() == StepStatus.INTERRUPTED;
+        boolean isL2Step = step.getL2ThreadId() != null && !step.getL2ThreadId().isEmpty();
+        if (resumingFromInterrupt && !isL2Step) {
+            String waitingQuestion = step.getWaitingQuestion();
+            if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
+                // Skill steps use Q&A accumulation format: "Q1 → A1\nQ2 → A2"
+                if (enrichedInput.contains(" → ")) {
+                    // Multi-round Skill: enrichedInput (rewrittenInput) has accumulated Q&A
+                    // Extract the latest answer from the last Q&A entry
+                    String latestAnswer = enrichedInput;
+                    int lastNewline = enrichedInput.lastIndexOf('\n');
+                    if (lastNewline >= 0) {
+                        String lastLine = enrichedInput.substring(lastNewline + 1);
+                        int arrowIdx = lastLine.indexOf(" → ");
+                        if (arrowIdx >= 0) {
+                            latestAnswer = lastLine.substring(arrowIdx + 3);
+                        }
+                    }
+                    enrichedInput = "【当前问题: " + waitingQuestion + "】\n用户回答: " + latestAnswer
+                        + "\n\n【已收集信息】\n" + enrichedInput;
+                    log.info("[StepPreparator] Injected multi-round Q&A context for Skill resume: stepId={}, question={}, entries={}",
+                        step.getStepId(), waitingQuestion, enrichedInput.split("\n").length);
+                } else {
+                    // First round: simple single Q&A pair
+                    enrichedInput = "【之前你问了用户: " + waitingQuestion + "】\n用户回答: " + enrichedInput;
+                    log.info("[StepPreparator] Injected waitingQuestion context for Skill resume: stepId={}, question={}",
+                        step.getStepId(), waitingQuestion);
+                }
+            }
+            enrichedInput = enrichWithMemoryHistory(sessionId, enrichedInput);
+        }
+
         updates.put("messages", List.of(new UserMessage(enrichedInput)));
+        // ★ 打印 ReactAgent 收到的完整任务（调试必备）— 全文不截断
+        log.info("[StepPreparator] ========== ReactAgent TASK for stepId={} intent={} ==========", step.getStepId(), step.getIntent());
+        log.info("[StepPreparator]   agent={}  step {}/{}", step.getDomain().toLowerCase() + "_agent", step.getIndex() + 1, stepsRaw.size());
+        log.info("[StepPreparator]   enrichedInput ({} chars):\n{}", enrichedInput.length(), enrichedInput);
+        log.info("[StepPreparator] ========== END TASK ==========");
 
         // ===== 4. Update observability fields =====
         updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, step.getIndex());
@@ -296,6 +444,17 @@ public class StepPreparator {
                     step.getIndex(), step.getStepId(), step.getDomain(), step.getIntent(),
                     step.getCondition(), step.getDependsOnStepIndex());
             }
+
+            // ★ 打印完整 PlannerAgent 计划（调试必备）— rewrittenInput 全文，不截断
+            log.info("[StepPreparator] ========== PlannerAgent PLAN ({} steps) ==========", steps.size());
+            for (OrchestrationStep s : steps) {
+                log.info("[StepPreparator]   ── Step s-{} ──", s.getIndex());
+                log.info("[StepPreparator]     domain={}  intent={}  condition={}  dependsOn={}",
+                    s.getDomain(), s.getIntent(), s.getCondition(), s.getDependsOnStepIndex());
+                log.info("[StepPreparator]     desc='{}'", s.getDescription());
+                log.info("[StepPreparator]     rewrittenInput='{}'", s.getRewrittenInput());
+            }
+            log.info("[StepPreparator] ========== END PLAN ==========");
 
             return steps;
         } catch (Exception e) {
@@ -516,6 +675,34 @@ public class StepPreparator {
         return step.getIntent() + "→" + step.getDescription();
     }
 
+    /**
+     * Inject conversation history from Memory for interrupted step resume.
+     * When a step was INTERRUPTED (asked user a question), and now resumes with
+     * the user's answer, the ReactAgent needs to see what was previously asked
+     * so it doesn't repeat the same question.
+     *
+     * Uses MemorySessionStateStoreAdapter.formatRecentItems() which includes
+     * user messages, assistant messages, agent responses, and agent_summary records.
+     */
+    private String enrichWithMemoryHistory(String sessionId, String input) {
+        if (sessionId == null || sessionId.isEmpty()) return input;
+        try {
+            String conversationHistory = globalSessionStore.formatRecentItems(sessionId, orchMaxMessages);
+            if (conversationHistory != null && !conversationHistory.isEmpty()
+                    && !"(无历史对话)".equals(conversationHistory)) {
+                StringBuilder enriched = new StringBuilder(input);
+                enriched.append("\n\n【对话历史摘要 — 请基于以下历史继续执行，不要重复已问过的问题】\n");
+                enriched.append(conversationHistory);
+                log.info("[StepPreparator] enrichWithMemoryHistory: sessionId={}, historyLen={}",
+                    sessionId, conversationHistory.length());
+                return enriched.toString();
+            }
+        } catch (Exception e) {
+            log.warn("[StepPreparator] Memory history injection failed for sessionId={}: {}", sessionId, e.getMessage());
+        }
+        return input;
+    }
+
     private String describeNextStep(List<?> steps, OrchestrationStep current) {
         int nextIdx = current.getIndex() + 1;
         OrchestrationStep next = getStepAtIndex(steps, nextIdx);
@@ -533,6 +720,48 @@ public class StepPreparator {
         // PlannerAgent may output steps as LinkedHashMap (from JSON deserialization)
         // Handle this gracefully — return null, caller should handle
         return null;
+    }
+
+    /**
+     * Enrich rewrittenInput with structured summaries from completed prior steps.
+     * Uses STEP_RESULTS (written by conditionCheckNode from STEP_SUMMARIES) to provide
+     * clean, structured context for the current step's ReactAgent.
+     * Only includes stepId-keyed summaries — not outputKey duplicates used for condition evaluation.
+     */
+    private String enrichWithPriorStepResults(OverAllState state, OrchestrationStep currentStep, String rewrittenInput) {
+        @SuppressWarnings("unchecked")
+        Map<String, Object> stepResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(Map.of());
+        if (stepResults.isEmpty()) return rewrittenInput;
+
+        List<String> priorSummaries = new ArrayList<>();
+        for (Map.Entry<String, Object> entry : stepResults.entrySet()) {
+            String key = entry.getKey();
+            // Skip _text variants (condition evaluation duplicates) and non-stepId keys
+            if (key.endsWith("_text")) continue;
+            Object val = entry.getValue();
+            if (val == null) continue;
+            String summaryText = val instanceof String s ? s : val.toString();
+            if (summaryText.isEmpty()) continue;
+            // Only include stepId-keyed entries (structured summaries from STEP_SUMMARIES)
+            if (key.startsWith("s-")) {
+                priorSummaries.add(key + ": " + summaryText);
+            }
+        }
+
+        if (priorSummaries.isEmpty()) return rewrittenInput;
+
+        StringBuilder enriched = new StringBuilder(rewrittenInput);
+        if (isSkillIntent(currentStep.getIntent())) {
+            enriched.append("\n\n【前序步骤已完成的数据 — ⚠️ 请直接使用以下数据分析，禁止调用任何L2工具重复查询相同数据】");
+        } else {
+            enriched.append("\n\n【已完成步骤摘要 — 请参考以下信息执行当前任务】");
+        }
+        for (String s : priorSummaries) {
+            enriched.append("\n- ").append(s);
+        }
+        log.info("[StepPreparator] enrichWithPriorStepResults: stepId={}, priorSummaries={}, isSkill={}",
+            currentStep.getStepId(), priorSummaries.size(), isSkillIntent(currentStep.getIntent()));
+        return enriched.toString();
     }
 
     /**

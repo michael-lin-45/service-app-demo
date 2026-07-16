@@ -43,10 +43,14 @@ public class SubGraphProperties {
         private String description;
         private String paramSchema;
         private boolean isWriteOp;
-        /** 意图类型: OPERATION / QUERY / CONSULTATION */
+        /** 意图类型: OPERATION / QUERY / CONSULTATION / SKILL */
         private String intentType;
+        /** SKILL 类型意图对应的 skill 名（与 skills/ 目录下的子目录名一致）— StepPreparator 据此引导 ReactAgent 调用 read_skill */
+        private String skillName;
         /** 本意图的处理范围描述，供SubGraphRouter判断belongs_to_domain */
         private String scope;
+        /** 前置依赖意图列表 — SKILL 类型意图声明执行前必须完成的其他意图，PlannerAgent 据此展开多步骤计划 */
+        private List<String> prerequisites = new ArrayList<>();
     }
 
     @Data
@@ -59,6 +63,8 @@ public class SubGraphProperties {
 
     @Data
     public static class DomainProps {
+        /** 领域描述 — 供 PlannerAgent 理解域的全景能力 */
+        private String description;
         /** 领域关键词列表 */
         private List<String> keywords = new ArrayList<>();
     }

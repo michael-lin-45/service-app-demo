@@ -257,6 +257,161 @@ public class MockBankingService {
         return "稳健";
     }
 
+    /**
+     * 模拟账户余额查询 — 包含各品类持仓 + 近3个月应收情况
+     */
+    public AccountBalanceResult accountBalanceQuery() {
+        BigDecimal totalBalance = new BigDecimal("328650.00");
+        BigDecimal availableBalance = new BigDecimal("78650.00");
+        BigDecimal frozenAmount = new BigDecimal("250000.00"); // in wealth products
+        // 各品类持仓
+        BigDecimal stockValue = new BigDecimal("85000.00");
+        BigDecimal wealthProductValue = new BigDecimal("120000.00");
+        BigDecimal fundValue = new BigDecimal("35000.00");
+        BigDecimal insuranceValue = new BigDecimal("10000.00");
+        // 近3个月应收（收入）
+        BigDecimal month1Income = new BigDecimal("15000.00");
+        BigDecimal month2Income = new BigDecimal("15000.00");
+        BigDecimal month3Income = new BigDecimal("15200.00");
+        BigDecimal month1Expense = new BigDecimal("8560.00");
+        BigDecimal month2Expense = new BigDecimal("9230.00");
+        BigDecimal month3Expense = new BigDecimal("7890.00");
+
+        LocalDate today = LocalDate.now();
+        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("yyyy年MM月");
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("您的账户综合信息：\n\n");
+        sb.append("【账户余额】\n");
+        sb.append("- 总资产：").append(totalBalance).append("元\n");
+        sb.append("- 可用余额：").append(availableBalance).append("元\n");
+        sb.append("- 冻结/持仓金额：").append(frozenAmount).append("元\n\n");
+
+        sb.append("【持仓明细】\n");
+        sb.append("- 股票市值：").append(stockValue).append("元（持仓：科技成长500股、新能源300股）\n");
+        sb.append("- 理财产品：").append(wealthProductValue).append("元（稳利宝5万、汇添富7万）\n");
+        sb.append("- 基金：").append(fundValue).append("元（沪深300指数基金2万、消费主题基金1.5万）\n");
+        sb.append("- 保险：").append(insuranceValue).append("元（年金险现金价值）\n\n");
+
+        sb.append("【近3个月应收情况】\n");
+        BigDecimal m3Net = month3Income.subtract(month3Expense);
+        BigDecimal m2Net = month2Income.subtract(month2Expense);
+        BigDecimal m1Net = month1Income.subtract(month1Expense);
+        sb.append("- ").append(today.minusMonths(3).format(fmt)).append("：收入 ").append(month3Income).append("元（工资15,000+理财收益200），支出 ").append(month3Expense).append("元，净收入 ").append(m3Net).append("元\n");
+        sb.append("- ").append(today.minusMonths(2).format(fmt)).append("：收入 ").append(month2Income).append("元（工资15,000），支出 ").append(month2Expense).append("元，净收入 ").append(m2Net).append("元\n");
+        sb.append("- ").append(today.minusMonths(1).format(fmt)).append("：收入 ").append(month1Income).append("元（工资15,000+奖金200），支出 ").append(month1Expense).append("元，净收入 ").append(m1Net).append("元\n");
+        BigDecimal totalIncome = month1Income.add(month2Income).add(month3Income);
+        BigDecimal totalExpense = month1Expense.add(month2Expense).add(month3Expense);
+        sb.append("- 3个月合计：收入 ").append(totalIncome).append("元，支出 ").append(totalExpense).append("元，净收入 ").append(totalIncome.subtract(totalExpense)).append("元\n");
+        sb.append("- 月均收入：").append(totalIncome.divide(new BigDecimal("3"), 2, java.math.RoundingMode.HALF_UP)).append("元\n");
+        sb.append("- 月均支出：").append(totalExpense.divide(new BigDecimal("3"), 2, java.math.RoundingMode.HALF_UP)).append("元\n");
+        sb.append("- 储蓄率：").append(totalIncome.subtract(totalExpense).multiply(new BigDecimal("100")).divide(totalIncome, 1, java.math.RoundingMode.HALF_UP)).append("%");
+
+        String summary = "ACCOUNT_BALANCE: total=" + totalBalance + ", available=" + availableBalance
+            + ", frozen=" + frozenAmount + ", stock=" + stockValue + ", wealth=" + wealthProductValue
+            + ", fund=" + fundValue + ", insurance=" + insuranceValue
+            + ", 3mIncome=" + totalIncome + ", 3mExpense=" + totalExpense;
+
+        return new AccountBalanceResult(true, totalBalance, availableBalance, frozenAmount,
+            stockValue, wealthProductValue, fundValue, insuranceValue,
+            totalIncome, totalExpense, sb.toString(), summary);
+    }
+
+    /**
+     * 模拟风险评估问卷
+     */
+    public RiskAssessmentResult riskAssessment(String ageRange, String incomeStability,
+                                                String investmentExperience, String lossTolerance) {
+        // Simple scoring: calculate risk level based on answers
+        int score = 0;
+        // Age: younger = higher risk tolerance
+        if (ageRange != null) {
+            if (ageRange.contains("30") || ageRange.contains("<")) score += 3;
+            else if (ageRange.contains("45")) score += 2;
+            else score += 1;
+        }
+        // Income stability
+        if (incomeStability != null) {
+            if (incomeStability.contains("稳定") || incomeStability.contains("高")) score += 2;
+            else score += 1;
+        }
+        // Investment experience
+        if (investmentExperience != null) {
+            if (investmentExperience.contains("3年") || investmentExperience.contains("丰富")) score += 3;
+            else if (investmentExperience.contains("1年") || investmentExperience.contains("一般")) score += 2;
+            else score += 1;
+        }
+        // Loss tolerance
+        if (lossTolerance != null) {
+            if (lossTolerance.contains("20") || lossTolerance.contains("高") || lossTolerance.contains("大")) score += 3;
+            else if (lossTolerance.contains("10") || lossTolerance.contains("中")) score += 2;
+            else score += 1;
+        }
+
+        String riskLevel;
+        if (score >= 10) riskLevel = "激进";
+        else if (score >= 7) riskLevel = "稳健";
+        else riskLevel = "保守";
+
+        String message = "根据您的风险评估问卷结果：\n" +
+            "- 年龄段：" + (ageRange != null ? ageRange : "未提供") + "\n" +
+            "- 收入稳定性：" + (incomeStability != null ? incomeStability : "未提供") + "\n" +
+            "- 投资经验：" + (investmentExperience != null ? investmentExperience : "未提供") + "\n" +
+            "- 亏损承受力：" + (lossTolerance != null ? lossTolerance : "未提供") + "\n\n" +
+            "综合评分：" + score + "分\n" +
+            "风险等级：" + riskLevel + "\n\n" +
+            "建议：适合配置" + riskLevel + "型投资组合。";
+
+        return new RiskAssessmentResult(true, riskLevel, score, ageRange, incomeStability,
+                                         investmentExperience, lossTolerance, message);
+    }
+
+    /**
+     * 模拟产品对比
+     */
+    public PortfolioCompareResult portfolioCompare(String product1, String product2) {
+        // Mock comparison data for common products
+        StringBuilder sb = new StringBuilder();
+        sb.append("产品对比：").append(product1).append(" vs ").append(product2).append("\n\n");
+        sb.append("| 维度 | ").append(product1).append(" | ").append(product2).append(" |\n");
+        sb.append("|------|------|------|\n");
+        // Use mock data based on product names
+        Map<String, ProductInfo> products = getProductInfoMap();
+        ProductInfo p1 = products.getOrDefault(product1, new ProductInfo("R2", "3.5%", "灵活", "0", "1万", "债券、货币"));
+        ProductInfo p2 = products.getOrDefault(product2, new ProductInfo("R2", "3.5%", "灵活", "0", "1万", "债券、货币"));
+
+        sb.append("| 风险等级 | ").append(p1.riskLevel()).append(" | ").append(p2.riskLevel()).append(" |\n");
+        sb.append("| 年化收益 | ").append(p1.yield()).append(" | ").append(p2.yield()).append(" |\n");
+        sb.append("| 投资期限 | ").append(p1.term()).append(" | ").append(p2.term()).append(" |\n");
+        sb.append("| 手续费 | ").append(p1.fee()).append(" | ").append(p2.fee()).append(" |\n");
+        sb.append("| 起投金额 | ").append(p1.minInvest()).append(" | ").append(p2.minInvest()).append(" |\n");
+        sb.append("| 底层资产 | ").append(p1.assets()).append(" | ").append(p2.assets()).append(" |\n");
+
+        // Add conclusion
+        sb.append("\n对比结论：");
+        if (!p1.riskLevel().equals(p2.riskLevel())) {
+            sb.append(product1).append("风险").append(p1.riskLevel()).append("，").append(product2).append("风险").append(p2.riskLevel()).append("；");
+        }
+        sb.append("请根据您的风险偏好选择。");
+
+        return new PortfolioCompareResult(true, product1, product2, sb.toString());
+    }
+
+    private record ProductInfo(String riskLevel, String yield, String term, String fee, String minInvest, String assets) {}
+
+    private Map<String, ProductInfo> getProductInfoMap() {
+        Map<String, ProductInfo> map = new HashMap<>();
+        map.put("稳利宝", new ProductInfo("R2", "3.0%~3.8%", "灵活申赎", "0", "1万", "国债、金融债"));
+        map.put("汇添富", new ProductInfo("R3", "3.8%~5.8%", "3~6个月", "0.5%", "1000元", "债券80%+股票20%"));
+        map.put("天天利", new ProductInfo("R1", "2.8%~4.2%", "灵活申赎", "0", "1元", "同业存单、央行票据"));
+        map.put("安心宝", new ProductInfo("R1", "2.8%~3.0%", "3个月", "0", "5万", "银行存款、国债"));
+        map.put("科技成长基金", new ProductInfo("R4", "6.8%", "1年", "1.2%", "1000元", "科技股、成长股"));
+        map.put("新能源进取基金", new ProductInfo("R4", "6.2%", "1年", "1.0%", "1000元", "新能源股票"));
+        map.put("稳利宝稳健版", new ProductInfo("R2", "3.5%", "灵活申赎", "0", "1万", "国债、金融债"));
+        map.put("优选理财组合A", new ProductInfo("R3", "4.0%", "6个月", "0.3%", "1万", "债券+混合基金"));
+        return map;
+    }
+
     public record TransferResult(boolean success, String receiver, BigDecimal amount,
                                   String purpose, String txnId, String message, String summary) {
         public TransferResult(boolean success, String receiver, BigDecimal amount,
@@ -308,6 +463,43 @@ public class MockBankingService {
                  + ", unitPrice=" + unitPrice
                  + ", totalAmount=" + totalAmount
                  + ", orderId=" + orderId);
+        }
+    }
+
+    public record AccountBalanceResult(boolean success, BigDecimal totalBalance, BigDecimal availableBalance,
+                                        BigDecimal frozenAmount,
+                                        BigDecimal stockValue, BigDecimal wealthProductValue,
+                                        BigDecimal fundValue, BigDecimal insuranceValue,
+                                        BigDecimal threeMonthIncome, BigDecimal threeMonthExpense,
+                                        String message, String summary) {
+        public AccountBalanceResult(boolean success, BigDecimal totalBalance, BigDecimal availableBalance,
+                                    BigDecimal frozenAmount, String message) {
+            this(success, totalBalance, availableBalance, frozenAmount,
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                BigDecimal.ZERO, BigDecimal.ZERO, message,
+                "ACCOUNT_BALANCE: total=" + totalBalance + ", available=" + availableBalance + ", frozen=" + frozenAmount);
+        }
+    }
+
+    public record RiskAssessmentResult(boolean success, String riskLevel, int score,
+                                        String ageRange, String incomeStability,
+                                        String investmentExperience, String lossTolerance,
+                                        String message, String summary) {
+        public RiskAssessmentResult(boolean success, String riskLevel, int score,
+                                    String ageRange, String incomeStability,
+                                    String investmentExperience, String lossTolerance, String message) {
+            this(success, riskLevel, score, ageRange, incomeStability, investmentExperience, lossTolerance, message,
+                 "RISK_ASSESSMENT: level=" + riskLevel + ", score=" + score
+                 + ", ageRange=" + ageRange + ", incomeStability=" + incomeStability
+                 + ", experience=" + investmentExperience + ", lossTolerance=" + lossTolerance);
+        }
+    }
+
+    public record PortfolioCompareResult(boolean success, String product1, String product2,
+                                          String message, String summary) {
+        public PortfolioCompareResult(boolean success, String product1, String product2, String message) {
+            this(success, product1, product2, message,
+                 "PORTFOLIO_COMPARE: product1=" + product1 + ", product2=" + product2);
         }
     }
 }

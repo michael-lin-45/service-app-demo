@@ -126,10 +126,20 @@ public class SubGraphResolver {
         }
 
         if (!subGraphRegistry.hasIntent(effectiveIntent)) {
+            // Skill-only intent (defined in yml but no graph-bean) → REROUTE to ORCHESTRATION
+            if (subGraphRegistry.isSkillOnlyIntent(effectiveIntent)) {
+                log.info("[SubGraphResolver] Skill-only intent detected: {} → REROUTE to ORCHESTRATION", effectiveIntent);
+                return RoutingResolution.outOfDomain(effectiveIntent, rewrittenInput);
+            }
             log.warn("[SubGraphResolver] Unknown intent: {}, attempting fuzzy match", effectiveIntent);
             effectiveIntent = subGraphRegistry.fuzzyMatchIntent(effectiveIntent, userInput);
             if (effectiveIntent == null) {
                 return RoutingResolution.rejected();
+            }
+            // Fuzzy matched to skill-only intent → also REROUTE
+            if (subGraphRegistry.isSkillOnlyIntent(effectiveIntent)) {
+                log.info("[SubGraphResolver] Fuzzy matched to Skill-only intent: {} → REROUTE to ORCHESTRATION", effectiveIntent);
+                return RoutingResolution.outOfDomain(effectiveIntent, rewrittenInput);
             }
             if (subGraphRegistry.isGroupName(effectiveIntent)) {
                 SubGraphRegistry.IntentGroup group = subGraphRegistry.getGroup(effectiveIntent);

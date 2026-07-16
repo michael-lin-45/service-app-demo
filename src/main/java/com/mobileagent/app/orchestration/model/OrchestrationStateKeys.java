@@ -30,6 +30,10 @@ public final class OrchestrationStateKeys {
     // L2 execution status — written by L2GraphTool, read by conditionCheckNode
     public static final String STEP_L2_STATUS = "_stepL2Status";  // "COMPLETED" / "ERROR" / "INTERRUPTED"
 
+    // 步骤级结构化摘要 — written by L2GraphTool on COMPLETED, read by StepPreparator/conditionCheckNode
+    // Map<stepId, summaryText> — 供 Memory 写入 agent_summary 和后续步骤引用
+    public static final String STEP_SUMMARIES = "_stepSummaries";
+
     // stepId → threadId 映射
     public static final String L2_STEP_THREAD_MAP = "_l2_stepThreadMap";
 

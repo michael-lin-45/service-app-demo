@@ -28,14 +28,32 @@ cluded_domains_context}
 ★★★ ORCHESTRATION判断规则(最高优先级) ★★★
 
 如果当前消息同时包含2个及以上不同领域的意图，必须路由到ORCHESTRATION。
-判断标准：消息中有连接词(然后/再/接着/还有/同时/之后/以后)连接了不同领域的动作，或者消息本身列举了多个不同领域的请求。
+判断标准：
+A. 显式多意图：消息中有连接词(然后/再/接着/还有/同时/之后/以后)连接了不同领域的动作，或者消息本身列举了多个不同领域的请求。
+B. 隐式跨域意图：消息虽然只提到一个领域，但语义上需要跨域协作才能完成。判断依据——用户请求的目标需要"先获取另一个域的信息，再执行本域的操作"。
 
 ORCHESTRATION案例:
-- "给我妈转点家用然后帮我买300股朝朝盈" → 转账(TRANSFER) + 买理财(WEALTH) → ORCHESTRATION
-- "查一下收入再转账" → 查账单(BILL) + 转账(TRANSFER) → ORCHESTRATION
-- "先看看账单，然后推荐个理财" → 查账单(BILL) + 理财(WEALTH) → ORCHESTRATION
-- "帮我查收入，如果超过1万就转5000" → 查账单(BILL) + 转账(TRANSFER) → ORCHESTRATION
-- "转账给我妈，再解读一下朝朝盈" → 转账(TRANSFER) + 理财(WEALTH) → ORCHESTRATION
+- "给我妈转点家用然后帮我买300股朝朝盈" → 转账(TRANSFER) + 买理财(WEALTH) → ORCHESTRATION (显式)
+- "查一下收入再转账" → 查账单(BILL) + 转账(TRANSFER) → ORCHESTRATION (显式)
+- "先看看账单，然后推荐个理财" → 查账单(BILL) + 理财(WEALTH) → ORCHESTRATION (显式)
+- "帮我查收入，如果超过1万就转5000" → 查账单(BILL) + 转账(TRANSFER) → ORCHESTRATION (显式)
+- "转账给我妈，再解读一下朝朝盈" → 转账(TRANSFER) + 理财(WEALTH) → ORCHESTRATION (显式)
+- "根据我的账户情况，帮我做一个理财规划" → 查账户(BILL) + 理财规划(WEALTH) → ORCHESTRATION (隐式：需要先查账户再规划)
+- "看看我账上多少钱，推荐个合适的理财" → 查账户(BILL) + 理财推荐(WEALTH) → ORCHESTRATION (隐式：需要先查余额再推荐)
+- "分析一下我的消费，做投资建议" → 消费分析(BILL) + 投资建议(WEALTH) → ORCHESTRATION (隐式：需要先分析消费再建议)
+
+C. 单域多步骤意图：消息虽只涉及一个领域，但语义上需要多个步骤/工具协作才能完成，无法由单个意图处理。
+   典型场景：理财规划、综合理财分析——需要 风险评估→产品扫描→组合推荐→生成报告 等多步骤。
+
+- "帮我做一个理财规划" → 需要风险评估+产品扫描+组合推荐+报告生成 → ORCHESTRATION (单域多步骤)
+- "帮我做一个合理的理财规划" → 同上 → ORCHESTRATION (单域多步骤)
+- "给我做个投资规划" → 同上 → ORCHESTRATION (单域多步骤)
+- "做个理财分析" → 需要多个分析步骤 → ORCHESTRATION (单域多步骤)
+
+非ORCHESTRATION案例(单意图，单步骤):
+- "推荐稳健型理财" → 只需理财推荐，单步骤 → WEALTH
+- "解读朝朝盈" → 只需产品解读，单步骤 → WEALTH
+- "做个风险评估" → 只需风险评估，单步骤 → WEALTH
 
 非ORCHESTRATION案例(只有一个领域意图):
 - "先看看这个月的收入" → 只有查账单 → BILL（"先"不构成多意图）

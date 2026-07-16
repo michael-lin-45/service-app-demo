@@ -81,14 +81,22 @@ public class DomainRouter {
             return new DomainResult("ORCHESTRATION", null, 1.0, "ORCHESTRATION:active");
         }
 
-        // 1. 确定性路由: 关键词匹配 (仅用于UNSUPPORTED等无需LLM的场景)
-        // 正常意图判断交给LLM，避免关键词误判多意图
+        // 1. 确定性路由: 关键词匹配
         DomainResult deterministic = routeDeterministic(userInput);
-        if (deterministic != null && UNSUPPORTED_DOMAIN.equals(deterministic.domain())
-                && !excludedDomains.contains(deterministic.domain())) {
-            updateLastDomain(sessionId, deterministic.domain());
-            log.info("[DomainRouter] Deterministic (UNSUPPORTED): domain={} for input='{}'", deterministic.domain(), userInput);
-            return deterministic;
+        if (deterministic != null) {
+            // UNSUPPORTED → 直接返回
+            if (UNSUPPORTED_DOMAIN.equals(deterministic.domain())
+                    && !excludedDomains.contains(deterministic.domain())) {
+                updateLastDomain(sessionId, deterministic.domain());
+                log.info("[DomainRouter] Deterministic (UNSUPPORTED): domain={} for input='{}'", deterministic.domain(), userInput);
+                return deterministic;
+            }
+            // Multi-domain keywords hit → ORCHESTRATION (deterministic, no LLM needed)
+            if (ORCHESTRATION_DOMAIN.equals(deterministic.domain())) {
+                updateLastDomain(sessionId, deterministic.domain());
+                log.info("[DomainRouter] Deterministic (multi-domain): domain=ORCHESTRATION for input='{}'", userInput);
+                return deterministic;
+            }
         }
 
         // 2. 模型路由
