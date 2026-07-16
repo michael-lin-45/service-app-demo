@@ -16,24 +16,27 @@ import java.util.Map;
 /**
  * SkillStepToolInterceptor — 两重拦截：
  *
- * <h3>1. SKILL 步骤拦截 L2 工具调用</h3>
- * <p>ReactAgent 的工具列表同时包含 L2 工具和 read_skill。SKILL 步骤时，LLM 倾向于
- * 调用名字匹配任务的 L2 工具（如 wealth_consult），忽略 user message 中的 SKILL 执行指令。
- * 即使 L2GraphTool guard 返回错误消息，LLM 也只是重试同一个工具，形成死循环。</p>
- * <p>拦截策略：当 intentType=SKILL 且工具名不是 read_skill/ask_user 时，返回 error。</p>
+ * <h3>1. INTERRUPTED 步骤拦截 ask_user 重复调用（始终启用）</h3>
+ * <p>当步骤已处于 INTERRUPTED 状态时，ReactAgent 可能不停调用 ask_user，
+ * 形成死循环。AskUserTool 缓存返回空字符串，LLM 不理解"停止"。</p>
  *
- * <h3>2. INTERRUPTED 步骤拦截 ask_user 重复调用</h3>
- * <p>当步骤已处于 INTERRUPTED 状态（等待用户回答）时，ReactAgent 可能不停调用 ask_user
- * 重问同一个问题，形成死循环。AskUserTool 的缓存机制返回空字符串，但 LLM 不理解"停止"。</p>
- * <p>拦截策略：当步骤已 INTERRUPTED 且工具是 ask_user 时，返回 error 告知 LLM "已等待用户回答，不要再调用 ask_user"。</p>
+ * <h3>2. SKILL 步骤拦截 L2 工具调用（可选，skipSkillBlock=true 时禁用）</h3>
+ * <p>当使用 SkillPromptAugment 方案（fullContent 直接注入 prompt）时，
+ * LLM 已看到完整方法论，不需要拦截 L2 工具。设置 skipSkillBlock=true 禁用。</p>
  */
 @Slf4j
 public class SkillStepToolInterceptor extends ToolInterceptor {
 
     private final Map<String, String> intentTypeCache;
+    private final boolean skipSkillBlock;
 
     public SkillStepToolInterceptor(Map<String, String> intentTypeCache) {
+        this(intentTypeCache, false);
+    }
+
+    public SkillStepToolInterceptor(Map<String, String> intentTypeCache, boolean skipSkillBlock) {
         this.intentTypeCache = intentTypeCache != null ? intentTypeCache : Map.of();
+        this.skipSkillBlock = skipSkillBlock;
     }
 
     @Override
@@ -53,22 +56,42 @@ public class SkillStepToolInterceptor extends ToolInterceptor {
 
         OverAllState state = executionCtx.get().state();
 
-        // === 拦截1: INTERRUPTED 步骤的 ask_user 重复调用 ===
+        // === 拦截1: ask_user 严格控制 ===
+        // ask_user 只在 SKILL 类型步骤且状态为 RUNNING 时放行：
+        // - INTERRUPTED → 禁用（防止死循环：步骤已在等用户回答，不要重复问）
+        // - L2 步骤（非 SKILL）→ 禁用（L2 有自己的 interrupt 机制，不应该走 ask_user）
+        // - SKILL + RUNNING → 放行（ReactAgent 真正需要向用户提问）
         if ("ask_user".equals(toolName)) {
             StepStatus currentStepStatus = readCurrentStepStatus(state);
+            String stepIntent = readCurrentStepIntent(state);
+            String intentType = stepIntent != null ? intentTypeCache.get(stepIntent) : null;
+
             if (currentStepStatus == StepStatus.INTERRUPTED) {
-                log.warn("[SkillStepToolInterceptor] BLOCKED: ask_user called on already INTERRUPTED step. Returning error to stop loop.");
+                log.warn("[SkillStepToolInterceptor] BLOCKED: ask_user on INTERRUPTED step. Already waiting for user answer.");
                 return ToolCallResponse.error(
                     request.getToolCallId(),
                     toolName,
                     "当前步骤已在等待用户回答，ask_user 已被禁用。不要再调用 ask_user，直接输出当前分析结果即可。"
                 );
             }
-            // 非 INTERRUPTED 步骤的 ask_user 正常放行
+
+            if (!"SKILL".equals(intentType)) {
+                log.warn("[SkillStepToolInterceptor] BLOCKED: ask_user on non-SKILL step (intentType={}). L2 steps use their own interrupt mechanism.", intentType);
+                return ToolCallResponse.error(
+                    request.getToolCallId(),
+                    toolName,
+                    "当前步骤不是 SKILL 类型，ask_user 不可用。L2 步骤使用子图内部的问答机制，不要调用 ask_user。请使用对应的功能工具完成任务。"
+                );
+            }
+
+            // SKILL + RUNNING → 放行
             return handler.call(request);
         }
 
-        // === 拦截2: SKILL 步骤调用 L2 工具 ===
+        // === 拦截2: SKILL 步骤调用 L2 工具（可选，SkillPromptAugment 方案时跳过） ===
+        if (skipSkillBlock) {
+            return handler.call(request);
+        }
         // read_skill 始终放行
         if ("read_skill".equals(toolName)) {
             return handler.call(request);
@@ -85,15 +108,14 @@ public class SkillStepToolInterceptor extends ToolInterceptor {
         }
 
         // SKILL 步骤调用了非 read_skill/ask_user 工具 → 拦截，返回 error
-        log.warn("[SkillStepToolInterceptor] BLOCKED: SKILL step intent={} tried to call tool={}. Returning error to force read_skill.",
+        log.warn("[SkillStepToolInterceptor] BLOCKED: SKILL step intent={} tried to call tool={}. Returning error.",
             stepIntent, toolName);
 
         return ToolCallResponse.error(
             request.getToolCallId(),
             toolName,
-            "工具 " + toolName + " 已被禁用，无法调用。当前步骤任务名=\"" + stepIntent
-                + "\"，与 Available Skills 中的技能同名。请立即调用 read_skill(\"" + stepIntent
-                + "\") 获取方法论。不要再重试 " + toolName + "，它不会被解禁。"
+            "工具 " + toolName + " 已被禁用，无法调用。当前步骤是 SKILL 类型，技能方法论已在输入中提供。"
+                + "请直接基于已有数据和方法论输出分析结果。不要再重试 " + toolName + "。"
         );
     }
 

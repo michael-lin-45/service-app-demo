@@ -169,6 +169,26 @@ public class OrchestrationCondition {
                 @SuppressWarnings("unchecked")
                 Map<String, String> stepSummaries = (Map<String, String>) state.value(OrchestrationStateKeys.STEP_SUMMARIES).orElse(new LinkedHashMap<>());
                 String summary = stepSummaries.get(currentStep.getStepId());
+
+                // ★ SKILL 步骤 fallback: STEP_SUMMARIES 只有 L2GraphTool 写入，
+                //   SKILL 步骤的输出在 ReactAgent 的 outputKey（如 wealth_result/bill_result）。
+                //   当 STEP_SUMMARIES 为空时，从 outputKey 提取文本作为 fallback summary。
+                if ((summary == null || summary.isEmpty()) && "SKILL".equals(intentTypeCache.getOrDefault(currentStep.getIntent(), ""))) {
+                    String outputKey = domainToOutputKey.get(currentStep.getDomain());
+                    if (outputKey != null && !outputKey.isEmpty()) {
+                        Object outputVal = state.value(outputKey).orElse(null);
+                        if (outputVal != null) {
+                            if (outputVal instanceof org.springframework.ai.chat.messages.Message msg) {
+                                summary = msg.getText();
+                            } else {
+                                summary = outputVal.toString();
+                            }
+                            log.info("[OrchestrationCondition] SKILL fallback summary from outputKey={}: stepId={}, contentLen={}",
+                                outputKey, currentStep.getStepId(), summary != null ? summary.length() : 0);
+                        }
+                    }
+                }
+
                 if (summary != null && !summary.isEmpty()) {
                     @SuppressWarnings("unchecked")
                     Map<String, Object> existingResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(new LinkedHashMap<>());

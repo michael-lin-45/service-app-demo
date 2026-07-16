@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.graph.agent.Builder;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.hook.AgentHook;
 import com.alibaba.cloud.ai.graph.agent.hook.skills.SkillsAgentHook;
+import com.alibaba.cloud.ai.graph.skills.registry.SkillRegistry;
 import com.alibaba.cloud.ai.graph.skills.registry.filesystem.FileSystemSkillRegistry;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.data.SubGraphProperties.SubGraphConfigProps;
@@ -63,6 +64,12 @@ public class OrchAgentConfig {
     @Bean
     public AtomicReference<CompiledGraph> orchestrationGraphRef() {
         return new AtomicReference<>();
+    }
+
+    /** domain → SkillRegistry 映射 — StepPreparator 直接读取 SKILL.md fullContent 注入 prompt */
+    @Bean
+    public Map<String, SkillRegistry> domainSkillRegistries() {
+        return new HashMap<>();
     }
 
     // ===== PlannerAgent =====
@@ -147,7 +154,8 @@ public class OrchAgentConfig {
             ProgressTraceHook progressTraceHook,
             AtomicReference<CompiledGraph> orchestrationGraphRef,
             com.mobileagent.app.execution.GraphExecutionEngine graphExecutionEngine,
-            StepResultSinkRegistry sinkRegistry) {
+            StepResultSinkRegistry sinkRegistry,
+            Map<String, SkillRegistry> domainSkillRegistries) {
 
         // 预处理：按 domain 分组 routing.intents
         Map<String, List<SubGraphConfigProps>> intentsByDomain = routingProps.getIntents().stream()
@@ -259,6 +267,12 @@ public class OrchAgentConfig {
                     log.info("[OrchAgentConfig] SkillsAgentHook skillCount={}, skills={}",
                         skillsHook.getSkillCount(),
                         skillsHook.listSkills().stream().map(m -> m.getName()).collect(Collectors.joining(", ")));
+                    // 存入 domainSkillRegistries — StepPreparator 直接读取 SKILL.md fullContent
+                    if (domain != null) {
+                        domainSkillRegistries.put(domain, skillsHook.getSkillRegistry());
+                        log.info("[OrchAgentConfig] Registered SkillRegistry for domain={}: skillCount={}",
+                            domain, skillsHook.getSkillCount());
+                    }
                 }
 
                 // 5. 构建 ReactAgent
@@ -267,6 +281,7 @@ public class OrchAgentConfig {
                     .model(chatModel)
                     .instruction(def.getInstruction())
                     .hooks(agentHooks)
+                    // ★ 双重保障：SkillPromptAugment（fullContent 注入 prompt）+ SkillStepToolInterceptor（硬拦截）
                     .interceptors(List.of(new SkillStepToolInterceptor(intentTypeCache)))
                     .outputKey(def.getOutputKey());
 

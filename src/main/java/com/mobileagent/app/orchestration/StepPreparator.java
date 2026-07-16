@@ -1,6 +1,8 @@
 package com.mobileagent.app.orchestration;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.skills.SkillMetadata;
+import com.alibaba.cloud.ai.graph.skills.registry.SkillRegistry;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.SubGraphProperties;
@@ -49,15 +51,19 @@ public class StepPreparator {
     private Map<String, String> intentTypeCache;
     /** 缓存 intent → skillName 映射，SKILL 类型步骤用 read_skill 加载 */
     private Map<String, String> intentSkillNameCache;
+    /** domain → SkillRegistry 映射，直接读取 SKILL.md fullContent 注入 prompt */
+    private final Map<String, SkillRegistry> domainSkillRegistries;
 
     public StepPreparator(DomainServiceRegistry domainServiceRegistry,
                           MemorySessionStateStoreAdapter globalSessionStore,
                           OrchestrationProperties orchestrationProperties,
-                          SubGraphProperties routingProps) {
+                          SubGraphProperties routingProps,
+                          Map<String, SkillRegistry> domainSkillRegistries) {
         this.domainServiceRegistry = domainServiceRegistry;
         this.globalSessionStore = globalSessionStore;
         this.orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
         this.routingProps = routingProps;
+        this.domainSkillRegistries = domainSkillRegistries != null ? domainSkillRegistries : Map.of();
     }
 
     /** 判断步骤是否为 SKILL 类型意图 */
@@ -84,6 +90,41 @@ public class StepPreparator {
             }
         }
         return intentSkillNameCache.get(intent);
+    }
+
+    /**
+     * 从 domainSkillRegistries 加载 SKILL.md 的 fullContent。
+     * 优先用 getFullContent()，如果为空则调 loadFullContent() 从磁盘读取。
+     */
+    private String loadSkillFullContent(String domain, String skillName) {
+        SkillRegistry registry = domainSkillRegistries.get(domain);
+        if (registry == null) {
+            log.debug("[StepPreparator] No SkillRegistry for domain={}, cannot load skill={}", domain, skillName);
+            return null;
+        }
+        try {
+            var skillOpt = registry.get(skillName);
+            if (skillOpt.isEmpty()) {
+                log.debug("[StepPreparator] Skill '{}' not found in registry for domain={}", skillName, domain);
+                return null;
+            }
+            SkillMetadata meta = skillOpt.get();
+            String content = meta.getFullContent();
+            if (content != null && !content.isEmpty()) {
+                return content;
+            }
+            // fullContent 为空 → 尝试从磁盘加载
+            content = meta.loadFullContent();
+            if (content != null && !content.isEmpty()) {
+                log.info("[StepPreparator] Loaded skill fullContent from disk: domain={}, skill={}, len={}",
+                    domain, skillName, content.length());
+            }
+            return content;
+        } catch (Exception e) {
+            log.warn("[StepPreparator] Failed to load skill fullContent: domain={}, skill={}, error={}",
+                domain, skillName, e.getMessage());
+            return null;
+        }
     }
 
     /** 判断是否有前序步骤结果可用 */
@@ -261,33 +302,46 @@ public class StepPreparator {
         // Enrich with structured summaries from prior completed steps (STEP_RESULTS)
         rewrittenInput = enrichWithPriorStepResults(state, step, rewrittenInput);
 
-        // SKILL 意图 → 任务名=技能名，优先 read_skill(任务名) 加载方法论，L2 工具兜底
+        // SKILL 意图 → 直接注入 SKILL.md fullContent 到 prompt（SkillPromptAugment 方案）
         if (isSkillIntent(step.getIntent())) {
             String skillName = getSkillName(step.getIntent());
+            if (skillName == null) {
+                skillName = step.getIntent(); // 降级：intent 名即 skill 名
+            }
+
+            // 从 domainSkillRegistries 读取 SKILL.md fullContent
+            String skillContent = loadSkillFullContent(step.getDomain(), skillName);
+
             String skillInstruction;
-            if (skillName != null) {
-                // 核心逻辑：任务 intent 名 = Available Skills 中的技能名 → 优先 read_skill(任务名)
+            if (skillContent != null && !skillContent.isEmpty()) {
+                // ★ SkillPromptAugment：直接注入完整方法论 — LLM 无需调 read_skill
+                skillInstruction = "\n\n🔒【SKILL执行指令】\n"
+                    + "1. 本步骤的任务名是 \"" + skillName + "\"，以下是该技能的完整方法论。\n"
+                    + "2. 请严格按照方法论中的步骤和分析维度执行本步骤任务，直接基于已有数据输出结果。\n"
+                    + "3. 禁止使用 AskUserTool 向用户提问。数据有缺口时基于已有信息做合理推断。\n"
+                    + "4. 输出规则：只输出面向客户的最终执行结果（结论、建议、数据、下一步操作），禁止输出内部推理过程、方法论解读、工具调用说明、步骤确认等中间信息。客户看到的就是最终产品，不是工作日志。\n"
+                    + "\n--- " + skillName + " 技能方法论 START ---\n"
+                    + skillContent
+                    + "\n--- " + skillName + " 技能方法论 END ---\n";
+                log.info("[StepPreparator] Injected SKILL fullContent for stepId={}, intent={}, skillName={}, contentLen={}",
+                    step.getStepId(), step.getIntent(), skillName, skillContent.length());
+            } else {
+                // 降级：无法加载 fullContent → 回退到 read_skill 指令
                 skillInstruction = "\n\n🔒【SKILL执行指令】\n"
                     + "1. 本步骤的任务名是 \"" + skillName + "\"，这与系统 Available Skills 列表中的技能名完全相同。\n"
                     + "2. 你必须优先调用 read_skill(\"" + skillName + "\") 来获取该技能的方法论，拿到方法论后严格按方法论中的步骤和分析维度执行本步骤任务。\n"
                     + "3. 只有在 read_skill 执行失败时，才可尝试其他工具（如 L2 工具）作为兜底。\n"
-                    + "4. 禁止使用 AskUserTool 向用户提问。\n";
+                    + "4. 禁止使用 AskUserTool 向用户提问。\n"
+                    + "5. 输出规则：只输出面向客户的最终执行结果（结论、建议、数据、下一步操作），禁止输出内部推理过程、方法论解读、工具调用说明、步骤确认等中间信息。客户看到的就是最终产品，不是工作日志。\n";
                 if (hasPriorStepResults(state)) {
                     skillInstruction += "5. 前序步骤已提供充足数据，直接基于已有数据按技能方法论分析并输出结果。数据有缺口时基于已有信息做合理推断。\n";
                 } else {
                     skillInstruction += "5. 如果数据有缺口，基于已有信息做合理推断即可。\n";
                 }
-            } else {
-                // 无 skillName 配置 — 降级：任务名本身即技能名
-                skillInstruction = "\n\n🔒【SKILL执行指令】\n"
-                    + "1. 本步骤是 SKILL 类型，任务名 \"" + step.getIntent() + "\" 即为 Available Skills 列表中的技能名。\n"
-                    + "2. 你必须优先调用 read_skill(\"" + step.getIntent() + "\") 来获取该技能的方法论，拿到方法论后严格按方法论执行。\n"
-                    + "3. 只有在 read_skill 执行失败时，才可尝试其他工具作为兜底。\n"
-                    + "4. 禁止使用 AskUserTool 向用户提问。数据有缺口时基于已有信息做合理推断即可。\n";
+                log.info("[StepPreparator] SKILL fullContent not available, fallback to read_skill: stepId={}, intent={}, skillName={}",
+                    step.getStepId(), step.getIntent(), skillName);
             }
             rewrittenInput = rewrittenInput + skillInstruction;
-            log.info("[StepPreparator] Injected SKILL instruction for stepId={}, intent={}, skillName={}",
-                step.getStepId(), step.getIntent(), skillName);
         }
 
         // L1上下文领养 — step执行前，collect该domain的L1上下文，传threadId实现resume
