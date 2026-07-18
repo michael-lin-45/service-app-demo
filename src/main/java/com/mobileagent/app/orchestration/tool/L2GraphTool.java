@@ -104,16 +104,17 @@ public class L2GraphTool implements StateAwareToolCallback {
             String currentStepId = readCurrentStepId(toolContext);
             log.info("[L2GraphTool] Current stepId={} | tool={}", currentStepId, toolName);
 
-            // 2.5 SKILL step guard — SKILL steps must use read_skill, not L2 tools.
-            // ReactAgent may ignore the user-message instruction and call L2 tools by name matching.
-            // Block at tool level: return a clear directive so the ReactAgent calls read_skill instead.
+            // 2.5 SKILL step guard — SKILL steps must not call L2 tools.
+            // SkillPromptAugment 方案下 SKILL.md 已直接注入 prompt，ReactAgent 应按方法论执行。
+            // 如果 ReactAgent 仍调 L2 工具，返回明确指令让它停止调工具、直接输出结果。
             if (currentStepId != null && !currentStepId.isEmpty()) {
                 String stepIntent = readStepIntent(toolContext, currentStepId);
                 if (stepIntent != null && "SKILL".equals(intentTypeCache.get(stepIntent))) {
-                    log.warn("[L2GraphTool] BLOCKED: SKILL step called L2 tool! stepId={}, intent={}, tool={}. Redirecting to read_skill.",
+                    log.warn("[L2GraphTool] BLOCKED: SKILL step called L2 tool! stepId={}, intent={}, tool={}. Directing ReactAgent to output directly.",
                         currentStepId, stepIntent, toolName);
-                    return "❌ 错误：本步骤的任务名是 \"" + stepIntent + "\"，与 Available Skills 中的技能名相同，应优先调用 read_skill(\"" + stepIntent + "\") 获取技能方法论后按方法论执行。"
-                        + "L2 工具 " + toolName + " 不适用于此步骤。请先尝试 read_skill，若执行失败再考虑其他工具。";
+                    return "⚠️ 本步骤(intent=" + stepIntent + ")是SKILL类型，不能调用L2工具(" + toolName + ")。"
+                        + "技能方法论已在你的输入中提供，前序步骤的数据也已在输入中给出。"
+                        + "请直接基于已有数据按方法论输出分析结果，不要再调用任何工具。";
                 }
             }
 
