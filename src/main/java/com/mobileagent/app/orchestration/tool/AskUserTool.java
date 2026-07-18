@@ -7,16 +7,13 @@ import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
-import com.mobileagent.app.orchestration.model.StepStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
 import org.springframework.ai.tool.definition.ToolDefinition;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -37,9 +34,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>与 L2GraphTool 相同，通过 {@link ToolContextHelper#getStateForUpdate} 写入 WAITING_QUESTION。
  * L2GraphTool 已验证此机制能正确传播到编排图 OverAllState，conditionCheckNode 可读取。
  *
- * <h3>中断缓存</h3>
- * <p>防止 ReactAgent 在同一步骤上重复调用 ask_user 导致无限循环。
- * 与 L2GraphTool 的 interruptCache 机制一致：同步骤+同问题 → 返回缓存结果。
+ * <h3>终止机制</h3>
+ * <p>WaitingUserHook (BEFORE_MODEL) 检测 ORCH_STATUS=WAITING_USER → 设 jump_to=JumpTo.end
+ * → ReactAgent 终止。无需 interruptCache——框架保证 extraState 在下一节点前合并到 OverAllState。
  *
  * <h3>恢复流程</h3>
  * <p>用户回答后，步骤从 INTERRUPTED 恢复为 RUNNING，
@@ -68,13 +65,6 @@ public class AskUserTool implements StateAwareToolCallback {
     private final ToolDefinition toolDefinition;
     private final AtomicReference<CompiledGraph> orchestrationGraphRef;
     private final StepResultSinkRegistry sinkRegistry;
-
-    /** Cache: traceId:stepId → question, prevents ReactAgent infinite loop on INTERRUPTED steps.
-     *  Input-aware: only hits when the SAME question is repeated (ReactAgent loop).
-     *  Different question clears cache and executes normally. */
-    private final ConcurrentHashMap<String, String> interruptCache = new ConcurrentHashMap<>();
-    /** Cache: traceId:stepId → input that caused the interrupt, for input-aware cache hit */
-    private final ConcurrentHashMap<String, String> interruptInputCache = new ConcurrentHashMap<>();
 
     public AskUserTool(AtomicReference<CompiledGraph> orchestrationGraphRef,
                        StepResultSinkRegistry sinkRegistry) {
@@ -109,35 +99,7 @@ public class AskUserTool implements StateAwareToolCallback {
         String currentStepId = readCurrentStepId(toolContext);
         log.info("[AskUserTool] Asking user: question={}, stepId={}, traceId={}", question, currentStepId, traceId);
 
-        // 2. Interrupt cache check — same as L2GraphTool: prevent ReactAgent infinite loop
-        String cacheKey = traceId + ":" + currentStepId;
-        if (currentStepId != null && !currentStepId.isEmpty() && interruptCache.containsKey(cacheKey)) {
-            String cachedInput = interruptInputCache.get(cacheKey);
-            if (question.equals(cachedInput)) {
-                // Same question — ReactAgent loop, return cached result without re-writing
-                String cachedQuestion = interruptCache.get(cacheKey);
-                log.info("[AskUserTool] Step already INTERRUPTED (same question, cached): stepId={}, question={}",
-                    currentStepId, cachedQuestion);
-                Map<String, Object> cachedExtraState = ToolContextHelper.getStateForUpdate(toolContext).orElse(null);
-                if (cachedExtraState != null) {
-                    cachedExtraState.put(OrchestrationStateKeys.WAITING_QUESTION, cachedQuestion);
-                    cachedExtraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "SKILL_INTERRUPT");
-                    cachedExtraState.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
-                    if (currentStepId != null && !currentStepId.isEmpty()) {
-                        cachedExtraState.put(OrchestrationStateKeys.WAITING_STEP_ID, currentStepId);
-                    }
-                }
-                return "";
-            } else {
-                // Different question — clear cache and proceed normally
-                log.info("[AskUserTool] Question changed for cached step, clearing cache: stepId={} cached='{}' new='{}'",
-                    currentStepId, cachedInput, question);
-                interruptCache.remove(cacheKey);
-                interruptInputCache.remove(cacheKey);
-            }
-        }
-
-        // 3. Write WAITING_QUESTION to orchestration graph state — same mechanism as L2GraphTool.processOutput()
+        // 2. Write WAITING_QUESTION to orchestration graph state — same mechanism as L2GraphTool.processOutput()
         Map<String, Object> extraState = ToolContextHelper.getStateForUpdate(toolContext).orElse(null);
         if (extraState != null) {
             extraState.put(OrchestrationStateKeys.WAITING_QUESTION, question);
@@ -155,18 +117,11 @@ public class AskUserTool implements StateAwareToolCallback {
             log.warn("[AskUserTool] No extraState available — WAITING_QUESTION not written. Tool context may not support state updates.");
         }
 
-        // 4. Update interrupt cache
-        if (currentStepId != null && !currentStepId.isEmpty()) {
-            interruptCache.put(cacheKey, question);
-            interruptInputCache.put(cacheKey, question);
-            log.info("[AskUserTool] Cached interrupt: key={}, question={}", cacheKey, question);
-        }
-
-        // 5. Return explicit stop signal for ReactAgent — tells the LLM to stop and wait
+        // 3. Return explicit stop signal for ReactAgent — tells the LLM to stop and wait
         return "INTERRUPT: 需要用户回答问题后才能继续。问题: " + question + "\n请停止当前执行，等待用户回答。";
     }
 
-    // ==================== Helper Methods (same pattern as L2GraphTool) ====================
+    // ==================== Helper Methods ====================
 
     /**
      * Read current stepId from orchestration graph state.
@@ -185,20 +140,6 @@ public class AskUserTool implements StateAwareToolCallback {
             // Priority 1: WAITING_STEP_ID (set when step interrupts)
             String waitingStepId = state.value(OrchestrationStateKeys.WAITING_STEP_ID, "");
             if (waitingStepId != null && !waitingStepId.isEmpty()) {
-                // Cache cleanup: if the step is no longer INTERRUPTED (e.g., COMPLETED),
-                // clear the interrupt cache entry for this step
-                String cacheKey = threadId + ":" + waitingStepId;
-                if (interruptCache.containsKey(cacheKey)) {
-                    List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-                    StepStatus stepStatus = findStepStatus(steps, waitingStepId);
-                    if (stepStatus == StepStatus.COMPLETED || stepStatus == StepStatus.CANCELLED
-                            || stepStatus == StepStatus.SKIPPED) {
-                        interruptCache.remove(cacheKey);
-                        interruptInputCache.remove(cacheKey);
-                        log.info("[AskUserTool] Cleared interrupt cache for completed step: key={}, status={}",
-                            cacheKey, stepStatus);
-                    }
-                }
                 return waitingStepId;
             }
 
@@ -209,36 +150,12 @@ public class AskUserTool implements StateAwareToolCallback {
                 if (steps != null && currentIdx < steps.size()) {
                     Object stepObj = steps.get(currentIdx);
                     if (stepObj instanceof OrchestrationStep step) {
-                        // Cache cleanup for CURRENT_STEP_INDEX path too
-                        String cacheKey = threadId + ":" + step.getStepId();
-                        if (interruptCache.containsKey(cacheKey)
-                                && (step.getStatus() == StepStatus.COMPLETED
-                                    || step.getStatus() == StepStatus.CANCELLED
-                                    || step.getStatus() == StepStatus.SKIPPED)) {
-                            interruptCache.remove(cacheKey);
-                            interruptInputCache.remove(cacheKey);
-                            log.info("[AskUserTool] Cleared interrupt cache for completed step: key={}, status={}",
-                                cacheKey, step.getStatus());
-                        }
                         return step.getStepId();
                     }
                 }
             }
         } catch (Exception e) {
             log.warn("[AskUserTool] Failed to read current stepId: {}", e.getMessage());
-        }
-        return null;
-    }
-
-    /**
-     * Find a step's status by stepId in the steps list.
-     */
-    private StepStatus findStepStatus(List<?> steps, String stepId) {
-        if (steps == null || stepId == null) return null;
-        for (Object obj : steps) {
-            if (obj instanceof OrchestrationStep step && stepId.equals(step.getStepId())) {
-                return step.getStatus();
-            }
         }
         return null;
     }
