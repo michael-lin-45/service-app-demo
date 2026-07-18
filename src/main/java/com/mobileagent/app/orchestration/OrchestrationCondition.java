@@ -52,7 +52,7 @@ public class OrchestrationCondition {
 
     /** domain → outputKey mapping (e.g., "BILL" → "bill_result"), derived from yml config */
     private final Map<String, String> domainToOutputKey;
-    /** intent → intentType mapping (e.g., "BILL_ACCOUNT_QUERY" → "QUERY", "SPENDING_PATTERN_ANALYSIS" → "SKILL") */
+    /** intent → intentType mapping (e.g., "BILL_ACCOUNT_QUERY" → "QUERY", "ACCOUNT_ASSET_ANALYSIS" → "SKILL") */
     private final Map<String, String> intentTypeCache;
     private final ChatClient conditionChatClient;
     private final MemorySessionStateStoreAdapter globalSessionStore;

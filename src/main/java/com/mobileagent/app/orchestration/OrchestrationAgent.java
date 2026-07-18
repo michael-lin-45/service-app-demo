@@ -180,7 +180,7 @@ public class OrchestrationAgent implements DomainHandler {
 
         // === replan fallback (LLM ~2-5s) ===
         // decomposeByIntent failed OR returned needsReplan=true
-        log.info("[OrchestrationAgent.handleWaitingUser] replan fallback");
+        log.info("[OrchestrationAgent.handleWaitingUser] ★ REPLAN FALLBACK — decompose failed or needsReplan=true, re-planning from scratch");
         try {
             Map<String, Object> replanData = buildReplanData(graphThreadId, userInput);
             return resumeGraph(sessionId, graphThreadId, extState, userInput, replanData);
@@ -265,7 +265,7 @@ public class OrchestrationAgent implements DomainHandler {
                 .content();
             long elapsedMs = System.currentTimeMillis() - startMs;
             log.info("[OrchestrationAgent.decomposeByIntent] LLM call completed in {}ms", elapsedMs);
-            log.debug("[OrchestrationAgent.decomposeByIntent] LLM raw response: {}", content);
+            log.info("[OrchestrationAgent.decomposeByIntent] LLM raw response:\n{}", content);
 
             if (content == null || content.isBlank()) {
                 log.warn("[OrchestrationAgent.decomposeByIntent] Empty LLM response");
@@ -904,6 +904,22 @@ public class OrchestrationAgent implements DomainHandler {
         orchestrationGraph.updateState(config, updateData, null);
         log.info("[OrchestrationAgent.applyDecomposeOperations] Updated graph state: steps={}, hasImmediateAnswer={}, firstInsertIndex={}, currentIdx={}",
             stepsMutable.size(), hasImmediateAnswer, firstInsertIndex, currentIdx);
+
+        // ★ 打印 decompose 后的完整步骤状态（调试必备）
+        log.info("[OrchestrationAgent.applyDecomposeOperations] ========== DECOMPOSED STEPS ({} steps) ==========", stepsMutable.size());
+        for (Object o : stepsMutable) {
+            if (o instanceof OrchestrationStep s) {
+                log.info("[OrchestrationAgent.applyDecomposeOperations]   ── Step {} (stepId={}) ──", s.getIndex(), s.getStepId());
+                log.info("[OrchestrationAgent.applyDecomposeOperations]     domain={}  intent={}  status={}  condition={}  dependsOn={}",
+                    s.getDomain(), s.getIntent(), s.getStatus(), s.getCondition(), s.getDependsOnStepIndex());
+                log.info("[OrchestrationAgent.applyDecomposeOperations]     rewrittenInput='{}'", s.getRewrittenInput());
+                if (s.getConditionalAnswer() != null) {
+                    log.info("[OrchestrationAgent.applyDecomposeOperations]     conditionalAnswer: condition='{}' answerIfMet='{}' dependsOnStepId='{}'",
+                        s.getConditionalAnswer().getCondition(), s.getConditionalAnswer().getAnswerIfMet(), s.getConditionalAnswer().getDependsOnStepId());
+                }
+            }
+        }
+        log.info("[OrchestrationAgent.applyDecomposeOperations] ========== END DECOMPOSED STEPS ==========");
     }
 
     /**

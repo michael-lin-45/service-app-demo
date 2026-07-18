@@ -148,14 +148,14 @@ routing:
       skill-name: WEALTH_PLANNING_REPORT
       scope: "综合前序分析生成理财规划报告"
       prerequisites: [WEALTH_RISK_ASSESSMENT, WEALTH_RECOMMEND]
-    - name: SPENDING_PATTERN_ANALYSIS
+    - name: ACCOUNT_ASSET_ANALYSIS
       domain: BILL
-      description: "收支模式分析"
+      description: "账户资产综合分析"
       param-schema: "时间范围(可选)"
       is-write-op: false
       intent-type: SKILL
-      skill-name: SPENDING_PATTERN_ANALYSIS
-      scope: "分析用户收支模式、评估收入稳定性、计算储蓄率，为理财规划提供财务依据"
+      skill-name: ACCOUNT_ASSET_ANALYSIS
+      scope: "综合分析用户账户资产配置、收支模式、储蓄能力与风险承受力。⚠️用户说'资产分析'、'财务分析'、'收支分析'、'分析一下我的资产/收入/支出'→一定是ACCOUNT_ASSET_ANALYSIS（分析型），不是BILL_ACCOUNT_QUERY（查询型）"
 
   # 意图消歧组 — 多个意图共享关键词时需要消歧追问
   # 当LLM无法区分具体意图时, 系统向用户追问以明确意图
@@ -166,8 +166,8 @@ routing:
       disambiguation-question: "请问您需要筛选理财产品、个性化投资推荐、产品解读、购买理财、风险评估还是产品对比？"  # 消歧追问话术
     - group-id: BILL                             # BILL域现在有3个意图，需要消歧
       display-name: "账单"
-      intent-names: [BILL_QUERY, BILL_ACCOUNT_QUERY, SPENDING_PATTERN_ANALYSIS]
-      disambiguation-question: "请问您要查询账户综合信息、查询账单明细还是分析收支模式？"
+      intent-names: [BILL_QUERY, BILL_ACCOUNT_QUERY, ACCOUNT_ASSET_ANALYSIS]
+      disambiguation-question: "请问您要查询账户综合信息、查询账单明细还是分析资产和收支？"
 
   # 领域关键词 — DomainRouter确定性路由使用
   # 新增领域只需在此添加关键词, 无需改Java代码
@@ -270,15 +270,15 @@ orchestration:
         - **bill_query**（账单明细查询）：查询账单收支明细——按时间段和收支类型筛选具体流水。
           匹配意图：BILL_QUERY。用户说"查账单"、"最近花了多少"、"收入明细"时使用。
         - **read_skill**（技能加载）：加载消费分析等方法论，按方法论指引执行。
-          匹配意图：SPENDING_PATTERN_ANALYSIS。
+          匹配意图：ACCOUNT_ASSET_ANALYSIS。
 
         这三个工具各司其职，不要交叉使用。例如：BILL_ACCOUNT_QUERY 步骤只调 bill_account_query，不要调 bill_query。
 
         注意：工具调用会返回"工具调用中"的占位字符串，这是正常的，不需要重复调用。
 
         ## 分析操作（使用Skills技能）
-        当用户需要消费分析时，先调用 read_skill(skill_name) 加载对应技能文档，按文档指引执行：
-        - 消费模式分析 → read_skill("spending-pattern-analysis")
+        当用户需要资产/收支分析时，先调用 read_skill(skill_name) 加载对应技能文档，按文档指引执行：
+        - 资产综合分析 → read_skill("account-asset-analysis")
 
         执行技能时，如需用户补充信息，使用 ask_user 工具向用户提问。
 
