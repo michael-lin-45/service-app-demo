@@ -30,9 +30,12 @@
 不属于本域: 追问操作结果、询问知识概念、意图属于其他域、无匹配意图
 不确定时 → belongs_to_domain=true(保守策略)
 
-任务4 — 歧义检测:
-输入只能匹配意图组级别(无明确区分信号) → is_ambiguous=true, candidate_intents=[组内意图]
-用户已明确选择 → is_ambiguous=false
+任务4 — 歧义检测(严格规则):
+is_ambiguous 的含义是"无法确定具体意图"，与 intent_name 互斥:
+- 如果你能判断出一个具体的 intent_name → is_ambiguous 必须为 false（你已经确定了，就不存在歧义）
+- 只有当你只能判断出意图属于某个领域(domain级)，但无法区分该领域下具体是哪一个子意图时 → is_ambiguous=true, intent_name=领域名(如"WEALTH"), candidate_intents=[组内所有意图]
+- is_ambiguous=true 时，intent_name 不应该是具体子意图名，应该是领域名或UNKNOWN
+
 判断原则:
 - 同intentType的意图之间容易歧义，当用户输入模糊(仅提及领域未提及具体动作)时，必须标is_ambiguous=true
 - 但当用户输入包含能区分意图的明确信号词时，不构成歧义，必须标is_ambiguous=false

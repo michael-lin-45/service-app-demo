@@ -9,7 +9,13 @@
 1. 将用户请求分解为按顺序执行的步骤
 2. 每个步骤必须使用上面列出的某个域和意图
 3. 每个步骤有description(简短描述)和rewrittenInput(自包含的完整输入——只看这一句就能理解完整意图)。rewrittenInput中用户原话的指代词必须解析（如"刚才推荐的"→具体产品名），但不要从历史中强行补全用户未提及的信息——缺失的参数由L2子图追问获取。⚠️ 不要编造占位符——用户未指定收款人不要写"指定收款方"，未指定金额不要写"指定金额"，直接写用户说的内容，缺失部分L2会追问
-4. 条件步骤需要condition字段（如"收入>10000"），无条件步骤condition为null。条件评估不需要独立步骤——直接把condition写在依赖数据的步骤上即可，不要为"判断X是否满足Y"单独建步骤
+4. 条件步骤需要condition字段（如"收入>10000"），无条件步骤condition为null。
+   - 如果condition引用的数据已有其他步骤产出（如BILL_QUERY返回收入数据），直接把condition写在依赖数据的步骤上，不要为"判断X是否满足Y"单独建步骤
+   - ⚠️ 如果condition引用的数据不在任何已规划步骤的输出范围内（如"剩余的钱"/"账户余额"需要先查询才能判断），必须添加对应的QUERY步骤作为数据源，并通过dependsOnStepIndex建立依赖关系。
+     例如："买完如果有剩余的钱就转1000"→
+       step 0: WEALTH_PURCHASE (买股票)
+       step 1: BILL_ACCOUNT_QUERY (查账户余额), dependsOnStepIndex=0
+       step 2: TRANSFER (转1000元), condition="账户可用余额>=1000", dependsOnStepIndex=1
 5. 金额数字必须与原始请求完全一致，不得篡改
 6. index从0开始递增
 7. type固定为EXECUTE，status固定为PENDING
