@@ -71,16 +71,25 @@ public class SubGraphResolver {
                 phase2.getIntentName(), phase2.isAmbiguous(), phase2.getCandidateIntents());
 
         if (phase2.isAmbiguous() && phase2.getCandidateIntents() != null && !phase2.getCandidateIntents().isEmpty()) {
-            // 模型主动标了is_ambiguous=true且有候选意图 → 触发消歧
-            String groupId = resolveGroupId(phase2.getCandidateIntents());
-            if (groupId != null && subGraphRegistry.getGroup(groupId) != null) {
-                log.info("[SubGraphResolver] Disambiguation: model flagged ambiguous, candidates={}",
-                        phase2.getCandidateIntents());
-                return triggerDisambiguation(groupId, phase2);
+            // 模型标了is_ambiguous=true，但如果intent_name已经是有效意图，信任intent_name，不消歧
+            // 原因：LLM经常同时给出明确的intent_name和is_ambiguous=true（过度谨慎），
+            // 只要intent_name有效且属于已知意图，就应该直接执行，不需要追问用户
+            String topIntent = phase2.getIntentName();
+            if (topIntent != null && !"UNKNOWN".equalsIgnoreCase(topIntent)
+                    && subGraphRegistry.hasIntent(topIntent) && !subGraphRegistry.isGroupName(topIntent)) {
+                log.info("[SubGraphResolver] Ambiguous but intent_name='{}' is valid, skipping disambiguation", topIntent);
+            } else {
+                // intent_name无效或为组名 → 触发消歧
+                String groupId = resolveGroupId(phase2.getCandidateIntents());
+                if (groupId != null && subGraphRegistry.getGroup(groupId) != null) {
+                    log.info("[SubGraphResolver] Disambiguation: model flagged ambiguous, candidates={}",
+                            phase2.getCandidateIntents());
+                    return triggerDisambiguation(groupId, phase2);
+                }
+                // 候选意图不属于任何已知消歧组 → 信任首选意图
+                log.info("[SubGraphResolver] Ambiguous but candidates not in any known group, trusting top intent: {}",
+                        phase2.getIntentName());
             }
-            // 候选意图不属于任何已知消歧组 → 信任首选意图
-            log.info("[SubGraphResolver] Ambiguous but candidates not in any known group, trusting top intent: {}",
-                    phase2.getIntentName());
         }
 
         String effectiveIntent = phase2.getIntentName();

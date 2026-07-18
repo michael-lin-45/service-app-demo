@@ -61,7 +61,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
     @Override
     protected String getCancelDetectionContext() {
-        return "正在向用户询问理财产品购买信息(产品名称/购买份额)";
+        return "正在向用户询问理财/股票购买信息(产品名称/购买份额)";
     }
 
     @Override
@@ -140,7 +140,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
         Map<String, Object> result = new HashMap<>();
         if (productName == null || productName.isEmpty()) {
-            result.put("_question", "请问您要购买哪款理财产品？");
+            result.put("_question", "请问您要购买哪款理财产品/股票？");
             result.put("_paramName", "ASK_PRODUCT_NAME");
             log.info("[WealthPurchaseGraph.paramRouter] Missing productName → ASK_PRODUCT_NAME");
         } else if (shareCount == null || shareCount.isEmpty()) {
@@ -258,16 +258,20 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     @Override
     protected String buildExtractPrompt(String userInput) {
         return """
-            你是一个银行理财产品购买参数提取器。从用户输入中提取理财产品购买相关参数。
-            
+            你是一个银行理财/股票购买参数提取器。从用户输入中提取购买相关参数。
+
             用户输入: %s
-            
+
             提取规则:
-            - productName: 理财产品名称，如"稳利宝"、"汇添富"、"天天利"、"安心宝"、"沪深300ETF"等
-            - shareCount: 购买份额数(数字)，如100、500、1000
+            - productName: 产品名称，包括:
+              - 理财产品: "稳利宝"、"汇添富"、"天天利"、"安心宝"等
+              - 股票: "通富微电"、"贵州茅台"、"中国平安"、"宁德时代"等
+              - 基金: "沪深300ETF"、"中证500ETF"等
+              用户说"买XXX的股票"时，productName就是XXX
+            - shareCount: 购买份额/股数(数字)，如100、500、1000
             - 只提取用户明确提到的参数,不猜测
             - 如果用户说"买300股"或"买500份",shareCount就是数字部分(300或500)
-            
+
             严格输出JSON:
             {
               "productName": "产品名称或null",

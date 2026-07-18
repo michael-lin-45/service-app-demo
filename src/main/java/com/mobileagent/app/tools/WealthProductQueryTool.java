@@ -15,8 +15,8 @@ import org.springframework.ai.tool.definition.ToolDefinition;
  * <h3>工具信息</h3>
  * <ul>
  *   <li>工具名: query_products</li>
- *   <li>描述: 按风险偏好和关注领域查询理财产品列表</li>
- *   <li>参数: riskLevel(激进/稳健/保守, 必需), focusArea(科技/能源/汽车/银行/工业/饮食/娱乐/全部, 可选)</li>
+ *   <li>描述: 按风险偏好、产品类型和投资方向查询理财产品列表</li>
+ *   <li>参数: riskLevel(激进/稳健/保守, 必需), productType(理财/基金/股票/保险/黄金, 可选), focusArea(新能源/科技/石油/餐饮/医疗/消费/全部, 可选)</li>
  * </ul>
  */
 @Slf4j
@@ -24,7 +24,7 @@ public class WealthProductQueryTool implements ToolCallback {
 
     private static final String TOOL_NAME = "query_products";
     private static final String TOOL_DESCRIPTION =
-        "按风险偏好和关注领域查询理财产品列表。参数：riskLevel(激进/稳健/保守), focusArea(科技/能源/汽车/银行/工业/饮食/娱乐/全部, 可选)";
+        "按风险偏好、产品类型和投资方向查询理财产品列表。参数：riskLevel(激进/稳健/保守), productType(理财/基金/股票/保险/黄金, 可选), focusArea(新能源/科技/石油/餐饮/医疗/消费/全部, 可选)";
 
     private static final String INPUT_SCHEMA = """
         {
@@ -35,10 +35,15 @@ public class WealthProductQueryTool implements ToolCallback {
               "description": "风险偏好: 激进/稳健/保守",
               "enum": ["激进", "稳健", "保守"]
             },
+            "productType": {
+              "type": "string",
+              "description": "产品类型: 理财/基金/股票/保险/黄金 (可选)",
+              "enum": ["理财", "基金", "股票", "保险", "黄金"]
+            },
             "focusArea": {
               "type": "string",
-              "description": "关注领域: 科技/能源/汽车/银行/工业/饮食/娱乐/全部 (可选)",
-              "enum": ["科技", "能源", "汽车", "银行", "工业", "饮食", "娱乐", "全部"]
+              "description": "投资方向: 新能源/科技/石油/餐饮/医疗/消费/全部 (可选)",
+              "enum": ["新能源", "科技", "石油", "餐饮", "医疗", "消费", "全部"]
             }
           },
           "required": ["riskLevel"]
@@ -67,6 +72,7 @@ public class WealthProductQueryTool implements ToolCallback {
         log.info("[WealthProductQueryTool] call() input={}", toolInput);
         try {
             String riskLevel = null;
+            String productType = null;
             String focusArea = null;
 
             if (toolInput != null && !toolInput.isEmpty()) {
@@ -76,6 +82,9 @@ public class WealthProductQueryTool implements ToolCallback {
                         var node = mapper.readTree(toolInput);
                         if (node.has("riskLevel") && !node.get("riskLevel").isNull()) {
                             riskLevel = node.get("riskLevel").asText();
+                        }
+                        if (node.has("productType") && !node.get("productType").isNull()) {
+                            productType = node.get("productType").asText();
                         }
                         if (node.has("focusArea") && !node.get("focusArea").isNull()) {
                             focusArea = node.get("focusArea").asText();
@@ -89,10 +98,12 @@ public class WealthProductQueryTool implements ToolCallback {
                 }
             }
 
-            log.info("[WealthProductQueryTool] Querying: riskLevel={}, focusArea={}", riskLevel, focusArea);
-            MockBankingService.WealthFilterResult result = mockBankingService.wealthFilter(riskLevel, focusArea);
-            log.info("[WealthProductQueryTool] Result: riskLevel={}, focusArea={}",
-                result.riskLevel(), result.focusArea());
+            log.info("[WealthProductQueryTool] Querying: riskLevel={}, productType={}, focusArea={}",
+                riskLevel, productType, focusArea);
+            MockBankingService.WealthFilterResult result =
+                mockBankingService.wealthFilter(riskLevel, productType, focusArea);
+            log.info("[WealthProductQueryTool] Result: riskLevel={}, productType={}, focusArea={}",
+                result.riskLevel(), result.productType(), result.focusArea());
             return result.message();
         } catch (Exception e) {
             log.error("[WealthProductQueryTool] call() failed", e);
