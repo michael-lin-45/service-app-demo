@@ -89,9 +89,9 @@ public class MockBankingService {
     // --- 内部数据类 ---
 
     /**
-     * 模拟理财咨询
+     * 模拟理财筛选
      */
-    public WealthConsultResult wealthConsult(String riskLevel, String focusArea) {
+    public WealthFilterResult wealthFilter(String riskLevel, String focusArea) {
         String normalizedRisk = normalizeRiskLevel(riskLevel);
         String normalizedArea = (focusArea == null || focusArea.isEmpty()) ? "全部" : focusArea;
         StringBuilder sb = new StringBuilder();
@@ -149,7 +149,7 @@ public class MockBankingService {
 
         sb.append("\n温馨提示: 理财有风险,投资需谨慎。过往收益不代表未来表现。");
 
-        return new WealthConsultResult(true, normalizedRisk, normalizedArea, sb.toString());
+        return new WealthFilterResult(true, normalizedRisk, normalizedArea, sb.toString());
     }
 
     private boolean matchesArea(String normalizedArea, String target) {
@@ -437,10 +437,10 @@ public class MockBankingService {
 
     public record BillItem(String type, BigDecimal amount, LocalDate date) {}
 
-    public record WealthConsultResult(boolean success, String riskLevel, String focusArea, String message, String summary) {
-        public WealthConsultResult(boolean success, String riskLevel, String focusArea, String message) {
+    public record WealthFilterResult(boolean success, String riskLevel, String focusArea, String message, String summary) {
+        public WealthFilterResult(boolean success, String riskLevel, String focusArea, String message) {
             this(success, riskLevel, focusArea, message,
-                 "WEALTH_CONSULT: riskLevel=" + riskLevel + ", focusArea=" + focusArea);
+                 "WEALTH_FILTER: riskLevel=" + riskLevel + ", focusArea=" + focusArea);
         }
     }
 

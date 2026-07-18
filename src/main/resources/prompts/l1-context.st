@@ -53,7 +53,7 @@
 
 优先级4: 同领域内切换不同意图 → SWITCH
 如果用户不是在回答系统问题，也不是在取消操作，而是提出了新的需求：
-  例: 当前WEALTH_CONSULT(推荐)，用户说"帮我解读朝朝盈" → SWITCH
+  例: 当前WEALTH_FILTER(推荐)，用户说"帮我解读朝朝盈" → SWITCH
   例: 当前WEALTH_INTERPRET(解读)，用户说"推荐几款稳健的" → SWITCH
 
 优先级5: 全新话题 → SWITCH

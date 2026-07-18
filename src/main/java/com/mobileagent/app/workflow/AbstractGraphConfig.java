@@ -12,6 +12,7 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mobileagent.app.skill.SkillParamDef;
 import com.mobileagent.app.util.JsonParseUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
@@ -107,7 +108,7 @@ public abstract class AbstractGraphConfig {
      * 用于LLM判断用户是否想取消, 例如:
      * - TransferGraph: "正在向用户询问转账收款人"
      * - BillQueryGraph: "正在向用户询问账单查询时间范围"
-     * - WealthConsultGraph: "正在向用户询问风险偏好"
+     * - WealthFilterGraph: "正在向用户询问风险偏好"
      * - WealthInterpretGraph: "正在向用户询问理财产品名称"
      */
     protected abstract String getCancelDetectionContext();
@@ -478,6 +479,238 @@ public abstract class AbstractGraphConfig {
             Object param = state.value("_paramName").orElse("ALL_GOOD");
             return param.toString();
         });
+    }
+
+    // ==================== SkillParamDef 驱动的通用提参流程 ====================
+
+    /**
+     * 从 SkillParamDef 列表自动生成参数提取 prompt
+     *
+     * <p>子类的 buildExtractPrompt() 可直接委托此方法:
+     * <pre>
+     * protected String buildExtractPrompt(String userInput) {
+     *     return buildExtractPromptFromParams(userInput, paramDefs);
+     * }
+     * </pre>
+     *
+     * @param userInput 用户输入
+     * @param params    参数定义列表 (来自 SKILL.md frontmatter)
+     * @return 自动生成的 LLM 提取 prompt
+     */
+    protected String buildExtractPromptFromParams(String userInput, List<SkillParamDef> params) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("你是一个银行理财参数提取器。从用户输入中提取以下参数。\n\n");
+        sb.append("用户输入: ").append(userInput).append("\n\n");
+        sb.append("提取规则:\n");
+
+        for (SkillParamDef param : params) {
+            sb.append("- ").append(param.getName()).append(": ");
+            if ("enum".equals(param.getType()) && param.getEnumValues() != null) {
+                sb.append("只能为").append(String.join("、",
+                        param.getEnumValues().stream().map(v -> "\"" + v + "\"").toList()))
+                  .append("之一");
+            } else {
+                sb.append("自由文本");
+            }
+            if (param.getExtractionHints() != null && !param.getExtractionHints().isEmpty()) {
+                sb.append("\n  映射规则:");
+                param.getExtractionHints().forEach((keyword, value) ->
+                        sb.append(" 如果用户说\"").append(keyword).append("\"等 → ").append(value).append(";"));
+            }
+            if (!param.isRequired()) {
+                sb.append(" (可选)");
+                if (param.getDefaultValue() != null) {
+                    sb.append(", 默认=").append(param.getDefaultValue());
+                }
+                sb.append(", 用户没提 → null(不要猜测)");
+            }
+            sb.append("\n");
+        }
+        sb.append("- 只提取用户明确提到的参数,不猜测\n\n");
+
+        sb.append("严格输出JSON:\n{\n");
+        for (SkillParamDef param : params) {
+            sb.append("  \"").append(param.getName()).append("\": \"");
+            if ("enum".equals(param.getType()) && param.getEnumValues() != null) {
+                sb.append(String.join("/", param.getEnumValues()));
+            }
+            sb.append("或null\",\n");
+        }
+        sb.append("}\n");
+
+        return sb.toString();
+    }
+
+    /**
+     * 从 SkillParamDef 列表自动解析 LLM 返回的提取结果
+     *
+     * <p>子类的 parseExtractResult() 可直接委托此方法:
+     * <pre>
+     * protected Map&lt;String, Object&gt; parseExtractResult(String content) {
+     *     return parseExtractResultFromParams(content, "wealthRecommend", paramDefs);
+     * }
+     * </pre>
+     *
+     * @param content LLM 返回内容
+     * @param prefix  state key 前缀 (如 "wealthRecommend", 生成 key="wealthRecommend_riskLevel")
+     * @param params  参数定义列表
+     * @return 解析结果, key = prefix + "_" + param.name, value = 归一化后的值
+     */
+    protected Map<String, Object> parseExtractResultFromParams(String content, String prefix,
+                                                                List<SkillParamDef> params) {
+        Map<String, Object> result = new HashMap<>();
+        try {
+            String json = extractJson(content);
+            var node = objectMapper.readTree(json);
+            for (SkillParamDef param : params) {
+                if (!node.has(param.getName()) || node.get(param.getName()).isNull()) continue;
+                String raw = node.get(param.getName()).asText();
+                if (raw == null || raw.isEmpty()) continue;
+
+                String normalized = normalizeWithHints(raw, param);
+                if (normalized != null && !normalized.isEmpty()) {
+                    result.put(param.stateKey(prefix), normalized);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[{}.parseExtractResultFromParams] Failed to parse: {}", getGraphName(), content, e);
+        }
+        return result;
+    }
+
+    /**
+     * 使用 extractionHints 归一化参数值
+     *
+     * 逻辑:
+     * 1. 如果 raw 已是合法枚举值 → 直接返回
+     * 2. 遍历 extractionHints, raw 包含 keyword → 返回映射值
+     * 3. 无匹配 → 返回 null (让 paramRouter 继续追问)
+     */
+    protected String normalizeWithHints(String raw, SkillParamDef param) {
+        if (raw == null) return null;
+        // 已是合法枚举值
+        if (param.getEnumValues() != null && param.getEnumValues().contains(raw)) {
+            return raw;
+        }
+        // 通过 extractionHints 映射
+        if (param.getExtractionHints() != null) {
+            String lower = raw.toLowerCase();
+            for (Map.Entry<String, String> entry : param.getExtractionHints().entrySet()) {
+                if (lower.contains(entry.getKey().toLowerCase())) {
+                    return entry.getValue();
+                }
+            }
+        }
+        // 无映射 — 非枚举类型直接返回 raw, 枚举类型返回 null
+        return (param.getEnumValues() != null && !param.getEnumValues().isEmpty()) ? null : raw;
+    }
+
+    /**
+     * 从 SkillParamDef 列表自动生成 paramRouter 的条件边映射
+     *
+     * <p>用法:
+     * <pre>
+     * Map&lt;String, String&gt; paramEdges = buildParamEdges("wealthRecommend", paramDefs);
+     * paramEdges.put("ALL_GOOD", "prepareRecommendInput");
+     * addCancelEdge(paramEdges);
+     * </pre>
+     *
+     * @param prefix      state key 前缀
+     * @param params      参数定义列表
+     * @param allGoodNode 所有参数就绪后跳转的节点名
+     * @return 条件边映射: ASK_RISK_LEVEL → askRiskLevel, ALL_GOOD → allGoodNode
+     */
+    protected Map<String, String> buildParamEdges(String prefix, List<SkillParamDef> params,
+                                                   String allGoodNode) {
+        Map<String, String> edges = new HashMap<>();
+        for (SkillParamDef param : params) {
+            if (param.isRequired()) {
+                edges.put(param.routeName(), param.askNodeName());
+            }
+        }
+        edges.put("ALL_GOOD", allGoodNode);
+        return edges;
+    }
+
+    /**
+     * SkillParamDef 驱动的通用 paramRouter 逻辑
+     *
+     * <p>按 required 参数定义顺序, 检查第一个缺失的必填参数, 路由到对应 askNode。
+     * 所有必填参数就绪 → ALL_GOOD。
+     *
+     * <p>子类的 paramRouterNode 可直接委托:
+     * <pre>
+     * private Map&lt;String, Object&gt; paramRouterNode(OverAllState state) {
+     *     Map&lt;String, Object&gt; cancelResult = cancelAwareParamRouter(state);
+     *     if (cancelResult != null) return cancelResult;
+     *     return paramRouterFromParams(state, "wealthRecommend", paramDefs);
+     * }
+     * </pre>
+     */
+    protected Map<String, Object> paramRouterFromParams(OverAllState state, String prefix,
+                                                         List<SkillParamDef> params) {
+        Map<String, Object> result = new HashMap<>();
+        for (SkillParamDef param : params) {
+            if (!param.isRequired()) continue;
+            String value = getStringValue(state, param.stateKey(prefix));
+            if (value == null || value.isEmpty()) {
+                result.put("_question", param.getQuestion());
+                result.put("_paramName", param.routeName());
+                log.info("[{}.paramRouter] Missing {} → {}", getGraphName(), param.getName(), param.routeName());
+                return result;
+            }
+        }
+        result.put("_question", null);
+        result.put("_paramName", "ALL_GOOD");
+        log.info("[{}.paramRouter] All required params present → ALL_GOOD", getGraphName());
+        return result;
+    }
+
+    /**
+     * SkillParamDef 驱动的通用 askNode 逻辑 — 处理用户对某个参数的回答
+     *
+     * <p>逻辑:
+     * 1. 读取用户输入
+     * 2. 调用 LLM 提取所有参数 (不仅限于当前追问的参数)
+     * 3. 清空 _latestUserInput
+     *
+     * <p>子类 askNode 用法:
+     * <pre>
+     * .addNode("askRiskLevel", askNode("askRiskLevel",
+     *     state -> askLogicForParam(state, "wealthRecommend", paramDefs)))
+     * </pre>
+     *
+     * @param state  当前 Graph 状态
+     * @param prefix state key 前缀
+     * @param params 所有参数定义 (提取时一并处理所有参数, 避免遗漏)
+     * @return 状态更新
+     */
+    protected Map<String, Object> askLogicForParam(OverAllState state, String prefix,
+                                                    List<SkillParamDef> params) {
+        String userInput = getLatestInput(state);
+        log.info("[{}.askLogicForParam] userInput={}", getGraphName(), userInput);
+
+        Map<String, Object> result = new HashMap<>();
+        if (userInput == null || userInput.isEmpty()) {
+            log.info("[{}.askLogicForParam] No user input, will route to END", getGraphName());
+            return result;
+        }
+
+        try {
+            Map<String, Object> extracted = callExtractModel(userInput);
+            for (SkillParamDef param : params) {
+                String key = param.stateKey(prefix);
+                Object value = extracted.get(key);
+                if (value != null && !value.toString().isEmpty()) {
+                    result.put(key, value);
+                    log.info("[{}.askLogicForParam] Extracted {}={}", getGraphName(), param.getName(), value);
+                }
+            }
+        } catch (Exception e) {
+            log.error("[{}.askLogicForParam] Extraction failed", getGraphName(), e);
+        }
+        result.put("_latestUserInput", "");
+        return result;
     }
 
     // ==================== 公共构建方法 ====================

@@ -136,8 +136,8 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
                 currentAgent, true,
                 contextRoutingTemplatePath, domainName, chatHistory,
                 ownActive.getLastQuestion());
-        log.info("[{}] Phase1 (activeAgent+lastQuestion): routeType={}, confidence={}",
-                logTag, phase1.getRouteType(), phase1.getConfidence());
+        log.info("[{}] Phase1 (activeAgent+lastQuestion): routeType={}",
+                logTag, phase1.getRouteType());
 
         if (phase1.isFollow()) {
             return resumeActiveAgent(sessionId, userInput, ownActive);
@@ -177,8 +177,8 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
         RoutingResult phase1 = contextRouter.route(sessionId, userInput,
                 null, false,
                 contextRoutingTemplatePath, domainName, chatHistory, null);
-        log.info("[{}] Phase1 (no activeAgent): routeType={}, confidence={}",
-                logTag, phase1.getRouteType(), phase1.getConfidence());
+        log.info("[{}] Phase1 (no activeAgent): routeType={}",
+                logTag, phase1.getRouteType());
 
         RoutingResult phase2 = runSubGraphRouter(sessionId, userInput, phase1,
                 "无");

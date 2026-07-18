@@ -35,7 +35,7 @@ public record L1ContextSnapshot(
      * 活跃子图上下文 — 当前正在执行的L2子图信息
      *
      * @param domain       域名 (TRANSFER, WEALTH, ...)
-     * @param intent       子图意图 (TRANSFER, WEALTH_CONSULT, ...)
+     * @param intent       子图意图 (TRANSFER, WEALTH_FILTER, ...)
      * @param threadId     L2子图线程ID
      * @param lastQuestion 中断时的提问内容（可能为null）
      * @param userMessages  该L1子图交互过程中的所有用户输入记录，第一个元素为原始输入；可能为空列表

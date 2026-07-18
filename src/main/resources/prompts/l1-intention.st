@@ -36,7 +36,7 @@
 判断原则:
 - 同intentType的意图之间容易歧义，当用户输入模糊(仅提及领域未提及具体动作)时，必须标is_ambiguous=true
 - 但当用户输入包含能区分意图的明确信号词时，不构成歧义，必须标is_ambiguous=false
-  信号词示例: "推荐/咨询"→CONSULT, "解读/分析"→INTERPRET, "买/购买"→PURCHASE
+  信号词示例: "推荐/配置/投资建议"→WEALTH_RECOMMEND, "筛选/有什么产品/查产品"→WEALTH_FILTER, "解读/分析"→WEALTH_INTERPRET, "买/购买"→WEALTH_PURCHASE, "风险评估/风险问卷"→WEALTH_RISK_ASSESSMENT, "对比/比较"→WEALTH_PORTFOLIO_COMPARE
 {disambig_section}
 
 输出JSON:

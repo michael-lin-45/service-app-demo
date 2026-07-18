@@ -11,7 +11,7 @@ import java.util.List;
  * LLM路由结果DTO - 统一承载Phase1(意图类型判断)和Phase2(改写+识别)的输出
  *
  * Phase1输出: routeType = FOLLOW / SWITCH / CANCEL
- * Phase2输出: intentName, rewrittenInput, confidence, ambiguous, candidateIntents, groupId, belongsToDomain
+ * Phase2输出: intentName, rewrittenInput, ambiguous, candidateIntents, groupId, belongsToDomain
  *
  * RESUME不由LLM输出，由executeRoute根据suspendedAgents状态决定，因此本DTO不含RESUME相关字段。
  * 支持消歧: Phase2可能返回多个候选意图(candidateIntents),
@@ -32,14 +32,11 @@ public class RoutingResult {
     /** Phase2: 识别出的意图名称 (TRANSFER / BILL_QUERY / WEALTH / UNKNOWN) */
     private String intentName;
 
-    /** Phase2: 候选意图列表(消歧场景,如[WEALTH_CONSULT, WEALTH_INTERPRET]) */
+    /** Phase2: 候选意图列表(消歧场景,如[WEALTH_FILTER, WEALTH_INTERPRET]) */
     private List<String> candidateIntents;
 
     /** Phase2: 是否歧义(有多个候选但无法确定) */
     private boolean ambiguous;
-
-    /** 置信度 0.0~1.0 */
-    private double confidence;
 
     /** 判断理由 */
     private String reasoning;

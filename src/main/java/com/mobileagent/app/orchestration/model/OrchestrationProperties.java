@@ -48,7 +48,7 @@ import java.util.List;
  *   <li>去重 graph-bean → 每个 graph-bean 自动创建一个 L2GraphTool</li>
  *   <li>tool 名 = intent 名小写 (如 TRANSFER → transfer, BILL_QUERY → bill_query)</li>
  *   <li>单 graph 域 (TRANSFER→transferGraph) → 1个默认工具</li>
- *   <li>多 graph 域 (WEALTH→wealthConsultGraph+wealthInterpretGraph) → 多个工具</li>
+     *   <li>多 graph 域 (WEALTH→wealthFilterGraph+wealthInterpretGraph) → 多个工具</li>
  *   <li>orchestration.agents.tools → 仅用于跨域或额外工具</li>
  *   <li>domain→agentName 映射 → 从 agents[].domain + agents[].name 自动推导，无需单独配置</li>
  * </ul>

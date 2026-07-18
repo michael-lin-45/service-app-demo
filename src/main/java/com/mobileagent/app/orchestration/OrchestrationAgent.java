@@ -911,7 +911,7 @@ public class OrchestrationAgent implements DomainHandler {
 
     /**
      * Resolve dependsOnIntent to a concrete stepId.
-     * Supports comma-separated intents (e.g., "BILL_QUERY,WEALTH_CONSULT") →
+     * Supports comma-separated intents (e.g., "BILL_QUERY,WEALTH_FILTER") →
      * comma-separated stepIds (e.g., "s-0,s-1").
      *
      * Checks newly inserted steps first, then existing steps with matching intent.

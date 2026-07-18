@@ -12,7 +12,6 @@ import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
 import org.springframework.ai.tool.definition.ToolDefinition;
@@ -227,7 +226,7 @@ public class L2GraphTool implements StateAwareToolCallback {
                     + "-" + System.currentTimeMillis();
                 log.info("[L2GraphTool] NEW via GES | tool={} | stepId={} | threadId={}", toolName, currentStepId, l2ThreadId);
                 Map<String, Object> gesInput = new HashMap<>();
-                gesInput.put("messages", actualInput);
+                gesInput.put("messages", actualInput);  // GES normalizes String → List<UserMessage>
                 gesInput.put("_latestUserInput", actualInput);
                 gesInput.put("_question", null);
                 gesInput.put("_sessionId", readSessionId(toolContext));
@@ -442,7 +441,7 @@ public class L2GraphTool implements StateAwareToolCallback {
         }
         inputs.put("user_input", actualInput);
         inputs.put("_latestUserInput", actualInput);
-        inputs.put("messages", List.of(new UserMessage(actualInput)));
+        // NOTE: "messages" not set here — GES normalizes String → List<UserMessage>
         log.info("[L2GraphTool] parseToolInput: actualInput={}", actualInput);
         return inputs;
     }

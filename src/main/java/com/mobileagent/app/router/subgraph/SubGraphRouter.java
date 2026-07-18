@@ -77,9 +77,9 @@ public class SubGraphRouter {
             log.debug("[SubGraphRouter] LLM raw response: {}", content);
 
             RoutingResult result = parseRewriteResponse(content, phase1Result);
-            log.info("[SubGraphRouter] Result: intent={}, rewritten={}, confidence={}",
+            log.info("[SubGraphRouter] Result: intent={}, rewritten={}",
                     result.getIntentName(),
-                    result.getRewrittenInput(), result.getConfidence());
+                    result.getRewrittenInput());
             return result;
 
         } catch (Exception e) {
@@ -88,7 +88,6 @@ public class SubGraphRouter {
                     .routeType(phase1Result.getRouteType())
                     .intentName("UNKNOWN")
                     .rewrittenInput(userInput)
-                    .confidence(0.3)
                     .reasoning("LLM调用失败,降级处理")
                     .build();
         }
@@ -131,8 +130,6 @@ public class SubGraphRouter {
 
             String intentName = node.has("intent_name") ? node.get("intent_name").asText() : "UNKNOWN";
             String rewrittenInput = node.has("rewritten_input") ? node.get("rewritten_input").asText() : phase1Result.getReasoning();
-            double confidence = node.has("confidence") ? node.get("confidence").asDouble() : 0.5;
-
             boolean ambiguous = node.has("is_ambiguous") && node.get("is_ambiguous").asBoolean();
             java.util.List<String> candidateIntents = null;
             if (node.has("candidate_intents") && node.get("candidate_intents").isArray()) {
@@ -146,7 +143,6 @@ public class SubGraphRouter {
                     .routeType(phase1Result.getRouteType())
                     .intentName(intentName)
                     .rewrittenInput(rewrittenInput)
-                    .confidence(confidence)
                     .reasoning(phase1Result.getReasoning())
                     .ambiguous(ambiguous)
                     .candidateIntents(candidateIntents)
@@ -158,7 +154,6 @@ public class SubGraphRouter {
                     .routeType(phase1Result.getRouteType())
                     .intentName("UNKNOWN")
                     .rewrittenInput(phase1Result.getReasoning())
-                    .confidence(0.3)
                     .reasoning("解析失败")
                     .build();
         }

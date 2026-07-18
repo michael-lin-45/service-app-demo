@@ -43,7 +43,7 @@ CANCEL 是不可逆操作，会永久终止用户意图。只有用户明确表�
 5. MERGE 的 content 必须是与现有 rewrittenInput 合并后的完整输入
 6. INSERT 的 content 必须是自包含的完整输入。用户输入中的指代词（"再"、"也"、"还"）必须参照已完成步骤的 rewrittenInput 解析为完整信息
 7. INSERT + condition 时 condition 和 dependsOnIntent 必须同时出现
-8. 用户打岔插入新意图时，只产生 INSERT，不产生 CANCEL。中断步骤会自动恢复重新提问，不会丢失。用户的沉默≠取消。例："先看看理财产品"→ INSERT(WEALTH_CONSULT)，不要 CANCEL 现有步骤
+8. 用户打岔插入新意图时，只产生 INSERT，不产生 CANCEL。中断步骤会自动恢复重新提问，不会丢失。用户的沉默≠取消。例："先看看理财产品"→ INSERT(WEALTH_FILTER)，不要 CANCEL 现有步骤
 9. "如果X就Y" 的条件必须保留为 condition，不能丢弃
 10. 金额数字必须与用户输入完全一致
 

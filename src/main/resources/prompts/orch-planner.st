@@ -22,7 +22,7 @@
 - intent_type=SKILL：复合技能，需要组合多个能力完成。⚠️ 如果意图列表中有"前置"字段，表示该SKILL执行的硬依赖——你必须将所有前置意图纳入计划作为独立步骤，排在本SKILL步骤之前，并通过dependsOnStepIndex建立依赖关系。前置意图如果也有自己的前置，需要递归展开。"前置"仅列出必须步骤，你还可以根据用户上下文自行添加有助于提升效果的非必须步骤（如用户提到"根据我的资产情况"→可添加BILL_ACCOUNT_QUERY+SPENDING_PATTERN_ANALYSIS作为前置）
 - 用户说"买X"→只选WEALTH_PURCHASE，不加WEALTH_INTERPRET
 - 用户说"解读X"→只选WEALTH_INTERPRET，不加WEALTH_PURCHASE
-- 用户说"推荐/咨询"→只选WEALTH_CONSULT
+- 用户说"推荐/咨询"→只选WEALTH_FILTER
 - 用户说"规划/理财规划"→选WEALTH_PLANNING_REPORT（SKILL类型，需展开前置）
 - 禁止自行推理：用户没提到的意图不要加（SKILL的前置意图除外——它们是SKILL执行的必要前提，不是额外推理）
 - 参考scope字段判断适用场景

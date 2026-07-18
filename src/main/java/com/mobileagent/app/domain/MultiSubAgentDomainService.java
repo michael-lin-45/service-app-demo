@@ -21,7 +21,7 @@ import java.util.*;
 /**
  * 多子智能体领域服务 - 1-N关系 (1个L1对应N个L2)
  *
- * 适用场景: 理财(WEALTH_CONSULT/WEALTH_INTERPRET) 等
+ * 适用场景: 理财(WEALTH_FILTER/WEALTH_INTERPRET) 等
  * 特点: 多个子意图之间可切换，需要suspendedAgents、消歧、Phase2意图识别
  */
 @Slf4j
@@ -256,7 +256,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
             RoutingResult phase1 = contextRouter.route(sessionId, userInput,
                     buildCurrentAgent(sessionId), hasActiveAgent,
                     contextRoutingTemplatePath, domainName, chatHistory, lastQuestion);
-            log.info("[{}] Phase1: routeType={}, confidence={}", logTag, phase1.getRouteType(), phase1.getConfidence());
+            log.info("[{}] Phase1: routeType={}", logTag, phase1.getRouteType());
 
             if (phase1.isFollow() && !isInDisambiguation(sessionId)) {
                 ActiveAgentInfo activeAgent = getOwnActiveAgent(sessionId);
@@ -268,7 +268,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
                 // but kept as defensive check)
                 log.info("[{}] FOLLOW but no activeAgent → fallback to SWITCH", logTag);
                 phase1 = RoutingResult.builder()
-                        .routeType("SWITCH").confidence(0.5)
+                        .routeType("SWITCH")
                         .reasoning("FOLLOW但无活跃意图,降级为新意图").build();
             }
 
@@ -294,7 +294,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
                 // No activeAgent → fallback SWITCH (nothing to cancel)
                 log.info("[{}] CANCEL but no activeAgent → fallback to SWITCH", logTag);
                 phase1 = RoutingResult.builder()
-                        .routeType("SWITCH").confidence(0.5)
+                        .routeType("SWITCH")
                         .reasoning("CANCEL但无活跃线程,降级为新意图").build();
             }
 

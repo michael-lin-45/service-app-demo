@@ -65,7 +65,7 @@ public class DomainRouter {
 
     // ==================== 路由结果 ====================
 
-    public record DomainResult(String domain, String unsupportedFeature, double confidence, String rawResponse) {
+    public record DomainResult(String domain, String unsupportedFeature, String rawResponse) {
         public boolean isUnsupported() {
             return "UNSUPPORTED".equals(domain);
         }
@@ -78,7 +78,7 @@ public class DomainRouter {
         OrchestrationStateService.OrchestrationState orchState = orchStateService.getOrCheckExpired(sessionId);
         if (orchState != null && orchState.getStatus() == OrchestrationStatus.WAITING_USER) {
             log.info("[DomainRouter] Orchestration active (WAITING_USER), forcing route to ORCHESTRATION for session={}", sessionId);
-            return new DomainResult("ORCHESTRATION", null, 1.0, "ORCHESTRATION:active");
+            return new DomainResult("ORCHESTRATION", null, "ORCHESTRATION:active");
         }
 
         // 1. 确定性路由: 关键词匹配
@@ -127,7 +127,7 @@ public class DomainRouter {
 
         } catch (Exception e) {
             log.error("[DomainRouter] LLM call failed, defaulting to CHAT", e);
-            return new DomainResult("CHAT", null, 0.3, null);
+            return new DomainResult("CHAT", null, null);
         }
     }
 
@@ -141,7 +141,7 @@ public class DomainRouter {
         String keywordDomain = matchDomainKeywords(input);
         if (keywordDomain != null) {
             String unsupportedFeature = "UNSUPPORTED".equals(keywordDomain) ? extractUnsupportedFeature(input) : null;
-            return new DomainResult(keywordDomain, unsupportedFeature, 1.0, "DETERMINISTIC:keyword");
+            return new DomainResult(keywordDomain, unsupportedFeature, "DETERMINISTIC:keyword");
         }
 
         return null;
@@ -259,12 +259,11 @@ public class DomainRouter {
                 unsupportedFeature = node.get("unsupported_feature").asText();
             }
 
-            double confidence = node.has("confidence") ? node.get("confidence").asDouble() : 0.5;
-            return new DomainResult(domain, unsupportedFeature, confidence, content);
+            return new DomainResult(domain, unsupportedFeature, content);
 
         } catch (Exception e) {
             log.warn("[DomainRouter] Failed to parse domain response, raw='{}'", content, e);
-            return new DomainResult("CHAT", null, 0.3, content);
+            return new DomainResult("CHAT", null, content);
         }
     }
 

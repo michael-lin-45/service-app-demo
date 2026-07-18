@@ -4,7 +4,6 @@ import com.mobileagent.app.data.RoutingResolution;
 import com.mobileagent.app.data.RoutingResult;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -19,12 +18,6 @@ import java.util.List;
  * - 不依赖AgentStateManager，消歧状态由WealthService自管，通过参数传入
  *
  * RESUME决策不在本层: 本层只输出SWITCH，由executeRoute根据suspendedAgents状态决定是否resume。
- *
- * 置信度增强消歧:
- * - 不完全依赖LLM的is_ambiguous自标记，结合confidence量化判断
- * - 高置信度 + LLM标ambiguous → 信任LLM首选意图，不消歧
- * - 低置信度 + 未标ambiguous + 意图属于歧义组 → 补充触发消歧
- * - 阈值可配置: routing.confidence.disambiguation-threshold
  */
 @Slf4j
 @Service
@@ -32,12 +25,6 @@ public class SubGraphResolver {
 
     private final SubGraphRouter subGraphRouter;
     private final SubGraphRegistry subGraphRegistry;
-
-    @Value("${routing.confidence.disambiguation-threshold:0.7}")
-    private double disambiguationThreshold;
-
-    @Value("${routing.confidence.high-confidence-bypass:0.85}")
-    private double highConfidenceBypass;
 
     public SubGraphResolver(SubGraphRouter subGraphRouter,
                                SubGraphRegistry subGraphRegistry) {
@@ -80,15 +67,15 @@ public class SubGraphResolver {
         RoutingResult phase2 = subGraphRouter.rewriteAndIdentify(sessionId, userInput, phase1Result,
                 currentAgent, null, null,
                 intentRoutingTemplatePath, chatHistory, domainIntentScopeList);
-        log.info("[SubGraphResolver] Phase2: intent={}, ambiguous={}, confidence={}, candidates={}",
-                phase2.getIntentName(), phase2.isAmbiguous(), phase2.getConfidence(), phase2.getCandidateIntents());
+        log.info("[SubGraphResolver] Phase2: intent={}, ambiguous={}, candidates={}",
+                phase2.getIntentName(), phase2.isAmbiguous(), phase2.getCandidateIntents());
 
         if (phase2.isAmbiguous() && phase2.getCandidateIntents() != null && !phase2.getCandidateIntents().isEmpty()) {
-            // 模型主动标了is_ambiguous=true且有候选意图 → 直接触发消歧，不信任confidence
+            // 模型主动标了is_ambiguous=true且有候选意图 → 触发消歧
             String groupId = resolveGroupId(phase2.getCandidateIntents());
             if (groupId != null && subGraphRegistry.getGroup(groupId) != null) {
-                log.info("[SubGraphResolver] Disambiguation: model flagged ambiguous, candidates={}, confidence={} (bypass ignored)",
-                        phase2.getCandidateIntents(), phase2.getConfidence());
+                log.info("[SubGraphResolver] Disambiguation: model flagged ambiguous, candidates={}",
+                        phase2.getCandidateIntents());
                 return triggerDisambiguation(groupId, phase2);
             }
             // 候选意图不属于任何已知消歧组 → 信任首选意图
@@ -97,15 +84,6 @@ public class SubGraphResolver {
         }
 
         String effectiveIntent = phase2.getIntentName();
-        if (!phase2.isAmbiguous() && effectiveIntent != null && phase2.getConfidence() < disambiguationThreshold) {
-            SubGraphRegistry.IntentGroup group = subGraphRegistry.findGroupByIntent(effectiveIntent);
-            if (group != null) {
-                log.info("[SubGraphResolver] Supplemental disambiguation: low confidence ({}) < threshold ({}), intent={} belongs to group={}",
-                        phase2.getConfidence(), disambiguationThreshold, effectiveIntent, group.getGroupId());
-                return triggerDisambiguation(group.getGroupId(), phase2);
-            }
-        }
-
         String rewrittenInput = phase2.getRewrittenInput() != null ? phase2.getRewrittenInput() : userInput;
         if (!phase2.isBelongsToDomain()) {
             log.info("[SubGraphResolver] Out-of-domain detected by SubGraphRouter: intent={}, belongsToDomain=false → REROUTE",
@@ -198,12 +176,12 @@ public class SubGraphResolver {
         String disambigContext = sb.toString();
 
         RoutingResult rePhase1 = RoutingResult.builder()
-                .routeType("SWITCH").confidence(0.8).reasoning("消歧回答重新识别").build();
+                .routeType("SWITCH").reasoning("消歧回答重新识别").build();
         RoutingResult phase2 = subGraphRouter.rewriteAndIdentify(sessionId, userInput, rePhase1,
                 currentAgent, null, disambigContext,
                 intentRoutingTemplatePath, chatHistory, domainIntentScopeList);
-        log.info("[SubGraphResolver] Disambiguation re-identify: intent={}, ambiguous={}, confidence={}",
-                phase2.getIntentName(), phase2.isAmbiguous(), phase2.getConfidence());
+        log.info("[SubGraphResolver] Disambiguation re-identify: intent={}, ambiguous={}",
+                phase2.getIntentName(), phase2.isAmbiguous());
 
         String identifiedIntent = phase2.getIntentName();
         boolean isInGroupIntent = identifiedIntent != null
@@ -213,8 +191,8 @@ public class SubGraphResolver {
                 && group.getIntentNames().contains(identifiedIntent);
 
         if (isInGroupIntent) {
-            log.info("[SubGraphResolver] Disambiguation resolved (in-group intent): intent={}, confidence={}",
-                    identifiedIntent, phase2.getConfidence());
+            log.info("[SubGraphResolver] Disambiguation resolved (in-group intent): intent={}",
+                    identifiedIntent);
 
             String rewrittenInput = phase2.getRewrittenInput() != null ? phase2.getRewrittenInput() : userInput;
             return RoutingResolution.resolved(identifiedIntent, rewrittenInput, "SWITCH");
@@ -224,8 +202,8 @@ public class SubGraphResolver {
                 && !"UNKNOWN".equalsIgnoreCase(identifiedIntent)
                 && subGraphRegistry.hasIntent(identifiedIntent)
                 && !subGraphRegistry.isGroupName(identifiedIntent)) {
-            log.info("[SubGraphResolver] Disambiguation resolved (out-group intent): intent={}, confidence={}",
-                    identifiedIntent, phase2.getConfidence());
+            log.info("[SubGraphResolver] Disambiguation resolved (out-group intent): intent={}",
+                    identifiedIntent);
 
             String rewrittenInput = phase2.getRewrittenInput() != null ? phase2.getRewrittenInput() : userInput;
             return RoutingResolution.resolved(identifiedIntent, rewrittenInput, "SWITCH");

@@ -13,7 +13,7 @@ import java.io.Serializable;
 @Data
 public class ActiveAgentInfo implements Serializable {
 
-    /** 子图意图: "TRANSFER", "WEALTH_CONSULT" */
+    /** 子图意图: "TRANSFER", "WEALTH_FILTER" */
     private String intent;
 
     /** L2 子图的 threadId */

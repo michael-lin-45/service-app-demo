@@ -64,7 +64,6 @@ public class ContextRouter {
             log.info("[ContextRouter] No active agent → short-circuit SWITCH | sessionId={}", sessionId);
             return RoutingResult.builder()
                     .routeType("SWITCH")
-                    .confidence(1.0)
                     .reasoning("无活跃意图，必定为新意图")
                     .build();
         }
@@ -87,15 +86,14 @@ public class ContextRouter {
             log.debug("[ContextRouter] LLM raw response: {}", content);
 
             RoutingResult result = parseRoutingResponse(content, templatePath);
-            log.info("[ContextRouter] LLM result: routeType={}, confidence={}",
-                    result.getRouteType(), result.getConfidence());
+            log.info("[ContextRouter] LLM result: routeType={}",
+                    result.getRouteType());
             return result;
 
         } catch (Exception e) {
             log.error("[ContextRouter] LLM call failed, defaulting to SWITCH", e);
             return RoutingResult.builder()
                     .routeType("SWITCH")
-                    .confidence(0.3)
                     .build();
         }
     }
@@ -167,13 +165,11 @@ public class ContextRouter {
 
             return RoutingResult.builder()
                     .routeType(routeType)
-                    .confidence(node.has("confidence") ? node.get("confidence").asDouble() : 0.5)
                     .build();
         } catch (Exception e) {
             log.warn("[ContextRouter] Failed to parse routing response: {}", content, e);
             return RoutingResult.builder()
                     .routeType("SWITCH")
-                    .confidence(0.3)
                     .build();
         }
     }

@@ -216,7 +216,7 @@ public abstract class AbstractDomainService implements DomainHandler {
 
     private Map<String, Object> buildGraphInput(String sessionId, String rewrittenInput) {
         Map<String, Object> input = new HashMap<>();
-        input.put("messages", rewrittenInput);
+        input.put("messages", rewrittenInput);  // GES normalizes String → List<UserMessage>
         input.put("_latestUserInput", rewrittenInput);
         input.put("_question", null);
         input.put("_sessionId", sessionId);

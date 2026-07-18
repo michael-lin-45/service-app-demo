@@ -264,7 +264,7 @@ public class SubGraphRegistry {
         String lower = userInput.toLowerCase();
         if (lower.contains("转账") || lower.contains("转钱") || lower.contains("汇款") || lower.contains("transfer")) return "TRANSFER";
         if (lower.contains("账单") || lower.contains("明细") || lower.contains("消费") || lower.contains("支出") || lower.contains("bill")) return "BILL_QUERY";
-        if (lower.contains("理财推荐") || lower.contains("理财咨询")) return "WEALTH_CONSULT";
+        if (lower.contains("理财推荐") || lower.contains("理财筛选") || lower.contains("理财咨询")) return "WEALTH_FILTER";
         if (lower.contains("理财解读") || lower.contains("理财产品")) return "WEALTH_INTERPRET";
         if (lower.contains("理财")) return "WEALTH"; // 模糊,需要消歧
         return null;

@@ -110,7 +110,7 @@ class IntegrationFlowTest {
         System.out.println("[#2] 一句直达账单 ✓ → status=" + result.get("status").asText());
     }
 
-    /** #3 一句直达: "推荐稳健型理财" → WEALTH_CONSULT, INTERRUPTED(还缺focusArea) 或 COMPLETED */
+    /** #3 一句直达: "推荐稳健型理财" → WEALTH_FILTER, INTERRUPTED(还缺focusArea) 或 COMPLETED */
     @Test
     @Order(3)
     void test03_directWealth() {
@@ -118,7 +118,7 @@ class IntegrationFlowTest {
 
         String status = result.get("status").asText();
         assertThat(status).isIn("INTERRUPTED", "COMPLETED");
-        assertThat(result.get("intent").asText()).isIn("WEALTH_CONSULT", "WEALTH_INTERPRET");
+        assertThat(result.get("intent").asText()).isIn("WEALTH_FILTER", "WEALTH_INTERPRET");
         System.out.println("[#3] 一句直达理财 ✓ → status=" + status + ", intent=" + result.get("intent").asText());
     }
 
@@ -300,7 +300,7 @@ class IntegrationFlowTest {
     /** #15 同领域切换: 理财推荐 → 理财解读 */
     @Test
     @Order(15)
-    void test15_wealthConsultToInterpret() {
+    void test15_wealthFilterToInterpret() {
         // 先启动理财推荐
         JsonNode r1 = chat("帮我推荐理财产品");
         String s1 = r1.get("status").asText();
@@ -443,9 +443,9 @@ class IntegrationFlowTest {
     }
 
     /** #23 Auto-upgrade保护: 理财域追问"风险偏好"时用户答"稳健" — ContextRouter可能误判SWITCH，
-     *  但SubGraphRouter识别WEALTH_CONSULT == activeThread.intent → 自动降级回FOLLOW
-     *  流程: WEALTH_CONSULT INTERRUPTED → ContextRouter误判SWITCH(不该判) →
-     *  SubGraphRouter识别WEALTH_CONSULT → auto-upgrade → FOLLOW → resumeActiveThread
+     *  但SubGraphRouter识别WEALTH_FILTER == activeThread.intent → 自动降级回FOLLOW
+     *  流程: WEALTH_FILTER INTERRUPTED → ContextRouter误判SWITCH(不该判) →
+     *  SubGraphRouter识别WEALTH_FILTER → auto-upgrade → FOLLOW → resumeActiveThread
      */
     @Test
     @Order(23)
@@ -550,7 +550,7 @@ class IntegrationFlowTest {
      */
     @Test
     @Order(25)
-    void test25_wealthConsultInterpretLoop() {
+    void test25_wealthFilterInterpretLoop() {
         // 1. 初始
         JsonNode r1 = chat("有什么好的理财产品推荐");
         String s1 = r1.get("status").asText();

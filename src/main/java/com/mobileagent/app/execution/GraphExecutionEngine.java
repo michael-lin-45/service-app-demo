@@ -7,10 +7,13 @@ import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.data.WorkflowOutput;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -99,6 +102,40 @@ public class GraphExecutionEngine {
         return resumeGraph(graph, intent, userInput, threadId);
     }
 
+    // ==================== messages 规范化 — GES 是 L2 子图的唯一入口 ====================
+
+    /**
+     * 规范化 messages — 保证传入 L2 graph 的 messages 一定是 List<Message>
+     *
+     * <p>调用方可以传 String（GES 自动包装为 List.of(new UserMessage(s))），
+     * 也可以传 List<Message>（直接透传）。这消灭了整个 ClassCastException bug 类别。
+     *
+     * <p>如果 messages 缺失但 _latestUserInput 存在，从 _latestUserInput 补建。
+     */
+    @SuppressWarnings("unchecked")
+    private void normalizeMessages(Map<String, Object> input) {
+        Object messages = input.get("messages");
+        if (messages instanceof String s) {
+            input.put("messages", List.of(new UserMessage(s)));
+            log.debug("[GraphExec] Normalized messages: String → List<UserMessage>");
+        } else if (messages instanceof List<?> list) {
+            // 已经是 List，检查是否全是 Message（防御性）
+            if (!list.isEmpty() && !(list.get(0) instanceof Message)) {
+                // List<String> 或其他非 Message 类型 — 取第一个元素当 String
+                input.put("messages", List.of(new UserMessage(String.valueOf(list.get(0)))));
+                log.warn("[GraphExec] Normalized messages: List<non-Message> → List<UserMessage>");
+            }
+            // else: 已经是 List<Message>，不动
+        } else if (messages == null) {
+            // messages 缺失，从 _latestUserInput 补建
+            Object latestInput = input.get("_latestUserInput");
+            if (latestInput instanceof String s && !s.isEmpty()) {
+                input.put("messages", List.of(new UserMessage(s)));
+                log.debug("[GraphExec] Normalized messages: created from _latestUserInput");
+            }
+        }
+    }
+
     // ==================== 非流式路径（与原逻辑完全一致） ====================
 
     private Flux<StreamChunk> executeBlocking(CompiledGraph graph, String intent,
@@ -107,6 +144,7 @@ public class GraphExecutionEngine {
             try {
                 RunnableConfig config = threadConfig(threadId);
                 input.put("_threadId", threadId);
+                normalizeMessages(input);
                 log.info("[GraphExec] Blocking execute: intent={}, threadId={}", intent, threadId);
                 graph.stream(input, config).blockLast();
                 WorkflowOutput output = checkGraphResult(graph, config, intent);
@@ -128,6 +166,7 @@ public class GraphExecutionEngine {
                 Map<String, Object> updateData = new HashMap<>();
                 updateData.put("_latestUserInput", userInput);
                 updateData.put("_threadId", threadId);
+                updateData.put("messages", List.of(new UserMessage(userInput)));
                 RunnableConfig updatedConfig = graph.updateState(config, updateData, null);
                 graph.stream(null, updatedConfig).blockLast();
 
@@ -147,6 +186,7 @@ public class GraphExecutionEngine {
         try {
             RunnableConfig config = threadConfig(threadId);
             input.put("_threadId", threadId);
+            normalizeMessages(input);
             log.info("[GraphExec] Streaming execute: intent={}, threadId={}", intent, threadId);
 
             return graph.graphResponseStream(input, config)
@@ -177,6 +217,7 @@ public class GraphExecutionEngine {
             Map<String, Object> updateData = new HashMap<>();
             updateData.put("_latestUserInput", userInput);
             updateData.put("_threadId", threadId);
+            updateData.put("messages", List.of(new UserMessage(userInput)));
             RunnableConfig updatedConfig = graph.updateState(config, updateData, null);
 
             return graph.graphResponseStream((Map<String, Object>) null, updatedConfig)

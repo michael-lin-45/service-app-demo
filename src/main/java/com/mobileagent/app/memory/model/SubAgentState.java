@@ -21,7 +21,7 @@ import java.util.Map;
 @Data
 public class SubAgentState implements Serializable {
 
-    /** 子图名称 (intent name): "TRANSFER", "WEALTH_CONSULT", "WEALTH_INTERPRET" */
+    /** 子图名称 (intent name): "TRANSFER", "WEALTH_FILTER", "WEALTH_INTERPRET" */
     private String name;
 
     /** 子图是否在中断状态 (interruptBefore 机制) */

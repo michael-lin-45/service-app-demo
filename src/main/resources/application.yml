@@ -19,7 +19,7 @@ models:
   intent:
     base-url: ${INTENT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}     # L1 意图路由模型API地址
     api-key: ${INTENT_API_KEY:REDACTED_WP104}                   # L1 意图路由模型API密钥
-    model: ${INTENT_MODEL:qwen3.6-35b-a3b}                                                 # L1 意图路由模型名称
+    model: ${INTENT_MODEL:qwen-plus}                                                 # L1 意图路由模型名称
   # L2 子Graph提参
   param-extract:
     base-url: ${PARAM_EXTRACT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # L2 参数提取模型API地址
@@ -53,10 +53,6 @@ routing:
   deterministic:
     cancel-keywords: ["算了", "不转了", "取消", "不要了", "放弃"]                          # 取消意图关键词列表
     short-answer-pattern: "^\\d+(\\.\\d+)?(元|块|万)?$|^(确认|好的|是的|对|继续|可以)$"     # 短答复正则(直接当作参数,不再路由)
-  # 置信度阈值
-  confidence:
-    disambiguation-threshold: 0.7    # 消歧触发阈值 — confidence低于此值且意图属于歧义组时,补充触发消歧
-    high-confidence-bypass: 0.85     # 高置信度豁免 — confidence高于此值时,即使LLM标ambiguous也信任首选意图
   # 对话历史条数配置
   history:
     l0-max-pairs: 10    # L0 域路由使用的历史对数
@@ -95,14 +91,22 @@ routing:
       is-write-op: false
       intent-type: QUERY
       scope: "账户余额、持仓明细（股票/理财/基金/保险）、近3个月应收情况"
-    - name: WEALTH_CONSULT
+    - name: WEALTH_FILTER
       domain: WEALTH
-      graph-bean: wealthConsultGraph
-      description: "理财咨询/推荐"
-      param-schema: "风险偏好(激进/稳健/保守), 关注领域(科技/能源/汽车/银行/工业/饮食/娱乐/全部, 可选, 默认全部)"
+      graph-bean: wealthFilterGraph
+      description: "理财产品筛选"
+      param-schema: "风险偏好(可选,默认稳健), 关注领域(可选,默认全部)"
       is-write-op: false
       intent-type: CONSULTATION
-      scope: "理财咨询与推荐，基于风险偏好推荐理财产品"
+      scope: "用户想看理财产品，只要有任何筛选意图(风险偏好/关注领域/模糊倾向)即可筛选；完全无倾向时追问；关键词：筛选/有什么产品/查产品/列一下/看看理财"
+    - name: WEALTH_RECOMMEND
+      domain: WEALTH
+      graph-bean: wealthRecommendGraph
+      description: "个性化理财推荐"
+      param-schema: "风险偏好(激进/稳健/保守), 投资期限(短期/中期/长期, 可选)"
+      is-write-op: false
+      intent-type: CONSULTATION
+      scope: "个性化投资推荐和资产配置方案，用户要投资建议而非单纯产品列表时使用；关键词：推荐/配置/投资建议/怎么投资/帮我选"
     - name: WEALTH_INTERPRET
       domain: WEALTH
       graph-bean: wealthInterpretGraph
@@ -135,24 +139,6 @@ routing:
       is-write-op: false
       intent-type: CONSULTATION
       scope: "多维度对比产品或组合的收益、风险、期限、流动性"
-    - name: WEALTH_MARKET_SCAN
-      domain: WEALTH
-      description: "市场产品扫描"
-      param-schema: "风险偏好, 关注领域(可选)"
-      is-write-op: false
-      intent-type: SKILL
-      skill-name: WEALTH_MARKET_SCAN
-      scope: "根据风险画像扫描筛选适合的理财产品"
-      prerequisites: [WEALTH_RISK_ASSESSMENT]
-    - name: WEALTH_PORTFOLIO_RECOMMENDATION
-      domain: WEALTH
-      description: "投资组合推荐"
-      param-schema: "风险等级, 可投资金额, 投资期限"
-      is-write-op: false
-      intent-type: SKILL
-      skill-name: WEALTH_PORTFOLIO_RECOMMENDATION
-      scope: "构建多元化理财组合推荐方案"
-      prerequisites: [WEALTH_RISK_ASSESSMENT, WEALTH_MARKET_SCAN]
     - name: WEALTH_PLANNING_REPORT
       domain: WEALTH
       description: "理财规划报告"
@@ -161,7 +147,7 @@ routing:
       intent-type: SKILL
       skill-name: WEALTH_PLANNING_REPORT
       scope: "综合前序分析生成理财规划报告"
-      prerequisites: [WEALTH_RISK_ASSESSMENT, WEALTH_MARKET_SCAN, WEALTH_PORTFOLIO_RECOMMENDATION]
+      prerequisites: [WEALTH_RISK_ASSESSMENT, WEALTH_RECOMMEND]
     - name: SPENDING_PATTERN_ANALYSIS
       domain: BILL
       description: "收支模式分析"
@@ -176,8 +162,8 @@ routing:
   intent-groups:
     - group-id: WEALTH                          # 组ID(大写, L1可能返回此组名而非具体意图)
       display-name: "理财"                       # 组显示名(消歧追问时使用)
-      intent-names: [WEALTH_CONSULT, WEALTH_INTERPRET, WEALTH_PURCHASE, WEALTH_RISK_ASSESSMENT, WEALTH_PORTFOLIO_COMPARE, WEALTH_MARKET_SCAN, WEALTH_PORTFOLIO_RECOMMENDATION, WEALTH_PLANNING_REPORT]   # 组内意图列表
-      disambiguation-question: "请问您需要理财咨询、产品解读、风险评估、产品对比还是理财规划？"  # 消歧追问话术
+      intent-names: [WEALTH_FILTER, WEALTH_RECOMMEND, WEALTH_INTERPRET, WEALTH_PURCHASE, WEALTH_RISK_ASSESSMENT, WEALTH_PORTFOLIO_COMPARE, WEALTH_PLANNING_REPORT]   # 组内意图列表
+      disambiguation-question: "请问您需要筛选理财产品、个性化投资推荐、产品解读、购买理财、风险评估还是产品对比？"  # 消歧追问话术
     - group-id: BILL                             # BILL域现在有3个意图，需要消歧
       display-name: "账单"
       intent-names: [BILL_QUERY, BILL_ACCOUNT_QUERY, SPENDING_PATTERN_ANALYSIS]
@@ -298,31 +284,33 @@ orchestration:
         你是理财领域专家。根据用户输入，选择合适的方式执行理财相关操作。
 
         ## 交易型操作（使用L2工具）
-        可用工具：wealth_consult（理财咨询推荐）、wealth_interpret（理财产品解读）、wealth_purchase（购买理财产品）、
+        可用工具：wealth_filter（理财产品筛选）、wealth_recommend（个性化理财推荐）、wealth_interpret（理财产品解读）、wealth_purchase（购买理财产品）、
         wealth_risk_assessment（正式风险评估问卷）、wealth_portfolio_compare（产品对比）。
         注意：工具调用会返回"工具调用中"的占位字符串，这是正常的，不需要重复调用。
+
+        ## WEALTH_FILTER vs WEALTH_RECOMMEND（重要！）
+        - **WEALTH_FILTER（产品筛选）**：用户想看理财产品，有任何筛选意图即可（哪怕模糊如"风险不太高""科技类"），直接返回产品列表 → 调 wealth_filter
+        - **WEALTH_RECOMMEND（个性化推荐）**：用户需要投资建议、配置方案、组合推荐 → 调 wealth_recommend
+        判断标准：用户说"推荐"、"怎么投"、"配置"、"建议" → WEALTH_RECOMMEND；用户说"有什么产品"、"筛选"、"看看理财" → WEALTH_FILTER
 
         ## 简单意图 vs 复杂意图（重要！）
         根据步骤的意图类型，决定执行方式：
 
         **简单意图**（直接调一个工具/Skill即可）：
-        - 查询类（BILL_ACCOUNT_QUERY、WEALTH_CONSULT）→ 直接调 L2 工具
+        - 筛选类（WEALTH_FILTER）→ 直接调 L2 工具
+        - 推荐类（WEALTH_RECOMMEND）→ 直接调 L2 工具（内含ReactAgent，自动完成推理+工具调用+推荐）
         - 交易类（WEALTH_PURCHASE）→ 直接调 L2 工具
         - 解读类（WEALTH_INTERPRET）→ 直接调 L2 工具
         - 对比类（WEALTH_PORTFOLIO_COMPARE）→ 直接调 L2 工具
-        - 单项扫描（WEALTH_MARKET_SCAN）→ read_skill + wealth_consult
 
         **复杂意图**（必须组合多个 Skill 和 L2 工具，不能只调一个就输出）：
-        - WEALTH_PLANNING_REPORT（理财规划）→ 以下3步缺一不可：
-          1. 读 read_skill("financial-planning-report") + read_skill("portfolio-recommendation") 了解报告结构和配置方法论
-          2. 调用 wealth_consult 获取真实产品数据（传入风险等级、投资期限等参数）
+        - WEALTH_PLANNING_REPORT（理财规划）→ 以下2步缺一不可：
+          1. 读 read_skill("financial-planning-report") 了解报告结构和配置方法论
+          2. 调用 wealth_filter 或 wealth_recommend 获取真实产品数据（传入风险等级、投资期限等参数）
           3. 综合生成包含真实产品推荐的理财规划报告
-        - WEALTH_PORTFOLIO_RECOMMENDATION（组合推荐）→ 以下2步缺一不可：
-          1. 读 read_skill("portfolio-recommendation") 了解配置方法论
-          2. 调用 wealth_consult 获取真实产品数据
         - 类似的"规划/报告/分析"类意图 → 必须读Skill方法论 + 调L2工具获取真实数据，禁止凭空编造推荐
 
-        禁止：不调 wealth_consult 就直接编造产品推荐——报告中的产品必须来自 wealth_consult 返回的真实数据。
+        禁止：不调 wealth_filter 就直接编造产品推荐——报告中的产品必须来自 wealth_filter 返回的真实数据。
 
         ## 风险评估工具调用规则（重要！）
         调用 wealth_risk_assessment 时，必须将输入中已有的用户画像信息一起传入，减少重复提问。

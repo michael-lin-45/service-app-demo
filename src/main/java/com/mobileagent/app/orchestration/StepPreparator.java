@@ -79,7 +79,7 @@ public class StepPreparator {
         return "SKILL".equals(intentTypeCache.get(intent));
     }
 
-    /** 获取 SKILL 意图对应的 skill 名（如 WEALTH_MARKET_SCAN → market-product-scan）*/
+    /** 获取 SKILL 意图对应的 skill 名（如 WEALTH_PLANNING_REPORT → WEALTH_PLANNING_REPORT）*/
     private String getSkillName(String intent) {
         if (intentSkillNameCache == null) {
             intentSkillNameCache = new HashMap<>();
