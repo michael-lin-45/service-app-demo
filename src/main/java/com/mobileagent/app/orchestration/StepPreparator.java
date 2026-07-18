@@ -46,11 +46,15 @@ public class StepPreparator {
     private final MemorySessionStateStoreAdapter globalSessionStore;
     private final int orchMaxMessages;
     private final SubGraphProperties routingProps;
+    /** 当前 streamable SKILL 意图名 — StepPreparator 设置，SkillStreamingInterceptor 读取，OrchestrationCondition 清除 */
+    private final java.util.concurrent.atomic.AtomicReference<String> currentStreamableIntent;
 
     /** 缓存 intent → intentType 映射，避免每次 prepareStep 都遍历 */
     private Map<String, String> intentTypeCache;
     /** 缓存 intent → skillName 映射，SKILL 类型步骤用 read_skill 加载 */
     private Map<String, String> intentSkillNameCache;
+    /** 缓存 streamable SKILL 意图集合 */
+    private Set<String> streamableIntentsCache;
     /** domain → SkillRegistry 映射，直接读取 SKILL.md fullContent 注入 prompt */
     private final Map<String, SkillRegistry> domainSkillRegistries;
 
@@ -58,12 +62,14 @@ public class StepPreparator {
                           MemorySessionStateStoreAdapter globalSessionStore,
                           OrchestrationProperties orchestrationProperties,
                           SubGraphProperties routingProps,
-                          Map<String, SkillRegistry> domainSkillRegistries) {
+                          Map<String, SkillRegistry> domainSkillRegistries,
+                          java.util.concurrent.atomic.AtomicReference<String> currentStreamableIntent) {
         this.domainServiceRegistry = domainServiceRegistry;
         this.globalSessionStore = globalSessionStore;
         this.orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
         this.routingProps = routingProps;
         this.domainSkillRegistries = domainSkillRegistries != null ? domainSkillRegistries : Map.of();
+        this.currentStreamableIntent = currentStreamableIntent;
     }
 
     /** 判断步骤是否为 SKILL 类型意图 */
@@ -77,6 +83,19 @@ public class StepPreparator {
             }
         }
         return "SKILL".equals(intentTypeCache.get(intent));
+    }
+
+    /** 判断 SKILL 意图是否配置了流式输出 */
+    private boolean isStreamableIntent(String intent) {
+        if (streamableIntentsCache == null) {
+            streamableIntentsCache = new HashSet<>();
+            for (SubGraphProperties.SubGraphConfigProps props : routingProps.getIntents()) {
+                if ("SKILL".equals(props.getIntentType()) && props.isStreamable() && props.getName() != null) {
+                    streamableIntentsCache.add(props.getName());
+                }
+            }
+        }
+        return streamableIntentsCache.contains(intent);
     }
 
     /** 获取 SKILL 意图对应的 skill 名（如 WEALTH_PLANNING_REPORT → WEALTH_PLANNING_REPORT）*/
@@ -232,6 +251,14 @@ public class StepPreparator {
 
                 log.info("[StepPreparator] REPLANNING prepared first step: stepId={}, index={}, domain={}, intent={}",
                     firstStep.getStepId(), firstStep.getIndex(), firstStep.getDomain(), firstStep.getIntent());
+
+                // 设置 currentStreamableIntent — streamable SKILL 步骤由 SkillStreamingInterceptor 读取
+                if (isSkillIntent(firstStep.getIntent()) && isStreamableIntent(firstStep.getIntent())) {
+                    currentStreamableIntent.set(firstStep.getIntent());
+                    log.info("[StepPreparator] Set currentStreamableIntent={}", firstStep.getIntent());
+                } else {
+                    currentStreamableIntent.set(null);
+                }
 
                 return updates;
             } else {
@@ -422,6 +449,14 @@ public class StepPreparator {
         log.info("[StepPreparator.prepareStep] Prepared step {}/{}: domain={} intent={} action={}",
             step.getIndex(), stepsRaw.size(), step.getDomain(), step.getIntent(),
             describeStep(step));
+
+        // 设置 currentStreamableIntent — streamable SKILL 步骤由 SkillStreamingInterceptor 读取
+        if (isSkillIntent(step.getIntent()) && isStreamableIntent(step.getIntent())) {
+            currentStreamableIntent.set(step.getIntent());
+            log.info("[StepPreparator] Set currentStreamableIntent={}", step.getIntent());
+        } else {
+            currentStreamableIntent.set(null);
+        }
 
         return updates;
     }

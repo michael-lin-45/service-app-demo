@@ -54,15 +54,20 @@ public class OrchestrationCondition {
     private final Map<String, String> domainToOutputKey;
     /** intent → intentType mapping (e.g., "BILL_ACCOUNT_QUERY" → "QUERY", "ACCOUNT_ASSET_ANALYSIS" → "SKILL") */
     private final Map<String, String> intentTypeCache;
+    /** streamable SKILL 意图集合 — 这些意图用 streamingDone 替代 complete */
+    private final Set<String> streamableIntents;
     private final ChatClient conditionChatClient;
     private final MemorySessionStateStoreAdapter globalSessionStore;
     private final StepResultSinkRegistry sinkRegistry;
+    /** 当前 streamable SKILL 意图名 — 步骤完成后清除 */
+    private final java.util.concurrent.atomic.AtomicReference<String> currentStreamableIntent;
 
     public OrchestrationCondition(OrchestrationProperties orchestrationProperties,
                                    SubGraphProperties subGraphProperties,
                                    @Qualifier("domainChatClient") ChatClient conditionChatClient,
                                    MemorySessionStateStoreAdapter globalSessionStore,
-                                   StepResultSinkRegistry sinkRegistry) {
+                                   StepResultSinkRegistry sinkRegistry,
+                                   java.util.concurrent.atomic.AtomicReference<String> currentStreamableIntent) {
         Map<String, String> mapping = new LinkedHashMap<>();
         for (OrchestrationProperties.AgentDefinition def : orchestrationProperties.getAgents()) {
             if (def.getDomain() != null && def.getOutputKey() != null) {
@@ -73,18 +78,25 @@ public class OrchestrationCondition {
 
         // Build intent → intentType cache from routing.intents (yml single source of truth)
         Map<String, String> typeCache = new LinkedHashMap<>();
+        Set<String> streamable = new java.util.HashSet<>();
         for (SubGraphProperties.SubGraphConfigProps props : subGraphProperties.getIntents()) {
             if (props.getName() != null && props.getIntentType() != null) {
                 typeCache.put(props.getName(), props.getIntentType());
             }
+            if ("SKILL".equals(props.getIntentType()) && props.isStreamable() && props.getName() != null) {
+                streamable.add(props.getName());
+            }
         }
         this.intentTypeCache = typeCache;
+        this.streamableIntents = streamable;
 
         this.conditionChatClient = conditionChatClient;
         this.globalSessionStore = globalSessionStore;
         this.sinkRegistry = sinkRegistry;
+        this.currentStreamableIntent = currentStreamableIntent;
         log.info("[OrchestrationCondition] Domain→OutputKey mapping: {}", domainToOutputKey);
         log.info("[OrchestrationCondition] IntentType cache: {}", intentTypeCache);
+        log.info("[OrchestrationCondition] Streamable intents: {}", streamableIntents);
     }
 
     /**
@@ -209,20 +221,30 @@ public class OrchestrationCondition {
                         outputKey, summary.length(), summary);
                     log.info("[OrchestrationCondition] ========== END STEP_RESULT ==========");
 
-                    // ★ SKILL 步骤补推 COMPLETE 到 SSE — L2 步骤由 L2GraphTool 推，不重复
+                    // ★ SKILL 步骤补推 COMPLETE/STREAMING_DONE 到 SSE — L2 步骤由 L2GraphTool 推，不重复
                     // 用 yml intent-type 判断：SKILL 类型才补推，L2(QUERY/CONSULTATION/OPERATION) 不推
                     String intentType = intentTypeCache.getOrDefault(currentStep.getIntent(), "");
                     if ("SKILL".equals(intentType)) {
                         String skillIntent = currentStep.getIntent() != null ? currentStep.getIntent() : "ORCHESTRATION";
                         Sinks.Many<StreamChunk> sink = sinkRegistry.getAnyActiveSink();
                         if (sink != null) {
-                            var emitResult = sink.tryEmitNext(StreamChunk.complete(skillIntent, summary));
-                            log.info("[OrchestrationCondition] SKILL SSE COMPLETE: intent={}, stepId={}, contentLen={}, emitResult={}",
-                                skillIntent, currentStep.getStepId(), summary.length(), emitResult);
+                            // streamable SKILL：流式 chunk 已由 SkillStreamingInterceptor 推送，此处只推 streamingDone 结束信号
+                            // 非 streamable SKILL：推送完整 complete 事件（含 summary 文本）
+                            if (streamableIntents.contains(skillIntent)) {
+                                var emitResult = sink.tryEmitNext(StreamChunk.streamingDone(skillIntent));
+                                log.info("[OrchestrationCondition] SKILL SSE STREAMING_DONE: intent={}, stepId={}, emitResult={}",
+                                    skillIntent, currentStep.getStepId(), emitResult);
+                            } else {
+                                var emitResult = sink.tryEmitNext(StreamChunk.complete(skillIntent, summary));
+                                log.info("[OrchestrationCondition] SKILL SSE COMPLETE: intent={}, stepId={}, contentLen={}, emitResult={}",
+                                    skillIntent, currentStep.getStepId(), summary.length(), emitResult);
+                            }
                         } else {
                             log.warn("[OrchestrationCondition] No sink for SKILL SSE: stepId={}, intent={}",
                                 currentStep.getStepId(), currentStep.getIntent());
                         }
+                        // 清除 currentStreamableIntent — 步骤已完成，拦截器不再需要
+                        currentStreamableIntent.set(null);
                     }
 
                     // 统一 summary 写入 Memory — 类比 L1 AbstractDomainService.markBusinessCompleted()

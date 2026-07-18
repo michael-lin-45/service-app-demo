@@ -14,6 +14,7 @@ import com.mobileagent.app.orchestration.bridge.OrchestrationStateBridge;
 import com.mobileagent.app.orchestration.hook.ProgressTraceHook;
 import com.mobileagent.app.orchestration.hook.WaitingUserHook;
 import com.mobileagent.app.orchestration.interceptor.SkillStepToolInterceptor;
+import com.mobileagent.app.orchestration.interceptor.SkillStreamingInterceptor;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties.AgentDefinition;
 import com.mobileagent.app.orchestration.tool.AskUserTool;
@@ -66,6 +67,12 @@ public class OrchAgentConfig {
     /** 共享引用 — L2GraphTool 通过此引用读取编排图 OverAllState 中的 pending L2 threadId */
     @Bean
     public AtomicReference<CompiledGraph> orchestrationGraphRef() {
+        return new AtomicReference<>();
+    }
+
+    /** 当前正在执行的 streamable SKILL 意图名 — StepPreparator 设置，SkillStreamingInterceptor 读取，OrchestrationCondition 清除 */
+    @Bean
+    public AtomicReference<String> currentStreamableIntent() {
         return new AtomicReference<>();
     }
 
@@ -158,7 +165,8 @@ public class OrchAgentConfig {
             AtomicReference<CompiledGraph> orchestrationGraphRef,
             com.mobileagent.app.execution.GraphExecutionEngine graphExecutionEngine,
             StepResultSinkRegistry sinkRegistry,
-            Map<String, SkillRegistry> domainSkillRegistries) {
+            Map<String, SkillRegistry> domainSkillRegistries,
+            AtomicReference<String> currentStreamableIntent) {
 
         // 预处理：按 domain 分组 routing.intents
         Map<String, List<SubGraphConfigProps>> intentsByDomain = routingProps.getIntents().stream()
@@ -172,6 +180,15 @@ public class OrchAgentConfig {
                 intentTypeCache.put(intent.getName(), intent.getIntentType());
             }
         }
+
+        // Build streamable intents set — SKILL intents with streamable=true
+        Set<String> streamableIntents = new java.util.HashSet<>();
+        for (SubGraphConfigProps intent : routingProps.getIntents()) {
+            if ("SKILL".equals(intent.getIntentType()) && intent.isStreamable()) {
+                streamableIntents.add(intent.getName());
+            }
+        }
+        log.info("[OrchAgentConfig] Streamable intents: {}", streamableIntents);
 
         Map<String, ReactAgent> agents = new LinkedHashMap<>();
         for (AgentDefinition def : props.getAgents()) {
@@ -287,7 +304,11 @@ public class OrchAgentConfig {
                     .instruction(def.getInstruction())
                     .hooks(agentHooks)
                     // ask_user 使用控制：INTERRUPTED 禁用 + 非 SKILL 禁用；SKILL 禁用 L2 由 L2GraphTool 内部守卫处理
-                    .interceptors(List.of(new SkillStepToolInterceptor(intentTypeCache)))
+                    // SkillStreamingInterceptor：streamable SKILL 的模型输出推送到 SSE
+                    .interceptors(List.of(
+                        new SkillStepToolInterceptor(intentTypeCache),
+                        new SkillStreamingInterceptor(sinkRegistry, currentStreamableIntent)
+                    ))
                     .outputKey(def.getOutputKey());
 
                 if (!allTools.isEmpty()) {
