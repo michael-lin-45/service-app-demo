@@ -284,7 +284,7 @@ public class OrchAgentConfig {
                     .model(chatModel)
                     .instruction(def.getInstruction())
                     .hooks(agentHooks)
-                    // ★ 双重保障：SkillPromptAugment（fullContent 注入 prompt）+ SkillStepToolInterceptor（硬拦截）
+                    // ask_user 使用控制：INTERRUPTED 禁用 + 非 SKILL 禁用；SKILL 禁用 L2 由 L2GraphTool 内部守卫处理
                     .interceptors(List.of(new SkillStepToolInterceptor(intentTypeCache)))
                     .outputKey(def.getOutputKey());
 
