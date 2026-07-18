@@ -78,19 +78,19 @@ routing:
     - name: BILL_QUERY
       domain: BILL
       graph-bean: billQueryGraph
-      description: "查询账单明细"
+      description: "查询账单收支明细（按时间段筛选流水）"
       param-schema: "时间范围, 支出/收入类型(可选)"
       is-write-op: false
       intent-type: QUERY
-      scope: "账单/消费/收支明细查询"
+      scope: "按时间段查询收支流水明细（收入多少、支出多少、花在哪了）；关键词：收入/支出/花了多少/赚了多少/流水/消费记录/账单明细；⚠️ 用户提到具体时间段（这个月/最近一周/上月）查收支 → 一定是 BILL_QUERY，不是 BILL_ACCOUNT_QUERY"
     - name: BILL_ACCOUNT_QUERY
       domain: BILL
       graph-bean: accountBalanceGraph
-      description: "查询账户综合信息（余额、持仓、应收）"
+      description: "查询账户当前综合信息（余额、持仓、资产构成）"
       param-schema: "无"
       is-write-op: false
       intent-type: QUERY
-      scope: "账户余额、持仓明细（股票/理财/基金/保险）、近3个月应收情况"
+      scope: "查账户此刻的状态快照——总资产、可用余额、持仓明细（股票/理财/基金/保险）；关键词：余额/账户/有多少钱/持仓/资产/总资产/存款；⚠️ 不查流水明细——'收入了多少钱'/'花了多少'是流水查询用 BILL_QUERY"
     - name: WEALTH_FILTER
       domain: WEALTH
       graph-bean: wealthFilterGraph
@@ -180,9 +180,9 @@ routing:
       keywords: ["账单", "明细", "消费", "支出", "收入", "收支", "开销", "流水", "开支", "余额", "账户", "账户余额", "可用余额", "总资产"]                     # 账单领域关键词
     WEALTH:
       description: "理财 — 产品咨询解读与购买、风险评估、组合推荐、理财规划报告"
-      keywords: ["理财", "投资", "收益", "基金", "推荐", "咨询", "解读", "股票", "购买", "买入", "买理财", "分析", "评估", "规划", "组合", "风险", "配置", "对比", "比较", "风险评估", "风险问卷", "产品对比"]                             # 理财领域关键词
-    UNSUPPORTED:
-      keywords: ["贷款", "信用卡", "活动", "积分", "开户", "挂失", "存款", "保险"]                           # 不支持的领域关键词(触发UNSUPPORTED回复)
+      keywords: ["理财", "投资", "收益", "基金", "推荐", "咨询", "解读", "股票", "购买", "买入", "买理财", "分析", "评估", "规划", "组合", "风险", "配置", "对比", "比较", "风险评估", "风险问卷", "产品对比", "保险", "黄金", "年金"]                             # 理财领域关键词
+  UNSUPPORTED:
+    keywords: ["贷款", "信用卡", "活动", "积分", "开户", "挂失", "存款", "理赔", "退保"]                           # 不支持的领域关键词(触发UNSUPPORTED回复)
 
 # ==================== 会话配置 ====================
 session:
@@ -260,10 +260,20 @@ orchestration:
     - name: bill_agent
       domain: BILL              # ← 自动推导: routing.intents 中 domain=BILL → billQueryGraph + accountBalanceGraph → 2个L2GraphTool
       instruction: |
-        你是账单和账户查询专家。根据用户输入，选择合适的方式执行操作。
+        你是账单和账户查询专家。根据步骤意图，调用对应的工具执行操作。
 
-        ## 查询操作（使用L2工具）
-        可用工具：bill_query（查询账单明细）、bill_account_query（查询账户余额）。
+        ## ⚠️ 工具选择规则（最重要！）
+        每个步骤只调用一个与意图匹配的工具，完成即停。不要调用与当前意图无关的工具。
+
+        - **bill_account_query**（账户综合查询）：查询账户当前状态——总资产、可用余额、持仓明细（股票/理财/基金/保险）、近3个月收支概况。
+          匹配意图：BILL_ACCOUNT_QUERY。用户说"查余额"、"账户有多少钱"、"持仓情况"时使用。
+        - **bill_query**（账单明细查询）：查询账单收支明细——按时间段和收支类型筛选具体流水。
+          匹配意图：BILL_QUERY。用户说"查账单"、"最近花了多少"、"收入明细"时使用。
+        - **read_skill**（技能加载）：加载消费分析等方法论，按方法论指引执行。
+          匹配意图：SPENDING_PATTERN_ANALYSIS。
+
+        这三个工具各司其职，不要交叉使用。例如：BILL_ACCOUNT_QUERY 步骤只调 bill_account_query，不要调 bill_query。
+
         注意：工具调用会返回"工具调用中"的占位字符串，这是正常的，不需要重复调用。
 
         ## 分析操作（使用Skills技能）

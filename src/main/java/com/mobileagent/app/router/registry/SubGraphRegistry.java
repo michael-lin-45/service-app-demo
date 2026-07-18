@@ -276,7 +276,11 @@ public class SubGraphRegistry {
         for (IntentConfig config : registry.values()) {
             sb.append("- ").append(config.getName())
               .append(": ").append(config.getDescription())
-              .append(" (参数: ").append(config.getParamSchema()).append(")\n");
+              .append(" (参数: ").append(config.getParamSchema()).append(")");
+            if (config.getScope() != null && !config.getScope().isEmpty()) {
+                sb.append(" [适用场景: ").append(config.getScope()).append("]");
+            }
+            sb.append("\n");
         }
         if (!groups.isEmpty()) {
             sb.append("\n意图组(用户输入模糊时可能匹配到组级别,需要消歧):\n");

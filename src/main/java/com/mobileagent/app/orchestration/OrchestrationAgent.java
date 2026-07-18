@@ -8,6 +8,7 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.data.SubGraphProperties;
+import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.domain.L1ContextSnapshot;
 import com.mobileagent.app.orchestration.bridge.OrchestrationStateBridge;
@@ -65,6 +66,7 @@ public class OrchestrationAgent implements DomainHandler {
     private final DomainRouter domainRouter;
     private final ChatClient decomposeChatClient;
     private final SubGraphProperties subGraphProperties;
+    private final SubGraphRegistry subGraphRegistry;
     private final ObjectMapper objectMapper;
     private final DomainServiceRegistry domainServiceRegistry;
     private final MemorySessionStateStoreAdapter globalSessionStore;
@@ -77,6 +79,7 @@ public class OrchestrationAgent implements DomainHandler {
                                DomainRouter domainRouter,
                                @Qualifier("domainChatClient") ChatClient decomposeChatClient,
                                SubGraphProperties subGraphProperties,
+                               SubGraphRegistry subGraphRegistry,
                                ObjectMapper objectMapper,
                                DomainServiceRegistry domainServiceRegistry,
                                MemorySessionStateStoreAdapter globalSessionStore,
@@ -88,6 +91,7 @@ public class OrchestrationAgent implements DomainHandler {
         this.domainRouter = domainRouter;
         this.decomposeChatClient = decomposeChatClient;
         this.subGraphProperties = subGraphProperties;
+        this.subGraphRegistry = subGraphRegistry;
         this.objectMapper = objectMapper;
         this.domainServiceRegistry = domainServiceRegistry;
         this.globalSessionStore = globalSessionStore;
@@ -243,15 +247,8 @@ public class OrchestrationAgent implements DomainHandler {
                 }
             }
 
-            // 2. Build intent list from routing.intents (SubGraphProperties)
-            StringBuilder intentList = new StringBuilder();
-            for (SubGraphProperties.SubGraphConfigProps intent : subGraphProperties.getIntents()) {
-                intentList.append("- intent: ").append(intent.getName())
-                    .append(", domain: ").append(intent.getDomain())
-                    .append(", description: ").append(intent.getDescription())
-                    .append(", type: ").append(intent.getIntentType() != null ? intent.getIntentType() : "UNKNOWN")
-                    .append("\n");
-            }
+            // 2. Intent list — single source of truth from SubGraphRegistry
+            String intentList = subGraphRegistry.getIntentListDescription();
 
             // 3. Read prompt template from prompts/orch-answer-split.st
             String template = TemplateUtils.loadTemplate("prompts/orch-answer-split.st");

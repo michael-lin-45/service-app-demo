@@ -291,9 +291,13 @@ public class StepPreparator {
             step.getStepId(), step.getIntent(), step.getStatus(), step.getL2ThreadId(), step.getWaitingQuestion(), rewrittenInput);
 
         // ★ 注入步骤边界指令 — 告诉 ReactAgent 它只是编排计划中的一个节点，完成即停
+        // 关键约束：只调用与当前 intent 匹配的工具，不要调其他工具
         String stepBoundary = String.format(
-            "【步骤边界】你是编排计划的第 %d/%d 步（stepId=%s, intent=%s）。完成本步骤任务后立即输出结果，不要继续追问或执行额外操作。不要试图完成其他步骤的工作。本步骤完成后系统会自动调度下一步。",
-            step.getIndex() + 1, stepsRaw.size(), step.getStepId(), step.getIntent());
+            "【步骤边界】你是编排计划的第 %d/%d 步（stepId=%s, intent=%s）。\n" +
+            "1. 只调用与意图 %s 匹配的工具，不要调用其他工具。\n" +
+            "2. 完成本步骤任务后立即输出结果，不要继续追问或执行额外操作。\n" +
+            "3. 不要试图完成其他步骤的工作。本步骤完成后系统会自动调度下一步。",
+            step.getIndex() + 1, stepsRaw.size(), step.getStepId(), step.getIntent(), step.getIntent());
         rewrittenInput = rewrittenInput + "\n\n" + stepBoundary;
 
         // Enrich with context from COMPLETED steps of same intent (cross-step context inheritance)
