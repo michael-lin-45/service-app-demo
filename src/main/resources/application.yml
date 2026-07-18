@@ -155,7 +155,7 @@ routing:
       is-write-op: false
       intent-type: SKILL
       skill-name: ACCOUNT_ASSET_ANALYSIS
-      scope: "综合分析用户账户资产配置、收支模式、储蓄能力与风险承受力。⚠️用户说'资产分析'、'财务分析'、'收支分析'、'分析一下我的资产/收入/支出'→一定是ACCOUNT_ASSET_ANALYSIS（分析型），不是BILL_ACCOUNT_QUERY（查询型）"
+      scope: "综合分析用户账户资产配置、收支模式、储蓄能力与风险承受力。⚠️用户说'资产分析'、'财务分析'、'收支分析'、'分析一下我的资产/收入/支出'→一定是ACCOUNT_ASSET_ANALYSIS（分析型），不是BILL_ACCOUNT_QUERY（查询型）。前置步骤BILL_ACCOUNT_QUERY已提供近3个月收支概况和资产持仓数据，不需要额外编排BILL_QUERY"
       prerequisites: [BILL_ACCOUNT_QUERY]
 
   # 意图消歧组 — 多个意图共享关键词时需要消歧追问
