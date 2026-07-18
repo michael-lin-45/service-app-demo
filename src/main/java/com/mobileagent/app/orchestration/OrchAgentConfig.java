@@ -4,6 +4,7 @@ import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.agent.Builder;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.hook.AgentHook;
+import com.alibaba.cloud.ai.graph.agent.hook.Hook;
 import com.alibaba.cloud.ai.graph.agent.hook.skills.SkillsAgentHook;
 import com.alibaba.cloud.ai.graph.skills.registry.SkillRegistry;
 import com.alibaba.cloud.ai.graph.skills.registry.filesystem.FileSystemSkillRegistry;
@@ -11,6 +12,7 @@ import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.data.SubGraphProperties.SubGraphConfigProps;
 import com.mobileagent.app.orchestration.bridge.OrchestrationStateBridge;
 import com.mobileagent.app.orchestration.hook.ProgressTraceHook;
+import com.mobileagent.app.orchestration.hook.WaitingUserHook;
 import com.mobileagent.app.orchestration.interceptor.SkillStepToolInterceptor;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties.AgentDefinition;
@@ -252,8 +254,9 @@ public class OrchAgentConfig {
                 }
 
                 // 4. 构建 hooks 列表
-                List<AgentHook> agentHooks = new ArrayList<>();
+                List<Hook> agentHooks = new ArrayList<>();
                 agentHooks.add(progressTraceHook);
+                agentHooks.add(new WaitingUserHook());  // BEFORE_MODEL: 检测 WAITING_USER → jump_to=end → 终止 ReactAgent 死循环
 
                 if (hasSkills) {
                     SkillsAgentHook skillsHook = buildSkillsHook(def);
