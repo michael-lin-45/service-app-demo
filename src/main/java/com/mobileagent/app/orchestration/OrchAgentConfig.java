@@ -18,6 +18,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties.AgentDefinition;
 import com.mobileagent.app.orchestration.tool.AskUserTool;
 import com.mobileagent.app.orchestration.tool.L2GraphTool;
+import com.mobileagent.app.tools.ExecuteScriptTool;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.tool.ToolCallback;
@@ -247,10 +248,11 @@ public class OrchAgentConfig {
                     continue;
                 }
 
-                // 3.5 为 Skill agent 添加 ask_user 工具 — 与 L2GraphTool 相同模式：传入 orchestrationGraphRef + sinkRegistry
+                // 3.5 为 Skill agent 添加 ask_user + execute_script 工具
                 if (hasSkills) {
                     allTools.add(new AskUserTool(orchestrationGraphRef, sinkRegistry));
-                    log.info("[OrchAgentConfig] Added AskUserTool for Skill agent: {}", def.getName());
+                    allTools.add(new ExecuteScriptTool(System.getProperty("user.dir")));
+                    log.info("[OrchAgentConfig] Added AskUserTool + ExecuteScriptTool for Skill agent: {}", def.getName());
                 }
 
                 // 4. 构建 hooks 列表

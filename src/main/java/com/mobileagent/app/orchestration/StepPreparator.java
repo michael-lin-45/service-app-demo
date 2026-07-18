@@ -812,7 +812,7 @@ public class StepPreparator {
         if (isSkillIntent(currentStep.getIntent())) {
             enriched.append("\n\n【前序步骤已完成的数据 — ⚠️ 请直接使用以下数据分析，禁止调用任何L2工具重复查询相同数据】");
         } else {
-            enriched.append("\n\n【已完成步骤摘要 — 请参考以下信息执行当前任务】");
+            enriched.append("\n\n【前序步骤结果 — 当前步骤的输入可能引用了以下结果中的数据（如'余额的一半'引用'可用余额'，'剩余的钱'引用'可用余额'等），你必须根据以下结果将输入中的指代解析为具体数值后再调用工具】");
         }
         for (String s : priorSummaries) {
             enriched.append("\n- ").append(s);

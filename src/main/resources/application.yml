@@ -148,6 +148,14 @@ routing:
       skill-name: WEALTH_PLANNING_REPORT
       scope: "综合前序分析生成理财规划报告"
       prerequisites: [WEALTH_RISK_ASSESSMENT, WEALTH_RECOMMEND]
+    - name: WEALTH_MARKET_INSIGHT
+      domain: WEALTH
+      description: "市场行情洞察"
+      param-schema: "无(实时获取)"
+      is-write-op: false
+      intent-type: SKILL
+      skill-name: WEALTH_MARKET_INSIGHT
+      scope: "获取当前市场行情摘要，辅助投资决策。触发场景：(1)用户直接问'行情'、'市场怎么样'、'大盘走势'、'最近市场'；(2)用户要做理财规划/推荐/配置时，应在本步骤之前编排WEALTH_MARKET_INSIGHT作为市场环境参考——市场行情是投资推荐的重要依据，在做WEALTH_RECOMMEND或WEALTH_PLANNING_REPORT前了解市场环境能显著提升建议质量"
     - name: ACCOUNT_ASSET_ANALYSIS
       domain: BILL
       description: "账户资产综合分析"
@@ -163,7 +171,7 @@ routing:
   intent-groups:
     - group-id: WEALTH                          # 组ID(大写, L1可能返回此组名而非具体意图)
       display-name: "理财"                       # 组显示名(消歧追问时使用)
-      intent-names: [WEALTH_FILTER, WEALTH_RECOMMEND, WEALTH_INTERPRET, WEALTH_PURCHASE, WEALTH_RISK_ASSESSMENT, WEALTH_PORTFOLIO_COMPARE, WEALTH_PLANNING_REPORT]   # 组内意图列表
+      intent-names: [WEALTH_FILTER, WEALTH_RECOMMEND, WEALTH_INTERPRET, WEALTH_PURCHASE, WEALTH_RISK_ASSESSMENT, WEALTH_PORTFOLIO_COMPARE, WEALTH_PLANNING_REPORT, WEALTH_MARKET_INSIGHT]   # 组内意图列表
       disambiguation-question: "请问您需要筛选理财产品、个性化投资推荐、产品解读、购买理财、风险评估还是产品对比？"  # 消歧追问话术
     - group-id: BILL                             # BILL域现在有3个意图，需要消歧
       display-name: "账单"
