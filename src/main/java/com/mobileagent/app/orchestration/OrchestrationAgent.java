@@ -19,6 +19,8 @@ import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.model.StepTypeResolver;
 import com.mobileagent.app.router.domain.DomainRouter;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import com.mobileagent.app.util.JsonParseUtils;
@@ -71,6 +73,7 @@ public class OrchestrationAgent implements DomainHandler {
     private final DomainServiceRegistry domainServiceRegistry;
     private final MemorySessionStateStoreAdapter globalSessionStore;
     private final OrchestrationProperties orchestrationProperties;
+    private final StepTypeResolver stepTypeResolver;
 
     public OrchestrationAgent(CompiledGraph orchestrationGraph,
                                OrchestrationStateService stateService,
@@ -83,7 +86,8 @@ public class OrchestrationAgent implements DomainHandler {
                                ObjectMapper objectMapper,
                                DomainServiceRegistry domainServiceRegistry,
                                MemorySessionStateStoreAdapter globalSessionStore,
-                               OrchestrationProperties orchestrationProperties) {
+                               OrchestrationProperties orchestrationProperties,
+                               StepTypeResolver stepTypeResolver) {
         this.orchestrationGraph = orchestrationGraph;
         this.stateService = stateService;
         this.stateBridge = stateBridge;
@@ -96,6 +100,7 @@ public class OrchestrationAgent implements DomainHandler {
         this.domainServiceRegistry = domainServiceRegistry;
         this.globalSessionStore = globalSessionStore;
         this.orchestrationProperties = orchestrationProperties;
+        this.stepTypeResolver = stepTypeResolver;
     }
 
     // ==================== DomainHandler 实现 ====================
@@ -577,12 +582,11 @@ public class OrchestrationAgent implements DomainHandler {
                         if (interruptedStep != null && op.getContent() != null) {
                             // Skill steps (no L2 subgraph): accumulate Q&A history for multi-round ask_user.
                             // L2 steps: replace rewrittenInput (L2 subgraph has its own checkpoint/resume context).
-                            // Distinction: step.l2ThreadId == null → Skill step, l2ThreadId != null → L2 step.
-                            String l2ThreadId = interruptedStep.getL2ThreadId();
+                            // Distinction: step.stepType == SKILL → Skill step, L2 → L2 step.
                             String currentQuestion = interruptedStep.getWaitingQuestion();
                             String oldRewrittenInput = interruptedStep.getRewrittenInput();
 
-                            if (l2ThreadId == null && currentQuestion != null && !currentQuestion.isEmpty()) {
+                            if (interruptedStep.getStepType() == StepType.SKILL && currentQuestion != null && !currentQuestion.isEmpty()) {
                                 // Skill step with ask_user: accumulate Q&A so ReactAgent sees full history on resume
                                 String qaEntry = currentQuestion + " → " + op.getContent();
                                 String existingInput = interruptedStep.getRewrittenInput();
@@ -685,7 +689,7 @@ public class OrchestrationAgent implements DomainHandler {
                                         String depStepId = resolveDependsOnStepId(op.getDependsOnIntent(),
                                             insertedIntentToStepId, stepsMutable);
                                         if (depStepId != null) {
-                                            s.setDependsOnStepIndex(depStepId);
+                                            s.setDependsOnStepIds(depStepId);
                                         }
                                         log.info("[OrchestrationAgent.applyDecomposeOperations] MERGE condition on stepId={}: condition={}, dependsOnStepId={}",
                                             s.getStepId(), op.getCondition(), depStepId);
@@ -910,7 +914,7 @@ public class OrchestrationAgent implements DomainHandler {
             if (o instanceof OrchestrationStep s) {
                 log.info("[OrchestrationAgent.applyDecomposeOperations]   ── Step {} (stepId={}) ──", s.getIndex(), s.getStepId());
                 log.info("[OrchestrationAgent.applyDecomposeOperations]     domain={}  intent={}  status={}  condition={}  dependsOn={}",
-                    s.getDomain(), s.getIntent(), s.getStatus(), s.getCondition(), s.getDependsOnStepIndex());
+                    s.getDomain(), s.getIntent(), s.getStatus(), s.getCondition(), s.getDependsOnStepIds());
                 log.info("[OrchestrationAgent.applyDecomposeOperations]     rewrittenInput='{}'", s.getRewrittenInput());
                 if (s.getConditionalAnswer() != null) {
                     log.info("[OrchestrationAgent.applyDecomposeOperations]     conditionalAnswer: condition='{}' answerIfMet='{}' dependsOnStepId='{}'",
@@ -1001,6 +1005,7 @@ public class OrchestrationAgent implements DomainHandler {
         step.setDescription(intentConfig.getDescription());
         step.setRewrittenInput(content);
         step.setStatus(StepStatus.PENDING);
+        step.setStepType(stepTypeResolver.resolve(intentConfig.getName()));
         return step;
     }
 
@@ -1061,6 +1066,11 @@ public class OrchestrationAgent implements DomainHandler {
         stateService.saveState(sessionId, extState);
 
         RunnableConfig config = RunnableConfig.builder().threadId(graphThreadId).build();
+
+        // 写入 GRAPH_THREAD_ID — 供 conditionCheckNode 内 SSE emitter 使用
+        if (resumeData != null) {
+            resumeData.put(OrchestrationStateKeys.GRAPH_THREAD_ID, graphThreadId);
+        }
 
         // Re-register sink for this threadId (was unregistered after previous interrupt completed)
         if (sinkRegistry.getSink(graphThreadId) == null) {
@@ -1159,6 +1169,9 @@ public class OrchestrationAgent implements DomainHandler {
         // 每次新编排用唯一 threadId
         String threadId = sessionId + "-" + UUID.randomUUID().toString().substring(0, 8);
         log.info("[OrchestrationAgent.startOrchestration] Using fresh threadId={}", threadId);
+
+        // 写入 GRAPH_THREAD_ID — 供 conditionCheckNode 内 SSE emitter 使用
+        inputs.put(OrchestrationStateKeys.GRAPH_THREAD_ID, threadId);
 
         state.setGraphThreadId(threadId);
         stateService.saveState(sessionId, state);
@@ -1367,6 +1380,10 @@ public class OrchestrationAgent implements DomainHandler {
 
     /**
      * Flux 完成后提取最终结果 — 优先检测 INTERRUPTED + sink桥接上下文
+     *
+     * <p>P3 重构后：INTERRUPTED 事件由 OrchestrationLifecycleListener.after(conditionCheckNode) 统一发射，
+     * 本方法在检测到 interrupt 时只做副作用（saveWaitingQuestionToStep + stateBridge.syncFromGraph），
+     * 返回 null — 不再发射 StreamChunk.interrupted。
      */
     private StreamChunk extractFinalResult(String sessionId, String threadId) {
         try {
@@ -1375,19 +1392,20 @@ public class OrchestrationAgent implements DomainHandler {
             if (snapshot != null) {
                 OverAllState state = snapshot.state();
                 if (state != null) {
-                    // 优先检查 L2 子图 interrupt → 返回问题给用户
+                    // 优先检查 L2 子图 interrupt — 事件已由 OrchestrationLifecycleListener 发射
                     String waitingQuestion = extractTextFromState(state, OrchestrationStateKeys.WAITING_QUESTION);
                     if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
-                        log.info("[OrchestrationAgent] L2 interrupt: question={}", waitingQuestion);
+                        log.info("[OrchestrationAgent] L2 interrupt detected: question={} — INTERRUPT SSE emitted by LifecycleListener",
+                            waitingQuestion);
 
                         // Phase 2A: Also save waitingQuestion to the INTERRUPTED step
                         saveWaitingQuestionToStep(state);
 
                         stateBridge.syncFromGraph(sessionId, state);
 
-                        // Use step's intent — 前端需要知道是哪个具体步骤在问问题
-                        String interruptIntent = extractStepIntent(state);
-                        return StreamChunk.interrupted(interruptIntent, waitingQuestion);
+                        // P3: INTERRUPT event now emitted by OrchestrationLifecycleListener
+                        // Return null — no final chunk needed (interrupt already emitted via listener)
+                        return null;
                     }
 
                     // 正常完成
@@ -1453,26 +1471,8 @@ public class OrchestrationAgent implements DomainHandler {
         }
     }
 
-    /** Extract current step's specific intent (e.g., WEALTH_RISK_ASSESSMENT) for INTERRUPTED events */
-    private String extractStepIntent(OverAllState state) {
-        try {
-            int currentIdx = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
-            List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-            if (steps != null && currentIdx >= 0 && currentIdx < steps.size()) {
-                Object obj = steps.get(currentIdx);
-                if (obj instanceof OrchestrationStep step) {
-                    // 优先用具体 intent（WEALTH_RISK_ASSESSMENT），fallback 到 domain（WEALTH）
-                    String intent = step.getIntent();
-                    if (intent != null && !intent.isEmpty()) return intent;
-                    String domain = step.getDomain();
-                    if (domain != null && !domain.isEmpty()) return domain;
-                }
-            }
-        } catch (Exception e) {
-            // ignore
-        }
-        return "ORCHESTRATION";
-    }
+    // P3: extractStepIntent removed — INTERRUPTED events now emitted by OrchestrationLifecycleListener
+    // which reads step intent directly from OrchestrationStateKeys.extractCurrentStep(state)
 
     private String extractTextFromState(OverAllState state, String key) {
         Object val = state.value(key).orElse(null);

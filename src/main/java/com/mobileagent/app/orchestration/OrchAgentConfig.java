@@ -18,6 +18,7 @@ import com.mobileagent.app.orchestration.interceptor.StreamingMode;
 import com.mobileagent.app.orchestration.interceptor.StreamingModelInterceptor;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties.AgentDefinition;
+import com.mobileagent.app.orchestration.model.StepTypeResolver;
 import com.mobileagent.app.orchestration.tool.AskUserTool;
 import com.mobileagent.app.orchestration.tool.L2GraphTool;
 import com.mobileagent.app.tools.ExecuteScriptTool;
@@ -68,12 +69,6 @@ public class OrchAgentConfig {
     /** 共享引用 — L2GraphTool 通过此引用读取编排图 OverAllState 中的 pending L2 threadId */
     @Bean
     public AtomicReference<CompiledGraph> orchestrationGraphRef() {
-        return new AtomicReference<>();
-    }
-
-    /** 当前正在执行的 streamable SKILL 意图名 — StepPreparator 设置，SkillStreamingInterceptor 读取，OrchestrationCondition 清除 */
-    @Bean
-    public AtomicReference<String> currentStreamableIntent() {
         return new AtomicReference<>();
     }
 
@@ -137,7 +132,7 @@ public class OrchAgentConfig {
             .instruction(instruction)
             .outputKey("orch_plan")
             .interceptors(List.of(
-                new StreamingModelInterceptor(sinkRegistry, StreamingMode.THINK, () -> "PLANNING")
+                new StreamingModelInterceptor(sinkRegistry, StreamingMode.THINK)
             ))
             .build();
     }
@@ -171,29 +166,12 @@ public class OrchAgentConfig {
             com.mobileagent.app.execution.GraphExecutionEngine graphExecutionEngine,
             StepResultSinkRegistry sinkRegistry,
             Map<String, SkillRegistry> domainSkillRegistries,
-            AtomicReference<String> currentStreamableIntent) {
+            StepTypeResolver stepTypeResolver) {
 
         // 预处理：按 domain 分组 routing.intents
         Map<String, List<SubGraphConfigProps>> intentsByDomain = routingProps.getIntents().stream()
             .filter(i -> i.getDomain() != null && !i.getDomain().isEmpty())
             .collect(Collectors.groupingBy(SubGraphConfigProps::getDomain, LinkedHashMap::new, Collectors.toList()));
-
-        // Build intent → intentType cache for L2GraphTool SKILL guard
-        Map<String, String> intentTypeCache = new LinkedHashMap<>();
-        for (SubGraphConfigProps intent : routingProps.getIntents()) {
-            if (intent.getName() != null && intent.getIntentType() != null) {
-                intentTypeCache.put(intent.getName(), intent.getIntentType());
-            }
-        }
-
-        // Build streamable intents set — SKILL intents with streamable=true
-        Set<String> streamableIntents = new java.util.HashSet<>();
-        for (SubGraphConfigProps intent : routingProps.getIntents()) {
-            if ("SKILL".equals(intent.getIntentType()) && intent.isStreamable()) {
-                streamableIntents.add(intent.getName());
-            }
-        }
-        log.info("[OrchAgentConfig] Streamable intents: {}", streamableIntents);
 
         Map<String, ReactAgent> agents = new LinkedHashMap<>();
         for (AgentDefinition def : props.getAgents()) {
@@ -236,7 +214,7 @@ public class OrchAgentConfig {
                             ? firstIntent.getDescription()
                             : "执行" + domain.toLowerCase() + "操作";
 
-                        allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, toolName, toolDesc, sinkRegistry, intentTypeCache));
+                        allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, toolName, toolDesc, sinkRegistry, stepTypeResolver));
                         log.info("[OrchAgentConfig] Auto-derived tool: {} → graphBean={} (from routing.intents domain={})",
                             toolName, graphBeanName, domain);
                     }
@@ -257,7 +235,7 @@ public class OrchAgentConfig {
                             graphBeanName, td.getName());
                         continue;
                     }
-                    allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, td.getName(), td.getDescription(), sinkRegistry, intentTypeCache));
+                    allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, td.getName(), td.getDescription(), sinkRegistry, stepTypeResolver));
                     log.info("[OrchAgentConfig] Extra tool: {} → graphBean={}", td.getName(), graphBeanName);
                 }
 
@@ -310,9 +288,10 @@ public class OrchAgentConfig {
                     .hooks(agentHooks)
                     // ask_user 使用控制：INTERRUPTED 禁用 + 非 SKILL 禁用；SKILL 禁用 L2 由 L2GraphTool 内部守卫处理
                     // StreamingModelInterceptor：SKILL 模式推送流式 CHUNK，THINK 模式推送流式 THINK
+                    // P3: currentStreamableIntent 由 sinkRegistry 持有，拦截器自行读取
                     .interceptors(List.of(
-                        new SkillStepToolInterceptor(intentTypeCache),
-                        new StreamingModelInterceptor(sinkRegistry, StreamingMode.SKILL, currentStreamableIntent::get)
+                        new SkillStepToolInterceptor(stepTypeResolver),
+                        new StreamingModelInterceptor(sinkRegistry, StreamingMode.SKILL)
                     ))
                     .outputKey(def.getOutputKey());
 

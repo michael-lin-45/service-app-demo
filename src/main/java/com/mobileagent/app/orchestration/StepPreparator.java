@@ -13,6 +13,8 @@ import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.model.StepTypeResolver;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.Message;
@@ -46,43 +48,36 @@ public class StepPreparator {
     private final MemorySessionStateStoreAdapter globalSessionStore;
     private final int orchMaxMessages;
     private final SubGraphProperties routingProps;
-    /** 当前 streamable SKILL 意图名 — StepPreparator 设置，SkillStreamingInterceptor 读取，OrchestrationCondition 清除 */
-    private final java.util.concurrent.atomic.AtomicReference<String> currentStreamableIntent;
+    /** P3 — sinkRegistry 持有 currentStreamableIntent，StepPreparator 通过它设置 streamable SKILL 意图名 */
+    private final StepResultSinkRegistry sinkRegistry;
 
-    /** 缓存 intent → intentType 映射，避免每次 prepareStep 都遍历 */
-    private Map<String, String> intentTypeCache;
+    /** P2 — StepTypeResolver: intent → StepType (L2/SKILL), replaces intentTypeCache */
+    private final StepTypeResolver stepTypeResolver;
     /** 缓存 intent → skillName 映射，SKILL 类型步骤用 read_skill 加载 */
     private Map<String, String> intentSkillNameCache;
     /** 缓存 streamable SKILL 意图集合 */
     private Set<String> streamableIntentsCache;
     /** domain → SkillRegistry 映射，直接读取 SKILL.md fullContent 注入 prompt */
     private final Map<String, SkillRegistry> domainSkillRegistries;
+    /** P5 — ReplanMergeStrategy: replaces SKIPPED with Intent Merge for same-intent PENDING steps */
+    private final ReplanMergeStrategy replanMergeStrategy;
 
     public StepPreparator(DomainServiceRegistry domainServiceRegistry,
                           MemorySessionStateStoreAdapter globalSessionStore,
                           OrchestrationProperties orchestrationProperties,
                           SubGraphProperties routingProps,
                           Map<String, SkillRegistry> domainSkillRegistries,
-                          java.util.concurrent.atomic.AtomicReference<String> currentStreamableIntent) {
+                          StepResultSinkRegistry sinkRegistry,
+                          StepTypeResolver stepTypeResolver,
+                          ReplanMergeStrategy replanMergeStrategy) {
         this.domainServiceRegistry = domainServiceRegistry;
         this.globalSessionStore = globalSessionStore;
         this.orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
         this.routingProps = routingProps;
         this.domainSkillRegistries = domainSkillRegistries != null ? domainSkillRegistries : Map.of();
-        this.currentStreamableIntent = currentStreamableIntent;
-    }
-
-    /** 判断步骤是否为 SKILL 类型意图 */
-    private boolean isSkillIntent(String intent) {
-        if (intentTypeCache == null) {
-            intentTypeCache = new HashMap<>();
-            for (SubGraphProperties.SubGraphConfigProps props : routingProps.getIntents()) {
-                if (props.getName() != null && props.getIntentType() != null) {
-                    intentTypeCache.put(props.getName(), props.getIntentType());
-                }
-            }
-        }
-        return "SKILL".equals(intentTypeCache.get(intent));
+        this.sinkRegistry = sinkRegistry;
+        this.stepTypeResolver = stepTypeResolver;
+        this.replanMergeStrategy = replanMergeStrategy;
     }
 
     /** 判断 SKILL 意图是否配置了流式输出 */
@@ -177,20 +172,47 @@ public class StepPreparator {
             if (newPlannedSteps != null && !newPlannedSteps.isEmpty()) {
                 List<Object> merged = new ArrayList<>(stepsRaw);
                 String firstNewStepId = null;
-                // Build mapping: original plan index → new stepId (for dependsOnStepIndex remapping)
                 Map<Integer, String> origIndexToNewStepId = new LinkedHashMap<>();
 
+                // P5: Pre-assign stepIds to ALL new steps (needed for merge + remapping)
                 for (int i = 0; i < newPlannedSteps.size(); i++) {
                     OrchestrationStep ps = newPlannedSteps.get(i);
-                    ps.setIndex(merged.size());
                     String newStepId = "s-ins-" + Integer.toHexString((int)(System.nanoTime() & 0xFFFFFF)) + "-" + i;
                     ps.setStepId(newStepId);
+                }
+
+                // P5: Intent Merge — merge same-intent steps BEFORE processing
+                ReplanMergeStrategy.MergeResult mergeResult = replanMergeStrategy.mergeSameIntentSteps(newPlannedSteps, merged);
+
+                // Build origIndexToNewStepId mapping
+                // For non-discarded steps: index → new stepId
+                // For discarded steps: index → old stepId (so dependsOn remapping works correctly)
+                for (int i = 0; i < newPlannedSteps.size(); i++) {
+                    OrchestrationStep ps = newPlannedSteps.get(i);
+                    if (mergeResult.discardedNewStepIds().contains(ps.getStepId())) {
+                        // Discarded — map to the old step's stepId
+                        String oldStepId = mergeResult.discardedNewStepIdToOldStepId().get(ps.getStepId());
+                        origIndexToNewStepId.put(i, oldStepId);
+                        log.info("[StepPreparator] Discarded merged new step: stepId={}, intent={} → mapped to old stepId={}",
+                            ps.getStepId(), ps.getIntent(), oldStepId);
+                    } else {
+                        origIndexToNewStepId.put(i, ps.getStepId());
+                    }
+                }
+
+                // Add non-discarded steps to merged list
+                for (int i = 0; i < newPlannedSteps.size(); i++) {
+                    OrchestrationStep ps = newPlannedSteps.get(i);
+                    if (mergeResult.discardedNewStepIds().contains(ps.getStepId())) {
+                        continue; // Already merged into old step, skip
+                    }
+
+                    ps.setIndex(merged.size());
                     ps.setStatus(StepStatus.PENDING);
-                    if (i == 0) firstNewStepId = newStepId;
-                    origIndexToNewStepId.put(i, newStepId);
-                    // Remap dependsOnStepIndex from original index to new stepId
-                    // Supports comma-separated dependsOnStepIndex (e.g., "1,2")
-                    String dependsOn = ps.getDependsOnStepIndex();
+                    if (firstNewStepId == null) firstNewStepId = ps.getStepId();
+
+                    // Remap dependsOnStepIds from original plan index to stepId
+                    String dependsOn = ps.getDependsOnStepIds();
                     if (dependsOn != null && !dependsOn.isEmpty()) {
                         String[] depParts = dependsOn.split("\\s*,\\s*");
                         List<String> remappedParts = new ArrayList<>();
@@ -201,63 +223,93 @@ public class StepPreparator {
                                 if (depStepId != null) {
                                     remappedParts.add(depStepId);
                                 } else {
-                                    remappedParts.add(depPart); // keep as-is if not found
+                                    remappedParts.add(depPart);
                                 }
                             } catch (NumberFormatException e) {
-                                remappedParts.add(depPart); // already a stepId
+                                remappedParts.add(depPart);
                             }
                         }
                         String remapped = String.join(",", remappedParts);
-                        ps.setDependsOnStepIndex(remapped);
-                        log.info("[StepPreparator] Remapped dependsOnStepIndex: {} → {}", dependsOn, remapped);
+                        ps.setDependsOnStepIds(remapped);
+                        log.info("[StepPreparator] Remapped dependsOnStepIds: {} → {}", dependsOn, remapped);
                     }
-                    // Skip same-intent old PENDING steps (simple cleanup)
-                    for (Object obj : merged) {
-                        if (obj instanceof OrchestrationStep oldStep
-                                && oldStep.getStatus() == StepStatus.PENDING
-                                && oldStep.getIntent() != null
-                                && oldStep.getIntent().equals(ps.getIntent())) {
-                            oldStep.setStatus(StepStatus.SKIPPED);
-                            oldStep.setCancelReason("被新计划替代");
-                            log.info("[StepPreparator] SKIPPED old PENDING step: stepId={} intent={}", oldStep.getStepId(), oldStep.getIntent());
-                        }
-                    }
+
                     merged.add(ps);
                     log.info("[StepPreparator] Merged replan step: stepId={}, index={}, domain={}, intent={}, dependsOn={}",
-                        ps.getStepId(), ps.getIndex(), ps.getDomain(), ps.getIntent(), ps.getDependsOnStepIndex());
+                        ps.getStepId(), ps.getIndex(), ps.getDomain(), ps.getIntent(), ps.getDependsOnStepIds());
                 }
 
-                // Prepare the first new step for execution
-                OrchestrationStep firstStep = newPlannedSteps.get(0);
-                firstStep.setStatus(StepStatus.RUNNING);
-                String rewrittenInput = firstStep.getRewrittenInput();
-                if (rewrittenInput == null || rewrittenInput.isEmpty()) {
-                    rewrittenInput = firstStep.getDescription();
+                // Reassign indices to ensure contiguous sequence
+                int idx = 0;
+                for (Object obj : merged) {
+                    if (obj instanceof OrchestrationStep s) {
+                        s.setIndex(idx++);
+                    }
                 }
 
-                // L1上下文领养 — step执行前，collect该domain的L1上下文，传threadId实现resume
-                String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
-                String enrichedInput = enrichWithL1Context(state, sessionId, firstStep.getDomain(), firstStep, rewrittenInput, updates);
+                // P5: Prepare the first step for execution
+                // If first new step was discarded (merged into old step), use the old step as firstStep
+                OrchestrationStep firstStep = null;
+                if (!newPlannedSteps.isEmpty()) {
+                    OrchestrationStep firstNewStep = newPlannedSteps.get(0);
+                    if (mergeResult.discardedNewStepIds().contains(firstNewStep.getStepId())) {
+                        // First new step was merged — find the old PENDING step
+                        String oldStepId = mergeResult.discardedNewStepIdToOldStepId().get(firstNewStep.getStepId());
+                        for (Object obj : merged) {
+                            if (obj instanceof OrchestrationStep s && oldStepId != null && oldStepId.equals(s.getStepId())) {
+                                firstStep = s;
+                                break;
+                            }
+                        }
+                        firstNewStepId = oldStepId;
+                        log.info("[StepPreparator] First replan step was merged, using old step: stepId={}, intent={}",
+                            firstStep != null ? firstStep.getStepId() : "null", firstNewStep.getIntent());
+                    } else {
+                        firstStep = firstNewStep;
+                    }
+                }
 
-                updates.put(OrchestrationStateKeys.STEPS, merged);
-                updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, firstStep.getIndex());
-                updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
-                updates.put(OrchestrationStateKeys.WAITING_STEP_ID, ""); // clear so L2GraphTool uses CURRENT_STEP_INDEX
-        updates.put("messages", List.of(new UserMessage(enrichedInput)));
-                updates.put(OrchestrationStateKeys.CURRENT_ACTION, describeStep(firstStep));
-                updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.RUNNING.name());
-                updates.put(OrchestrationStateKeys.AGENT_NAME, firstStep.getDomain().toLowerCase() + "_agent");
-                updates.put(OrchestrationStateKeys.AGENT_PHASE, "REASONING");
+                // Fallback: if firstStep is still null, find any PENDING step
+                if (firstStep == null) {
+                    for (Object obj : merged) {
+                        if (obj instanceof OrchestrationStep s && s.getStatus() == StepStatus.PENDING) {
+                            firstStep = s;
+                            break;
+                        }
+                    }
+                }
 
-                log.info("[StepPreparator] REPLANNING prepared first step: stepId={}, index={}, domain={}, intent={}",
-                    firstStep.getStepId(), firstStep.getIndex(), firstStep.getDomain(), firstStep.getIntent());
+                if (firstStep != null) {
+                    firstStep.setStatus(StepStatus.RUNNING);
+                    String rewrittenInput = firstStep.getRewrittenInput();
+                    if (rewrittenInput == null || rewrittenInput.isEmpty()) {
+                        rewrittenInput = firstStep.getDescription();
+                    }
 
-                // 设置 currentStreamableIntent — streamable SKILL 步骤由 SkillStreamingInterceptor 读取
-                if (isSkillIntent(firstStep.getIntent()) && isStreamableIntent(firstStep.getIntent())) {
-                    currentStreamableIntent.set(firstStep.getIntent());
-                    log.info("[StepPreparator] Set currentStreamableIntent={}", firstStep.getIntent());
+                    String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
+                    String enrichedInput = enrichWithL1Context(state, sessionId, firstStep.getDomain(), firstStep, rewrittenInput, updates);
+
+                    updates.put(OrchestrationStateKeys.STEPS, merged);
+                    updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, firstStep.getIndex());
+                    updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
+                    updates.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
+                    updates.put("messages", List.of(new UserMessage(enrichedInput)));
+                    updates.put(OrchestrationStateKeys.CURRENT_ACTION, describeStep(firstStep));
+                    updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.RUNNING.name());
+                    updates.put(OrchestrationStateKeys.AGENT_NAME, firstStep.getDomain().toLowerCase() + "_agent");
+                    updates.put(OrchestrationStateKeys.AGENT_PHASE, "REASONING");
+
+                    log.info("[StepPreparator] REPLANNING prepared first step: stepId={}, index={}, domain={}, intent={}",
+                        firstStep.getStepId(), firstStep.getIndex(), firstStep.getDomain(), firstStep.getIntent());
+
+                    if (firstStep.getStepType() == StepType.SKILL && isStreamableIntent(firstStep.getIntent())) {
+                        sinkRegistry.setCurrentStreamableIntent(firstStep.getIntent());
+                    } else {
+                        sinkRegistry.setCurrentStreamableIntent(null);
+                    }
                 } else {
-                    currentStreamableIntent.set(null);
+                    log.warn("[StepPreparator] REPLANNING but no step to execute — aborting");
+                    updates.put(OrchestrationStateKeys.ORCH_STATUS, "DONE");
                 }
 
                 return updates;
@@ -334,7 +386,7 @@ public class StepPreparator {
         rewrittenInput = enrichWithPriorStepResults(state, step, rewrittenInput);
 
         // SKILL 意图 → 直接注入 SKILL.md fullContent 到 prompt（SkillPromptAugment 方案）
-        if (isSkillIntent(step.getIntent())) {
+        if (step.getStepType() == StepType.SKILL) {
             String skillName = getSkillName(step.getIntent());
             if (skillName == null) {
                 skillName = step.getIntent(); // 降级：intent 名即 skill 名
@@ -396,7 +448,7 @@ public class StepPreparator {
         // 判断依据：step.l2ThreadId != null → L2 步骤（有 subgraph checkpoint），
         //           step.l2ThreadId == null → Skill 步骤（ReactAgent 无状态）。
         boolean resumingFromInterrupt = step.getStatus() == StepStatus.INTERRUPTED;
-        boolean isL2Step = step.getL2ThreadId() != null && !step.getL2ThreadId().isEmpty();
+        boolean isL2Step = step.getStepType() == StepType.L2;
         if (resumingFromInterrupt && !isL2Step) {
             String waitingQuestion = step.getWaitingQuestion();
             if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
@@ -451,11 +503,11 @@ public class StepPreparator {
             describeStep(step));
 
         // 设置 currentStreamableIntent — streamable SKILL 步骤由 SkillStreamingInterceptor 读取
-        if (isSkillIntent(step.getIntent()) && isStreamableIntent(step.getIntent())) {
-            currentStreamableIntent.set(step.getIntent());
+        if (step.getStepType() == StepType.SKILL && isStreamableIntent(step.getIntent())) {
+            sinkRegistry.setCurrentStreamableIntent(step.getIntent());
             log.info("[StepPreparator] Set currentStreamableIntent={}", step.getIntent());
         } else {
-            currentStreamableIntent.set(null);
+            sinkRegistry.setCurrentStreamableIntent(null);
         }
 
         return updates;
@@ -526,16 +578,22 @@ public class StepPreparator {
                 // Phase 2A: Generate stable stepId (s-0, s-1, s-2...)
                 step.setStepId("s-" + step.getIndex());
 
-                // Phase 2A: Parse dependsOnStepIndex (Planner may output it)
-                JsonNode dependsNode = stepNode.get("dependsOnStepIndex");
-                step.setDependsOnStepIndex((dependsNode == null || dependsNode.isNull() || dependsNode.asText("").isEmpty())
-                    ? null : dependsNode.asText());
+                // P2: Resolve StepType (L2/SKILL) from intent name
+                step.setStepType(stepTypeResolver.resolve(step.getIntent()));
+
+                // Phase 2A: Parse dependsOnStepIds (Planner may output it)
+                // ★ Normalize numeric indices to stepId format: "0" → "s-0", "1,2" → "s-1,s-2"
+                // Planner outputs numeric indices, but findStepById() expects stepId format ("s-0")
+                JsonNode dependsNode = stepNode.get("dependsOnStepIds");
+                String dependsOnRaw = (dependsNode == null || dependsNode.isNull() || dependsNode.asText("").isEmpty())
+                    ? null : dependsNode.asText();
+                step.setDependsOnStepIds(normalizeDependsOnStepIds(dependsOnRaw));
 
                 steps.add(step);
 
                 log.info("[StepPreparator] Parsed step: index={} stepId={} domain={} intent={} condition={} dependsOn={}",
                     step.getIndex(), step.getStepId(), step.getDomain(), step.getIntent(),
-                    step.getCondition(), step.getDependsOnStepIndex());
+                    step.getCondition(), step.getDependsOnStepIds());
             }
 
             // ★ 打印完整 PlannerAgent 计划（调试必备）— rewrittenInput 全文，不截断
@@ -543,7 +601,7 @@ public class StepPreparator {
             for (OrchestrationStep s : steps) {
                 log.info("[StepPreparator]   ── Step s-{} ──", s.getIndex());
                 log.info("[StepPreparator]     domain={}  intent={}  condition={}  dependsOn={}",
-                    s.getDomain(), s.getIntent(), s.getCondition(), s.getDependsOnStepIndex());
+                    s.getDomain(), s.getIntent(), s.getCondition(), s.getDependsOnStepIds());
                 log.info("[StepPreparator]     desc='{}'", s.getDescription());
                 log.info("[StepPreparator]     rewrittenInput='{}'", s.getRewrittenInput());
             }
@@ -566,6 +624,29 @@ public class StepPreparator {
             }
         }
         return trimmed;
+    }
+
+    /**
+     * Normalize dependsOnStepIds from planner output to stepId format.
+     * Planner may output numeric indices ("0", "1") or stepId format ("s-0", "s-1").
+     * Always normalize to stepId format so findStepById() can match.
+     *
+     * Examples: "0" → "s-0", "1,2" → "s-1,s-2", "s-0,s-1" → "s-0,s-1" (idempotent)
+     */
+    private String normalizeDependsOnStepIds(String dependsOn) {
+        if (dependsOn == null || dependsOn.isEmpty()) return null;
+        String[] parts = dependsOn.split("\\s*,\\s*");
+        List<String> normalized = new ArrayList<>();
+        for (String part : parts) {
+            if (part.isEmpty()) continue;
+            try {
+                int idx = Integer.parseInt(part);
+                normalized.add("s-" + idx);
+            } catch (NumberFormatException e) {
+                normalized.add(part); // already stepId format or other
+            }
+        }
+        return normalized.isEmpty() ? null : String.join(",", normalized);
     }
 
     // ==================== L1 Context Adoption (Step-Level) ====================
@@ -844,7 +925,7 @@ public class StepPreparator {
         if (priorSummaries.isEmpty()) return rewrittenInput;
 
         StringBuilder enriched = new StringBuilder(rewrittenInput);
-        if (isSkillIntent(currentStep.getIntent())) {
+        if (currentStep.getStepType() == StepType.SKILL) {
             enriched.append("\n\n【前序步骤已完成的数据 — ⚠️ 请直接使用以下数据分析，禁止调用任何L2工具重复查询相同数据】");
         } else {
             enriched.append("\n\n【前序步骤结果 — 当前步骤的输入可能引用了以下结果中的数据（如'余额的一半'引用'可用余额'，'剩余的钱'引用'可用余额'等），你必须根据以下结果将输入中的指代解析为具体数值后再调用工具】");
@@ -853,7 +934,7 @@ public class StepPreparator {
             enriched.append("\n- ").append(s);
         }
         log.info("[StepPreparator] enrichWithPriorStepResults: stepId={}, priorSummaries={}, isSkill={}",
-            currentStep.getStepId(), priorSummaries.size(), isSkillIntent(currentStep.getIntent()));
+            currentStep.getStepId(), priorSummaries.size(), currentStep.getStepType() == StepType.SKILL);
         return enriched.toString();
     }
 

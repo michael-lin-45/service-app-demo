@@ -1,50 +1,36 @@
 package com.mobileagent.app.orchestration;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
-import com.mobileagent.app.data.StreamChunk;
-import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.orchestration.listener.StepLifecycleEventEmitter;
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.model.StepTypeResolver;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
-import reactor.core.publisher.Sinks;
 
 import java.util.*;
 
 /**
  * Condition check node — evaluates step conditions and determines next routing.
  *
- * <h3>Phase 2A Enhancement</h3>
- * <ul>
- *   <li>INTERRUPTED steps have priority over PENDING steps</li>
- *   <li>Dependency check: dependsOnStepIndex must be COMPLETED before step can execute</li>
- *   <li>Conditional answer evaluation (Phase 2D): when a step completes, check if any
- *       INTERRUPTED step has a conditionalAnswer depending on it</li>
- *   <li>AUTO_RESUME signal: when conditional answer condition is met, auto-resume without waiting</li>
- * </ul>
+ * <h3>SSE 事件发射</h3>
+ * <p>本类在标记步骤 COMPLETED/INTERRUPTED 后、推进 CURRENT_STEP_INDEX 之前，
+ * 调用 {@link StepLifecycleEventEmitter} 发射 SSE 事件。时序天然正确——
+ * 不依赖框架 lifecycle hook 的 after() 回调时机。
  *
- * <h3>Scoped Condition Evaluation</h3>
- * <p>Conditions are evaluated against ONLY the result of the depended-on step (via
- * {@code dependsOnStepIndex} or {@code ConditionalAnswer.dependsOnStepId}), not ALL step results.
- * This prevents false matches — e.g., transfer serial "TXN277519" (number 277519)
- * incorrectly satisfying "income > 100000" when actual income is only 15086.50.
- *
- * <p>The domain→outputKey mapping is derived from {@code orchestration.agents[]} in yml config,
- * NOT from naming conventions — consistent with the project's config-as-truth principle.
- *
- * <h3>统一 Summary 写入 (类比 L1 AbstractDomainService)</h3>
+ * <h3>统一 Summary 写入</h3>
  * <p>conditionCheckNode 是编排路径的统一 summary 写入点 — 步骤 COMPLETED 时：
  * <ul>
  *   <li>写 STEP_RESULTS（供后续步骤引用 + 条件评估）</li>
- *   <li>写 Memory agent_summary（供 L0/PlannerAgent 对话历史读取，类比 L1 的 markBusinessCompleted）</li>
+ *   <li>写 Memory agent_summary（供 L0/PlannerAgent 对话历史读取）</li>
  * </ul>
- * 这样 L2GraphTool 和 Skill 工具在同一层被统一处理，不需要各自写 Memory。
  */
 @Slf4j
 @Component
@@ -52,22 +38,17 @@ public class OrchestrationCondition {
 
     /** domain → outputKey mapping (e.g., "BILL" → "bill_result"), derived from yml config */
     private final Map<String, String> domainToOutputKey;
-    /** intent → intentType mapping (e.g., "BILL_ACCOUNT_QUERY" → "QUERY", "ACCOUNT_ASSET_ANALYSIS" → "SKILL") */
-    private final Map<String, String> intentTypeCache;
-    /** streamable SKILL 意图集合 — 这些意图用 streamingDone 替代 complete */
-    private final Set<String> streamableIntents;
+    /** P2 — StepTypeResolver: intent → StepType (L2/SKILL), replaces intentTypeCache */
+    private final StepTypeResolver stepTypeResolver;
     private final ChatClient conditionChatClient;
     private final MemorySessionStateStoreAdapter globalSessionStore;
-    private final StepResultSinkRegistry sinkRegistry;
-    /** 当前 streamable SKILL 意图名 — 步骤完成后清除 */
-    private final java.util.concurrent.atomic.AtomicReference<String> currentStreamableIntent;
+    private final StepLifecycleEventEmitter sseEmitter;
 
     public OrchestrationCondition(OrchestrationProperties orchestrationProperties,
-                                   SubGraphProperties subGraphProperties,
                                    @Qualifier("domainChatClient") ChatClient conditionChatClient,
                                    MemorySessionStateStoreAdapter globalSessionStore,
-                                   StepResultSinkRegistry sinkRegistry,
-                                   java.util.concurrent.atomic.AtomicReference<String> currentStreamableIntent) {
+                                   StepTypeResolver stepTypeResolver,
+                                   StepLifecycleEventEmitter sseEmitter) {
         Map<String, String> mapping = new LinkedHashMap<>();
         for (OrchestrationProperties.AgentDefinition def : orchestrationProperties.getAgents()) {
             if (def.getDomain() != null && def.getOutputKey() != null) {
@@ -76,226 +57,116 @@ public class OrchestrationCondition {
         }
         this.domainToOutputKey = mapping;
 
-        // Build intent → intentType cache from routing.intents (yml single source of truth)
-        Map<String, String> typeCache = new LinkedHashMap<>();
-        Set<String> streamable = new java.util.HashSet<>();
-        for (SubGraphProperties.SubGraphConfigProps props : subGraphProperties.getIntents()) {
-            if (props.getName() != null && props.getIntentType() != null) {
-                typeCache.put(props.getName(), props.getIntentType());
-            }
-            if ("SKILL".equals(props.getIntentType()) && props.isStreamable() && props.getName() != null) {
-                streamable.add(props.getName());
-            }
-        }
-        this.intentTypeCache = typeCache;
-        this.streamableIntents = streamable;
-
         this.conditionChatClient = conditionChatClient;
         this.globalSessionStore = globalSessionStore;
-        this.sinkRegistry = sinkRegistry;
-        this.currentStreamableIntent = currentStreamableIntent;
+        this.stepTypeResolver = stepTypeResolver;
+        this.sseEmitter = sseEmitter;
         log.info("[OrchestrationCondition] Domain→OutputKey mapping: {}", domainToOutputKey);
-        log.info("[OrchestrationCondition] IntentType cache: {}", intentTypeCache);
-        log.info("[OrchestrationCondition] Streamable intents: {}", streamableIntents);
     }
 
     /**
      * Check conditions and determine next route.
      *
-     * <p>Priority order (decomposeByIntent refactor — no INPUT_CLASSIFICATION):
+     * <p>执行顺序（时序关键）：
      * <ol>
-     *   <li>WAITING_QUESTION non-empty → mark step INTERRUPTED, WAITING_USER</li>
-     *   <li>Mark current step COMPLETED</li>
-     *   <li>Check conditional answers (Phase 2D) — if condition met → AUTO_RESUME</li>
-     *   <li>Find next PENDING step (index order, no level) → execute</li>
-     *   <li>Pop INTERRUPTED step (index descending LIFO) → re-ask</li>
-     *   <li>Nothing found → DONE</li>
+     *   <li>标记步骤 COMPLETED/INTERRUPTED</li>
+     *   <li>写 STEP_RESULTS + Memory</li>
+     *   <li>★ 发射 SSE 事件（此时 CURRENT_STEP_INDEX 尚未推进，时序正确）</li>
+     *   <li>评估条件 + 路由决策 + 推进 CURRENT_STEP_INDEX</li>
      * </ol>
      *
-     * <p>Note: CANCEL/CANCEL_ALL is now handled by decomposeByIntent in OrchestrationAgent
-     * (applies CANCEL operations to steps directly), not via INPUT_CLASSIFICATION here.
+     * <p>Note: CANCEL/CANCEL_ALL is handled by decomposeByIntent in OrchestrationAgent.
      */
     public Map<String, Object> checkAndRoute(OverAllState state) {
         Map<String, Object> updates = new LinkedHashMap<>();
 
-        // Clear one-shot signals from previous cycle — prevents stale routing.
+        // Clear one-shot signals from previous cycle
         updates.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, "");
         updates.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, "");
 
-        // Read common state early
         int currentIdx = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
         @SuppressWarnings("unchecked")
         List<?> stepsRaw = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+        String threadId = (String) state.value(OrchestrationStateKeys.GRAPH_THREAD_ID).orElse("");
 
-        // 1. 检查 L2 子图 interrupt — 如果有等待问题，暂停编排
-        //    Mark current step as INTERRUPTED — critical for NEW_INTENT flow to find it later
+        // ── 1. 检查 L2 子图 interrupt → 标记 INTERRUPTED ──
         String waitingQuestion = (String) state.value(OrchestrationStateKeys.WAITING_QUESTION).orElse("");
         String interruptionReason = (String) state.value(OrchestrationStateKeys.INTERRUPTION_REASON).orElse("");
         if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
-            log.info("[OrchestrationCondition] L2 interrupt detected: question={}, reason={}", waitingQuestion, interruptionReason);
-            // Mark current step as INTERRUPTED so NEW_INTENT flow can find it
+            log.info("[checkAndRoute] L2 interrupt detected: question={}, reason={}", waitingQuestion, interruptionReason);
             OrchestrationStep currentStep = getStep(stepsRaw, currentIdx);
             if (currentStep != null) {
                 currentStep.setStatus(StepStatus.INTERRUPTED);
                 currentStep.setWaitingQuestion(waitingQuestion);
-                // Save l2ThreadId from stepThreadMap to step — survives framework state resets
                 @SuppressWarnings("unchecked")
                 Map<String, String> stepThreadMap = (Map<String, String>) state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
                 if (stepThreadMap != null && currentStep.getStepId() != null) {
                     String l2ThreadId = stepThreadMap.get(currentStep.getStepId());
                     if (l2ThreadId != null && !l2ThreadId.isEmpty()) {
                         currentStep.setL2ThreadId(l2ThreadId);
-                        log.info("[OrchestrationCondition] Saved l2ThreadId={} to step stepId={}",
-                            l2ThreadId, currentStep.getStepId());
+                        log.info("[checkAndRoute] Saved l2ThreadId={} to step stepId={}", l2ThreadId, currentStep.getStepId());
                     }
                 }
                 updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
                 updates.put(OrchestrationStateKeys.WAITING_STEP_ID, currentStep.getStepId());
-                log.info("[OrchestrationCondition] Marked step stepId={} as INTERRUPTED, saved waitingQuestion",
-                    currentStep.getStepId());
+                // ★ SSE INTERRUPTED — 在 index 推进之前发射
+                sseEmitter.emitStepInterrupted(threadId, currentStep, waitingQuestion);
             }
             updates.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
             return updates;
         }
 
-        // 2. Collect step results from state for condition evaluation
-        Map<String, Object> stepResults = collectStepResults(state);
-        log.info("[OrchestrationCondition] stepResults available: keys={}", stepResults.keySet());
-
-        // 3. Mark current step as COMPLETED or CANCELLED
-        // If cancelSignal=true, L2GraphTool processed a cancel — mark CANCELLED, not COMPLETED
+        // ── 2. 标记当前步骤 COMPLETED 或 CANCELLED ──
         OrchestrationStep currentStep = getStep(stepsRaw, currentIdx);
+        String completedStepSummary = null; // 用于 SSE COMPLETE 事件
         if (currentStep != null && currentStep.getStatus() == StepStatus.RUNNING) {
             if (currentStep.isCancelSignal()) {
                 currentStep.setStatus(StepStatus.CANCELLED);
                 currentStep.setCancelReason("用户主动取消");
                 currentStep.setCancelSignal(false);
-                log.info("[OrchestrationCondition.checkAndRoute] Step {} (stepId={}) marked CANCELLED (cancelSignal processed)",
+                log.info("[checkAndRoute] Step {} (stepId={}) marked CANCELLED (cancelSignal processed)",
                     currentIdx, currentStep.getStepId());
             } else {
                 currentStep.setStatus(StepStatus.COMPLETED);
-                log.info("[OrchestrationCondition.checkAndRoute] Step {} (stepId={}) marked COMPLETED",
-                    currentIdx, currentStep.getStepId());
-
-                // Write STEP_RESULTS from STEP_SUMMARIES — structured summaries for condition evaluation + step context
-                @SuppressWarnings("unchecked")
-                Map<String, String> stepSummaries = (Map<String, String>) state.value(OrchestrationStateKeys.STEP_SUMMARIES).orElse(new LinkedHashMap<>());
-                String summary = stepSummaries.get(currentStep.getStepId());
-
-                // ★ SKILL 步骤 fallback: STEP_SUMMARIES 只有 L2GraphTool 写入，
-                //   SKILL 步骤的输出在 ReactAgent 的 outputKey（如 wealth_result/bill_result）。
-                //   当 STEP_SUMMARIES 为空时，从 outputKey 提取文本作为 fallback summary。
-                if ((summary == null || summary.isEmpty()) && "SKILL".equals(intentTypeCache.getOrDefault(currentStep.getIntent(), ""))) {
-                    String outputKey = domainToOutputKey.get(currentStep.getDomain());
-                    if (outputKey != null && !outputKey.isEmpty()) {
-                        Object outputVal = state.value(outputKey).orElse(null);
-                        if (outputVal != null) {
-                            if (outputVal instanceof org.springframework.ai.chat.messages.Message msg) {
-                                summary = msg.getText();
-                            } else {
-                                summary = outputVal.toString();
-                            }
-                            log.info("[OrchestrationCondition] SKILL fallback summary from outputKey={}: stepId={}, contentLen={}",
-                                outputKey, currentStep.getStepId(), summary != null ? summary.length() : 0);
-                        }
-                    }
-                }
-
-                if (summary != null && !summary.isEmpty()) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> existingResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(new LinkedHashMap<>());
-                    Map<String, Object> mutableResults = new LinkedHashMap<>(existingResults);
-                    // Key by stepId — for StepPreparator step context injection
-                    mutableResults.put(currentStep.getStepId(), summary);
-                    // Key by outputKey — for condition evaluation (overrides narrative with structured summary)
-                    String outputKey = domainToOutputKey.get(currentStep.getDomain());
-                    if (outputKey != null && !outputKey.isEmpty()) {
-                        mutableResults.put(outputKey, summary);
-                        mutableResults.put(outputKey + "_text", summary);
-                    }
-                    updates.put(OrchestrationStateKeys.STEP_RESULTS, mutableResults);
-                    // ★ 打印每个 step_result 全文（调试必备）
-                    log.info("[OrchestrationCondition] ========== STEP_RESULT for stepId={} intent={} ==========",
-                        currentStep.getStepId(), currentStep.getIntent());
-                    log.info("[OrchestrationCondition]   outputKey={}  summaryLen={}  content:\n{}",
-                        outputKey, summary.length(), summary);
-                    log.info("[OrchestrationCondition] ========== END STEP_RESULT ==========");
-
-                    // ★ SKILL 步骤补推 COMPLETE/STREAMING_DONE 到 SSE — L2 步骤由 L2GraphTool 推，不重复
-                    // 用 yml intent-type 判断：SKILL 类型才补推，L2(QUERY/CONSULTATION/OPERATION) 不推
-                    String intentType = intentTypeCache.getOrDefault(currentStep.getIntent(), "");
-                    if ("SKILL".equals(intentType)) {
-                        String skillIntent = currentStep.getIntent() != null ? currentStep.getIntent() : "ORCHESTRATION";
-                        Sinks.Many<StreamChunk> sink = sinkRegistry.getAnyActiveSink();
-                        if (sink != null) {
-                            // streamable SKILL：流式 chunk 已由 SkillStreamingInterceptor 推送，此处只推 streamingDone 结束信号
-                            // 非 streamable SKILL：推送完整 complete 事件（含 summary 文本）
-                            if (streamableIntents.contains(skillIntent)) {
-                                var emitResult = sink.tryEmitNext(StreamChunk.streamingDone(skillIntent));
-                                log.info("[OrchestrationCondition] SKILL SSE STREAMING_DONE: intent={}, stepId={}, emitResult={}",
-                                    skillIntent, currentStep.getStepId(), emitResult);
-                            } else {
-                                var emitResult = sink.tryEmitNext(StreamChunk.complete(skillIntent, summary));
-                                log.info("[OrchestrationCondition] SKILL SSE COMPLETE: intent={}, stepId={}, contentLen={}, emitResult={}",
-                                    skillIntent, currentStep.getStepId(), summary.length(), emitResult);
-                            }
-                        } else {
-                            log.warn("[OrchestrationCondition] No sink for SKILL SSE: stepId={}, intent={}",
-                                currentStep.getStepId(), currentStep.getIntent());
-                        }
-                        // 清除 currentStreamableIntent — 步骤已完成，拦截器不再需要
-                        currentStreamableIntent.set(null);
-                    }
-
-                    // 统一 summary 写入 Memory — 类比 L1 AbstractDomainService.markBusinessCompleted()
-                    // conditionCheckNode 是编排路径的统一写入点，L2/Skill/未来步骤类型完成后都经过此处
-                    String sessionId = (String) state.value(OrchestrationStateKeys.SESSION_ID).orElse("");
-                    if (sessionId != null && !sessionId.isEmpty()) {
-                        globalSessionStore.markBusinessCompleted(
-                            sessionId,
-                            currentStep.getDomain(),
-                            currentStep.getIntent(),
-                            currentStep.getStepId(),
-                            "ORCH_STEP",
-                            summary
-                        );
-                        log.info("[OrchestrationCondition] Wrote Memory agent_summary: stepId={}, domain={}, intent={}, summaryLen={}",
-                            currentStep.getStepId(), currentStep.getDomain(), currentStep.getIntent(), summary.length());
-                    }
-                }
+                log.info("[checkAndRoute] Step {} (stepId={}) marked COMPLETED", currentIdx, currentStep.getStepId());
+                completedStepSummary = writeStepResults(state, currentStep, updates);
             }
         }
 
-        // 3.1 Collapse pure condition-evaluation steps: if a PENDING step has the same intent
-        //     as its dependsOn step AND has a condition field, it's a redundant "condition evaluation"
-        //     step produced by the planner — evaluate the condition directly and mark COMPLETED/SKIPPED.
+        // ★ SSE COMPLETE — 在 index 推进之前发射
+        // L2 步骤: COMPLETE 由 L2GraphTool 直接转发（terminal chunk 自带客户可见 content），此处不重复
+        // SKILL 步骤: 需要由 emitter 发射 COMPLETE
+        if (completedStepSummary != null && currentStep != null && currentStep.getStepType() != StepType.L2) {
+            sseEmitter.emitStepComplete(threadId, currentStep, completedStepSummary);
+        }
+
+        // ── 3. 条件评估 + 路由决策 ──
+
+        // 3.1 Collect step results for condition evaluation
+        Map<String, Object> stepResults = collectStepResults(state);
+        log.info("[checkAndRoute] stepResults available: keys={}", stepResults.keySet());
+
+        // 3.2 Collapse pure condition-evaluation steps
         collapseRedundantConditionSteps(stepsRaw, stepResults);
 
-        // 3.5 Phase 2D: Check conditional answers — evaluate after step completion
+        // 3.3 Phase 2D: Check conditional answers
         if (currentStep != null) {
             OrchestrationStep conditionalStep = findConditionalAnswerTarget(stepsRaw, currentStep.getStepId(), stepResults);
             if (conditionalStep != null) {
                 if (conditionalStep.getStatus() == StepStatus.CANCELLED) {
-                    // Condition not met + cancelIfNotMet → step already cancelled in findConditionalAnswerTarget
-                    // Fall through to find next step (don't auto-resume, don't pop this cancelled step)
-                    log.info("[OrchestrationCondition] Conditional cancel: stepId={} cancelled (condition not met)",
+                    log.info("[checkAndRoute] Conditional cancel: stepId={} cancelled (condition not met)",
                         conditionalStep.getStepId());
                     updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
-                    // Continue to find next PENDING step (skip the cancelled one)
-                    // Fall through to step 4 (popTopInterrupted) or step 5 (findNextPendingStep)
                 } else {
-                    // Condition met → AUTO_RESUME
                     ConditionalAnswer ca = conditionalStep.getConditionalAnswer();
-                    log.info("[OrchestrationCondition] Conditional answer met for stepId={}, condition={}, answerIfMet={}",
+                    log.info("[checkAndRoute] Conditional answer met for stepId={}, condition={}, answerIfMet={}",
                         conditionalStep.getStepId(), ca.getCondition(), ca.getAnswerIfMet());
-                    // Set AUTO_RESUME signal
                     updates.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, conditionalStep.getStepId());
                     updates.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, ca.getAnswerIfMet());
                     updates.put(OrchestrationStateKeys.LATEST_USER_INPUT, ca.getAnswerIfMet());
                     updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, conditionalStep.getIndex());
                     updates.put(OrchestrationStateKeys.WAITING_QUESTION, "");
                     updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
-                    // Clear the conditional answer (consumed)
                     conditionalStep.setConditionalAnswer(null);
                     conditionalStep.setStatus(StepStatus.RUNNING);
                     updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
@@ -304,12 +175,10 @@ public class OrchestrationCondition {
             }
         }
 
-        // 4. Find next PENDING step (with dependency check) — PRIORITY OVER INTERRUPTED
-        // New PENDING steps (from replan) must execute before old INTERRUPTED steps are re-asked.
-        // This ensures the user's full request is processed before re-asking old questions.
+        // 4. Find next PENDING step
         int nextIdx = findNextPendingStep(stepsRaw, 0, stepResults);
 
-        // 6. Update state
+        // 5. Update state — ★ 推进 CURRENT_STEP_INDEX（SSE 事件已在上文发射）
         updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, nextIdx);
         updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.COMPLETED.name());
         updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
@@ -319,31 +188,89 @@ public class OrchestrationCondition {
             String nextAction = nextStep != null ? describeStep(nextStep) : "";
             updates.put(OrchestrationStateKeys.NEXT_ACTION, nextAction);
             updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
-            log.info("[OrchestrationCondition.checkAndRoute] Next step: index={} stepId={} domain={}",
+            log.info("[checkAndRoute] Next step: index={} stepId={} domain={}",
                 nextIdx, nextStep != null ? nextStep.getStepId() : "none",
                 nextStep != null ? nextStep.getDomain() : "none");
         } else {
-            // No more PENDING steps — check for INTERRUPTED steps to re-ask
+            // 没有 PENDING 步骤 — 检查是否有 INTERRUPTED 步骤需要重新询问
             OrchestrationStep interruptedStep = popTopInterrupted(stepsRaw);
             if (interruptedStep != null) {
-                // Not superseded — re-ask the question
-                log.info("[OrchestrationCondition] Pop INTERRUPTED step → re-ask: stepId={}, waitingQuestion={}",
-                    interruptedStep.getStepId(), interruptedStep.getWaitingQuestion());
+                String reAskQuestion = interruptedStep.getWaitingQuestion() != null ? interruptedStep.getWaitingQuestion() : "";
+                log.info("[checkAndRoute] Pop INTERRUPTED step → re-ask: stepId={}, waitingQuestion={}",
+                    interruptedStep.getStepId(), reAskQuestion);
                 updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, interruptedStep.getIndex());
-                updates.put(OrchestrationStateKeys.WAITING_QUESTION,
-                    interruptedStep.getWaitingQuestion() != null ? interruptedStep.getWaitingQuestion() : "");
+                updates.put(OrchestrationStateKeys.WAITING_QUESTION, reAskQuestion);
                 updates.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
                 updates.put(OrchestrationStateKeys.WAITING_STEP_ID, interruptedStep.getStepId());
                 updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
+                // ★ SSE INTERRUPTED (re-ask) — 弹出旧中断步骤时也需要通知前端
+                sseEmitter.emitStepInterrupted(threadId, interruptedStep, reAskQuestion);
                 return updates;
             }
 
             updates.put(OrchestrationStateKeys.NEXT_ACTION, "无（全部完成）");
             updates.put(OrchestrationStateKeys.ORCH_STATUS, "DONE");
-            log.info("[OrchestrationCondition.checkAndRoute] All steps completed");
+            log.info("[checkAndRoute] All steps completed");
         }
 
         return updates;
+    }
+
+    /**
+     * 写入 STEP_RESULTS + Memory — 步骤 COMPLETED 时的统一写入逻辑。
+     *
+     * @return summary text (for SSE emission), or null if no summary available
+     */
+    private String writeStepResults(OverAllState state, OrchestrationStep currentStep, Map<String, Object> updates) {
+        @SuppressWarnings("unchecked")
+        Map<String, String> stepSummaries = (Map<String, String>) state.value(OrchestrationStateKeys.STEP_SUMMARIES).orElse(new LinkedHashMap<>());
+        String summary = stepSummaries.get(currentStep.getStepId());
+
+        // SKILL 步骤 fallback: STEP_SUMMARIES 只有 L2GraphTool 写入
+        if ((summary == null || summary.isEmpty()) && currentStep.getStepType() == StepType.SKILL) {
+            String outputKey = domainToOutputKey.get(currentStep.getDomain());
+            if (outputKey != null && !outputKey.isEmpty()) {
+                Object outputVal = state.value(outputKey).orElse(null);
+                if (outputVal != null) {
+                    if (outputVal instanceof org.springframework.ai.chat.messages.Message msg) {
+                        summary = msg.getText();
+                    } else {
+                        summary = outputVal.toString();
+                    }
+                    log.info("[writeStepResults] SKILL fallback summary from outputKey={}: stepId={}, contentLen={}",
+                        outputKey, currentStep.getStepId(), summary != null ? summary.length() : 0);
+                }
+            }
+        }
+
+        if (summary != null && !summary.isEmpty()) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> existingResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(new LinkedHashMap<>());
+            Map<String, Object> mutableResults = new LinkedHashMap<>(existingResults);
+            mutableResults.put(currentStep.getStepId(), summary);
+            String outputKey = domainToOutputKey.get(currentStep.getDomain());
+            if (outputKey != null && !outputKey.isEmpty()) {
+                mutableResults.put(outputKey, summary);
+                mutableResults.put(outputKey + "_text", summary);
+            }
+            updates.put(OrchestrationStateKeys.STEP_RESULTS, mutableResults);
+            log.info("[writeStepResults] ========== STEP_RESULT for stepId={} intent={} ==========",
+                currentStep.getStepId(), currentStep.getIntent());
+            log.info("[writeStepResults]   outputKey={}  summaryLen={}  content:\n{}",
+                outputKey, summary.length(), summary);
+            log.info("[writeStepResults] ========== END STEP_RESULT ==========");
+
+            String sessionId = (String) state.value(OrchestrationStateKeys.SESSION_ID).orElse("");
+            if (sessionId != null && !sessionId.isEmpty()) {
+                globalSessionStore.markBusinessCompleted(
+                    sessionId, currentStep.getDomain(), currentStep.getIntent(),
+                    currentStep.getStepId(), "ORCH_STEP", summary);
+                log.info("[writeStepResults] Wrote Memory agent_summary: stepId={}, domain={}, intent={}, summaryLen={}",
+                    currentStep.getStepId(), currentStep.getDomain(), currentStep.getIntent(), summary.length());
+            }
+        }
+
+        return summary;
     }
 
     // ==================== Cancel Handling ====================
@@ -427,7 +354,7 @@ public class OrchestrationCondition {
     private boolean areAllDependenciesMet(String dependsOnStepIds, List<?> steps) {
         for (String depId : dependsOnStepIds.split("\\s*,\\s*")) {
             if (depId.isEmpty()) continue;
-            OrchestrationStep depStep = findStepByIndexOrId(depId.trim(), steps);
+            OrchestrationStep depStep = findStepById(depId.trim(), steps);
             if (depStep == null || depStep.getStatus() != StepStatus.COMPLETED) return false;
         }
         return true;
@@ -473,14 +400,14 @@ public class OrchestrationCondition {
             if (!(obj instanceof OrchestrationStep step)) continue;
             if (step.getStatus() != StepStatus.PENDING) continue;
             if (step.getCondition() == null || step.getCondition().isEmpty()) continue;
-            if (step.getDependsOnStepIndex() == null || step.getDependsOnStepIndex().isEmpty()) continue;
+            if (step.getDependsOnStepIds() == null || step.getDependsOnStepIds().isEmpty()) continue;
 
             // Check if the depended-on step has the same intent
-            String[] depIds = step.getDependsOnStepIndex().split("\\s*,\\s*");
+            String[] depIds = step.getDependsOnStepIds().split("\\s*,\\s*");
             boolean sameIntentAsDep = false;
             for (String depId : depIds) {
                 if (depId.isEmpty()) continue;
-                OrchestrationStep depStep = findStepByIndexOrId(depId, steps);
+                OrchestrationStep depStep = findStepById(depId, steps);
                 if (depStep != null && step.getIntent() != null && step.getIntent().equals(depStep.getIntent())) {
                     sameIntentAsDep = true;
                     break;
@@ -501,19 +428,19 @@ public class OrchestrationCondition {
 
     /**
      * Check if a step's dependency is met.
-     * Supports comma-separated dependsOnStepIndex (e.g., "1,2" or "s-0,s-1").
+     * Supports comma-separated dependsOnStepIds (e.g., "1,2" or "s-0,s-1").
      * ALL dependencies must be COMPLETED for the step to proceed.
      * @return true if the step has no dependency or ALL its dependencies are COMPLETED
      */
     private boolean isDependencyMet(OrchestrationStep step, List<?> allSteps) {
-        String dependsOn = step.getDependsOnStepIndex();
+        String dependsOn = step.getDependsOnStepIds();
         if (dependsOn == null || dependsOn.isEmpty()) {
             return true; // No dependency
         }
         String[] depIdentifiers = dependsOn.split("\\s*,\\s*");
         for (String depId : depIdentifiers) {
             if (depId.isEmpty()) continue;
-            OrchestrationStep depStep = findStepByIndexOrId(depId, allSteps);
+            OrchestrationStep depStep = findStepById(depId, allSteps);
             if (depStep == null || depStep.getStatus() != StepStatus.COMPLETED) {
                 return false; // At least one dependency not met
             }
@@ -526,7 +453,7 @@ public class OrchestrationCondition {
     /**
      * Evaluate a step's condition against scoped results.
      * Scopes to only the results from steps that the current step depends on
-     * (via {@code dependsOnStepIndex}), preventing false matches from unrelated
+     * (via {@code dependsOnStepIds}), preventing false matches from unrelated
      * step results (e.g., transfer serial "TXN277519" matching "income > 100000").
      *
      * @param step The step whose condition to evaluate
@@ -537,7 +464,7 @@ public class OrchestrationCondition {
     private boolean evaluateStepCondition(OrchestrationStep step,
                                             List<?> allSteps, Map<String, Object> allResults) {
         Map<String, Object> scopedResults = scopeResultsForDependency(
-            step.getDependsOnStepIndex(), allSteps, allResults);
+            step.getDependsOnStepIds(), allSteps, allResults);
         return evaluateCondition(step.getCondition(), scopedResults);
     }
 
@@ -584,7 +511,7 @@ public class OrchestrationCondition {
         for (String depId : depIdentifiers) {
             if (depId.isEmpty()) continue;
 
-            OrchestrationStep depStep = findStepByIndexOrId(depId, allSteps);
+            OrchestrationStep depStep = findStepById(depId, allSteps);
             if (depStep == null) {
                 log.warn("[OrchestrationCondition] Cannot find depended-on step: {}, skipping", depId);
                 continue;
@@ -618,22 +545,15 @@ public class OrchestrationCondition {
     }
 
     /**
-     * Find a step by index (numeric string like "1") or stepId (like "s-0").
+     * Find a step by stepId (like "s-0").
      */
-    private OrchestrationStep findStepByIndexOrId(String indexOrId, List<?> steps) {
-        // Try as numeric index first
-        try {
-            int idx = Integer.parseInt(indexOrId);
-            return getStep(steps, idx);
-        } catch (NumberFormatException e) {
-            // Not a number — search by stepId
-            for (Object obj : steps) {
-                if (obj instanceof OrchestrationStep step && indexOrId.equals(step.getStepId())) {
-                    return step;
-                }
+    private OrchestrationStep findStepById(String stepId, List<?> steps) {
+        for (Object obj : steps) {
+            if (obj instanceof OrchestrationStep step && stepId.equals(step.getStepId())) {
+                return step;
             }
-            return null;
         }
+        return null;
     }
 
     // ==================== Condition Evaluation (core logic unchanged) ====================
@@ -652,7 +572,7 @@ public class OrchestrationCondition {
      * 2. LLM fallback: for complex/semantic conditions that code can't handle, call lightweight LLM
      *    (only triggered when condition exists, ~300-500ms latency)
      */
-    public boolean evaluateCondition(String condition, Map<String, Object> stepResults) {
+    private boolean evaluateCondition(String condition, Map<String, Object> stepResults) {
         if (condition == null || condition.isEmpty()) return true;
 
         // 1. Fast path: try code-based evaluation for simple numeric comparisons
@@ -877,7 +797,7 @@ public class OrchestrationCondition {
      * <p>DecomposeByIntent refactor: level system removed. Steps execute in index order.
      * <ul>
      *   <li>PENDING steps execute in ascending index order</li>
-     *   <li>Dependency check: dependsOnStepIndex must be COMPLETED before step can execute</li>
+     *   <li>Dependency check: dependsOnStepIds must be COMPLETED before step can execute</li>
      *   <li>Condition evaluation: scoped to depended-on step's result only (not ALL results)</li>
      *   <li>Condition not met → SKIPPED</li>
      * </ul>
@@ -888,8 +808,8 @@ public class OrchestrationCondition {
             if (step == null) continue;
             if (step.getStatus() != StepStatus.PENDING && step.getStatus() != null) continue;
             if (!isDependencyMet(step, steps)) {
-                log.info("[OrchestrationCondition.findNextPendingStep] Step {} (stepId={}) SKIPPED — dependency not met (dependsOnStepIndex={})",
-                    i, step.getStepId(), step.getDependsOnStepIndex());
+                log.info("[OrchestrationCondition.findNextPendingStep] Step {} (stepId={}) SKIPPED — dependency not met (dependsOnStepIds={})",
+                    i, step.getStepId(), step.getDependsOnStepIds());
                 continue;
             }
             if (evaluateStepCondition(step, steps, stepResults)) {

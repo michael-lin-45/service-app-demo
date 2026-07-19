@@ -8,10 +8,11 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ToolInterceptor;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.model.StepTypeResolver;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
-import java.util.Map;
 
 /**
  * SkillStepToolInterceptor — ask_user 使用控制：
@@ -31,10 +32,10 @@ import java.util.Map;
 @Slf4j
 public class SkillStepToolInterceptor extends ToolInterceptor {
 
-    private final Map<String, String> intentTypeCache;
+    private final StepTypeResolver stepTypeResolver;
 
-    public SkillStepToolInterceptor(Map<String, String> intentTypeCache) {
-        this.intentTypeCache = intentTypeCache != null ? intentTypeCache : Map.of();
+    public SkillStepToolInterceptor(StepTypeResolver stepTypeResolver) {
+        this.stepTypeResolver = stepTypeResolver;
     }
 
     @Override
@@ -62,7 +63,6 @@ public class SkillStepToolInterceptor extends ToolInterceptor {
         if ("ask_user".equals(toolName)) {
             StepStatus currentStepStatus = readCurrentStepStatus(state);
             String stepIntent = readCurrentStepIntent(state);
-            String intentType = stepIntent != null ? intentTypeCache.get(stepIntent) : null;
 
             if (currentStepStatus == StepStatus.INTERRUPTED) {
                 log.warn("[SkillStepToolInterceptor] BLOCKED: ask_user on INTERRUPTED step. Already waiting for user answer.");
@@ -73,8 +73,8 @@ public class SkillStepToolInterceptor extends ToolInterceptor {
                 );
             }
 
-            if (!"SKILL".equals(intentType)) {
-                log.warn("[SkillStepToolInterceptor] BLOCKED: ask_user on non-SKILL step (intentType={}). L2 steps use their own interrupt mechanism.", intentType);
+            if (stepTypeResolver.resolve(stepIntent) != StepType.SKILL) {
+                log.warn("[SkillStepToolInterceptor] BLOCKED: ask_user on non-SKILL step (intent={}). L2 steps use their own interrupt mechanism.", stepIntent);
                 return ToolCallResponse.error(
                     request.getToolCallId(),
                     toolName,

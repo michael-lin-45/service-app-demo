@@ -7,6 +7,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * L2子图流式输出桥接注册表
@@ -20,12 +21,33 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>OrchestrationAgent将sink的flux合并到主SSE输出管道</li>
  *   <li>编排结束时注销sink</li>
  * </ul>
+ *
+ * <h3>P3 — currentStreamableIntent 归属</h3>
+ * <p>当前正在执行的 streamable SKILL 意图名，存储在此处（共享 @Component）：
+ * <ul>
+ *   <li>StepPreparator: {@link #setCurrentStreamableIntent} 设置（步骤开始执行时）</li>
+ *   <li>StreamingModelInterceptor: {@link #getCurrentStreamableIntent} 读取（推送 CHUNK 时）</li>
+ *   <li>OrchestrationLifecycleListener: {@link #setCurrentStreamableIntent} 清空（步骤 COMPLETE 后）</li>
+ * </ul>
  */
 @Slf4j
 @Component
 public class StepResultSinkRegistry {
 
     private final ConcurrentHashMap<String, Sinks.Many<StreamChunk>> sinks = new ConcurrentHashMap<>();
+
+    /** 当前正在执行的 streamable SKILL 意图名 — StepPreparator 设置，StreamingModelInterceptor 读取，OrchestrationLifecycleListener 清除 */
+    private final AtomicReference<String> currentStreamableIntent = new AtomicReference<>(null);
+
+    /** 读取当前 streamable SKILL 意图名（供 StreamingModelInterceptor 判断是否推送流式 CHUNK） */
+    public String getCurrentStreamableIntent() {
+        return currentStreamableIntent.get();
+    }
+
+    /** 设置当前 streamable SKILL 意图名（StepPreparator 设置 / OrchestrationLifecycleListener 清空） */
+    public void setCurrentStreamableIntent(String intent) {
+        currentStreamableIntent.set(intent);
+    }
 
     /** 注册一个sink，返回sink引用供OrchestrationAgent使用 */
     public Sinks.Many<StreamChunk> register(String graphThreadId) {
