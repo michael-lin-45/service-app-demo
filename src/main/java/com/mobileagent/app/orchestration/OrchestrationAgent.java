@@ -12,7 +12,11 @@ import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.domain.L1ContextSnapshot;
 import com.mobileagent.app.orchestration.bridge.OrchestrationStateBridge;
+import com.mobileagent.app.orchestration.decompose.DecomposeContext;
+import com.mobileagent.app.orchestration.decompose.DecomposeOperationExecutor;
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
+import com.mobileagent.app.orchestration.model.DecomposeOperation;
+import com.mobileagent.app.orchestration.model.DecomposeResult;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
@@ -74,6 +78,7 @@ public class OrchestrationAgent implements DomainHandler {
     private final MemorySessionStateStoreAdapter globalSessionStore;
     private final OrchestrationProperties orchestrationProperties;
     private final StepTypeResolver stepTypeResolver;
+    private final DecomposeOperationExecutor decomposeExecutor;
 
     public OrchestrationAgent(CompiledGraph orchestrationGraph,
                                OrchestrationStateService stateService,
@@ -87,7 +92,8 @@ public class OrchestrationAgent implements DomainHandler {
                                DomainServiceRegistry domainServiceRegistry,
                                MemorySessionStateStoreAdapter globalSessionStore,
                                OrchestrationProperties orchestrationProperties,
-                               StepTypeResolver stepTypeResolver) {
+                               StepTypeResolver stepTypeResolver,
+                               DecomposeOperationExecutor decomposeExecutor) {
         this.orchestrationGraph = orchestrationGraph;
         this.stateService = stateService;
         this.stateBridge = stateBridge;
@@ -101,6 +107,7 @@ public class OrchestrationAgent implements DomainHandler {
         this.globalSessionStore = globalSessionStore;
         this.orchestrationProperties = orchestrationProperties;
         this.stepTypeResolver = stepTypeResolver;
+        this.decomposeExecutor = decomposeExecutor;
     }
 
     // ==================== DomainHandler 实现 ====================
@@ -319,29 +326,13 @@ public class OrchestrationAgent implements DomainHandler {
         }
     }
 
-    // ==================== Level 2: applyDecomposeOperations ====================
+    // ==================== Level 2: applyDecomposeOperations (delegated to DecomposeOperationExecutor) ====================
 
     /**
-     * 将decomposeByIntent的操作列表应用到图状态
+     * 将decomposeByIntent的操作列表应用到图状态 — 委托 DecomposeOperationExecutor 执行
      *
-     * <p>两遍处理：
-     * <ol>
-     *   <li>Pass 1: 创建所有INSERT步骤（生成stepId），应用CANCEL/CANCEL_ALL</li>
-     *   <li>Pass 2: 解析dependsOnIntent → dependsOnStepId，应用ANSWER/MERGE/CONDITION</li>
-     * </ol>
-     *
-     * <p>操作详情：
-     * <ul>
-     *   <li>ANSWER order=1: 设LATEST_USER_INPUT=content, CURRENT_STEP_INDEX=INTERRUPTED步骤的index</li>
-     *   <li>ANSWER order>1: 在INTERRUPTED步骤上设ConditionalAnswer</li>
-     *   <li>MERGE: 找PENDING步骤中intent匹配的，更新rewrittenInput</li>
-     *   <li>INSERT: 从yml intent查找创建新OrchestrationStep，插入INTERRUPTED步骤之后</li>
-     *   <li>CANCEL: 找intent匹配的步骤，有l2ThreadId→cancelSignal=true(归一化)，无→CANCELLED</li>
-     *   <li>CANCEL_ALL: 所有非COMPLETED/SKIPPED步骤，有l2ThreadId→cancelSignal=true，无→CANCELLED</li>
-     *   <li>CONDITION: 同ANSWER + 在INTERRUPTED步骤上设condition</li>
-     * </ul>
-     *
-     * <p>应用完所有操作后，调用 orchestrationGraph.updateState() 修改图状态。
+     * <p>本方法仅负责：读取图状态 → 构建 DecomposeContext → 委托 executor.execute() → 写回图状态。
+     * 所有操作逻辑由 DecomposeOperationExecutor + 4 个策略类处理。
      */
     private void applyDecomposeOperations(String graphThreadId, String userInput, DecomposeResult result) throws Exception {
         RunnableConfig config = RunnableConfig.builder().threadId(graphThreadId).build();
@@ -370,543 +361,22 @@ public class OrchestrationAgent implements DomainHandler {
             }
         }
 
-        // Sort operations by order
-        List<DecomposeOperation> ops = new ArrayList<>(result.getOperations());
-        ops.sort(Comparator.comparingInt(o -> o.getOrder() != 0 ? o.getOrder() : Integer.MAX_VALUE));
-
-        // Get current L2_STEP_THREAD_MAP for cancel unification check
+        // Get current L2_STEP_THREAD_MAP
         @SuppressWarnings("unchecked")
         Map<String, String> existingStepThreadMap = (Map<String, String>) graphState
             .value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(new LinkedHashMap<>());
 
-        // === Pass 1: Create INSERT steps, apply CANCEL/CANCEL_ALL ===
-        // Map: intent → newly inserted stepId (for dependsOnIntent resolution in Pass 2)
-        Map<String, String> insertedIntentToStepId = new LinkedHashMap<>();
-        List<DecomposeOperation> insertOps = new ArrayList<>();
+        // Create context and delegate to executor
+        DecomposeContext context = new DecomposeContext(stepsMutable, currentIdx, interruptedStep,
+            waitingQuestion, existingStepThreadMap, userInput);
 
-        for (DecomposeOperation op : ops) {
-            String type = op.getType();
-            if (type == null) continue;
+        List<DecomposeOperation> ops = new ArrayList<>(result.getOperations());
+        Map<String, Object> updateData = decomposeExecutor.execute(context, ops);
 
-            switch (type) {
-                case "CANCEL_ALL":
-                    // Cancel all non-COMPLETED/SKIPPED steps — unified: has l2ThreadId → cancelSignal, else CANCELLED
-                    for (Object o : stepsMutable) {
-                        if (o instanceof OrchestrationStep s) {
-                            if (s.getStatus() != StepStatus.COMPLETED && s.getStatus() != StepStatus.SKIPPED) {
-                                String threadId = existingStepThreadMap.get(s.getStepId());
-                                if (threadId != null && !threadId.isEmpty()) {
-                                    // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
-                                    s.setCancelSignal(true);
-                                    s.setRewrittenInput("用户取消该操作");
-                                    s.setL2ThreadId(threadId);
-                                    // Keep status as-is (INTERRUPTED/PENDING) so L2GraphTool can pick it up
-                                    log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL_ALL cancelSignal: stepId={} intent={} l2ThreadId={}",
-                                        s.getStepId(), s.getIntent(), threadId);
-                                } else {
-                                    // No L2 subgraph — mark CANCELLED directly, will be skipped
-                                    s.setStatus(StepStatus.CANCELLED);
-                                    s.setCancelReason("用户主动取消");
-                                    log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL_ALL cancelled: stepId={} intent={}",
-                                        s.getStepId(), s.getIntent());
-                                }
-                            }
-                        }
-                    }
-                    break;
-                case "CANCEL":
-                    // Cancel a specific step by intent — find the matching step, not just interruptedStep.
-                    if (op.getIntent() != null) {
-                        // Find the step matching op.getIntent()
-                        OrchestrationStep cancelTarget = null;
-                        for (Object o : stepsMutable) {
-                            if (o instanceof OrchestrationStep s
-                                    && op.getIntent().equals(s.getIntent())
-                                    && s.getStatus() != StepStatus.COMPLETED
-                                    && s.getStatus() != StepStatus.SKIPPED
-                                    && s.getStatus() != StepStatus.CANCELLED) {
-                                cancelTarget = s;
-                                break;
-                            }
-                        }
-                        if (cancelTarget != null) {
-                            String threadId = existingStepThreadMap.get(cancelTarget.getStepId());
-                            if (threadId != null && !threadId.isEmpty()) {
-                                // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
-                                cancelTarget.setCancelSignal(true);
-                                cancelTarget.setRewrittenInput("用户取消该操作");
-                                cancelTarget.setL2ThreadId(threadId);
-                                log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelSignal: stepId={} intent={} l2ThreadId={}",
-                                    cancelTarget.getStepId(), cancelTarget.getIntent(), threadId);
-                            } else {
-                                // No L2 subgraph — mark CANCELLED directly, will be skipped
-                                cancelTarget.setStatus(StepStatus.CANCELLED);
-                                cancelTarget.setCancelReason("用户主动取消");
-                                log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelled: stepId={} intent={}",
-                                    cancelTarget.getStepId(), cancelTarget.getIntent());
-                            }
-                        } else {
-                            log.warn("[OrchestrationAgent.applyDecomposeOperations] CANCEL: no active step found for intent={}", op.getIntent());
-                        }
-                    } else if (interruptedStep != null) {
-                        // No intent specified — cancel the interrupted step (backward compatible)
-                        String threadId = existingStepThreadMap.get(interruptedStep.getStepId());
-                        if (threadId != null && !threadId.isEmpty()) {
-                            interruptedStep.setCancelSignal(true);
-                            interruptedStep.setRewrittenInput("用户取消该操作");
-                            interruptedStep.setL2ThreadId(threadId);
-                            log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelSignal (no intent): stepId={} intent={} l2ThreadId={}",
-                                interruptedStep.getStepId(), interruptedStep.getIntent(), threadId);
-                        } else {
-                            interruptedStep.setStatus(StepStatus.CANCELLED);
-                            interruptedStep.setCancelReason("用户主动取消");
-                            log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelled (no intent): stepId={} intent={}",
-                                interruptedStep.getStepId(), interruptedStep.getIntent());
-                        }
-                    }
-                    break;
-                case "INSERT":
-                    // Check if intent already exists as INTERRUPTED or PENDING step
-                    // If so, convert to ANSWER (INTERRUPTED) or MERGE (PENDING) instead of creating duplicate
-                    String existingIntent = op.getIntent();
-                    boolean converted = false;
-                    if (existingIntent != null) {
-                        for (Object o : stepsMutable) {
-                            if (o instanceof OrchestrationStep s) {
-                                if (existingIntent.equals(s.getIntent())) {
-                                    if (s.getStatus() == StepStatus.INTERRUPTED && interruptedStep != null
-                                            && s.getStepId().equals(interruptedStep.getStepId())) {
-                                        // Same intent as interrupted step → convert to ANSWER
-                                        op.setType("ANSWER");
-                                        converted = true;
-                                        log.info("[OrchestrationAgent.applyDecomposeOperations] INSERT→ANSWER conversion: intent={} matches interrupted step",
-                                            existingIntent);
-                                        break;
-                                    } else if (s.getStatus() == StepStatus.PENDING) {
-                                        // Same intent as PENDING step → convert to MERGE
-                                        op.setType("MERGE");
-                                        converted = true;
-                                        log.info("[OrchestrationAgent.applyDecomposeOperations] INSERT→MERGE conversion: intent={} matches pending step",
-                                            existingIntent);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (!converted) {
-                        insertOps.add(op);
-                    }
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        // Insert INSERT steps after INTERRUPTED step, before existing PENDING steps
-        insertOps.sort(Comparator.comparingInt(o -> o.getOrder() != 0 ? o.getOrder() : Integer.MAX_VALUE));
-        int insertPos = currentIdx + 1; // after INTERRUPTED step
-        int firstInsertIndex = -1;
-        String lastInsertedStepIdForAutoResume = null; // for ConditionalAnswer dependsOn
-        for (DecomposeOperation op : insertOps) {
-            OrchestrationStep newStep = createStepFromIntent(op.getIntent(), op.getContent(), interruptedStep);
-            if (newStep == null) {
-                log.warn("[OrchestrationAgent.applyDecomposeOperations] Cannot create step for intent={}", op.getIntent());
-                continue;
-            }
-            stepsMutable.add(insertPos, newStep);
-            if (firstInsertIndex < 0) firstInsertIndex = insertPos;
-            insertedIntentToStepId.put(op.getIntent(), newStep.getStepId());
-            lastInsertedStepIdForAutoResume = newStep.getStepId();
-            insertPos++;
-            log.info("[OrchestrationAgent.applyDecomposeOperations] INSERT step: stepId={}, intent={}, content={}",
-                newStep.getStepId(), newStep.getIntent(), newStep.getRewrittenInput());
-        }
-
-        // Re-index all steps
-        for (int i = 0; i < stepsMutable.size(); i++) {
-            Object obj = stepsMutable.get(i);
-            if (obj instanceof OrchestrationStep s) {
-                s.setIndex(i);
-            }
-        }
-
-        // === Pass 2: Apply ANSWER, MERGE, CONDITION (resolve dependsOnIntent → dependsOnStepId) ===
-        String answerContent = null;  // for ANSWER order=1
-        boolean hasImmediateAnswer = false;
-
-        // === INSERT auto-resume: when user inserts new intent during INTERRUPTED step,
-        // the new intent executes first, then the INTERRUPTED step auto-resumes.
-        // This matches replan semantics: "先做新的，再回到原来的"。
-        // Set ConditionalAnswer (unconditional) on INTERRUPTED step, dependsOn last INSERT step.
-        // When INSERT completes, conditionCheckNode Phase 2D detects this and auto-resumes INTERRUPTED,
-        // ensuring INTERRUPTED step resumes before other PENDING steps (e.g. TRANSFER).
-        if (interruptedStep != null && !insertOps.isEmpty() && !hasImmediateAnswer
-                && interruptedStep.getConditionalAnswer() == null) {
-            ConditionalAnswer autoResume = new ConditionalAnswer();
-            autoResume.setCondition(null); // unconditional — always resume after INSERT completes
-            autoResume.setAnswerIfMet(interruptedStep.getRewrittenInput()); // keep original input
-            autoResume.setCancelIfNotMet(false);
-            autoResume.setDependsOnStepId(lastInsertedStepIdForAutoResume);
-            interruptedStep.setConditionalAnswer(autoResume);
-            log.info("[OrchestrationAgent.applyDecomposeOperations] Auto-resume ConditionalAnswer set on INTERRUPTED step: stepId={}, dependsOnStepId={} — INSERT completes → INTERRUPTED auto-resumes",
-                interruptedStep.getStepId(), lastInsertedStepIdForAutoResume);
-        }
-
-        for (DecomposeOperation op : ops) {
-            String type = op.getType();
-            if (type == null) continue;
-
-            switch (type) {
-                case "ANSWER":
-                case "CONDITION":
-                    // Validate: ANSWER intent must match the interrupted step's intent
-                    if (interruptedStep != null && op.getIntent() != null
-                            && !op.getIntent().equals(interruptedStep.getIntent())) {
-                        log.warn("[OrchestrationAgent.applyDecomposeOperations] ANSWER intent={} does not match interrupted step intent={}, skipping",
-                            op.getIntent(), interruptedStep.getIntent());
-                        break;
-                    }
-                    if (op.getOrder() <= 1) {
-                        // Immediate answer — set LATEST_USER_INPUT=content, CURRENT_STEP_INDEX=INTERRUPTED step's index
-                        answerContent = op.getContent();
-                        hasImmediateAnswer = true;
-                        // Update INTERRUPTED step's rewrittenInput with answer content
-                        // (StepPreparator reads rewrittenInput, not LATEST_USER_INPUT)
-                        log.info("[OrchestrationAgent.applyDecomposeOperations] ANSWER order=1: interruptedStep={}, stepId={}, intent={}, l2ThreadId={}, waitingQuestion={}, op.content='{}'",
-                            interruptedStep != null, interruptedStep != null ? interruptedStep.getStepId() : "null",
-                            interruptedStep != null ? interruptedStep.getIntent() : "null",
-                            interruptedStep != null ? interruptedStep.getL2ThreadId() : "null",
-                            interruptedStep != null ? interruptedStep.getWaitingQuestion() : "null",
-                            op.getContent());
-                        if (interruptedStep != null && op.getContent() != null) {
-                            // Skill steps (no L2 subgraph): accumulate Q&A history for multi-round ask_user.
-                            // L2 steps: replace rewrittenInput (L2 subgraph has its own checkpoint/resume context).
-                            // Distinction: step.stepType == SKILL → Skill step, L2 → L2 step.
-                            String currentQuestion = interruptedStep.getWaitingQuestion();
-                            String oldRewrittenInput = interruptedStep.getRewrittenInput();
-
-                            if (interruptedStep.getStepType() == StepType.SKILL && currentQuestion != null && !currentQuestion.isEmpty()) {
-                                // Skill step with ask_user: accumulate Q&A so ReactAgent sees full history on resume
-                                String qaEntry = currentQuestion + " → " + op.getContent();
-                                String existingInput = interruptedStep.getRewrittenInput();
-                                if (existingInput != null && existingInput.contains(" → ")) {
-                                    // Already has accumulated Q&A entries, append new entry
-                                    interruptedStep.setRewrittenInput(existingInput + "\n" + qaEntry);
-                                } else {
-                                    // First round: start Q&A accumulation
-                                    interruptedStep.setRewrittenInput(qaEntry);
-                                }
-                                log.info("[OrchestrationAgent] Skill step Q&A accumulated: stepId={}, entry={}",
-                                    interruptedStep.getStepId(), qaEntry);
-                            } else {
-                                // L2 step or no waitingQuestion: replace as before
-                                interruptedStep.setRewrittenInput(op.getContent());
-                                log.info("[OrchestrationAgent] L2 step setRewrittenInput: stepId={}, oldInput='{}', newInput='{}'",
-                                    interruptedStep.getStepId(), oldRewrittenInput, op.getContent());
-                            }
-                        }
-                        // For CONDITION, also set ConditionalAnswer on INTERRUPTED step
-                        if ("CONDITION".equals(type) && interruptedStep != null) {
-                            ConditionalAnswer ca = new ConditionalAnswer();
-                            ca.setCondition(op.getCondition());
-                            ca.setAnswerIfMet(op.getContent());
-                            ca.setCancelIfNotMet(false);
-                            String depStepId = resolveDependsOnStepId(op.getDependsOnIntent(),
-                                insertedIntentToStepId, stepsMutable);
-                            ca.setDependsOnStepId(depStepId);
-                            interruptedStep.setConditionalAnswer(ca);
-                            log.info("[OrchestrationAgent.applyDecomposeOperations] Set ConditionalAnswer on stepId={}: condition={}, answerIfMet={}, dependsOnStepId={}",
-                                interruptedStep.getStepId(), ca.getCondition(), ca.getAnswerIfMet(), ca.getDependsOnStepId());
-                        }
-                    } else {
-                        // Delayed answer (order>1)
-                        if (interruptedStep != null) {
-                            // Always use ConditionalAnswer mechanism — even for unconditional answers.
-                            // condition=null means condition is always met (evaluateCondition returns true).
-                            // dependsOnStepId points to the last INSERT step, so the answer is
-                            // applied when that step completes (PENDING steps run before INTERRUPTED).
-                            ConditionalAnswer ca = new ConditionalAnswer();
-                            ca.setCondition(op.getCondition());  // null for unconditional → always met
-                            ca.setAnswerIfMet(op.getContent());
-                            ca.setCancelIfNotMet(false);
-                            // Resolve dependsOnStepId: use op's dependsOnIntent if provided,
-                            // otherwise default to the LAST inserted step
-                            String depStepId = resolveDependsOnStepId(op.getDependsOnIntent(),
-                                insertedIntentToStepId, stepsMutable);
-                            if (depStepId == null && !insertedIntentToStepId.isEmpty()) {
-                                // No explicit dependsOnIntent — depend on last INSERT step
-                                String lastInsertedStepId = insertedIntentToStepId.values().stream()
-                                    .reduce((first, second) -> second).orElse(null);
-                                depStepId = lastInsertedStepId;
-                            }
-                            ca.setDependsOnStepId(depStepId);
-                            interruptedStep.setConditionalAnswer(ca);
-                            // Also update rewrittenInput so StepPreparator has the answer
-                            if (op.getContent() != null) {
-                                interruptedStep.setRewrittenInput(op.getContent());
-                            }
-                            log.info("[OrchestrationAgent.applyDecomposeOperations] Delayed answer (condition={}): stepId={}, answerIfMet={}, dependsOnStepId={}",
-                                op.getCondition(), interruptedStep.getStepId(), ca.getAnswerIfMet(), ca.getDependsOnStepId());
-                        }
-                    }
-                    break;
-                case "MERGE":
-                    // Find PENDING/INTERRUPTED step with matching intent, update rewrittenInput with content
-                    // Also preserve condition/dependsOn/answerIfNotMet if present (e.g. from INSERT→MERGE conversion)
-                    if (op.getIntent() != null) {
-                        for (Object o : stepsMutable) {
-                            if (o instanceof OrchestrationStep s) {
-                                if (op.getIntent().equals(s.getIntent())
-                                        && (s.getStatus() == StepStatus.PENDING || s.getStatus() == StepStatus.INTERRUPTED)) {
-                                    // Merge rewrittenInput: if op.content is a partial update,
-                                    // combine with existing input; otherwise use op.content as-is
-                                    String existing = s.getRewrittenInput() != null ? s.getRewrittenInput() : "";
-                                    String merged;
-                                    if (op.getContent() != null && !op.getContent().isBlank()) {
-                                        // If existing input has product/context info that op.content lacks,
-                                        // prepend existing context to avoid losing info
-                                        if (!existing.isEmpty() && !op.getContent().contains(existing)
-                                                && !existing.contains(op.getContent())) {
-                                            // Semantic merge: existing provides context, op provides update
-                                            // e.g. existing="买入一些朝朝盈" + content="买入600股" → "买600股朝朝盈"
-                                            // We trust the LLM's content to be the merged result if it's rich enough;
-                                            // otherwise, concatenate with context preservation
-                                            merged = existing + "，" + op.getContent();
-                                        } else {
-                                            merged = op.getContent();
-                                        }
-                                    } else {
-                                        merged = existing;
-                                    }
-                                    s.setRewrittenInput(merged);
-                                    log.info("[OrchestrationAgent.applyDecomposeOperations] MERGE stepId={}: rewrittenInput='{}' → '{}'",
-                                        s.getStepId(), existing, merged);
-
-                                    // Preserve condition/dependsOn if present (from INSERT→MERGE conversion)
-                                    if (op.getCondition() != null && !op.getCondition().isBlank()) {
-                                        s.setCondition(op.getCondition());
-                                        String depStepId = resolveDependsOnStepId(op.getDependsOnIntent(),
-                                            insertedIntentToStepId, stepsMutable);
-                                        if (depStepId != null) {
-                                            s.setDependsOnStepIds(depStepId);
-                                        }
-                                        log.info("[OrchestrationAgent.applyDecomposeOperations] MERGE condition on stepId={}: condition={}, dependsOnStepId={}",
-                                            s.getStepId(), op.getCondition(), depStepId);
-                                    }
-                                    // Preserve answerIfNotMet if present — store as ConditionalAnswer on the step
-                                    if (op.getCondition() != null && !op.getCondition().isBlank()
-                                            && op.getAnswerIfNotMet() != null && !op.getAnswerIfNotMet().isBlank()) {
-                                        ConditionalAnswer ca = new ConditionalAnswer();
-                                        ca.setCondition(op.getCondition());
-                                        ca.setAnswerIfMet(merged);
-                                        ca.setCancelIfNotMet(true); // condition not met → skip this step
-                                        String depStepId = resolveDependsOnStepId(op.getDependsOnIntent(),
-                                            insertedIntentToStepId, stepsMutable);
-                                        ca.setDependsOnStepId(depStepId);
-                                        s.setConditionalAnswer(ca);
-                                        log.info("[OrchestrationAgent.applyDecomposeOperations] MERGE ConditionalAnswer on stepId={}: condition={}, answerIfMet={}, cancelIfNotMet=true, dependsOnStepId={}",
-                                            s.getStepId(), ca.getCondition(), ca.getAnswerIfMet(), ca.getDependsOnStepId());
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        // === Re-sort PENDING steps after INTERRUPTED step based on LLM's order field ===
-        // When decompose produces a mix of INSERT (new steps at currentIdx+1) and MERGE (existing steps at original position),
-        // the list index may not reflect the user's intended execution order.
-        // E.g. MERGE(PURCHASE, order=2) stays at index 3, INSERT(INTERPRET, order=3) inserted at index 2
-        //      → INTERPRET executes before PURCHASE, but user said PURCHASE first.
-        // Fix: re-sort PENDING steps after INTERRUPTED step by the LLM's `order` field.
-        Map<String, Integer> stepOrderMap = new LinkedHashMap<>();
-        for (DecomposeOperation op : ops) {
-            if (op.getOrder() > 0 && op.getType() != null) {
-                switch (op.getType()) {
-                    case "INSERT":
-                        String insertStepId = insertedIntentToStepId.get(op.getIntent());
-                        if (insertStepId != null) {
-                            stepOrderMap.put(insertStepId, op.getOrder());
-                        }
-                        break;
-                    case "MERGE":
-                        if (op.getIntent() != null) {
-                            for (Object o : stepsMutable) {
-                                if (o instanceof OrchestrationStep s
-                                        && op.getIntent().equals(s.getIntent())
-                                        && (s.getStatus() == StepStatus.PENDING || s.getStatus() == StepStatus.INTERRUPTED)) {
-                                    stepOrderMap.put(s.getStepId(), op.getOrder());
-                                    break;
-                                }
-                            }
-                        }
-                        break;
-                    default:
-                        break;
-                }
-            }
-        }
-
-        if (!stepOrderMap.isEmpty() && currentIdx < stepsMutable.size() - 1) {
-            List<Object> beforeCurrent = new ArrayList<>(stepsMutable.subList(0, currentIdx + 1));
-            List<Object> afterCurrent = new ArrayList<>(stepsMutable.subList(currentIdx + 1, stepsMutable.size()));
-
-            afterCurrent.sort((a, b) -> {
-                OrchestrationStep sa = a instanceof OrchestrationStep ? (OrchestrationStep) a : null;
-                OrchestrationStep sb = b instanceof OrchestrationStep ? (OrchestrationStep) b : null;
-                if (sa == null || sb == null) return 0;
-                Integer orderA = stepOrderMap.get(sa.getStepId());
-                Integer orderB = stepOrderMap.get(sb.getStepId());
-                if (orderA != null && orderB != null) return orderA.compareTo(orderB);
-                // At least one step not in this decompose batch — keep current relative position
-                return Integer.compare(sa.getIndex(), sb.getIndex());
-            });
-
-            stepsMutable.clear();
-            stepsMutable.addAll(beforeCurrent);
-            stepsMutable.addAll(afterCurrent);
-
-            // Re-index all steps after re-sort
-            for (int i = 0; i < stepsMutable.size(); i++) {
-                Object obj = stepsMutable.get(i);
-                if (obj instanceof OrchestrationStep s) {
-                    s.setIndex(i);
-                }
-            }
-
-            // Update firstInsertIndex: it may have moved after re-sort
-            if (firstInsertIndex >= 0) {
-                for (int i = currentIdx + 1; i < stepsMutable.size(); i++) {
-                    Object obj = stepsMutable.get(i);
-                    if (obj instanceof OrchestrationStep s && insertedIntentToStepId.containsValue(s.getStepId())) {
-                        firstInsertIndex = i;
-                        break;
-                    }
-                }
-            }
-
-            log.info("[OrchestrationAgent.applyDecomposeOperations] Re-sorted steps by user order: stepOrderMap={}", stepOrderMap);
-        }
-
-        // === Sanity check: did any operation actually take effect? ===
-        // If all operations referenced unknown intents or matched nothing,
-        // no state change happened — throw to trigger Level 3 replan.
-        boolean anyApplied = hasImmediateAnswer || firstInsertIndex >= 0;
-        boolean hasCancelSignalStep = false;
-        if (!anyApplied) {
-            // Check if CANCEL/CANCEL_ALL or MERGE actually modified anything
-            for (Object o : stepsMutable) {
-                if (o instanceof OrchestrationStep s) {
-                    if (s.getStatus() == StepStatus.CANCELLED
-                            || s.isCancelSignal()
-                            || (s.getConditionalAnswer() != null && s.getStatus() == StepStatus.INTERRUPTED)) {
-                        anyApplied = true;
-                        if (s.isCancelSignal()) {
-                            hasCancelSignalStep = true;
-                        }
-                    }
-                }
-            }
-        } else {
-            // Also check for cancelSignal steps when ANSWER/INSERT exist
-            for (Object o : stepsMutable) {
-                if (o instanceof OrchestrationStep s && s.isCancelSignal()) {
-                    hasCancelSignalStep = true;
-                    break;
-                }
-            }
-        }
-        if (!anyApplied) {
-            throw new IllegalStateException(
-                "No decompose operations could be applied (all intents unknown or no matching steps)");
-        }
-
-        // === Update graph state ===
-        Map<String, Object> updateData = new LinkedHashMap<>();
-        updateData.put(OrchestrationStateKeys.STEPS, stepsMutable);
-
-        // Find first cancelSignal step index (for routing when no ANSWER/INSERT)
-        // Skip COMPLETED/SKIPPED/CANCELLED steps — their cancelSignal is stale (already processed by L2GraphTool)
-        int firstCancelSignalIndex = -1;
-        String firstCancelSignalStepId = null;
-        for (Object o : stepsMutable) {
-            if (o instanceof OrchestrationStep s && s.isCancelSignal()
-                    && s.getStatus() != StepStatus.COMPLETED
-                    && s.getStatus() != StepStatus.SKIPPED
-                    && s.getStatus() != StepStatus.CANCELLED) {
-                firstCancelSignalIndex = s.getIndex();
-                firstCancelSignalStepId = s.getStepId();
-                break;
-            }
-        }
-
-        if (hasImmediateAnswer) {
-            // ANSWER order=1: resume INTERRUPTED step with answer content
-            updateData.put(OrchestrationStateKeys.LATEST_USER_INPUT, answerContent);
-            updateData.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, currentIdx);
-            updateData.put(OrchestrationStateKeys.WAITING_QUESTION, "");
-            updateData.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
-            updateData.put("messages", List.of(new UserMessage(answerContent)));
-        } else if (firstInsertIndex >= 0) {
-            // No immediate answer but INSERTs exist — execute first INSERT step
-            // MUST clear WAITING_STEP_ID: new INSERT steps have no L2 subgraph to resume.
-            // Without this, L2GraphTool reads old WAITING_STEP_ID (e.g. cancelled WEALTH_PURCHASE's s-1),
-            // finds the old L2 threadId, and tries to resume a wrong subgraph with wrong intent → ERROR.
-            updateData.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, firstInsertIndex);
-            updateData.put(OrchestrationStateKeys.WAITING_QUESTION, "");
-            updateData.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
-            updateData.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
-            updateData.put("messages", List.of(new UserMessage(userInput)));
-        } else if (firstCancelSignalIndex >= 0) {
-            // No ANSWER/INSERT but cancelSignal steps exist — route to cancel step so L2GraphTool can
-            // execute executeCancelStep() → GES.cancelGraph() → clean L2 termination
-            updateData.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, firstCancelSignalIndex);
-            updateData.put(OrchestrationStateKeys.WAITING_QUESTION, "");
-            updateData.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
-            updateData.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
-            updateData.put("messages", List.of(new UserMessage(userInput)));
-            log.info("[OrchestrationAgent.applyDecomposeOperations] Routing to cancelSignal step: index={}, stepId={}",
-                firstCancelSignalIndex, firstCancelSignalStepId);
-        } else {
-            // No ANSWER, no INSERT, no cancelSignal (e.g. MERGE-only, pure CANCEL of PENDING) — clear WAITING_QUESTION, let graph route
-            updateData.put(OrchestrationStateKeys.WAITING_QUESTION, "");
-            updateData.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
-            updateData.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
-            updateData.put("messages", List.of(new UserMessage(userInput)));
-        }
-
-        // Clean up: remove threadId entries for truly CANCELLED steps (no L2 to cancel, won't resume)
-        // But KEEP threadId entries for cancelSignal steps — L2GraphTool needs them to call GES.cancelGraph()
-        @SuppressWarnings("unchecked")
-        Map<String, String> stepThreadMap = (Map<String, String>) graphState.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
-        if (stepThreadMap != null) {
-            Set<String> cancelledStepIds = new LinkedHashSet<>();
-            for (Object o : stepsMutable) {
-                if (o instanceof OrchestrationStep s && s.getStatus() == StepStatus.CANCELLED) {
-                    // Only remove truly CANCELLED steps (no active L2 subgraph)
-                    // cancelSignal steps keep their threadId for L2GraphTool cancel flow
-                    cancelledStepIds.add(s.getStepId());
-                }
-            }
-            if (!cancelledStepIds.isEmpty()) {
-                // Must create a mutable copy for removal, then put into updateData
-                Map<String, String> mutableMap = new LinkedHashMap<>(stepThreadMap);
-                mutableMap.keySet().removeAll(cancelledStepIds);
-                updateData.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, mutableMap);
-                log.info("[OrchestrationAgent.applyDecomposeOperations] Cleaned {} cancelled stepIds from L2_STEP_THREAD_MAP",
-                    cancelledStepIds.size());
-            }
-        }
-
+        // Apply state update to graph
         orchestrationGraph.updateState(config, updateData, null);
         log.info("[OrchestrationAgent.applyDecomposeOperations] Updated graph state: steps={}, hasImmediateAnswer={}, firstInsertIndex={}, currentIdx={}",
-            stepsMutable.size(), hasImmediateAnswer, firstInsertIndex, currentIdx);
+            stepsMutable.size(), context.isHasImmediateAnswer(), context.getFirstInsertIndex(), currentIdx);
 
         // ★ 打印 decompose 后的完整步骤状态（调试必备）
         log.info("[OrchestrationAgent.applyDecomposeOperations] ========== DECOMPOSED STEPS ({} steps) ==========", stepsMutable.size());
@@ -923,90 +393,6 @@ public class OrchestrationAgent implements DomainHandler {
             }
         }
         log.info("[OrchestrationAgent.applyDecomposeOperations] ========== END DECOMPOSED STEPS ==========");
-    }
-
-    /**
-     * Resolve dependsOnIntent to a concrete stepId.
-     * Supports comma-separated intents (e.g., "BILL_QUERY,WEALTH_FILTER") →
-     * comma-separated stepIds (e.g., "s-0,s-1").
-     *
-     * Checks newly inserted steps first, then existing steps with matching intent.
-     */
-    private String resolveDependsOnStepId(String dependsOnIntent,
-                                            Map<String, String> insertedIntentToStepId,
-                                            List<Object> stepsMutable) {
-        if (dependsOnIntent == null || dependsOnIntent.isEmpty()) return null;
-
-        // Single intent — fast path
-        if (!dependsOnIntent.contains(",")) {
-            return resolveSingleDependsOnIntent(dependsOnIntent, insertedIntentToStepId, stepsMutable);
-        }
-
-        // Comma-separated intents — resolve each and join
-        String[] intents = dependsOnIntent.split("\\s*,\\s*");
-        List<String> resolvedStepIds = new ArrayList<>();
-        for (String intent : intents) {
-            if (intent.isEmpty()) continue;
-            String stepId = resolveSingleDependsOnIntent(intent, insertedIntentToStepId, stepsMutable);
-            if (stepId != null) {
-                resolvedStepIds.add(stepId);
-            } else {
-                log.warn("[OrchestrationAgent.resolveDependsOnStepId] Cannot resolve intent: {}", intent);
-            }
-        }
-        return resolvedStepIds.isEmpty() ? null : String.join(",", resolvedStepIds);
-    }
-
-    /**
-     * Resolve a single intent to its stepId.
-     */
-    private String resolveSingleDependsOnIntent(String intent,
-                                                  Map<String, String> insertedIntentToStepId,
-                                                  List<Object> stepsMutable) {
-        // Check newly inserted steps first
-        String stepId = insertedIntentToStepId.get(intent);
-        if (stepId != null) return stepId;
-
-        // Check existing steps
-        for (Object o : stepsMutable) {
-            if (o instanceof OrchestrationStep s) {
-                if (intent.equals(s.getIntent())) {
-                    return s.getStepId();
-                }
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Create a new OrchestrationStep from yml intent lookup.
-     * Looks up intent in routing.intents (SubGraphProperties) to get domain/description.
-     */
-    private OrchestrationStep createStepFromIntent(String intentName, String content,
-                                                     OrchestrationStep interruptedStep) {
-        if (intentName == null || intentName.isEmpty()) return null;
-
-        SubGraphProperties.SubGraphConfigProps intentConfig = null;
-        for (SubGraphProperties.SubGraphConfigProps intent : subGraphProperties.getIntents()) {
-            if (intentName.equals(intent.getName())) {
-                intentConfig = intent;
-                break;
-            }
-        }
-        if (intentConfig == null) {
-            log.warn("[OrchestrationAgent.createStepFromIntent] Intent not found in routing.intents: {}", intentName);
-            return null;
-        }
-
-        OrchestrationStep step = new OrchestrationStep();
-        step.setStepId("s-ins-" + Integer.toHexString((int)(System.nanoTime() & 0xFFFFFF)));
-        step.setDomain(intentConfig.getDomain());
-        step.setIntent(intentConfig.getName());
-        step.setDescription(intentConfig.getDescription());
-        step.setRewrittenInput(content);
-        step.setStatus(StepStatus.PENDING);
-        step.setStepType(stepTypeResolver.resolve(intentConfig.getName()));
-        return step;
     }
 
     // ==================== Level 3: buildReplanData ====================
@@ -1495,30 +881,5 @@ public class OrchestrationAgent implements DomainHandler {
         } catch (Exception e) {
             log.debug("[OrchestrationAgent.syncState] Error", e);
         }
-    }
-
-    // ==================== decomposeByIntent 内部数据结构 ====================
-
-    /**
-     * decomposeByIntent LLM返回的拆解结果
-     */
-    @Data
-    static class DecomposeResult {
-        List<DecomposeOperation> operations = new ArrayList<>();
-        boolean needsReplan = false;
-    }
-
-    /**
-     * 单个拆解操作
-     */
-    @Data
-    static class DecomposeOperation {
-        String type;          // ANSWER / MERGE / INSERT / CANCEL / CANCEL_ALL / REPLAN / CONDITION
-        String intent;
-        String content;
-        String condition;
-        String dependsOnIntent;
-        String answerIfNotMet;
-        int order;
     }
 }
