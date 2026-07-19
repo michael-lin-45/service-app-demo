@@ -14,8 +14,9 @@ public class OrchestrationStep implements Serializable {
     private String rewrittenInput;  // 自包含输入（Agent只看到这个）
     private String condition;       // "余额>50000"
     private StepStatus status;
-    private String dependsOnStepIndex;
+    private String dependsOnStepIds;
     private String cancelReason;
+    private StepType stepType;            // P2 — Step type for explicit L2/SKILL distinction (replaces l2ThreadId proxy)
 
     // Phase 2A — stepId线程管理 + 打岔恢复
     private String waitingQuestion;            // L2中断时保存的问题（从全局WAITING_QUESTION移到步骤级）
