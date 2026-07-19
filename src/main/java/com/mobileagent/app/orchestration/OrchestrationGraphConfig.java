@@ -450,9 +450,6 @@ public class OrchestrationGraphConfig {
         strategies.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, new ReplaceStrategy());
         strategies.put(OrchestrationStateKeys.CANCELLED_L1_INTENTS, new ReplaceStrategy());
 
-            // 路由信号
-            strategies.put(OrchestrationStateKeys.WAITING_STEP_INDEX, new ReplaceStrategy());
-
             // ReactAgent outputKey — 必须注册否则 output 写入丢失
             strategies.put("orch_plan", new ReplaceStrategy());
             strategies.put("orch_outputContent", new ReplaceStrategy());

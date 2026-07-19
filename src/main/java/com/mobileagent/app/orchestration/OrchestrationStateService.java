@@ -38,27 +38,17 @@ public class OrchestrationStateService {
         store.put(sessionId, state);
     }
 
-    public void enqueuePendingInput(String sessionId, String userInput) {
-        OrchestrationState state = store.get(sessionId);
-        if (state != null) {
-            state.getPendingInputs().add(userInput);
-        }
-    }
-
     /**
      * 编排状态 — OverAllState的外部视图
      * OverAllState是唯一真源，此对象用于handle()等外部API判断路由
      *
-     * <p>只保留有读取者的字段：status, waitingQuestion, graphThreadId, pendingInputs, lastActiveTime
+     * <p>只保留有读取者的字段：status, waitingQuestion, graphThreadId, lastActiveTime
      */
     @Data
     public static class OrchestrationState {
         private OrchestrationStatus status = OrchestrationStatus.PLANNING;
         private String waitingQuestion;
         private String graphThreadId; // 编排图的threadId，用于resume
-
-        // Pending input queue (for EXECUTING state interruptions)
-        private LinkedList<String> pendingInputs = new LinkedList<>();
 
         // Expiry
         private long lastActiveTime = System.currentTimeMillis();

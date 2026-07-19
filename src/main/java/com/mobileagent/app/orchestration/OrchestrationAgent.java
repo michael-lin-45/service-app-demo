@@ -104,12 +104,11 @@ public class OrchestrationAgent implements DomainHandler {
     public Flux<StreamChunk> handle(String sessionId, String userInput) {
         OrchestrationStateService.OrchestrationState state = stateService.getOrCheckExpired(sessionId);
 
-        // EXECUTING: 当前步骤正在执行，将用户输入入队等待
+        // EXECUTING: 当前步骤正在执行，用户输入暂不处理
         if (state != null && state.getStatus() == OrchestrationStatus.EXECUTING) {
-            stateService.enqueuePendingInput(sessionId, userInput);
-            log.info("[OrchestrationAgent.handle] Session={} EXECUTING, enqueued pending input", sessionId);
+            log.info("[OrchestrationAgent.handle] Session={} EXECUTING, input dropped (no pending queue)", sessionId);
             return Flux.just(StreamChunk.chunk("ORCHESTRATION",
-                "收到您的消息，当前步骤完成后将处理。"));
+                "当前步骤执行中，请稍候..."));
         }
 
         // WAITING_USER: 恢复编排 — decomposeByIntent 4级fallback链

@@ -32,10 +32,6 @@ public class OrchestrationStateBridge {
     }
 
     private OrchestrationStatus mapStatus(String status) {
-        try {
-            return OrchestrationStatus.valueOf(status);
-        } catch (Exception e) {
-            return OrchestrationStatus.EXECUTING; // default
-        }
+        return OrchestrationStatus.valueOf(status);
     }
 }

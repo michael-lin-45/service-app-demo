@@ -391,24 +391,6 @@ public class L2GraphTool implements StateAwareToolCallback {
         return toolName.substring(0, toolName.indexOf("_")).toUpperCase();
     }
 
-    private String readUserRawInput(ToolContext toolContext, String fallback) {
-        if (orchestrationGraphRef == null || orchestrationGraphRef.get() == null) return fallback;
-        try {
-            String threadId = ToolContextHelper.getConfig(toolContext).flatMap(RunnableConfig::threadId).orElse(null);
-            if (threadId == null || threadId.isEmpty()) return fallback;
-            var snapshot = orchestrationGraphRef.get().getState(RunnableConfig.builder().threadId(threadId).build());
-            if (snapshot == null || snapshot.state() == null) return fallback;
-            Object val = snapshot.state().value(OrchestrationStateKeys.LATEST_USER_INPUT).orElse(null);
-            if (val != null && !val.toString().isEmpty()) {
-                log.info("[L2GraphTool] User raw input from orchestration state: {}", val);
-                return val.toString();
-            }
-        } catch (Exception e) {
-            log.warn("[L2GraphTool] Failed to read user raw input: {}", e.getMessage());
-        }
-        return fallback;
-    }
-
     // ===== Phase 2A: stepId → threadId management =====
 
     /**

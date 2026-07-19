@@ -39,7 +39,6 @@ public final class OrchestrationStateKeys {
 
     // 步骤级等待状态
     public static final String WAITING_STEP_ID = "orch_waitingStepId";
-    public static final String WAITING_STEP_INDEX = "orch_waitingStepIndex";
 
     // 条件性回答自动恢复信号 (conditionCheckNode 设置, routeAfterCondition 消费, 下一轮 conditionCheckNode 清除)
     public static final String AUTO_RESUME_STEP_ID = "_autoResumeStepId";
