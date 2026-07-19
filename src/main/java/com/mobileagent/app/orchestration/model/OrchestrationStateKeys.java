@@ -1,5 +1,8 @@
 package com.mobileagent.app.orchestration.model;
 
+import java.util.List;
+import java.util.Map;
+
 /**
  * OverAllState key constants for the orchestration StateGraph.
  */
@@ -44,7 +47,34 @@ public final class OrchestrationStateKeys {
     public static final String AUTO_RESUME_STEP_ID = "_autoResumeStepId";
     public static final String AUTO_RESUME_ANSWER = "_autoResumeAnswer";
 
+    // Graph thread ID — OrchestrationAgent 写入，供 conditionCheckNode 内 SSE emitter 使用
+    // 等价于 RunnableConfig.threadId()，但 node action 无需 RunnableConfig 即可访问
+    public static final String GRAPH_THREAD_ID = "_graphThreadId";
+
     // L1 取消意图领养 — scanL1Interrupts 检测到取消信号时写入，StepPreparator 消费后清除
     // 类型: List<Map<String,String>> 每项含 intent/domain/threadId
     public static final String CANCELLED_L1_INTENTS = "orch_cancelledL1Intents";
+
+    /**
+     * Extract current OrchestrationStep from graph state.
+     * Shared utility for OrchestrationLifecycleListener and OrchestrationCondition.
+     *
+     * <p>Reads {@link #CURRENT_STEP_INDEX} and returns the step at that index from
+     * {@link #STEPS}. Returns {@code null} if state is malformed or index is out of bounds.
+     */
+    public static OrchestrationStep extractCurrentStep(Map<String, Object> state) {
+        if (state == null) return null;
+        try {
+            Object idxObj = state.getOrDefault(CURRENT_STEP_INDEX, 0);
+            int currentIdx = idxObj instanceof Number ? ((Number) idxObj).intValue() : 0;
+            Object stepsObj = state.getOrDefault(STEPS, List.of());
+            if (!(stepsObj instanceof List<?>)) return null;
+            List<?> steps = (List<?>) stepsObj;
+            if (currentIdx < 0 || currentIdx >= steps.size()) return null;
+            Object obj = steps.get(currentIdx);
+            return obj instanceof OrchestrationStep ? (OrchestrationStep) obj : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
 }

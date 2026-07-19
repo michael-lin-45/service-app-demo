@@ -12,8 +12,6 @@ import org.springframework.ai.chat.model.ChatResponse;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
-import java.util.function.Supplier;
-
 /**
  * 统一流式模型拦截器 — 将 ReactAgent 的模型输出推送到 SSE 通道
  *
@@ -22,7 +20,7 @@ import java.util.function.Supplier;
  *   <li>{@link StreamingMode#SKILL} — streamable SKILL agent 的最终文本输出。
  *       过滤 tool-call 轮次（只推非 tool-call 的 AssistantMessage），
  *       推送 {@link StreamChunk#chunk} (CHUNK 类型)，
- *       不自动推 done（由 OrchestrationCondition 推 streamingDone）。</li>
+ *       不自动推 done（由 OrchestrationLifecycleListener 推 streamingDone）。</li>
  *   <li>{@link StreamingMode#THINK} — PlannerAgent 的 LLM 思考过程。
  *       无 tool-call 过滤（PlannerAgent 无工具），
  *       推送 {@link StreamChunk#think} (THINK 类型)，
@@ -30,10 +28,10 @@ import java.util.function.Supplier;
  * </ul>
  *
  * <h3>Intent 来源</h3>
- * <p>通过 {@link Supplier} 懒加载：
+ * <p>P3 重构后，intent 通过 {@link StepResultSinkRegistry#getCurrentStreamableIntent()} 读取：
  * <ul>
- *   <li>SKILL: {@code currentStreamableIntent::get} — 由 StepPreparator 设置，OrchestrationCondition 清除</li>
- *   <li>THINK: {@code () -> "PLANNING"} — 常量</li>
+ *   <li>SKILL: sinkRegistry.currentStreamableIntent — 由 StepPreparator 设置，OrchestrationLifecycleListener 清除</li>
+ *   <li>THINK: 常量 "PLANNING"</li>
  * </ul>
  *
  * <h3>替代关系</h3>
@@ -44,14 +42,11 @@ public class StreamingModelInterceptor extends ModelInterceptor {
 
     private final StepResultSinkRegistry sinkRegistry;
     private final StreamingMode mode;
-    private final Supplier<String> intentSupplier;
 
     public StreamingModelInterceptor(StepResultSinkRegistry sinkRegistry,
-                                      StreamingMode mode,
-                                      Supplier<String> intentSupplier) {
+                                       StreamingMode mode) {
         this.sinkRegistry = sinkRegistry;
         this.mode = mode;
-        this.intentSupplier = intentSupplier;
     }
 
     @Override
@@ -63,7 +58,7 @@ public class StreamingModelInterceptor extends ModelInterceptor {
     public ModelResponse interceptModel(ModelRequest request, ModelCallHandler handler) {
         ModelResponse response = handler.call(request);
 
-        String intent = intentSupplier.get();
+        String intent = resolveIntent();
         if (intent == null) {
             return response;  // SKILL 模式 + 无当前 streamable intent → 跳过
         }
@@ -119,6 +114,17 @@ public class StreamingModelInterceptor extends ModelInterceptor {
         return response;
     }
 
+    /**
+     * 解析当前 intent — SKILL 模式从 sinkRegistry 读取 streamable intent，THINK 模式返回常量。
+     * SKILL 模式下若 currentStreamableIntent 为空（非 streamable SKILL 或步骤已完成），返回 null 跳过推送。
+     */
+    private String resolveIntent() {
+        if (mode == StreamingMode.THINK) {
+            return "PLANNING";
+        }
+        return sinkRegistry.getCurrentStreamableIntent();
+    }
+
     /** SKILL 模式：只推非 tool-call 的 AssistantMessage（最终文本输出）。THINK 模式：全部推送。 */
     private boolean shouldStream(AssistantMessage am) {
         if (mode == StreamingMode.THINK) {
@@ -135,7 +141,7 @@ public class StreamingModelInterceptor extends ModelInterceptor {
                 ? StreamChunk.think(intent, text)
                 : StreamChunk.chunk(intent, text);
             var emitResult = sink.tryEmitNext(chunk);
-            log.info("[{}] Pushed {} chars to SSE for intent={}, emitResult={}",
+            log.debug("[{}] Pushed {} chars to SSE for intent={}, emitResult={}",
                 mode, text.length(), intent, emitResult);
         } else {
             log.warn("[{}] No active sink for intent={}", mode, intent);

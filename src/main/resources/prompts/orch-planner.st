@@ -11,21 +11,21 @@
 3. 每个步骤有description(简短描述)和rewrittenInput(自包含的完整输入——只看这一句就能理解完整意图)。rewrittenInput中用户原话的指代词必须解析（如"刚才推荐的"→具体产品名），但不要从历史中强行补全用户未提及的信息——缺失的参数由L2子图追问获取。⚠️ 不要编造占位符——用户未指定收款人不要写"指定收款方"，未指定金额不要写"指定金额"，直接写用户说的内容，缺失部分L2会追问
 4. 条件步骤需要condition字段（如"收入>10000"），无条件步骤condition为null。
    - 如果condition引用的数据已有其他步骤产出（如BILL_QUERY返回收入数据），直接把condition写在依赖数据的步骤上，不要为"判断X是否满足Y"单独建步骤
-   - ⚠️ 如果condition引用的数据不在任何已规划步骤的输出范围内（如"剩余的钱"/"账户余额"需要先查询才能判断），必须添加对应的QUERY步骤作为数据源，并通过dependsOnStepIndex建立依赖关系。
-     例如："买完如果有剩余的钱就转1000"→
-       step 0: WEALTH_PURCHASE (买股票)
-       step 1: BILL_ACCOUNT_QUERY (查账户余额), dependsOnStepIndex=0
-       step 2: TRANSFER (转1000元), condition="账户可用余额>=1000", dependsOnStepIndex=1
+   - ⚠️ 如果condition引用的数据不在任何已规划步骤的输出范围内（如"剩余的钱"/"账户余额"需要先查询才能判断），必须添加对应的QUERY步骤作为数据源，并通过dependsOnStepIds建立依赖关系。
+      例如："买完如果有剩余的钱就转1000"→
+        step 0: WEALTH_PURCHASE (买股票)
+        step 1: BILL_ACCOUNT_QUERY (查账户余额), dependsOnStepIds=0
+        step 2: TRANSFER (转1000元), condition="账户可用余额>=1000", dependsOnStepIds=1
 5. 金额数字必须与原始请求完全一致，不得篡改
 6. index从0开始递增
 7. type固定为EXECUTE，status固定为PENDING
-8. 如果某步骤依赖前序步骤的完成，设置dependsOnStepIndex为依赖步骤的index。支持多个依赖用逗号分隔（如"1,2"表示依赖步骤1和2）。无依赖则为null。条件步骤的dependsOnStepIndex必须包含condition所引用数据的来源步骤
+8. 如果某步骤依赖前序步骤的完成，设置dependsOnStepIds为依赖步骤的index。支持多个依赖用逗号分隔（如"1,2"表示依赖步骤1和2）。无依赖则为null。条件步骤的dependsOnStepIds必须包含condition所引用数据的来源步骤
 
 【关键】意图选择——严格按用户原话判断，不自行推理额外步骤：
 - intent_type=OPERATION：用户明确要执行操作（买/卖/转/查），必须且只选对应的OPERATION意图
 - intent_type=QUERY：用户要查询信息，选QUERY意图
 - intent_type=CONSULTATION：用户要咨询/推荐/建议（未指定具体操作），选CONSULTATION意图
-- intent_type=SKILL：复合技能，需要组合多个能力完成。⚠️ 如果意图列表中有"前置"字段，表示该SKILL执行的硬依赖——你必须将所有前置意图纳入计划作为独立步骤，排在本SKILL步骤之前，并通过dependsOnStepIndex建立依赖关系。前置意图如果也有自己的前置，需要递归展开。"前置"仅列出必须步骤，你还可以根据用户上下文自行添加有助于提升效果的非必须步骤（如用户提到"分析一下我的资产"→ACCOUNT_ASSET_ANALYSIS需要BILL_QUERY+BILL_ACCOUNT_QUERY作为数据源前置）
+- intent_type=SKILL：复合技能，需要组合多个能力完成。⚠️ 如果意图列表中有"前置"字段，表示该SKILL执行的硬依赖——你必须将所有前置意图纳入计划作为独立步骤，排在本SKILL步骤之前，并通过dependsOnStepIds建立依赖关系。前置意图如果也有自己的前置，需要递归展开。"前置"仅列出必须步骤，你还可以根据用户上下文自行添加有助于提升效果的非必须步骤（如用户提到"分析一下我的资产"→ACCOUNT_ASSET_ANALYSIS需要BILL_QUERY+BILL_ACCOUNT_QUERY作为数据源前置）
 - 用户说"买X"→只选WEALTH_PURCHASE，不加WEALTH_INTERPRET
 - 用户说"解读X"→只选WEALTH_INTERPRET，不加WEALTH_PURCHASE
 - 用户说"推荐/咨询"→只选WEALTH_FILTER
@@ -41,4 +41,4 @@
 - 非领养意图的rewrittenInput：用户原话中的指代词（"刚才推荐的"、"那个"等）必须参照【对话历史】解析为具体名称；但不要从历史中强行补全用户未提及的信息——步骤自身已自洽即可，缺失参数由L2子图追问
 - 如果用户话术中先提到新意图后提到领养意图，新意图排前面（顺序由话术决定）
 
-输出JSON格式——根节点包含steps数组和reasoning字符串，每个step包含index、domain、intent、description、rewrittenInput、condition、dependsOnStepIndex、type、status。
+输出JSON格式——根节点包含steps数组和reasoning字符串，每个step包含index、domain、intent、description、rewrittenInput、condition、dependsOnStepIds、type、status。
