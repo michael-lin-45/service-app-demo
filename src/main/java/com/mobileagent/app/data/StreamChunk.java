@@ -63,6 +63,11 @@ public class StreamChunk {
         return StreamChunk.builder().type(ChunkType.CHUNK).intent(intent).content(text).build();
     }
 
+    /** 流式思考增量 — PlannerAgent的LLM输出增量，ephemeral，不写入Memory */
+    public static StreamChunk think(String intent, String text) {
+        return StreamChunk.builder().type(ChunkType.THINK).intent(intent).content(text).build();
+    }
+
     /** 非流式完成 — content承载完整文本，summary承载结构化业务摘要 */
     public static StreamChunk complete(String intent, String content) {
         return StreamChunk.builder().type(ChunkType.COMPLETE).intent(intent).content(content).build();
@@ -81,6 +86,11 @@ public class StreamChunk {
     /** 流式完成 — 结束信号 + 结构化业务摘要 (D16)，不带content */
     public static StreamChunk streamingDone(String intent, String summary) {
         return StreamChunk.builder().type(ChunkType.COMPLETE).intent(intent).summary(summary).build();
+    }
+
+    /** 思考结束信号 — terminal=true 的 THINK 块，content 为空，前端据此区分思考阶段结束 */
+    public static StreamChunk thinkingDone(String intent) {
+        return StreamChunk.builder().type(ChunkType.THINK).intent(intent).content("").build();
     }
 
     /** 中断 */
@@ -105,9 +115,11 @@ public class StreamChunk {
 
     // ==================== 工具方法 ====================
 
-    /** 是否为终结chunk */
+    /** 是否为终结chunk — CHUNK 中间态；THINK 有内容时中间态，无内容时为终结信号（thinkingDone） */
     public boolean isTerminal() {
-        return type != ChunkType.CHUNK;
+        if (type == ChunkType.CHUNK) return false;
+        if (type == ChunkType.THINK) return content == null || content.isEmpty();
+        return true;
     }
 
     /** 是否为流式Graph的COMPLETE（不带content） */
@@ -122,7 +134,7 @@ public class StreamChunk {
             case COMPLETE -> content;       // 非流式时有值，流式时为null
             case INTERRUPTED, DISAMBIGUATION -> question;
             case ERROR -> errorMessage;
-            case CHUNK, REROUTE -> null;
+            case CHUNK, THINK, REROUTE -> null;
         };
     }
 
@@ -135,6 +147,7 @@ public class StreamChunk {
             case ERROR -> WorkflowOutput.error(errorMessage);
             case REROUTE -> WorkflowOutput.reroute(rerouteIntent, rerouteHint);
             case CHUNK -> WorkflowOutput.completed(intent, content);
+            case THINK -> WorkflowOutput.completed(intent, content);
         };
     }
 

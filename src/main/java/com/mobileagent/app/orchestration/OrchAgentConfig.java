@@ -14,7 +14,8 @@ import com.mobileagent.app.orchestration.bridge.OrchestrationStateBridge;
 import com.mobileagent.app.orchestration.hook.ProgressTraceHook;
 import com.mobileagent.app.orchestration.hook.WaitingUserHook;
 import com.mobileagent.app.orchestration.interceptor.SkillStepToolInterceptor;
-import com.mobileagent.app.orchestration.interceptor.SkillStreamingInterceptor;
+import com.mobileagent.app.orchestration.interceptor.StreamingMode;
+import com.mobileagent.app.orchestration.interceptor.StreamingModelInterceptor;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties.AgentDefinition;
 import com.mobileagent.app.orchestration.tool.AskUserTool;
@@ -86,7 +87,8 @@ public class OrchAgentConfig {
 
     @Bean
     public ReactAgent plannerAgent(@Qualifier("orchPlannerModel") ChatModel model,
-                                    SubGraphProperties routingProps) {
+                                    SubGraphProperties routingProps,
+                                    StepResultSinkRegistry sinkRegistry) {
         // 从 routing.intents 动态生成可用域/意图列表（包含 intent-type + prerequisites，供 PlannerAgent 选择意图）
         StringBuilder domainIntentList = new StringBuilder();
         for (SubGraphConfigProps intent : routingProps.getIntents()) {
@@ -134,6 +136,9 @@ public class OrchAgentConfig {
             .model(model)
             .instruction(instruction)
             .outputKey("orch_plan")
+            .interceptors(List.of(
+                new StreamingModelInterceptor(sinkRegistry, StreamingMode.THINK, () -> "PLANNING")
+            ))
             .build();
     }
 
@@ -304,10 +309,10 @@ public class OrchAgentConfig {
                     .instruction(def.getInstruction())
                     .hooks(agentHooks)
                     // ask_user 使用控制：INTERRUPTED 禁用 + 非 SKILL 禁用；SKILL 禁用 L2 由 L2GraphTool 内部守卫处理
-                    // SkillStreamingInterceptor：streamable SKILL 的模型输出推送到 SSE
+                    // StreamingModelInterceptor：SKILL 模式推送流式 CHUNK，THINK 模式推送流式 THINK
                     .interceptors(List.of(
                         new SkillStepToolInterceptor(intentTypeCache),
-                        new SkillStreamingInterceptor(sinkRegistry, currentStreamableIntent)
+                        new StreamingModelInterceptor(sinkRegistry, StreamingMode.SKILL, currentStreamableIntent::get)
                     ))
                     .outputKey(def.getOutputKey());
 
