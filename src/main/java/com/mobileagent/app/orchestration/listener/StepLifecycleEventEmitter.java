@@ -90,9 +90,14 @@ public class StepLifecycleEventEmitter {
                     stepIntent, step.getStepId(), summary != null ? summary.length() : 0);
             }
             sinkRegistry.setCurrentStreamableIntent(null);
+        } else if (step.getStepType() == StepType.L2) {
+            // L2 步骤兜底 COMPLETE：当 L2GraphTool 未被调用时（如 ReactAgent 直接输出不调工具），
+            // 由 lifecycle emitter 兜底发射 COMPLETE，确保前端始终收到步骤完成事件。
+            // 当 L2GraphTool 已被调用时，OrchestrationCondition 会跳过此路径（避免双 COMPLETE）。
+            sink.tryEmitNext(StreamChunk.complete(stepIntent, summary));
+            log.info("[StepLifecycleEventEmitter] L2 SSE COMPLETE (lifecycle fallback): intent={}, stepId={}, contentLen={}",
+                stepIntent, step.getStepId(), summary != null ? summary.length() : 0);
         }
-        // L2 步骤: COMPLETE 事件由 L2GraphTool 直接转发到 sink（非流式 L2 的 terminal chunk 自带 content）
-        // 此处不重复发射，否则前端会收到两个 COMPLETE
     }
 
     /**

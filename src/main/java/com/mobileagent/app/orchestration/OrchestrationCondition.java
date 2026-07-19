@@ -134,10 +134,20 @@ public class OrchestrationCondition {
         }
 
         // ★ SSE COMPLETE — 在 index 推进之前发射
-        // L2 步骤: COMPLETE 由 L2GraphTool 直接转发（terminal chunk 自带客户可见 content），此处不重复
-        // SKILL 步骤: 需要由 emitter 发射 COMPLETE
-        if (completedStepSummary != null && currentStep != null && currentStep.getStepType() != StepType.L2) {
-            sseEmitter.emitStepComplete(threadId, currentStep, completedStepSummary);
+        // SKILL 步骤: 由 emitter 统一发射
+        // L2 步骤: 当 L2GraphTool 已被调用时（STEP_SUMMARIES 有 entry），L2GraphTool 已转发 terminal COMPLETE，
+        //          此处跳过以避免前端收到两个 COMPLETE。
+        //          当 L2GraphTool 未被调用时（如 ReactAgent 直接输出），由 emitter 兜底发射。
+        if (completedStepSummary != null && currentStep != null) {
+            boolean shouldEmit = true;
+            if (currentStep.getStepType() == StepType.L2) {
+                @SuppressWarnings("unchecked")
+                Map<String, String> stepSummaries = (Map<String, String>) state.value(OrchestrationStateKeys.STEP_SUMMARIES).orElse(Map.of());
+                shouldEmit = !stepSummaries.containsKey(currentStep.getStepId());
+            }
+            if (shouldEmit) {
+                sseEmitter.emitStepComplete(threadId, currentStep, completedStepSummary);
+            }
         }
 
         // ── 3. 条件评估 + 路由决策 ──
@@ -226,8 +236,10 @@ public class OrchestrationCondition {
         Map<String, String> stepSummaries = (Map<String, String>) state.value(OrchestrationStateKeys.STEP_SUMMARIES).orElse(new LinkedHashMap<>());
         String summary = stepSummaries.get(currentStep.getStepId());
 
-        // SKILL 步骤 fallback: STEP_SUMMARIES 只有 L2GraphTool 写入
-        if ((summary == null || summary.isEmpty()) && currentStep.getStepType() == StepType.SKILL) {
+        // SKILL/L2 步骤 fallback: STEP_SUMMARIES 只有 L2GraphTool 写入。
+        // 当 L2GraphTool 未被调用时（如 ReactAgent 直接输出不调工具），从 outputKey 读取。
+        if ((summary == null || summary.isEmpty())
+                && (currentStep.getStepType() == StepType.SKILL || currentStep.getStepType() == StepType.L2)) {
             String outputKey = domainToOutputKey.get(currentStep.getDomain());
             if (outputKey != null && !outputKey.isEmpty()) {
                 Object outputVal = state.value(outputKey).orElse(null);
@@ -355,7 +367,11 @@ public class OrchestrationCondition {
         for (String depId : dependsOnStepIds.split("\\s*,\\s*")) {
             if (depId.isEmpty()) continue;
             OrchestrationStep depStep = findStepById(depId.trim(), steps);
-            if (depStep == null || depStep.getStatus() != StepStatus.COMPLETED) return false;
+            // COMPLETED = step executed successfully; SKIPPED = condition not met, step bypassed.
+            // Both mean the dependency has resolved and won't execute, so it should not block.
+            if (depStep == null
+                    || (depStep.getStatus() != StepStatus.COMPLETED
+                        && depStep.getStatus() != StepStatus.SKIPPED)) return false;
         }
         return true;
     }

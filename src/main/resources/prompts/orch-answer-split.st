@@ -46,6 +46,7 @@ CANCEL 是不可逆操作，会永久终止用户意图。只有用户明确表�
 8. 用户打岔插入新意图时，只产生 INSERT，不产生 CANCEL。中断步骤会自动恢复重新提问，不会丢失。用户的沉默≠取消。例："先看看理财产品"→ INSERT(WEALTH_FILTER)，不要 CANCEL 现有步骤
 9. "如果X就Y" 的条件必须保留为 condition，不能丢弃
 10. 金额数字必须与用户输入完全一致
+11. ⚠️ condition 只能附加到它所约束的意图上。当用户输入包含"如果X就Y"且Y的意图≠当前中断步骤的意图时，Y必须是INSERT(带condition)，不能把condition放到ANSWER上——ANSWER的condition只控制中断步骤本身的恢复条件，不能引入新意图
 
 输出JSON:
 {"operations": [{"type":"...","intent":"...","content":"...","condition":null,"dependsOnIntent":null,"answerIfNotMet":null,"order":1}]}
