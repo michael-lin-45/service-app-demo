@@ -11,6 +11,8 @@ import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.model.StepTypeResolver;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
@@ -58,21 +60,21 @@ public class L2GraphTool implements StateAwareToolCallback {
     private final String toolDescription;
     private final ToolDefinition toolDefinition;
     private final com.mobileagent.app.orchestration.StepResultSinkRegistry sinkRegistry;
-    /** intent → intentType mapping, used to block SKILL steps from calling L2 tools */
-    private final Map<String, String> intentTypeCache;
+    /** P2 — StepTypeResolver: intent → StepType (L2/SKILL), used to block SKILL steps from calling L2 tools */
+    private final StepTypeResolver stepTypeResolver;
 
     public L2GraphTool(CompiledGraph l2Graph, GraphExecutionEngine graphExecutionEngine,
                        AtomicReference<CompiledGraph> orchestrationGraphRef,
                        String toolName, String toolDescription,
                        com.mobileagent.app.orchestration.StepResultSinkRegistry sinkRegistry,
-                       Map<String, String> intentTypeCache) {
+                       StepTypeResolver stepTypeResolver) {
         this.l2Graph = l2Graph;
         this.graphExecutionEngine = graphExecutionEngine;
         this.orchestrationGraphRef = orchestrationGraphRef;
         this.toolName = toolName;
         this.toolDescription = toolDescription;
         this.sinkRegistry = sinkRegistry;
-        this.intentTypeCache = intentTypeCache != null ? intentTypeCache : Map.of();
+        this.stepTypeResolver = stepTypeResolver;
         this.toolDefinition = DefaultToolDefinition.builder()
             .name(toolName).description(toolDescription).inputSchema(DEFAULT_INPUT_SCHEMA).build();
     }
@@ -109,7 +111,7 @@ public class L2GraphTool implements StateAwareToolCallback {
             // 如果 ReactAgent 仍调 L2 工具，返回明确指令让它停止调工具、直接输出结果。
             if (currentStepId != null && !currentStepId.isEmpty()) {
                 String stepIntent = readStepIntent(toolContext, currentStepId);
-                if (stepIntent != null && "SKILL".equals(intentTypeCache.get(stepIntent))) {
+                if (stepIntent != null && stepTypeResolver.resolve(stepIntent) == StepType.SKILL) {
                     log.warn("[L2GraphTool] BLOCKED: SKILL step called L2 tool! stepId={}, intent={}, tool={}. Directing ReactAgent to output directly.",
                         currentStepId, stepIntent, toolName);
                     return "⚠️ 本步骤(intent=" + stepIntent + ")是SKILL类型，不能调用L2工具(" + toolName + ")。"
@@ -217,21 +219,17 @@ public class L2GraphTool implements StateAwareToolCallback {
                                 log.warn("[L2GraphTool][DEBUG-DUP] Multiple terminal chunks! tool={} stepId={} prev_type={} curr_type={}",
                                     toolName, currentStepId, prev.getType(), chunk.getType());
                             }
-                            // Non-streamable L2 (e.g. TRANSFER) produces only a terminal COMPLETE with content.
-                            // Forward as-is (COMPLETE type) so SSE shows step result with correct intent.
-                            // Streamable L2's terminal COMPLETE has no content (streamingDone), so filtered out.
+                            // 非流式 L2（如 TRANSFER）只产生一个带 content 的 terminal COMPLETE。
+                            // 直接转发到 sink，SSE 就能输出给客户——L2 自己没有 SSE 通道，
+                            // 编排框架的 sink 是它唯一的输出路径。
+                            // 流式 L2 的 terminal COMPLETE 无 content（streamingDone），不转发。
                             if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
-                                var emitResult = sink.tryEmitNext(chunk);
-                                log.info("[L2GraphTool][DEBUG-DUP] Sink emit OK: tool={} stepId={} type={} intent={} emitResult={} contentLen={}",
-                                    toolName, currentStepId, chunk.getType(), chunk.getIntent(), emitResult,
-                                    chunk.getContent() != null ? chunk.getContent().length() : 0);
-                            } else {
-                                log.warn("[L2GraphTool] Terminal chunk NOT forwarded to sink (empty content): tool={} stepId={} type={} intent={} content='{}' replyContent='{}'",
-                                    toolName, currentStepId, chunk.getType(), chunk.getIntent(),
-                                    chunk.getContent(), chunk.getReplyContent());
+                                sink.tryEmitNext(chunk);
+                                log.debug("[L2GraphTool] Forwarded non-streamable result as-is: type={}, intent={}",
+                                    chunk.getType(), chunk.getIntent());
                             }
                         } else if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
-                            // Streamable L2 streaming chunks — forward as-is
+                            // Streamable L2 streaming chunks — forward as-is (CHUNK streaming stays in L2GraphTool)
                             var emitResult = sink.tryEmitNext(chunk);
                             if (emitResult.isFailure()) {
                                 log.warn("[L2GraphTool] sink.tryEmitNext FAILED for non-terminal: {} tool={} type={}", emitResult, toolName, chunk.getType());
