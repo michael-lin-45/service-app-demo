@@ -7,7 +7,7 @@ import com.alibaba.cloud.ai.graph.KeyStrategyFactory;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
-import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
+import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
@@ -89,7 +89,8 @@ public class OrchestrationGraphConfig {
             Map<String, ReactAgent> domainAgents,
             Map<String, String> domainToAgentMap,
             OrchestrationLifecycleListener lifecycleListener,
-            java.util.concurrent.atomic.AtomicReference<CompiledGraph> orchestrationGraphRef) throws GraphStateException {
+            java.util.concurrent.atomic.AtomicReference<CompiledGraph> orchestrationGraphRef,
+            @Qualifier("orchestrationCheckpointSaver") BaseCheckpointSaver checkpointSaver) throws GraphStateException {
 
         log.info("[OrchestrationGraphConfig] Starting graph construction with {} domain agents, {} domain routes",
             domainAgents != null ? domainAgents.size() : 0,
@@ -228,12 +229,13 @@ public class OrchestrationGraphConfig {
             ? props.getGlobal().getRecursionLimit() : 50;
 
         CompiledGraph compiled = graph.compile(CompileConfig.builder()
-            .saverConfig(SaverConfig.builder().register(new MemorySaver()).build())
+            .saverConfig(SaverConfig.builder().register(checkpointSaver).build())
             .withLifecycleListener(lifecycleListener)
             .recursionLimit(recursionLimit)
             .interruptBefore("waitUserNode") // 暂停等待用户输入
             .build());
 
+        log.info("[OrchestrationGraphConfig] CheckpointSaver type: {}", checkpointSaver.getClass().getSimpleName());
         log.info("[OrchestrationGraphConfig] Compiled orchestration graph: {} dynamic agent nodes, {} domain routes",
             domainAgents != null ? domainAgents.size() : 0,
             intentToAgentMap.size());
