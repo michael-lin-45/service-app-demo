@@ -170,6 +170,22 @@ public class ModelConfig {
         return buildChatModel(baseUrl, apiKey, model);
     }
 
+    // ==================== decompose: 拆解模型 ====================
+
+    @Bean("decomposeChatModel")
+    public ChatModel decomposeChatModel(
+            @Value("${models.decompose.base-url}") String baseUrl,
+            @Value("${models.decompose.api-key}") String apiKey,
+            @Value("${models.decompose.model}") String model) {
+        log.info("[ModelConfig] decomposeChatModel: baseUrl={}, model={}", baseUrl, model);
+        return buildChatModel(baseUrl, apiKey, model);
+    }
+
+    @Bean("decomposeChatClient")
+    public ChatClient decomposeChatClient(@org.springframework.beans.factory.annotation.Qualifier("decomposeChatModel") ChatModel chatModel) {
+        return buildChatClient(chatModel);
+    }
+
     // ==================== 工具方法 ====================
 
     private ChatModel buildChatModel(String baseUrl, String apiKey, String model) {

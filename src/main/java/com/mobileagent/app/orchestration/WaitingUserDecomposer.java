@@ -54,7 +54,7 @@ public class WaitingUserDecomposer {
 
     public WaitingUserDecomposer(CompiledGraph orchestrationGraph,
                                   SubGraphRegistry subGraphRegistry,
-                                  @Qualifier("domainChatClient") ChatClient decomposeChatClient,
+                                  @Qualifier("decomposeChatClient") ChatClient decomposeChatClient,
                                   ObjectMapper objectMapper,
                                   DecomposeOperationExecutor decomposeExecutor,
                                   GraphRunner graphRunner) {
@@ -134,6 +134,11 @@ public class WaitingUserDecomposer {
             int currentIdx = (int) graphState.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
             String waitingQuestion = (String) graphState.value(OrchestrationStateKeys.WAITING_QUESTION).orElse("");
 
+            // Read STEP_RESULTS to provide completed step results for reference resolution
+            @SuppressWarnings("unchecked")
+            Map<String, Object> stepResults = (Map<String, Object>) graphState
+                .value(OrchestrationStateKeys.STEP_RESULTS).orElse(new LinkedHashMap<>());
+
             StringBuilder stepList = new StringBuilder();
             for (int i = 0; i < stepsRaw.size(); i++) {
                 Object obj = stepsRaw.get(i);
@@ -144,6 +149,13 @@ public class WaitingUserDecomposer {
                         .append(", domain=").append(step.getDomain())
                         .append(", status=").append(step.getStatus())
                         .append(", rewrittenInput=").append(step.getRewrittenInput());
+                    // Append step result for COMPLETED steps — gives LLM actual parameters (receiver, amount, etc.)
+                    if (step.getStatus() == StepStatus.COMPLETED) {
+                        Object result = stepResults.get(step.getStepId());
+                        if (result != null && !result.toString().isEmpty()) {
+                            stepList.append(", result=").append(result);
+                        }
+                    }
                     if (i == currentIdx) {
                         stepList.append(" [当前中断步骤]");
                         if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
@@ -153,6 +165,8 @@ public class WaitingUserDecomposer {
                     stepList.append("\n");
                 }
             }
+
+            log.info("[WaitingUserDecomposer.decomposeByIntent] stepList for LLM:\n{}", stepList);
 
             String intentList = subGraphRegistry.getIntentListDescription();
             String template = TemplateUtils.loadTemplate("prompts/orch-answer-split.st");
