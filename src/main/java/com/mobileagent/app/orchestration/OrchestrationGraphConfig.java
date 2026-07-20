@@ -13,13 +13,10 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.mobileagent.app.orchestration.listener.OrchestrationLifecycleListener;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
-import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
-import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepStatus;
-import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -444,7 +441,6 @@ public class OrchestrationGraphConfig {
             strategies.put(OrchestrationStateKeys.CURRENT_TOOL_CALLS, new ReplaceStrategy());
 
             // L2 execution status
-            strategies.put(OrchestrationStateKeys.STEP_L2_STATUS, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, new ReplaceStrategy());
 
             // stepId → threadId 映射 + 步骤级等待

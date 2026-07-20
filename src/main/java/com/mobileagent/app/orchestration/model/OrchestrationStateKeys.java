@@ -30,9 +30,6 @@ public final class OrchestrationStateKeys {
     public static final String AGENT_NAME = "orch_agentName";
     public static final String CURRENT_TOOL_CALLS = "orch_currentToolCalls";
 
-    // L2 execution status — written by L2GraphTool, read by conditionCheckNode
-    public static final String STEP_L2_STATUS = "_stepL2Status";  // "COMPLETED" / "ERROR" / "INTERRUPTED"
-
     // 步骤级结构化摘要 — written by L2GraphTool on COMPLETED, read by StepPreparator/conditionCheckNode
     // Map<stepId, summaryText> — 供 Memory 写入 agent_summary 和后续步骤引用
     public static final String STEP_SUMMARIES = "_stepSummaries";
@@ -59,27 +56,4 @@ public final class OrchestrationStateKeys {
     // L1 取消意图领养 — scanL1Interrupts 检测到取消信号时写入，StepPreparator 消费后清除
     // 类型: List<Map<String,String>> 每项含 intent/domain/threadId
     public static final String CANCELLED_L1_INTENTS = "orch_cancelledL1Intents";
-
-    /**
-     * Extract current OrchestrationStep from graph state.
-     * Shared utility for OrchestrationLifecycleListener and OrchestrationCondition.
-     *
-     * <p>Reads {@link #CURRENT_STEP_INDEX} and returns the step at that index from
-     * {@link #STEPS}. Returns {@code null} if state is malformed or index is out of bounds.
-     */
-    public static OrchestrationStep extractCurrentStep(Map<String, Object> state) {
-        if (state == null) return null;
-        try {
-            Object idxObj = state.getOrDefault(CURRENT_STEP_INDEX, 0);
-            int currentIdx = idxObj instanceof Number ? ((Number) idxObj).intValue() : 0;
-            Object stepsObj = state.getOrDefault(STEPS, List.of());
-            if (!(stepsObj instanceof List<?>)) return null;
-            List<?> steps = (List<?>) stepsObj;
-            if (currentIdx < 0 || currentIdx >= steps.size()) return null;
-            Object obj = steps.get(currentIdx);
-            return obj instanceof OrchestrationStep ? (OrchestrationStep) obj : null;
-        } catch (Exception e) {
-            return null;
-        }
-    }
 }

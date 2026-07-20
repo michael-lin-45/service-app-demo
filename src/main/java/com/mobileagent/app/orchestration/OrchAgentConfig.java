@@ -10,7 +10,6 @@ import com.alibaba.cloud.ai.graph.skills.registry.SkillRegistry;
 import com.alibaba.cloud.ai.graph.skills.registry.filesystem.FileSystemSkillRegistry;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.data.SubGraphProperties.SubGraphConfigProps;
-import com.mobileagent.app.orchestration.bridge.OrchestrationStateBridge;
 import com.mobileagent.app.orchestration.hook.ProgressTraceHook;
 import com.mobileagent.app.orchestration.hook.WaitingUserHook;
 import com.mobileagent.app.orchestration.interceptor.SkillStepToolInterceptor;
@@ -59,11 +58,6 @@ public class OrchAgentConfig {
     @Bean
     public ProgressTraceHook progressTraceHook() {
         return new ProgressTraceHook();
-    }
-
-    @Bean
-    public OrchestrationStateBridge stateBridge(OrchestrationStateService stateService) {
-        return new OrchestrationStateBridge(stateService);
     }
 
     /** 共享引用 — L2GraphTool 通过此引用读取编排图 OverAllState 中的 pending L2 threadId */
@@ -132,7 +126,7 @@ public class OrchAgentConfig {
             .instruction(instruction)
             .outputKey("orch_plan")
             .interceptors(List.of(
-                new StreamingModelInterceptor(sinkRegistry, StreamingMode.THINK)
+                new StreamingModelInterceptor(sinkRegistry, StreamingMode.THINK, Set.of())
             ))
             .build();
     }
@@ -172,6 +166,15 @@ public class OrchAgentConfig {
         Map<String, List<SubGraphConfigProps>> intentsByDomain = routingProps.getIntents().stream()
             .filter(i -> i.getDomain() != null && !i.getDomain().isEmpty())
             .collect(Collectors.groupingBy(SubGraphConfigProps::getDomain, LinkedHashMap::new, Collectors.toList()));
+
+        // 预处理：构建 streamable SKILL 意图集合 — 供 StreamingModelInterceptor 判断是否推送流式 CHUNK
+        Set<String> streamableIntents = new HashSet<>();
+        for (SubGraphConfigProps intent : routingProps.getIntents()) {
+            if ("SKILL".equals(intent.getIntentType()) && intent.isStreamable() && intent.getName() != null) {
+                streamableIntents.add(intent.getName());
+            }
+        }
+        log.info("[OrchAgentConfig] streamableIntents={}", streamableIntents);
 
         Map<String, ReactAgent> agents = new LinkedHashMap<>();
         for (AgentDefinition def : props.getAgents()) {
@@ -214,7 +217,7 @@ public class OrchAgentConfig {
                             ? firstIntent.getDescription()
                             : "执行" + domain.toLowerCase() + "操作";
 
-                        allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, toolName, toolDesc, sinkRegistry, stepTypeResolver));
+                        allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, toolName, toolDesc, sinkRegistry, props, stepTypeResolver));
                         log.info("[OrchAgentConfig] Auto-derived tool: {} → graphBean={} (from routing.intents domain={})",
                             toolName, graphBeanName, domain);
                     }
@@ -235,7 +238,7 @@ public class OrchAgentConfig {
                             graphBeanName, td.getName());
                         continue;
                     }
-                    allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, td.getName(), td.getDescription(), sinkRegistry, stepTypeResolver));
+                    allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, td.getName(), td.getDescription(), sinkRegistry, props, stepTypeResolver));
                     log.info("[OrchAgentConfig] Extra tool: {} → graphBean={}", td.getName(), graphBeanName);
                 }
 
@@ -288,10 +291,10 @@ public class OrchAgentConfig {
                     .hooks(agentHooks)
                     // ask_user 使用控制：INTERRUPTED 禁用 + 非 SKILL 禁用；SKILL 禁用 L2 由 L2GraphTool 内部守卫处理
                     // StreamingModelInterceptor：SKILL 模式推送流式 CHUNK，THINK 模式推送流式 THINK
-                    // P3: currentStreamableIntent 由 sinkRegistry 持有，拦截器自行读取
+                    // intent 从 request.context（state.data()）派生，无共享可变状态
                     .interceptors(List.of(
                         new SkillStepToolInterceptor(stepTypeResolver),
-                        new StreamingModelInterceptor(sinkRegistry, StreamingMode.SKILL)
+                        new StreamingModelInterceptor(sinkRegistry, StreamingMode.SKILL, streamableIntents)
                     ))
                     .outputKey(def.getOutputKey());
 

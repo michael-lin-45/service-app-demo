@@ -1,8 +1,8 @@
 package com.mobileagent.app.orchestration;
 
+import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.domain.DomainHandler;
-import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -15,8 +15,10 @@ import reactor.core.publisher.Flux;
  * <ul>
  *   <li>EXECUTING → 丢弃输入，提示等待</li>
  *   <li>WAITING_USER → 委派 {@link WaitingUserDecomposer} 拆解输入并恢复图</li>
- *   <li>SUSPENDED / 无状态 → 委派 {@link GraphRunner} 启动新编排</li>
+ *   <li>无状态 → 委派 {@link GraphRunner} 启动新编排</li>
  * </ul>
+ *
+ * <p>ORCH_STATUS 直接从图状态 OverAllState 读取（单一真源），不再使用外部状态缓存。
  */
 @Slf4j
 @Component
@@ -25,33 +27,36 @@ public class OrchestrationAgent implements DomainHandler {
     private final OrchestrationStateService stateService;
     private final WaitingUserDecomposer waitingUserDecomposer;
     private final GraphRunner graphRunner;
+    private final CompiledGraph orchestrationGraph;
 
     public OrchestrationAgent(OrchestrationStateService stateService,
                                WaitingUserDecomposer waitingUserDecomposer,
-                               GraphRunner graphRunner) {
+                               GraphRunner graphRunner,
+                               CompiledGraph orchestrationGraph) {
         this.stateService = stateService;
         this.waitingUserDecomposer = waitingUserDecomposer;
         this.graphRunner = graphRunner;
+        this.orchestrationGraph = orchestrationGraph;
     }
 
     @Override
     public Flux<StreamChunk> handle(String sessionId, String userInput) {
-        OrchestrationStateService.OrchestrationState state = stateService.getOrCheckExpired(sessionId);
+        OrchestrationStateService.OrchestrationState extState = stateService.getOrCheckExpired(sessionId);
 
-        if (state != null && state.getStatus() == OrchestrationStatus.EXECUTING) {
+        // Read ORCH_STATUS from graph state (single source of truth)
+        String orchStatus = (extState != null) ? extState.readOrchStatus(orchestrationGraph) : null;
+
+        if ("EXECUTING".equals(orchStatus)) {
             log.info("[OrchestrationAgent.handle] Session={} EXECUTING, input dropped", sessionId);
             return Flux.just(StreamChunk.chunk("ORCHESTRATION", "当前步骤执行中，请稍候..."));
         }
 
-        if (state != null && state.getStatus() == OrchestrationStatus.WAITING_USER) {
+        if ("WAITING_USER".equals(orchStatus)) {
             log.info("[OrchestrationAgent.handle] Session={} WAITING_USER, decomposing input", sessionId);
-            return waitingUserDecomposer.handle(sessionId, userInput, state);
+            return waitingUserDecomposer.handle(sessionId, userInput, extState);
         }
 
-        // SUSPENDED or no state → start new orchestration
-        if (state != null && state.getStatus() == OrchestrationStatus.SUSPENDED) {
-            log.info("[OrchestrationAgent.handle] Session={} SUSPENDED, starting new orchestration", sessionId);
-        }
+        // No state or other status → start new orchestration
         return graphRunner.startOrchestration(sessionId, userInput);
     }
 

@@ -7,7 +7,6 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
-import com.mobileagent.app.orchestration.bridge.OrchestrationStateBridge;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
@@ -31,6 +30,9 @@ import java.util.*;
  * </ul>
  *
  * <p>Both methods share the same flux pattern: graph stream + sink merge + final result extraction.
+ *
+ * <p>ORCH_STATUS 的唯一真源是图状态 OverAllState。此组件只保存 graphThreadId（定位图），
+ * 不再维护外部状态缓存，也不再调用任何 syncFromGraph。
  */
 @Slf4j
 @Component
@@ -38,7 +40,6 @@ public class GraphRunner {
 
     private final CompiledGraph orchestrationGraph;
     private final OrchestrationStateService stateService;
-    private final OrchestrationStateBridge stateBridge;
     private final StepResultSinkRegistry sinkRegistry;
     private final DomainRouter domainRouter;
     private final MemorySessionStateStoreAdapter globalSessionStore;
@@ -47,7 +48,6 @@ public class GraphRunner {
 
     public GraphRunner(CompiledGraph orchestrationGraph,
                        OrchestrationStateService stateService,
-                       OrchestrationStateBridge stateBridge,
                        StepResultSinkRegistry sinkRegistry,
                        DomainRouter domainRouter,
                        MemorySessionStateStoreAdapter globalSessionStore,
@@ -55,7 +55,6 @@ public class GraphRunner {
                        L1InterruptScanner l1InterruptScanner) {
         this.orchestrationGraph = orchestrationGraph;
         this.stateService = stateService;
-        this.stateBridge = stateBridge;
         this.sinkRegistry = sinkRegistry;
         this.domainRouter = domainRouter;
         this.globalSessionStore = globalSessionStore;
@@ -72,7 +71,6 @@ public class GraphRunner {
         L1InterruptScanner.L1InterruptScanResult l1ScanResult = l1InterruptScanner.scan(sessionId, userInput);
 
         OrchestrationStateService.OrchestrationState state = new OrchestrationStateService.OrchestrationState();
-        state.setStatus(OrchestrationStatus.PLANNING);
         stateService.saveState(sessionId, state);
 
         String plannerInput = userInput;
@@ -147,9 +145,6 @@ public class GraphRunner {
     public Flux<StreamChunk> resumeGraph(String sessionId, String graphThreadId,
                                           OrchestrationStateService.OrchestrationState extState,
                                           String userInput, Map<String, Object> resumeData) {
-        extState.setStatus(OrchestrationStatus.EXECUTING);
-        stateService.saveState(sessionId, extState);
-
         RunnableConfig config = RunnableConfig.builder().threadId(graphThreadId).build();
 
         if (resumeData != null) {
@@ -192,7 +187,6 @@ public class GraphRunner {
             }
 
             if (rawValue instanceof NodeOutput nodeOutput && !nodeOutput.isEND()) {
-                syncState(sessionId);
                 String nodeName = nodeOutput.node();
                 if (nodeName.contains("agent") || nodeName.contains("condition") || nodeName.contains("step")
                     || nodeName.contains("wait")) {
@@ -218,18 +212,11 @@ public class GraphRunner {
                         log.info("[GraphRunner] L2 interrupt detected: question={} — INTERRUPT SSE emitted by LifecycleListener",
                             waitingQuestion);
                         saveWaitingQuestionToStep(state);
-                        stateBridge.syncFromGraph(sessionId, state);
                         return null;
                     }
 
                     String content = extractTextFromState(state, "orch_outputContent");
                     log.info("[GraphRunner] Final orch_outputContent: '{}'", content);
-
-                    try {
-                        stateBridge.syncFromGraph(sessionId, state);
-                    } catch (Exception syncEx) {
-                        log.warn("[GraphRunner] Failed to sync state for session={}: {}", sessionId, syncEx.getMessage());
-                    }
 
                     try {
                         domainRouter.clearLastDomain(sessionId);
@@ -272,21 +259,5 @@ public class GraphRunner {
         if (val == null) return "";
         if (val instanceof org.springframework.ai.chat.messages.Message msg) return msg.getText();
         return val.toString();
-    }
-
-    private void syncState(String sessionId) {
-        try {
-            OrchestrationStateService.OrchestrationState extState = stateService.get(sessionId);
-            String graphThreadId = (extState != null) ? extState.getGraphThreadId() : null;
-            if (graphThreadId == null || graphThreadId.isEmpty()) return;
-            RunnableConfig config = RunnableConfig.builder().threadId(graphThreadId).build();
-            var snapshot = orchestrationGraph.getState(config);
-            if (snapshot != null) {
-                OverAllState state = snapshot.state();
-                if (state != null) stateBridge.syncFromGraph(sessionId, state);
-            }
-        } catch (Exception e) {
-            log.debug("[GraphRunner.syncState] Error", e);
-        }
     }
 }
