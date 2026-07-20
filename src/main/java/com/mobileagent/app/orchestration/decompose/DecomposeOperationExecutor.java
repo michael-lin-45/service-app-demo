@@ -504,11 +504,14 @@ public class DecomposeOperationExecutor {
             updateData.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
             updateData.put("messages", List.of(new UserMessage(context.getAnswerContent())));
         } else if (context.getFirstInsertIndex() >= 0) {
-            // No immediate answer but INSERTs exist — execute first INSERT step
+            // No immediate answer but INSERTs exist — execute first step after INTERRUPTED.
+            // resortPendingSteps already re-sorted steps after INTERRUPTED by LLM order,
+            // so currentIdx+1 is always the correct first step to execute (whether INSERT or MERGE).
+            // Using firstInsertIndex would skip MERGE steps that were re-sorted before the first INSERT.
             // MUST clear WAITING_STEP_ID: new INSERT steps have no L2 subgraph to resume.
             // Without this, L2GraphTool reads old WAITING_STEP_ID (e.g. cancelled WEALTH_PURCHASE's s-1),
             // finds the old L2 threadId, and tries to resume a wrong subgraph with wrong intent → ERROR.
-            updateData.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, context.getFirstInsertIndex());
+            updateData.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, context.getCurrentIdx() + 1);
             updateData.put(OrchestrationStateKeys.WAITING_QUESTION, "");
             updateData.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
             updateData.put(OrchestrationStateKeys.LATEST_USER_INPUT, context.getUserInput());

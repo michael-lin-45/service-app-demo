@@ -141,7 +141,7 @@ public class StreamingModelInterceptor extends ModelInterceptor {
                 ? StreamChunk.think(intent, text)
                 : StreamChunk.chunk(intent, text);
             var emitResult = sink.tryEmitNext(chunk);
-            log.debug("[{}] Pushed {} chars to SSE for intent={}, emitResult={}",
+            log.trace("[{}] Pushed {} chars to SSE for intent={}, emitResult={}",
                 mode, text.length(), intent, emitResult);
         } else {
             log.warn("[{}] No active sink for intent={}", mode, intent);

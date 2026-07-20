@@ -37,6 +37,11 @@ public final class OrchestrationStateKeys {
     // Map<stepId, summaryText> — 供 Memory 写入 agent_summary 和后续步骤引用
     public static final String STEP_SUMMARIES = "_stepSummaries";
 
+    // 步骤级客户可见内容 — written by L2GraphTool on COMPLETED/CANCELLED, read by StepLifecycleEventEmitter
+    // String — 当前步骤的 output.getContent()，供 SSE COMPLETE 事件使用
+    // 区别于 STEP_SUMMARIES：content 是客户可见文本（如"转账成功！已向..."），summary 是结构化业务摘要（供 Memory）
+    public static final String STEP_DISPLAY_CONTENT = "_stepDisplayContent";
+
     // stepId → threadId 映射
     public static final String L2_STEP_THREAD_MAP = "_l2_stepThreadMap";
 

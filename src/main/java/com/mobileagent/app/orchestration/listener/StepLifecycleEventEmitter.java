@@ -4,7 +4,6 @@ import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
-import com.mobileagent.app.orchestration.model.StepType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Sinks;
@@ -50,7 +49,7 @@ public class StepLifecycleEventEmitter {
         Set<String> streamable = new HashSet<>();
         if (subGraphProperties.getIntents() != null) {
             for (SubGraphProperties.SubGraphConfigProps props : subGraphProperties.getIntents()) {
-                if ("SKILL".equals(props.getIntentType()) && props.isStreamable() && props.getName() != null) {
+                if (props.isStreamable() && props.getName() != null) {
                     streamable.add(props.getName());
                 }
             }
@@ -62,9 +61,8 @@ public class StepLifecycleEventEmitter {
     /**
      * 发射步骤 COMPLETE 事件。
      *
-     * <p>SKILL streamable → streamingDone（流式 CHUNK 已由 StreamingModelInterceptor 推送）
-     * <br>SKILL 非 streamable / L2 → complete(intent, summary)
-     * <br>SKILL 完成后清空 currentStreamableIntent
+     * <p>streamable（SKILL 或 L2）→ streamingDone（content 已通过 CHUNK 流式推送，COMPLETE 只是结束信号）
+     * <br>非 streamable → complete(intent, content)（携带客户可见文本）
      */
     public void emitStepComplete(String threadId, OrchestrationStep step, String summary) {
         Sinks.Many<StreamChunk> sink = sinkRegistry.getSink(threadId);
@@ -76,28 +74,18 @@ public class StepLifecycleEventEmitter {
         String stepIntent = step.getIntent() != null && !step.getIntent().isEmpty()
             ? step.getIntent() : "ORCHESTRATION";
 
-        if (step.getStepType() == StepType.SKILL) {
-            if (streamableIntents.contains(stepIntent)) {
-                // streamable SKILL: 内容已通过 StreamingModelInterceptor 流式推送，COMPLETE 只是结束信号
-                sink.tryEmitNext(StreamChunk.streamingDone(stepIntent));
-                log.info("[StepLifecycleEventEmitter] SKILL SSE STREAMING_DONE: intent={}, stepId={}",
-                    stepIntent, step.getStepId());
-            } else {
-                // 非 streamable SKILL: 无流式推送，COMPLETE 须携带客户可见内容
-                // summary 来自 outputKey fallback（ReactAgent 的 AssistantMessage），是客户可见文本
-                sink.tryEmitNext(StreamChunk.complete(stepIntent, summary));
-                log.info("[StepLifecycleEventEmitter] SKILL SSE COMPLETE: intent={}, stepId={}, contentLen={}",
-                    stepIntent, step.getStepId(), summary != null ? summary.length() : 0);
-            }
-            sinkRegistry.setCurrentStreamableIntent(null);
-        } else if (step.getStepType() == StepType.L2) {
-            // L2 步骤兜底 COMPLETE：当 L2GraphTool 未被调用时（如 ReactAgent 直接输出不调工具），
-            // 由 lifecycle emitter 兜底发射 COMPLETE，确保前端始终收到步骤完成事件。
-            // 当 L2GraphTool 已被调用时，OrchestrationCondition 会跳过此路径（避免双 COMPLETE）。
+        if (streamableIntents.contains(stepIntent)) {
+            // streamable (SKILL 或 L2): content 已通过 CHUNK 流式推送（StreamingModelInterceptor 或 L2GraphTool）
+            // COMPLETE 只是结束信号，不带 content（避免重复）
+            sink.tryEmitNext(StreamChunk.streamingDone(stepIntent));
+            log.info("[StepLifecycleEventEmitter] SSE STREAMING_DONE: intent={}, stepId={}", stepIntent, step.getStepId());
+        } else {
+            // 非 streamable: COMPLETE 须携带客户可见内容
             sink.tryEmitNext(StreamChunk.complete(stepIntent, summary));
-            log.info("[StepLifecycleEventEmitter] L2 SSE COMPLETE (lifecycle fallback): intent={}, stepId={}, contentLen={}",
+            log.info("[StepLifecycleEventEmitter] SSE COMPLETE: intent={}, stepId={}, contentLen={}",
                 stepIntent, step.getStepId(), summary != null ? summary.length() : 0);
         }
+        sinkRegistry.setCurrentStreamableIntent(null);
     }
 
     /**

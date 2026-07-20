@@ -66,7 +66,11 @@ public class AnswerOperation implements DecomposeOperationStrategy {
         }
 
         if (op.getOrder() <= 1) {
-            // Immediate answer — set LATEST_USER_INPUT=content, CURRENT_STEP_INDEX=INTERRUPTED step's index
+            // Immediate answer — resume INTERRUPTED step directly with answer content.
+            // The LLM's order field determines sequencing: order=1 means "execute first, before INSERTs".
+            // If the user says "转5000，然后查收入" → ANSWER order=1 (execute first), INSERT order=2 (after).
+            // If the user says "查收入，然后买600股" → ANSWER order>1 (delayed, INSERTs first).
+            // Trust the LLM's order assignment; do not override it based on INSERT presence.
             context.setAnswerContent(op.getContent());
             context.setHasImmediateAnswer(true);
             // Update INTERRUPTED step's rewrittenInput with answer content
@@ -105,7 +109,7 @@ public class AnswerOperation implements DecomposeOperationStrategy {
                 }
             }
         } else {
-            // Delayed answer (order>1)
+            // Delayed answer (order>1) — INSERTs execute first, INTERRUPTED auto-resumes after
             if (interruptedStep != null) {
                 // Always use ConditionalAnswer mechanism — even for unconditional answers.
                 // condition=null means condition is always met (evaluateCondition returns true).

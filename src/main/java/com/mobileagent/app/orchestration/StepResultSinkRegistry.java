@@ -88,7 +88,7 @@ public class StepResultSinkRegistry {
         // 通常只有一个活跃 sink
         var entry = sinks.entrySet().stream().findFirst();
         if (entry.isPresent()) {
-            log.debug("[StepResultSinkRegistry] getAnyActiveSink: found threadId={}", entry.get().getKey());
+            log.trace("[StepResultSinkRegistry] getAnyActiveSink: found threadId={}", entry.get().getKey());
             return entry.get().getValue();
         }
         return null;

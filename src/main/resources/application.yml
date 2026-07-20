@@ -114,6 +114,7 @@ routing:
       param-schema: "理财产品名称"
       is-write-op: false
       intent-type: CONSULTATION
+      streamable: true
       scope: "理财产品/标的解读，分析具体理财产品的详情"
     - name: WEALTH_PURCHASE
       domain: WEALTH

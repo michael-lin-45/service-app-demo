@@ -219,15 +219,8 @@ public class L2GraphTool implements StateAwareToolCallback {
                                 log.warn("[L2GraphTool][DEBUG-DUP] Multiple terminal chunks! tool={} stepId={} prev_type={} curr_type={}",
                                     toolName, currentStepId, prev.getType(), chunk.getType());
                             }
-                            // 非流式 L2（如 TRANSFER）只产生一个带 content 的 terminal COMPLETE。
-                            // 直接转发到 sink，SSE 就能输出给客户——L2 自己没有 SSE 通道，
-                            // 编排框架的 sink 是它唯一的输出路径。
-                            // 流式 L2 的 terminal COMPLETE 无 content（streamingDone），不转发。
-                            if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
-                                sink.tryEmitNext(chunk);
-                                log.debug("[L2GraphTool] Forwarded non-streamable result as-is: type={}, intent={}",
-                                    chunk.getType(), chunk.getIntent());
-                            }
+                            // terminal COMPLETE 不再转发到 sink — content 已写入 STEP_DISPLAY_CONTENT (processOutput)，
+                            // 由 StepLifecycleEventEmitter 统一发射 SSE COMPLETE 事件（消除双 COMPLETE 避让补丁）。
                         } else if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
                             // Streamable L2 streaming chunks — forward as-is (CHUNK streaming stays in L2GraphTool)
                             var emitResult = sink.tryEmitNext(chunk);
@@ -334,6 +327,13 @@ public class L2GraphTool implements StateAwareToolCallback {
                 } else {
                     log.debug("[L2GraphTool] No summary in WorkflowOutput for stepId={}", stepId);
                 }
+
+                // Write client-visible content to STEP_DISPLAY_CONTENT for SSE COMPLETE emission
+                // 区别于 STEP_SUMMARIES（summary 是结构化业务摘要供 Memory），content 是客户可见文本供 SSE
+                // 始终写入（即使 null 也写空串）——清除前一步骤的残留 content，避免跨步骤串读
+                String displayContent = output.getContent();
+                extraState.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, displayContent != null ? displayContent : "");
+                log.info("[L2GraphTool] Wrote STEP_DISPLAY_CONTENT for stepId={}, contentLen={}", stepId, displayContent != null ? displayContent.length() : 0);
             }
             // NOTE: No longer clearing L2_PENDING_THREAD_ID (legacy global key removed).
             // stepThreadMap removal above is sufficient.
@@ -621,6 +621,7 @@ public class L2GraphTool implements StateAwareToolCallback {
             if (extraState != null) {
                 extraState.put(OrchestrationStateKeys.WAITING_QUESTION, "");
                 extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
+                extraState.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, "操作已取消");
             }
             return "操作已取消";
         }
@@ -641,9 +642,8 @@ public class L2GraphTool implements StateAwareToolCallback {
                 chunk -> {
                     if (chunk.isTerminal()) {
                         terminalChunkRef.set(chunk);
-                        if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
-                            sink.tryEmitNext(chunk);
-                        }
+                        // terminal COMPLETE 不再转发到 sink — cancel content 已写入 STEP_DISPLAY_CONTENT (executeCancelStep)，
+                        // 由 StepLifecycleEventEmitter 统一发射 SSE COMPLETE 事件。
                     } else if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
                         sink.tryEmitNext(chunk);
                     }
@@ -677,6 +677,8 @@ public class L2GraphTool implements StateAwareToolCallback {
                 }
                 extraState.put(OrchestrationStateKeys.WAITING_QUESTION, "");
                 extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
+                // Write cancel content to STEP_DISPLAY_CONTENT for SSE COMPLETE emission
+                extraState.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, result);
             }
 
             log.info("[L2GraphTool] Cancel step completed: stepId={}, result={}", stepId, result);

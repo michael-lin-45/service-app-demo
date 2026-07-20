@@ -10,7 +10,6 @@ import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
-import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.mobileagent.app.orchestration.listener.OrchestrationLifecycleListener;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
@@ -406,7 +405,7 @@ public class OrchestrationGraphConfig {
      *
      * <p>策略说明：
      * <ul>
-     *   <li>AppendStrategy: messages — 消息列表追加</li>
+     *   <li>ReplaceStrategy: messages — 每步设当前输入（单元素 List），不累积历史。历史上下文通过 enrichWithMemoryHistory 注入到输入文本</li>
      *   <li>ReplaceStrategy: 所有其他key — 新值覆盖旧值</li>
      * </ul>
      */
@@ -414,8 +413,10 @@ public class OrchestrationGraphConfig {
         return () -> {
             Map<String, KeyStrategy> strategies = new LinkedHashMap<>();
 
-            // 消息追加策略
-            strategies.put("messages", new AppendStrategy());
+            // 消息替换策略 — 11 个写入点全部写 List.of(new UserMessage(...)) 单元素列表，
+            // 意图是"设置当前步骤输入"而非"追加历史"。ReplaceStrategy 对齐写入者意图。
+            // 步骤结果存在 STEP_RESULTS/orch_plan 等专用 key，不依赖 messages 累积。
+            strategies.put("messages", new ReplaceStrategy());
 
             // Session identity
             strategies.put(OrchestrationStateKeys.SESSION_ID, new ReplaceStrategy());
@@ -440,6 +441,7 @@ public class OrchestrationGraphConfig {
 
             // L2 execution status
             strategies.put(OrchestrationStateKeys.STEP_L2_STATUS, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, new ReplaceStrategy());
 
             // stepId → threadId 映射 + 步骤级等待
             strategies.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, new ReplaceStrategy());
