@@ -4,12 +4,19 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.orchestration.listener.StepLifecycleEventEmitter;
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -112,7 +119,7 @@ public class OrchestrationCondition {
                 // ★ SSE INTERRUPTED — 在 index 推进之前发射
                 sseEmitter.emitStepInterrupted(threadId, currentStep, waitingQuestion);
             }
-            updates.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
+            updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.WAITING_USER.name());
             return updates;
         }
 
@@ -191,7 +198,7 @@ public class OrchestrationCondition {
                     updates.put(OrchestrationStateKeys.LATEST_USER_INPUT, ca.getAnswerIfMet());
                     updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, conditionalStep.getIndex());
                     updates.put(OrchestrationStateKeys.WAITING_QUESTION, "");
-                    updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
+                    updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.EXECUTING.name());
                     conditionalStep.setConditionalAnswer(null);
                     conditionalStep.setStatus(StepStatus.RUNNING);
                     updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
@@ -212,7 +219,7 @@ public class OrchestrationCondition {
             OrchestrationStep nextStep = getStep(stepsRaw, nextIdx);
             String nextAction = nextStep != null ? describeStep(nextStep) : "";
             updates.put(OrchestrationStateKeys.NEXT_ACTION, nextAction);
-            updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
+            updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.EXECUTING.name());
             log.info("[checkAndRoute] Next step: index={} stepId={} domain={}",
                 nextIdx, nextStep != null ? nextStep.getStepId() : "none",
                 nextStep != null ? nextStep.getDomain() : "none");
@@ -225,7 +232,7 @@ public class OrchestrationCondition {
                     interruptedStep.getStepId(), reAskQuestion);
                 updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, interruptedStep.getIndex());
                 updates.put(OrchestrationStateKeys.WAITING_QUESTION, reAskQuestion);
-                updates.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
+                updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.WAITING_USER.name());
                 updates.put(OrchestrationStateKeys.WAITING_STEP_ID, interruptedStep.getStepId());
                 updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
                 // ★ SSE INTERRUPTED (re-ask) — 弹出旧中断步骤时也需要通知前端
@@ -234,7 +241,7 @@ public class OrchestrationCondition {
             }
 
             updates.put(OrchestrationStateKeys.NEXT_ACTION, "无（全部完成）");
-            updates.put(OrchestrationStateKeys.ORCH_STATUS, "DONE");
+            updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
             log.info("[checkAndRoute] All steps completed");
         }
 

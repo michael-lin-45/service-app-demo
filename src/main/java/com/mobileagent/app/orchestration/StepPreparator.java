@@ -10,11 +10,17 @@ import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.domain.L1ContextSnapshot;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.Message;
@@ -167,7 +173,7 @@ public class StepPreparator {
         List<?> stepsRaw = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
 
         // ===== 0. REPLANNING merge: planNode just re-planned (simplified — no level, no REPLAN_* signals) =====
-        if ("REPLANNING".equals(orchStatus) && state.value("orch_plan").isPresent()) {
+        if (OrchestrationStatus.REPLANNING.name().equals(orchStatus) && state.value("orch_plan").isPresent()) {
             List<OrchestrationStep> newPlannedSteps = parsePlanIntoSteps(state);
             if (newPlannedSteps != null && !newPlannedSteps.isEmpty()) {
                 List<Object> merged = new ArrayList<>(stepsRaw);
@@ -291,7 +297,7 @@ public class StepPreparator {
 
                     updates.put(OrchestrationStateKeys.STEPS, merged);
                     updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, firstStep.getIndex());
-                    updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
+                    updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.EXECUTING.name());
                     updates.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
                     updates.put("messages", List.of(new UserMessage(enrichedInput)));
                     updates.put(OrchestrationStateKeys.CURRENT_ACTION, describeStep(firstStep));
@@ -309,13 +315,13 @@ public class StepPreparator {
                     }
                 } else {
                     log.warn("[StepPreparator] REPLANNING but no step to execute — aborting");
-                    updates.put(OrchestrationStateKeys.ORCH_STATUS, "DONE");
+                    updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
                 }
 
                 return updates;
             } else {
                 log.warn("[StepPreparator] REPLANNING but planNode produced no steps — aborting");
-                updates.put(OrchestrationStateKeys.ORCH_STATUS, "DONE");
+                updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
                 return updates;
             }
         }
@@ -329,7 +335,7 @@ public class StepPreparator {
                 log.info("[StepPreparator] Parsed {} steps from orch_plan", parsedSteps.size());
             } else {
                 log.warn("[StepPreparator] orch_plan present but failed to parse steps — aborting");
-                updates.put(OrchestrationStateKeys.ORCH_STATUS, "DONE");
+                updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
                 return updates;
             }
         }
@@ -355,7 +361,7 @@ public class StepPreparator {
         OrchestrationStep step = getStepAtIndex(stepsRaw, currentIndex);
         if (step == null) {
             log.warn("[StepPreparator.prepareStep] No step at index {}, cannot prepare", currentIndex);
-            return Map.of(OrchestrationStateKeys.ORCH_STATUS, "DONE");
+            return Map.of(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
         }
 
         // ===== 3. Inject rewrittenInput as user message =====
@@ -493,7 +499,7 @@ public class StepPreparator {
         updates.put(OrchestrationStateKeys.AGENT_NAME, step.getDomain().toLowerCase() + "_agent");
         updates.put(OrchestrationStateKeys.AGENT_PHASE, "REASONING");
         updates.put(OrchestrationStateKeys.NEXT_ACTION, describeNextStep(stepsRaw, step));
-        updates.put(OrchestrationStateKeys.ORCH_STATUS, "EXECUTING");
+        updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.EXECUTING.name());
 
         // 5. Mark step as RUNNING
         step.setStatus(StepStatus.RUNNING);

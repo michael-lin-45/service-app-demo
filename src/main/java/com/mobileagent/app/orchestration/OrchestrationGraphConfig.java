@@ -13,9 +13,13 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.mobileagent.app.orchestration.listener.OrchestrationLifecycleListener;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -163,7 +167,7 @@ public class OrchestrationGraphConfig {
         graph.addConditionalEdges(START,
             edge_async(state -> {
                 String status = state.value(OrchestrationStateKeys.ORCH_STATUS, "");
-                if ("REPLANNING".equals(status)) {
+                if (OrchestrationStatus.REPLANNING.name().equals(status)) {
                     log.info("[OrchestrationGraphConfig] START routing: REPLANNING → planNode");
                     return "plan";
                 }
@@ -341,7 +345,7 @@ public class OrchestrationGraphConfig {
     private String routeAfterCondition(OverAllState state) {
         // 0. L2 子图 interrupt → 暂停等待用户输入
         String orchStatus = state.value(OrchestrationStateKeys.ORCH_STATUS, "");
-        if ("WAITING_USER".equals(orchStatus)) {
+        if (OrchestrationStatus.WAITING_USER.name().equals(orchStatus)) {
             log.info("[OrchestrationGraphConfig.routeAfterCondition] WAITING_USER → waitUserNode (interrupt)");
             return "waitUser";
         }
@@ -349,7 +353,7 @@ public class OrchestrationGraphConfig {
         // 1. DONE check — MUST be before AUTO_RESUME, because AUTO_RESUME_STEP_ID
         //    is never cleared and would cause stale routing to nextStep even when
         //    all steps are completed.
-        if ("DONE".equals(orchStatus)) {
+        if (OrchestrationStatus.DONE.name().equals(orchStatus)) {
             log.info("[OrchestrationGraphConfig.routeAfterCondition] Orchestration DONE → complete");
             return "complete";
         }

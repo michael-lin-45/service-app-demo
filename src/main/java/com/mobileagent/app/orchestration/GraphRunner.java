@@ -94,7 +94,7 @@ public class GraphRunner {
         inputs.put("messages", List.of(new UserMessage(plannerInput)));
         inputs.put(OrchestrationStateKeys.ORIGINAL_REQUEST, plannerInput);
         inputs.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
-        inputs.put(OrchestrationStateKeys.ORCH_STATUS, "PLANNING");
+        inputs.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.PLANNING.name());
         inputs.put(OrchestrationStateKeys.SESSION_ID, sessionId);
 
         if (!l1ScanResult.getCancelledL1Intents().isEmpty()) {

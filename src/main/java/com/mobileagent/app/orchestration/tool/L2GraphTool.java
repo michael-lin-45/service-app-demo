@@ -9,10 +9,15 @@ import com.mobileagent.app.data.WorkflowOutput;
 import com.mobileagent.app.execution.GraphExecutionEngine;
 import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
@@ -282,7 +287,7 @@ public class L2GraphTool implements StateAwareToolCallback {
                 if (extraState != null) {
                     extraState.put(OrchestrationStateKeys.WAITING_QUESTION, question);
                     extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "L2_INTERRUPT");
-                    extraState.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
+                    extraState.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.WAITING_USER.name());
 
                     // Phase 2A: Store threadId in L2_STEP_THREAD_MAP (keyed by stepId)
                     if (stepId != null && !stepId.isEmpty()) {

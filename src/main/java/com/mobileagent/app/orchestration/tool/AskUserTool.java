@@ -6,7 +6,9 @@ import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
@@ -104,7 +106,7 @@ public class AskUserTool implements StateAwareToolCallback {
         if (extraState != null) {
             extraState.put(OrchestrationStateKeys.WAITING_QUESTION, question);
             extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "SKILL_INTERRUPT");
-            extraState.put(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
+            extraState.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.WAITING_USER.name());
 
             // Write WAITING_STEP_ID — same as L2GraphTool, needed by conditionCheckNode
             if (currentStepId != null && !currentStepId.isEmpty()) {

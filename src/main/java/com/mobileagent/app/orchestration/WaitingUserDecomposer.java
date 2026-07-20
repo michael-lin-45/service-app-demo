@@ -9,10 +9,15 @@ import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.orchestration.decompose.DecomposeContext;
 import com.mobileagent.app.orchestration.decompose.DecomposeOperationExecutor;
 import com.mobileagent.app.orchestration.model.DecomposeOperation;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.DecomposeResult;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
@@ -298,7 +303,7 @@ public class WaitingUserDecomposer {
         replanData.put(OrchestrationStateKeys.WAITING_QUESTION, "");
         replanData.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, "");
         replanData.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, "");
-        replanData.put(OrchestrationStateKeys.ORCH_STATUS, "REPLANNING");
+        replanData.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.REPLANNING.name());
         replanData.put("orch_plan", "");
 
         log.info("[WaitingUserDecomposer.buildReplanData] Built replan data: replanInput='{}'", replanInput);

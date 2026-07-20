@@ -7,6 +7,7 @@ import com.alibaba.cloud.ai.graph.agent.hook.HookPositions;
 import com.alibaba.cloud.ai.graph.agent.hook.JumpTo;
 import com.alibaba.cloud.ai.graph.agent.hook.ModelHook;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
@@ -55,7 +56,7 @@ public class WaitingUserHook extends ModelHook {
     @Override
     public CompletableFuture<Map<String, Object>> beforeModel(OverAllState state, RunnableConfig config) {
         String orchStatus = state.value(OrchestrationStateKeys.ORCH_STATUS, "");
-        if ("WAITING_USER".equals(orchStatus)) {
+        if (OrchestrationStatus.WAITING_USER.name().equals(orchStatus)) {
             String agentName = this.getAgentName();
             log.info("[WaitingUserHook] Agent='{}' detected ORCH_STATUS=WAITING_USER, setting jump_to=END to terminate ReactAgent loop", agentName);
             return CompletableFuture.completedFuture(Map.of(
