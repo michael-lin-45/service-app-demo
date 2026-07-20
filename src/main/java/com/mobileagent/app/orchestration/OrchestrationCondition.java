@@ -133,6 +133,24 @@ public class OrchestrationCondition {
                 currentStep.setCancelSignal(false);
                 log.info("[checkAndRoute] Step {} (stepId={}) marked CANCELLED (cancelSignal processed)",
                     currentIdx, currentStep.getStepId());
+
+                // ★ CANCELLED 步骤清理垃圾 state — 防止残留数据污染后续步骤
+                // 1. 清空 STEP_DISPLAY_CONTENT — 避免上一步内容残留
+                updates.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, "");
+                // 2. 移除 L2_STEP_THREAD_MAP 中该步骤的 entry
+                @SuppressWarnings("unchecked")
+                Map<String, String> stepThreadMap = (Map<String, String>) state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP)
+                    .orElse(new LinkedHashMap<>());
+                if (stepThreadMap.containsKey(currentStep.getStepId())) {
+                    Map<String, String> mutableMap = new LinkedHashMap<>(stepThreadMap);
+                    mutableMap.remove(currentStep.getStepId());
+                    updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, mutableMap);
+                    log.info("[checkAndRoute] Cleaned stepId={} from L2_STEP_THREAD_MAP (CANCELLED)", currentStep.getStepId());
+                }
+                // 3. 清理 WAITING 状态（可能残留）
+                updates.put(OrchestrationStateKeys.WAITING_QUESTION, "");
+                updates.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
+                updates.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
             } else {
                 currentStep.setStatus(StepStatus.COMPLETED);
                 log.info("[checkAndRoute] Step {} (stepId={}) marked COMPLETED", currentIdx, currentStep.getStepId());
@@ -140,32 +158,28 @@ public class OrchestrationCondition {
             }
         }
 
-        // ★ SSE COMPLETE — 在 index 推进之前发射，由 StepLifecycleEventEmitter 统一发射
+        // ★ SSE COMPLETE — 只对 COMPLETED 步骤发射，CANCELLED 步骤不发 SSE 生命周期事件
+        // （和旧版一致，取消信息由 summary 汇报）
         // L2 步骤: 优先读 STEP_DISPLAY_CONTENT（L2GraphTool 写入的 output.getContent()，客户可见文本）
         //          若缺失（L2GraphTool 未被调用，如 ReactAgent 直接输出），回退到 completedStepSummary（outputKey ReactAgent 输出）
         // SKILL 步骤: 使用 completedStepSummary（outputKey ReactAgent 输出）
-        // CANCELLED 步骤: 读 STEP_DISPLAY_CONTENT（cancel content，由 L2GraphTool.executeCancelStep 写入）
-        if (currentStep != null) {
+        if (currentStep != null && currentStep.getStatus() != StepStatus.CANCELLED && completedStepSummary != null) {
             String sseContent = null;
-            if (currentStep.getStatus() == StepStatus.CANCELLED) {
-                sseContent = state.<String>value(OrchestrationStateKeys.STEP_DISPLAY_CONTENT).orElse(null);
-            } else if (completedStepSummary != null) {
-                if (currentStep.getStepType() == StepType.L2) {
-                    // 检查 L2GraphTool 是否为当前步骤调用过（STEP_SUMMARIES 有 entry）
-                    @SuppressWarnings("unchecked")
-                    Map<String, String> stepSummaries = (Map<String, String>) state.value(OrchestrationStateKeys.STEP_SUMMARIES).orElse(Map.of());
-                    if (stepSummaries.containsKey(currentStep.getStepId())) {
-                        // L2GraphTool 被调用 → 用 STEP_DISPLAY_CONTENT（当前步骤的 content）
-                        // 空串回退到 completedStepSummary（L2 子图无 content 时用 ReactAgent 输出）
-                        String displayContent = state.<String>value(OrchestrationStateKeys.STEP_DISPLAY_CONTENT).orElse(null);
-                        sseContent = (displayContent != null && !displayContent.isEmpty()) ? displayContent : completedStepSummary;
-                    } else {
-                        // L2GraphTool 未被调用 → 用 fallback（outputKey ReactAgent 输出）
-                        sseContent = completedStepSummary;
-                    }
+            if (currentStep.getStepType() == StepType.L2) {
+                // 检查 L2GraphTool 是否为当前步骤调用过（STEP_SUMMARIES 有 entry）
+                @SuppressWarnings("unchecked")
+                Map<String, String> stepSummaries = (Map<String, String>) state.value(OrchestrationStateKeys.STEP_SUMMARIES).orElse(Map.of());
+                if (stepSummaries.containsKey(currentStep.getStepId())) {
+                    // L2GraphTool 被调用 → 用 STEP_DISPLAY_CONTENT（当前步骤的 content）
+                    // 空串回退到 completedStepSummary（L2 子图无 content 时用 ReactAgent 输出）
+                    String displayContent = state.<String>value(OrchestrationStateKeys.STEP_DISPLAY_CONTENT).orElse(null);
+                    sseContent = (displayContent != null && !displayContent.isEmpty()) ? displayContent : completedStepSummary;
                 } else {
+                    // L2GraphTool 未被调用 → 用 fallback（outputKey ReactAgent 输出）
                     sseContent = completedStepSummary;
                 }
+            } else {
+                sseContent = completedStepSummary;
             }
             if (sseContent != null) {
                 sseEmitter.emitStepComplete(threadId, currentStep, sseContent);

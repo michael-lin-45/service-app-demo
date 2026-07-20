@@ -364,6 +364,19 @@ public class StepPreparator {
             return Map.of(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
         }
 
+        // ===== 2.5 Cancel signal handling — cancelSignal 步骤必须走 cancel 执行路径 =====
+        // cancelSignal=true 表示用户取消该步骤，需要走专门的 cancel 路径而非 ReactAgent 自由推理。
+        // L2 步骤：强制注入调 L2 工具指令 → ReactAgent 调 L2GraphTool → executeCancelStep → GES.cancelGraph()
+        // SKILL 步骤：无 L2 子图，直接写 STEP_DISPLAY_CONTENT + 跳过 ReactAgent，推进 conditionCheckNode
+        if (step.isCancelSignal()) {
+            if (step.getStepType() == StepType.SKILL) {
+                return prepareSkillCancelStep(step, state, updates);
+            }
+            // L2 cancelSignal — 继续走 ReactAgent，但注入强制调 L2 工具的指令（下面 3. 中处理）
+            log.info("[StepPreparator] L2 cancelSignal step detected: stepId={}, intent={}, will force L2 tool call",
+                step.getStepId(), step.getIntent());
+        }
+
         // ===== 3. Inject rewrittenInput as user message =====
         // ReactAgent expects Message objects in messages, NOT HashMap
         // decomposeByIntent refactor: rewrittenInput is already the complete, enriched input
@@ -375,15 +388,30 @@ public class StepPreparator {
         log.info("[StepPreparator] Step resume debug: stepId={}, intent={}, status={}, l2ThreadId={}, waitingQuestion={}, rewrittenInput='{}'",
             step.getStepId(), step.getIntent(), step.getStatus(), step.getL2ThreadId(), step.getWaitingQuestion(), rewrittenInput);
 
+        // ★ L2 cancelSignal：覆盖 rewrittenInput 为强制调 L2 工具的指令
+        // 确保ReactAgent一定会调L2GraphTool → isCancelStep() → executeCancelStep() → GES.cancelGraph()
+        if (step.isCancelSignal() && step.getStepType() == StepType.L2) {
+            String domainToolName = step.getDomain().toLowerCase() + "_graph";
+            rewrittenInput = "⚠️【用户已取消本步骤操作】\n" +
+                "你必须立即调用 " + domainToolName + " 工具，传入任意参数（如 input=\"用户取消\"）。\n" +
+                "系统会在工具内部检测到取消信号并自动处理，无需你做其他事情。\n" +
+                "这是强制要求，不要直接输出文本，必须调用 " + domainToolName + " 工具。";
+            log.info("[StepPreparator] L2 cancelSignal: forced L2 tool call instruction for stepId={}, tool={}",
+                step.getStepId(), domainToolName);
+        }
+
         // ★ 注入步骤边界指令 — 告诉 ReactAgent 它只是编排计划中的一个节点，完成即停
         // 关键约束：只调用与当前 intent 匹配的工具，不要调其他工具
-        String stepBoundary = String.format(
-            "【步骤边界】你是编排计划的第 %d/%d 步（stepId=%s, intent=%s）。\n" +
-            "1. 只调用与意图 %s 匹配的工具，不要调用其他工具。\n" +
-            "2. 完成本步骤任务后立即输出结果，不要继续追问或执行额外操作。\n" +
-            "3. 不要试图完成其他步骤的工作。本步骤完成后系统会自动调度下一步。",
-            step.getIndex() + 1, stepsRaw.size(), step.getStepId(), step.getIntent(), step.getIntent());
-        rewrittenInput = rewrittenInput + "\n\n" + stepBoundary;
+        // cancelSignal L2 步骤：边界指令已包含在上方强制调工具指令中，跳过
+        if (!step.isCancelSignal()) {
+            String stepBoundary = String.format(
+                "【步骤边界】你是编排计划的第 %d/%d 步（stepId=%s, intent=%s）。\n" +
+                "1. 只调用与意图 %s 匹配的工具，不要调用其他工具。\n" +
+                "2. 完成本步骤任务后立即输出结果，不要继续追问或执行额外操作。\n" +
+                "3. 不要试图完成其他步骤的工作。本步骤完成后系统会自动调度下一步。",
+                step.getIndex() + 1, stepsRaw.size(), step.getStepId(), step.getIntent(), step.getIntent());
+            rewrittenInput = rewrittenInput + "\n\n" + stepBoundary;
+        }
 
         // Enrich with context from COMPLETED steps of same intent (cross-step context inheritance)
         rewrittenInput = enrichWithCompletedStepContext(stepsRaw, step, rewrittenInput);
@@ -515,6 +543,72 @@ public class StepPreparator {
         } else {
             sinkRegistry.setCurrentStreamableIntent(null);
         }
+
+        return updates;
+    }
+
+    // ==================== SKILL Cancel Step ====================
+
+    /**
+     * SKILL cancelSignal 步骤处理 — 跳过 ReactAgent 推理，直接推进 conditionCheckNode。
+     *
+     * <p>SKILL 步骤没有 L2 子图，不需要调 GES.cancelGraph()。
+     * 直接写 STEP_DISPLAY_CONTENT = "操作已取消"，标记步骤 RUNNING，
+     * 让 conditionCheckNode 检测 cancelSignal → 标记 CANCELLED。
+     *
+     * <p>跳过 ReactAgent 的好处：
+     * <ul>
+     *   <li>不浪费 LLM 调用（cancel 不需要推理）</li>
+     *   <li>STEP_DISPLAY_CONTENT 不受残留内容污染</li>
+     *   <li>不会产生错误的 outputKey 残留（如 transfer_result）</li>
+     * </ul>
+     */
+    private Map<String, Object> prepareSkillCancelStep(OrchestrationStep step, OverAllState state,
+                                                         Map<String, Object> updates) {
+        log.info("[StepPreparator] SKILL cancelSignal: skipping ReactAgent, writing STEP_DISPLAY_CONTENT directly. stepId={}, intent={}",
+            step.getStepId(), step.getIntent());
+
+        // 写入 STEP_DISPLAY_CONTENT — conditionCheckNode 对 CANCELLED 步骤读此字段
+        updates.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, "操作已取消");
+
+        // 清理 WAITING 状态
+        updates.put(OrchestrationStateKeys.WAITING_QUESTION, "");
+        updates.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
+        updates.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
+
+        // 清理 L2_STEP_THREAD_MAP 中该步骤的 entry（如果有）
+        @SuppressWarnings("unchecked")
+        Map<String, String> stepThreadMap = (Map<String, String>) state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP)
+            .orElse(new LinkedHashMap<>());
+        if (stepThreadMap.containsKey(step.getStepId())) {
+            Map<String, String> mutable = new LinkedHashMap<>(stepThreadMap);
+            mutable.remove(step.getStepId());
+            updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, mutable);
+            log.info("[StepPreparator] SKILL cancelSignal: removed stepId={} from L2_STEP_THREAD_MAP", step.getStepId());
+        }
+
+        // ReactAgent 需要一个 user message，否则 graph 节点会报错
+        // 注入一个极简的 cancel 消息，ReactAgent 应该直接输出而不再调工具
+        String cancelMessage = "用户已取消该操作。请直接输出\"操作已取消\"，不要调用任何工具。";
+        updates.put("messages", List.of(new UserMessage(cancelMessage)));
+
+        // 标记步骤 RUNNING（conditionCheckNode 会检测 cancelSignal → CANCELLED）
+        step.setStatus(StepStatus.RUNNING);
+        updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, step.getIndex());
+        updates.put(OrchestrationStateKeys.CURRENT_ACTION, describeStep(step));
+        updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.RUNNING.name());
+        updates.put(OrchestrationStateKeys.AGENT_NAME, step.getDomain().toLowerCase() + "_agent");
+        updates.put(OrchestrationStateKeys.AGENT_PHASE, "CANCELING");
+        updates.put(OrchestrationStateKeys.NEXT_ACTION, describeNextStep(
+            (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of()), step));
+        updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.EXECUTING.name());
+        updates.put(OrchestrationStateKeys.LATEST_USER_INPUT, "用户取消该操作");
+
+        // 清除 streamable intent
+        sinkRegistry.setCurrentStreamableIntent(null);
+
+        log.info("[StepPreparator] SKILL cancelSignal: stepId={} prepared for cancel (skipped ReactAgent reasoning)",
+            step.getStepId());
 
         return updates;
     }

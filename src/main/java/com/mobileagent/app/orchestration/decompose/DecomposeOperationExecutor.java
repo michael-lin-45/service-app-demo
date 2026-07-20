@@ -206,6 +206,10 @@ public class DecomposeOperationExecutor {
                     log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelled: stepId={} intent={}",
                         cancelTarget.getStepId(), cancelTarget.getIntent());
                 }
+                // ★ 清理下游步骤对被取消步骤的 dependsOn 引用
+                // CANCEL 一个步骤时，下游步骤不应因依赖不满足而被连带取消
+                // 例如：取消转账不影响购买5000股的执行
+                removeDownstreamDependsOn(context.getStepsMutable(), cancelTarget.getStepId());
             } else {
                 log.warn("[OrchestrationAgent.applyDecomposeOperations] CANCEL: no active step found for intent={}", op.getIntent());
             }
@@ -224,6 +228,8 @@ public class DecomposeOperationExecutor {
                 log.info("[OrchestrationAgent.applyDecomposeOperations] CANCEL cancelled (no intent): stepId={} intent={}",
                     interruptedStep.getStepId(), interruptedStep.getIntent());
             }
+            // ★ 清理下游步骤对被取消步骤的 dependsOn 引用
+            removeDownstreamDependsOn(context.getStepsMutable(), interruptedStep.getStepId());
         }
     }
 
@@ -592,5 +598,42 @@ public class DecomposeOperationExecutor {
         step.setStatus(StepStatus.PENDING);
         step.setStepType(stepTypeResolver.resolve(intentConfig.getName()));
         return step;
+    }
+
+    /**
+     * 清理下游步骤对被取消步骤的 dependsOn 引用。
+     *
+     * <p>当一个步骤被 CANCEL 时，依赖它的下游步骤不应因 dependsOn 不满足而被连带 SKIPPED。
+     * 例如：s-1(TRANSFER) 被取消，s-2(WEALTH_PURCHASE) dependsOn=s-1，
+     * 取消转账不应导致购买也被跳过——s-2 应该移除对 s-1 的依赖，独立执行。
+     *
+     * <p>只处理非 COMPLETED/SKIPPED/CANCELLED 的下游步骤（已终结的步骤不需要改）。
+     *
+     * @param stepsMutable 步骤列表
+     * @param cancelledStepId 被取消步骤的 stepId
+     */
+    private void removeDownstreamDependsOn(List<Object> stepsMutable, String cancelledStepId) {
+        for (Object o : stepsMutable) {
+            if (o instanceof OrchestrationStep s
+                    && s.getStatus() != StepStatus.COMPLETED
+                    && s.getStatus() != StepStatus.SKIPPED
+                    && s.getStatus() != StepStatus.CANCELLED) {
+                String dependsOn = s.getDependsOnStepIds();
+                if (dependsOn != null && dependsOn.contains(cancelledStepId)) {
+                    // 移除对被取消步骤的依赖引用
+                    String[] deps = dependsOn.split("\\s*,\\s*");
+                    List<String> remaining = new java.util.ArrayList<>();
+                    for (String dep : deps) {
+                        if (!dep.trim().equals(cancelledStepId)) {
+                            remaining.add(dep.trim());
+                        }
+                    }
+                    String newDependsOn = String.join(",", remaining);
+                    s.setDependsOnStepIds(newDependsOn.isEmpty() ? null : newDependsOn);
+                    log.info("[OrchestrationAgent.applyDecomposeOperations] Removed dependsOn {} from stepId={} (step cancelled), new dependsOn={}",
+                        cancelledStepId, s.getStepId(), newDependsOn.isEmpty() ? "null" : newDependsOn);
+                }
+            }
+        }
     }
 }
