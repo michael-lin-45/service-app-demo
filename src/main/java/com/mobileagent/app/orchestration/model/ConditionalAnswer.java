@@ -1,5 +1,7 @@
 package com.mobileagent.app.orchestration.model;
 
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.JsonTypeName;
 import lombok.Data;
 
 import java.io.Serializable;
@@ -18,6 +20,8 @@ import java.io.Serializable;
  * <p>条件性回答是一次性的——评估后立即清除，不残留。
  */
 @Data
+@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "@type", defaultImpl = ConditionalAnswer.class)
+@JsonTypeName("conditionalAnswer")
 public class ConditionalAnswer implements Serializable {
     private String dependsOnStepId;   // 条件依赖的步骤ID（通常是新插入的步骤）
     private String condition;         // 判断条件，如 "收入 > 10000"

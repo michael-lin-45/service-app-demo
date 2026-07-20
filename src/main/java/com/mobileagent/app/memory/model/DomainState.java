@@ -1,5 +1,7 @@
 package com.mobileagent.app.memory.model;
 
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.JsonTypeName;
 import lombok.Data;
 
 import java.io.Serializable;
@@ -13,6 +15,8 @@ import java.util.Map;
  * Multi 域: suspendedAgents/disambiguation 可用
  */
 @Data
+@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "@type", defaultImpl = DomainState.class)
+@JsonTypeName("domainState")
 public class DomainState implements Serializable {
 
     /** 域名: "TRANSFER", "BILL", "WEALTH" */

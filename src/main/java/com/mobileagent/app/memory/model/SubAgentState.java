@@ -1,5 +1,7 @@
 package com.mobileagent.app.memory.model;
 
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.JsonTypeName;
 import lombok.Data;
 
 import java.io.Serializable;
@@ -19,6 +21,8 @@ import java.util.Map;
  * - data: 子图自己的业务数据 (由各子图自行定义 key-value)
  */
 @Data
+@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "@type", defaultImpl = SubAgentState.class)
+@JsonTypeName("subAgentState")
 public class SubAgentState implements Serializable {
 
     /** 子图名称 (intent name): "TRANSFER", "WEALTH_FILTER", "WEALTH_INTERPRET" */

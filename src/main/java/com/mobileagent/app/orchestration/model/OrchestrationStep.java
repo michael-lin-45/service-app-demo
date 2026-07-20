@@ -1,10 +1,14 @@
 package com.mobileagent.app.orchestration.model;
 
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.JsonTypeName;
 import lombok.Data;
 
 import java.io.Serializable;
 
 @Data
+@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "@type", defaultImpl = OrchestrationStep.class)
+@JsonTypeName("orchestrationStep")
 public class OrchestrationStep implements Serializable {
     private String stepId;          // 编排内唯一稳定ID，如 "s-0", "s-ins-a3f2"
     private int index;              // 位置序号（插入步骤后可能变化）
