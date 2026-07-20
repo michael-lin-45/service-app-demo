@@ -1,6 +1,6 @@
 package com.mobileagent.app.memory;
 
-import com.mobilebank.memory.IntentKey;
+import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.mobilebank.memory.MemoryStoreService;
 import com.mobilebank.memory.session.MemorySessionManager;
 import com.mobilebank.memory.session.MemorySessionState;
@@ -14,21 +14,24 @@ import org.springframework.stereotype.Component;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
- * MemorySessionStateStoreAdapter — 纯委托层 (D1/D2/D9/D14)
+ * MemorySessionStateStoreAdapter — Facade 委托层 (D1/D2/D9/D14/D1-persist)
  *
- * 所有操作委托到 MemorySessionManager + MemoryStoreService。
- * 不持有 OverAllState，不持有 GlobalSessionContext（已删除）。
+ * <p>唯一门面——所有消费者（L0 DomainRouter、L1 DomainService、编排层 OrchestrationAgent/GraphRunner）
+ * 只调用它，API 签名不变。
  *
- * D1: MemorySessionManager is Aggregate Root
- * D2: 编排状态(messages/lastDomain/domainState) 全部迁入 MemorySessionState
- * D9: globalKeyStrategyFactory 中 session 级 key 注册已删除
- * D14: data()/value() 已随 GlobalSessionContext 删除
+ * <p>内部委托：
+ * <ul>
+ *   <li>消息操作 → MemorySessionManager + MemoryStoreService</li>
+ *   <li>DomainState/lastDomain/graphThreadId → SessionStateStore（统一存储后端）</li>
+ * </ul>
+ *
+ * <p>D1-persist: lastDomain/DomainState/graphThreadId 全部委托到 SessionStateStore，
+ * 由 memory.storage.hot 统一切换 InMemory/Redis 后端。
+ * sessionData ConcurrentHashMap 已删除，LastDomainEntry record 已删除。
  */
 @Slf4j
 @Component
@@ -36,23 +39,16 @@ public class MemorySessionStateStoreAdapter {
 
     private final MemorySessionManager<SessionStateInterface> memorySessionManager;
     private final MemoryStoreService memoryStoreService;
-
-    /** D2: lastDomain 存储 — 迁移自 OverAllState._lastDomain，与 Memory 分支一致 */
-    private final ConcurrentHashMap<String, Map<String, Object>> sessionData = new ConcurrentHashMap<>();
-
-    /** D2: lastDomain record — 迁移自 GlobalSessionContext.LastDomainEntry */
-    public record LastDomainEntry(String domain, long expireAt) {
-        boolean isExpired() {
-            return System.currentTimeMillis() > expireAt;
-        }
-    }
+    private final SessionStateStore sessionStore; // D1-persist — 统一存储后端
 
     public MemorySessionStateStoreAdapter(
             MemorySessionManager<SessionStateInterface> memorySessionManager,
-            MemoryStoreService memoryStoreService) {
+            MemoryStoreService memoryStoreService,
+            SessionStateStore sessionStore) {
         this.memorySessionManager = memorySessionManager;
         this.memoryStoreService = memoryStoreService;
-        log.info("[MemorySessionStateStoreAdapter] Initialized as pure delegation layer (D1/D2/D9/D14)");
+        this.sessionStore = sessionStore;
+        log.info("[MemorySessionStateStoreAdapter] Initialized as Facade with SessionStateStore delegation (D1-persist)");
     }
 
     // ==================== 消息写入 (D1: 委托到 MemorySessionManager) ====================
@@ -106,58 +102,59 @@ public class MemorySessionStateStoreAdapter {
         return formatHistory(sessionId, maxPairs, msgTypes);
     }
 
-    // ==================== lastDomain 管理 (D2: 迁移自 OverAllState._lastDomain) ====================
+    // ==================== lastDomain（委托到 SessionStateStore） ====================
 
     /** 设置最近路由领域 */
     public void setLastDomain(String sessionId, String domain, long expireAt) {
-        Map<String, Object> data = sessionData.computeIfAbsent(sessionId, k -> new ConcurrentHashMap<>());
-        data.put("_lastDomain", new LastDomainEntry(domain, expireAt));
+        sessionStore.setLastDomain(sessionId, domain, expireAt);
     }
 
-    /** 获取最近路由领域 */
+    /** 获取最近路由领域（已过期返回 null） */
     public String getLastDomain(String sessionId) {
-        Map<String, Object> data = sessionData.get(sessionId);
-        if (data == null) return null;
-        Object obj = data.get("_lastDomain");
-        LastDomainEntry entry = obj instanceof LastDomainEntry e ? e : null;
-        if (entry == null || entry.isExpired()) return null;
-        return entry.domain();
+        return sessionStore.getLastDomain(sessionId);
     }
 
     /** 清除最近路由领域 */
     public void clearLastDomain(String sessionId) {
-        Map<String, Object> data = sessionData.get(sessionId);
-        if (data != null) {
-            data.remove("_lastDomain");
-        }
+        sessionStore.clearLastDomain(sessionId);
     }
 
-    // ==================== DomainState 读写 (D8: 走 MemorySessionState.params) ====================
+    // ==================== DomainState（委托到 SessionStateStore） ====================
 
-    private static final String DOMAIN_STATE_KEY = "domainState";
-
-    /** 读取 DomainState — 从 MemorySessionState.params 读取 (D8) */
+    /** 读取 DomainState — 委托到 SessionStateStore */
     public DomainState getDomainState(String sessionId, String stateKey) {
-        MemorySessionState state = getSession(sessionId);
-        if (state == null) return null;
-        String domain = domainKeyFromStateKey(stateKey);
-        Map<String, Object> domainParams = state.getParams().get(IntentKey.of(domain, "_state"));
-        if (domainParams == null) return null;
-        Object obj = domainParams.get(DOMAIN_STATE_KEY);
-        if (obj instanceof DomainState ds) return ds;
-        return null;
+        return sessionStore.getDomainState(sessionId, stateKey);
     }
 
-    /** 更新 DomainState — read-modify-write 封装 (D8) */
+    /** 更新 DomainState — read-modify-write 封装，委托到 SessionStateStore */
     public synchronized void updateDomainState(String sessionId, String stateKey, Consumer<DomainState> modifier) {
-        MemorySessionState state = ensureSession(sessionId);
-        String domain = domainKeyFromStateKey(stateKey);
-        Map<String, Object> domainParams = state.getParams()
-                .computeIfAbsent(IntentKey.of(domain, "_state"), k -> new java.util.HashMap<>());
-        DomainState ds = (DomainState) domainParams.computeIfAbsent(
-                DOMAIN_STATE_KEY, k -> new DomainState(domain));
-        modifier.accept(ds);
-        log.trace("[Adapter] updateDomainState: domain={}", domain);
+        sessionStore.updateDomainState(sessionId, stateKey, modifier);
+    }
+
+    // ==================== graphThreadId（吸收 OrchestrationStateService） ====================
+
+    /** 获取编排图 threadId */
+    public String getGraphThreadId(String sessionId) {
+        return sessionStore.getGraphThreadId(sessionId);
+    }
+
+    /** 保存编排图 threadId */
+    public void saveGraphThreadId(String sessionId, String threadId) {
+        sessionStore.saveGraphThreadId(sessionId, threadId);
+    }
+
+    /** 刷新会话活跃时间 */
+    public void touchSession(String sessionId) {
+        sessionStore.touchSession(sessionId);
+    }
+
+    // ==================== ORCH_STATUS（Facade 组合） ====================
+
+    /** 从编排图的 CheckpointSaver 读取 ORCH_STATUS */
+    public String readOrchStatus(String sessionId, CompiledGraph graph) {
+        String threadId = sessionStore.getGraphThreadId(sessionId);
+        if (threadId == null || threadId.isEmpty()) return null;
+        return sessionStore.readOrchStatus(threadId, graph);
     }
 
     // ==================== D16: 业务完成标记 ====================
@@ -179,18 +176,31 @@ public class MemorySessionStateStoreAdapter {
         log.debug("[Adapter] markBusinessCompleted: domain={}, agent={}", domain, agent);
     }
 
-    // ==================== Session 生命周期 ====================
+    // ==================== Session 生命周期（协调两个后端） ====================
 
-    /** 清理 session */
+    /** 清理 session — 协调 SessionStateStore + MemorySessionManager 两个后端 */
     public void clearSession(String sessionId) {
-        memorySessionManager.updateSession(sessionId, s -> {
-            if (s instanceof MemorySessionState mss) {
-                mss.getMessageQueue().clear();
-            }
-        });
-        sessionData.remove(sessionId);
-        memoryStoreService.deleteMessagesBySession(sessionId);
-        log.info("[Adapter] Cleared session: sessionId={}", sessionId);
+        List<String> errors = new ArrayList<>();
+        try {
+            sessionStore.clearSession(sessionId);  // DomainState/lastDomain/graphThreadId
+        } catch (Exception e) {
+            errors.add("session-state: " + e.getMessage());
+            log.error("[Adapter] clearSession: session state failed for {}", sessionId, e);
+        }
+        try {
+            memorySessionManager.updateSession(sessionId, s -> {
+                if (s instanceof MemorySessionState mss) mss.getMessageQueue().clear();
+            });
+            memoryStoreService.deleteMessagesBySession(sessionId);
+        } catch (Exception e) {
+            errors.add("messages: " + e.getMessage());
+            log.error("[Adapter] clearSession: messages failed for {}", sessionId, e);
+        }
+        if (!errors.isEmpty()) {
+            log.warn("[Adapter] clearSession partially failed for {}: {}", sessionId, String.join("; ", errors));
+        } else {
+            log.info("[Adapter] Cleared session: sessionId={}", sessionId);
+        }
     }
 
     // ==================== 内部方法 ====================
@@ -283,13 +293,5 @@ public class MemorySessionStateStoreAdapter {
             sb.append(prefix).append(": ").append(record.getContent()).append("\n");
         }
         return sb.toString().trim();
-    }
-
-    /** 从 stateKey 反推 domain 名: "_transferState" → "TRANSFER" */
-    private static String domainKeyFromStateKey(String stateKey) {
-        if (stateKey.startsWith("_") && stateKey.endsWith("State")) {
-            return stateKey.substring(1, stateKey.length() - 5).toUpperCase();
-        }
-        return stateKey;
     }
 }
