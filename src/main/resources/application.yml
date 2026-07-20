@@ -14,12 +14,12 @@ models:
   context:
     base-url: ${CONTEXT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}    # L1 上下文路由模型API地址
     api-key: ${CONTEXT_API_KEY:REDACTED_WP104}                  # L1 上下文路由模型API密钥
-    model: ${CONTEXT_MODEL:qwen3.6-35b-a3b}                                                 # L1 上下文路由模型名称
+    model: ${CONTEXT_MODEL:qwen-plus}                                                 # L1 上下文路由模型名称
   # L1 意图路由+改写 (理财L1)
   intent:
     base-url: ${INTENT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}     # L1 意图路由模型API地址
     api-key: ${INTENT_API_KEY:REDACTED_WP104}                   # L1 意图路由模型API密钥
-    model: ${INTENT_MODEL:qwen-plus}                                                 # L1 意图路由模型名称
+    model: ${INTENT_MODEL:qwen3.6-35b-a3b}                                                 # L1 意图路由模型名称
   # L2 子Graph提参
   param-extract:
     base-url: ${PARAM_EXTRACT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # L2 参数提取模型API地址
@@ -45,6 +45,11 @@ models:
     base-url: ${ORCH_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # 编排Agent模型API地址
     api-key: ${ORCH_API_KEY:REDACTED_WP104}                # 编排Agent模型API密钥
     model: ${ORCH_MODEL:qwen-plus}                                               # 编排Agent模型名称
+  # Decompose模型 - WAITING_USER时拆解用户输入为操作列表,需要强理解能力
+  decompose:
+    base-url: ${DECOMPOSE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # 拆解模型API地址
+    api-key: ${DECOMPOSE_API_KEY:REDACTED_WP104}                # 拆解模型API密钥
+    model: ${DECOMPOSE_MODEL:qwen3.7-max}                                           # 拆解模型名称
 
 # ==================== 路由配置 ====================
 # 绑定到 SubGraphProperties, 新增领域只需改yml不动Java
@@ -106,6 +111,7 @@ routing:
       param-schema: "风险偏好(激进/稳健/保守), 投资期限(短期/中期/长期, 可选)"
       is-write-op: false
       intent-type: CONSULTATION
+      streamable: true
       scope: "个性化投资推荐和资产配置方案，用户要投资建议而非单纯产品列表时使用；关键词：推荐/配置/投资建议/怎么投资/帮我选"
     - name: WEALTH_INTERPRET
       domain: WEALTH
@@ -356,7 +362,7 @@ orchestration:
   global:
     recursion-limit: 50
     timeout-seconds: 300
-    orch-max-messages: 6
+    orch-max-messages: 10
 
 # ==================== 转账HTTP API配置 ====================
 # 转账L2子图改造为HTTP代理模式，通过此配置指定后端API地址和请求参数

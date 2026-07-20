@@ -15,10 +15,13 @@ import com.mobileagent.app.skill.SkillParamParser;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -55,6 +58,7 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
     private final MockBankingService mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
     private final ChatModel recommendChatModel;
+    private final ChatClient recommendChatClient;
 
     /** 从 SKILL.md 解析的参数定义 — 懒加载 */
     private volatile List<SkillParamDef> paramDefs;
@@ -63,12 +67,14 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
                                        SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
                                        MockBankingService mockBankingService,
                                        @Qualifier("wealthInterpretChatModel") ChatModel recommendChatModel,
+                                       @Qualifier("wealthInterpretChatClient") ChatClient recommendChatClient,
                                        ObjectMapper objectMapper,
                                        SubGraphRegistry subGraphRegistry,
                                        MemorySessionStateStoreAdapter adapter) {
         super(chatModel, objectMapper, subGraphCheckpointSaverFactory, adapter);
         this.mockBankingService = mockBankingService;
         this.recommendChatModel = recommendChatModel;
+        this.recommendChatClient = recommendChatClient;
         this.subGraphRegistry = subGraphRegistry;
     }
 
@@ -185,7 +191,7 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
         }
 
         CompiledGraph compiled = graph.compile(createInterruptCompileConfig());
-        subGraphRegistry.bindGraph("WEALTH_RECOMMEND", compiled);
+        subGraphRegistry.bindGraph("WEALTH_RECOMMEND", compiled, true);  // 流式Graph
 
         log.info("[WealthRecommendGraph] Compiled successfully — params={}, required={}, interruptNodes={}",
                 params.size(),
@@ -262,11 +268,25 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
             content = "推荐生成完成";
         }
 
-        result.put("_outputContent", content);
+        // 流式输出：将 ReactAgent 生成的完整推荐文本通过 ChatClient.stream() 流式重述
+        // 框架的 NodeExecutor.getEmbedFlux() 自动检测 Map 中的 Flux 值，
+        // 每个 ChatResponse → StreamingOutput(GRAPH_NODE_STREAMING) → StreamChunk.chunk()
+        try {
+            Flux<ChatResponse> responseFlux = recommendChatClient.prompt()
+                    .user("请将以下理财推荐内容原样输出，不要修改、增减或总结：\n\n" + content)
+                    .stream()
+                    .chatResponse();
+
+            result.put("streaming_output", responseFlux);
+            log.info("[WealthRecommendGraph.formatOutput] mode=STREAMING, contentLen={}", content != null ? content.length() : 0);
+        } catch (Exception e) {
+            log.warn("[WealthRecommendGraph.formatOutput] LLM streaming init failed, falling back to non-streaming", e);
+            result.put("_outputContent", content);
+        }
+
         result.put("_outputType", "TEXT");
         result.put("_isFinal", true);
         result.put("_summaryContent", "WEALTH_RECOMMEND: riskLevel=" + getStringValue(state, "wealthRecommend_riskLevel"));
-        log.info("[WealthRecommendGraph.formatOutput] contentLen={}", content != null ? content.length() : 0);
         return result;
     }
 
