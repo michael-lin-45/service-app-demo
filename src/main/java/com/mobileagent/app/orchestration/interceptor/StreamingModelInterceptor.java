@@ -6,11 +6,18 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.orchestration.StepResultSinkRegistry;
+import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 统一流式模型拦截器 — 将 ReactAgent 的模型输出推送到 SSE 通道
@@ -28,11 +35,18 @@ import reactor.core.publisher.Sinks;
  * </ul>
  *
  * <h3>Intent 来源</h3>
- * <p>P3 重构后，intent 通过 {@link StepResultSinkRegistry#getCurrentStreamableIntent()} 读取：
+ * <p>intent 从 {@link ModelRequest#getContext()}（即 state.data()）派生，无共享可变状态：
  * <ul>
- *   <li>SKILL: sinkRegistry.currentStreamableIntent — 由 StepPreparator 设置，OrchestrationLifecycleListener 清除</li>
+ *   <li>SKILL: 读取 orch_currentStepIndex + orch_steps，定位当前步骤，
+ *       校验 StepType=SKILL 且 intent 在 streamableIntents 集合中，返回步骤 intent；
+ *       非 streamable SKILL 或步骤已完成时返回 null 跳过推送。</li>
  *   <li>THINK: 常量 "PLANNING"</li>
  * </ul>
+ *
+ * <h3>Sink 定位</h3>
+ * <p>从 {@link ModelRequest#getContext()} 读取 _graphThreadId，
+ * 通过 {@link StepResultSinkRegistry#getSink(String)} 精确定位 sink，
+ * 不再依赖 getAnyActiveSink() 的"任意活跃 sink"启发式。</p>
  *
  * <h3>替代关系</h3>
  * <p>本类替代 {@code SkillStreamingInterceptor}，统一 SKILL 和 THINK 两种流式输出场景。</p>
@@ -42,11 +56,15 @@ public class StreamingModelInterceptor extends ModelInterceptor {
 
     private final StepResultSinkRegistry sinkRegistry;
     private final StreamingMode mode;
+    /** streamable SKILL 意图集合 — 仅这些意图的 SKILL 步骤会推送流式 CHUNK */
+    private final Set<String> streamableIntents;
 
     public StreamingModelInterceptor(StepResultSinkRegistry sinkRegistry,
-                                       StreamingMode mode) {
+                                        StreamingMode mode,
+                                        Set<String> streamableIntents) {
         this.sinkRegistry = sinkRegistry;
         this.mode = mode;
+        this.streamableIntents = streamableIntents != null ? streamableIntents : Set.of();
     }
 
     @Override
@@ -58,7 +76,7 @@ public class StreamingModelInterceptor extends ModelInterceptor {
     public ModelResponse interceptModel(ModelRequest request, ModelCallHandler handler) {
         ModelResponse response = handler.call(request);
 
-        String intent = resolveIntent();
+        String intent = resolveIntent(request);
         if (intent == null) {
             return response;  // SKILL 模式 + 无当前 streamable intent → 跳过
         }
@@ -70,7 +88,7 @@ public class StreamingModelInterceptor extends ModelInterceptor {
             if (shouldStream(am)) {
                 String text = am.getText();
                 if (text != null && !text.isEmpty()) {
-                    pushToSink(intent, text);
+                    pushToSink(request, intent, text);
                 }
             } else {
                 log.debug("[{}] Skipping tool-call model output for intent={}", mode, intent);
@@ -86,7 +104,7 @@ public class StreamingModelInterceptor extends ModelInterceptor {
                             && chatResponse.getResult().getOutput() != null) {
                         String delta = chatResponse.getResult().getOutput().getText();
                         if (delta != null && !delta.isEmpty()) {
-                            pushToSink(intent, delta);
+                            pushToSink(request, intent, delta);
                         }
                     }
                 });
@@ -97,7 +115,7 @@ public class StreamingModelInterceptor extends ModelInterceptor {
             if (mode == StreamingMode.THINK) {
                 wrappedFlux = wrappedFlux.doOnComplete(() -> {
                     log.info("[THINK] Streaming model call completed, pushing thinkingDone + streamingDone for intent={}", intent);
-                    pushDoneToSink(intent);
+                    pushDoneToSink(request, intent);
                 });
             }
 
@@ -108,21 +126,53 @@ public class StreamingModelInterceptor extends ModelInterceptor {
         // 安全原因：PlannerAgent 无工具 → 单轮模型调用 → 无 ReactAgent 循环
         if (mode == StreamingMode.THINK) {
             log.info("[THINK] Model call completed, pushing thinkingDone + streamingDone for intent={}", intent);
-            pushDoneToSink(intent);
+            pushDoneToSink(request, intent);
         }
 
         return response;
     }
 
     /**
-     * 解析当前 intent — SKILL 模式从 sinkRegistry 读取 streamable intent，THINK 模式返回常量。
-     * SKILL 模式下若 currentStreamableIntent 为空（非 streamable SKILL 或步骤已完成），返回 null 跳过推送。
+     * 解析当前 intent — 从 {@link ModelRequest#getContext()}（state.data()）派生。
+     *
+     * <p>THINK 模式：返回常量 "PLANNING"。
+     * <p>SKILL 模式：读取 orch_currentStepIndex + orch_steps 定位当前步骤，
+     * 校验 StepType=SKILL 且 intent 在 streamableIntents 中，返回步骤 intent；
+     * 否则返回 null（跳过推送）。
      */
-    private String resolveIntent() {
+    private String resolveIntent(ModelRequest request) {
         if (mode == StreamingMode.THINK) {
             return "PLANNING";
         }
-        return sinkRegistry.getCurrentStreamableIntent();
+        // SKILL 模式：从 request.context（state.data()）读取当前步骤
+        Map<String, Object> ctx = request.getContext();
+        if (ctx == null) {
+            return null;
+        }
+        Object idxObj = ctx.get(OrchestrationStateKeys.CURRENT_STEP_INDEX);
+        if (!(idxObj instanceof Number)) {
+            return null;
+        }
+        int currentStepIndex = ((Number) idxObj).intValue();
+        Object stepsObj = ctx.getOrDefault(OrchestrationStateKeys.STEPS, List.of());
+        if (!(stepsObj instanceof List<?> steps)) {
+            return null;
+        }
+        if (currentStepIndex < 0 || currentStepIndex >= steps.size()) {
+            return null;
+        }
+        Object stepObj = steps.get(currentStepIndex);
+        if (!(stepObj instanceof OrchestrationStep step)) {
+            return null;
+        }
+        if (step.getStepType() != StepType.SKILL) {
+            return null;
+        }
+        String intent = step.getIntent();
+        if (intent == null || !streamableIntents.contains(intent)) {
+            return null;
+        }
+        return intent;
     }
 
     /** SKILL 模式：只推非 tool-call 的 AssistantMessage（最终文本输出）。THINK 模式：全部推送。 */
@@ -134,8 +184,12 @@ public class StreamingModelInterceptor extends ModelInterceptor {
         return am.getToolCalls() == null || am.getToolCalls().isEmpty();
     }
 
-    private void pushToSink(String intent, String text) {
-        Sinks.Many<StreamChunk> sink = sinkRegistry.getAnyActiveSink();
+    /**
+     * 推送流式 chunk 到 SSE sink。
+     * 从 {@link ModelRequest#getContext()} 读取 _graphThreadId，精确定位 sink。
+     */
+    private void pushToSink(ModelRequest request, String intent, String text) {
+        Sinks.Many<StreamChunk> sink = getSinkForRequest(request);
         if (sink != null) {
             StreamChunk chunk = mode == StreamingMode.THINK
                 ? StreamChunk.think(intent, text)
@@ -148,13 +202,31 @@ public class StreamingModelInterceptor extends ModelInterceptor {
         }
     }
 
-    private void pushDoneToSink(String intent) {
-        Sinks.Many<StreamChunk> sink = sinkRegistry.getAnyActiveSink();
+    /**
+     * 推送 streamingDone 到 SSE sink。
+     * 从 {@link ModelRequest#getContext()} 读取 _graphThreadId，精确定位 sink。
+     */
+    private void pushDoneToSink(ModelRequest request, String intent) {
+        Sinks.Many<StreamChunk> sink = getSinkForRequest(request);
         if (sink != null) {
             // 与 SKILL/CHUNK 对齐：只推 streamingDone（COMPLETE），不推中间态 thinkingDone
             var emitResult = sink.tryEmitNext(StreamChunk.streamingDone(intent));
             log.info("[{}] Pushed STREAMING_DONE to SSE for intent={}, emitResult={}",
                 mode, intent, emitResult);
         }
+    }
+
+    /** 从 request.context 读取 _graphThreadId，定位对应的 sink */
+    private Sinks.Many<StreamChunk> getSinkForRequest(ModelRequest request) {
+        Map<String, Object> ctx = request.getContext();
+        if (ctx == null) {
+            return null;
+        }
+        Object threadIdObj = ctx.get(OrchestrationStateKeys.GRAPH_THREAD_ID);
+        if (threadIdObj == null) {
+            return null;
+        }
+        String graphThreadId = threadIdObj.toString();
+        return sinkRegistry.getSink(graphThreadId);
     }
 }

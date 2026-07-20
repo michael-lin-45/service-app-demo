@@ -10,17 +10,12 @@ import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.domain.L1ContextSnapshot;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
-import com.mobileagent.app.orchestration.model.OrchestrationStatus;
-import com.mobileagent.app.orchestration.model.OrchestrationStep;
-import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
+import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
-import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepType;
-import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
-import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.Message;
@@ -54,15 +49,11 @@ public class StepPreparator {
     private final MemorySessionStateStoreAdapter globalSessionStore;
     private final int orchMaxMessages;
     private final SubGraphProperties routingProps;
-    /** P3 — sinkRegistry 持有 currentStreamableIntent，StepPreparator 通过它设置 streamable SKILL 意图名 */
-    private final StepResultSinkRegistry sinkRegistry;
 
     /** P2 — StepTypeResolver: intent → StepType (L2/SKILL), replaces intentTypeCache */
     private final StepTypeResolver stepTypeResolver;
     /** 缓存 intent → skillName 映射，SKILL 类型步骤用 read_skill 加载 */
     private Map<String, String> intentSkillNameCache;
-    /** 缓存 streamable SKILL 意图集合 */
-    private Set<String> streamableIntentsCache;
     /** domain → SkillRegistry 映射，直接读取 SKILL.md fullContent 注入 prompt */
     private final Map<String, SkillRegistry> domainSkillRegistries;
     /** P5 — ReplanMergeStrategy: replaces SKIPPED with Intent Merge for same-intent PENDING steps */
@@ -73,7 +64,6 @@ public class StepPreparator {
                           OrchestrationProperties orchestrationProperties,
                           SubGraphProperties routingProps,
                           Map<String, SkillRegistry> domainSkillRegistries,
-                          StepResultSinkRegistry sinkRegistry,
                           StepTypeResolver stepTypeResolver,
                           ReplanMergeStrategy replanMergeStrategy) {
         this.domainServiceRegistry = domainServiceRegistry;
@@ -81,22 +71,8 @@ public class StepPreparator {
         this.orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
         this.routingProps = routingProps;
         this.domainSkillRegistries = domainSkillRegistries != null ? domainSkillRegistries : Map.of();
-        this.sinkRegistry = sinkRegistry;
         this.stepTypeResolver = stepTypeResolver;
         this.replanMergeStrategy = replanMergeStrategy;
-    }
-
-    /** 判断 SKILL 意图是否配置了流式输出 */
-    private boolean isStreamableIntent(String intent) {
-        if (streamableIntentsCache == null) {
-            streamableIntentsCache = new HashSet<>();
-            for (SubGraphProperties.SubGraphConfigProps props : routingProps.getIntents()) {
-                if ("SKILL".equals(props.getIntentType()) && props.isStreamable() && props.getName() != null) {
-                    streamableIntentsCache.add(props.getName());
-                }
-            }
-        }
-        return streamableIntentsCache.contains(intent);
     }
 
     /** 获取 SKILL 意图对应的 skill 名（如 WEALTH_PLANNING_REPORT → WEALTH_PLANNING_REPORT）*/
@@ -307,12 +283,6 @@ public class StepPreparator {
 
                     log.info("[StepPreparator] REPLANNING prepared first step: stepId={}, index={}, domain={}, intent={}",
                         firstStep.getStepId(), firstStep.getIndex(), firstStep.getDomain(), firstStep.getIntent());
-
-                    if (firstStep.getStepType() == StepType.SKILL && isStreamableIntent(firstStep.getIntent())) {
-                        sinkRegistry.setCurrentStreamableIntent(firstStep.getIntent());
-                    } else {
-                        sinkRegistry.setCurrentStreamableIntent(null);
-                    }
                 } else {
                     log.warn("[StepPreparator] REPLANNING but no step to execute — aborting");
                     updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
@@ -536,14 +506,6 @@ public class StepPreparator {
             step.getIndex(), stepsRaw.size(), step.getDomain(), step.getIntent(),
             describeStep(step));
 
-        // 设置 currentStreamableIntent — streamable SKILL 步骤由 SkillStreamingInterceptor 读取
-        if (step.getStepType() == StepType.SKILL && isStreamableIntent(step.getIntent())) {
-            sinkRegistry.setCurrentStreamableIntent(step.getIntent());
-            log.info("[StepPreparator] Set currentStreamableIntent={}", step.getIntent());
-        } else {
-            sinkRegistry.setCurrentStreamableIntent(null);
-        }
-
         return updates;
     }
 
@@ -603,9 +565,6 @@ public class StepPreparator {
             (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of()), step));
         updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.EXECUTING.name());
         updates.put(OrchestrationStateKeys.LATEST_USER_INPUT, "用户取消该操作");
-
-        // 清除 streamable intent
-        sinkRegistry.setCurrentStreamableIntent(null);
 
         log.info("[StepPreparator] SKILL cancelSignal: stepId={} prepared for cancel (skipped ReactAgent reasoning)",
             step.getStepId());

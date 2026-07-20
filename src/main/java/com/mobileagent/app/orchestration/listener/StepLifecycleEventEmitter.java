@@ -85,7 +85,6 @@ public class StepLifecycleEventEmitter {
             log.info("[StepLifecycleEventEmitter] SSE COMPLETE: intent={}, stepId={}, contentLen={}",
                 stepIntent, step.getStepId(), summary != null ? summary.length() : 0);
         }
-        sinkRegistry.setCurrentStreamableIntent(null);
     }
 
     /**
