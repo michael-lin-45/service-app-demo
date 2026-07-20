@@ -3,6 +3,7 @@ package com.mobileagent.app.orchestration;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.domain.DomainHandler;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -19,32 +20,33 @@ import reactor.core.publisher.Flux;
  * </ul>
  *
  * <p>ORCH_STATUS 直接从图状态 OverAllState 读取（单一真源），不再使用外部状态缓存。
+ * graphThreadId 从 SessionStateStore 读取（D1-persist: 吸收原 OrchestrationStateService）。
  */
 @Slf4j
 @Component
 public class OrchestrationAgent implements DomainHandler {
 
-    private final OrchestrationStateService stateService;
     private final WaitingUserDecomposer waitingUserDecomposer;
     private final GraphRunner graphRunner;
     private final CompiledGraph orchestrationGraph;
+    private final MemorySessionStateStoreAdapter globalSessionStore;
 
-    public OrchestrationAgent(OrchestrationStateService stateService,
-                               WaitingUserDecomposer waitingUserDecomposer,
+    public OrchestrationAgent(WaitingUserDecomposer waitingUserDecomposer,
                                GraphRunner graphRunner,
-                               CompiledGraph orchestrationGraph) {
-        this.stateService = stateService;
+                               CompiledGraph orchestrationGraph,
+                               MemorySessionStateStoreAdapter globalSessionStore) {
         this.waitingUserDecomposer = waitingUserDecomposer;
         this.graphRunner = graphRunner;
         this.orchestrationGraph = orchestrationGraph;
+        this.globalSessionStore = globalSessionStore;
     }
 
     @Override
     public Flux<StreamChunk> handle(String sessionId, String userInput) {
-        OrchestrationStateService.OrchestrationState extState = stateService.getOrCheckExpired(sessionId);
+        String graphThreadId = globalSessionStore.getGraphThreadId(sessionId);
 
         // Read ORCH_STATUS from graph state (single source of truth)
-        String orchStatus = (extState != null) ? extState.readOrchStatus(orchestrationGraph) : null;
+        String orchStatus = globalSessionStore.readOrchStatus(sessionId, orchestrationGraph);
 
         if ("EXECUTING".equals(orchStatus)) {
             log.info("[OrchestrationAgent.handle] Session={} EXECUTING, input dropped", sessionId);
@@ -53,7 +55,7 @@ public class OrchestrationAgent implements DomainHandler {
 
         if ("WAITING_USER".equals(orchStatus)) {
             log.info("[OrchestrationAgent.handle] Session={} WAITING_USER, decomposing input", sessionId);
-            return waitingUserDecomposer.handle(sessionId, userInput, extState);
+            return waitingUserDecomposer.handle(sessionId, userInput, graphThreadId);
         }
 
         // No state or other status → start new orchestration

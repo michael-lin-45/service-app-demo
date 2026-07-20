@@ -4,7 +4,6 @@ import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
-import com.mobileagent.app.orchestration.OrchestrationStateService;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
@@ -39,7 +38,6 @@ public class DomainRouter {
     private final ObjectMapper objectMapper;
     private final int l0MaxPairs;
     private final long lastDomainExpireMinutes;
-    private final OrchestrationStateService orchStateService;
     private final CompiledGraph orchestrationGraph;
 
     public DomainRouter(@Qualifier("domainChatClient") ChatClient domainChatClient,
@@ -48,14 +46,12 @@ public class DomainRouter {
                         ObjectMapper objectMapper,
                         @org.springframework.beans.factory.annotation.Value("${routing.history.l0-max-pairs:10}") int l0MaxPairs,
                         @org.springframework.beans.factory.annotation.Value("${session.last-domain.expire-minutes:5}") long lastDomainExpireMinutes,
-                        OrchestrationStateService orchStateService,
                         CompiledGraph orchestrationGraph) {
         this.domainChatClient = domainChatClient;
         this.globalSessionStore = globalSessionStore;
         this.objectMapper = objectMapper;
         this.l0MaxPairs = l0MaxPairs;
         this.lastDomainExpireMinutes = lastDomainExpireMinutes;
-        this.orchStateService = orchStateService;
         this.orchestrationGraph = orchestrationGraph;
 
         Map<String, Set<String>> keywords = new LinkedHashMap<>();
@@ -78,8 +74,7 @@ public class DomainRouter {
 
     public DomainResult route(String sessionId, String userInput, Set<String> excludedDomains) {
         // Orchestration-aware routing: if orchestration is active (WAITING_USER), force route to ORCHESTRATION
-        OrchestrationStateService.OrchestrationState orchState = orchStateService.getOrCheckExpired(sessionId);
-        String orchStatus = (orchState != null) ? orchState.readOrchStatus(orchestrationGraph) : null;
+        String orchStatus = globalSessionStore.readOrchStatus(sessionId, orchestrationGraph);
         if ("WAITING_USER".equals(orchStatus)) {
             log.info("[DomainRouter] Orchestration active (WAITING_USER), forcing route to ORCHESTRATION for session={}", sessionId);
             return new DomainResult("ORCHESTRATION", null, "ORCHESTRATION:active");

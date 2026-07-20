@@ -33,13 +33,13 @@ import java.util.*;
  *
  * <p>ORCH_STATUS 的唯一真源是图状态 OverAllState。此组件只保存 graphThreadId（定位图），
  * 不再维护外部状态缓存，也不再调用任何 syncFromGraph。
+ * D1-persist: graphThreadId 委托到 SessionStateStore（通过 globalSessionStore Facade）。
  */
 @Slf4j
 @Component
 public class GraphRunner {
 
     private final CompiledGraph orchestrationGraph;
-    private final OrchestrationStateService stateService;
     private final StepResultSinkRegistry sinkRegistry;
     private final DomainRouter domainRouter;
     private final MemorySessionStateStoreAdapter globalSessionStore;
@@ -47,14 +47,12 @@ public class GraphRunner {
     private final L1InterruptScanner l1InterruptScanner;
 
     public GraphRunner(CompiledGraph orchestrationGraph,
-                       OrchestrationStateService stateService,
                        StepResultSinkRegistry sinkRegistry,
                        DomainRouter domainRouter,
                        MemorySessionStateStoreAdapter globalSessionStore,
                        OrchestrationProperties orchestrationProperties,
                        L1InterruptScanner l1InterruptScanner) {
         this.orchestrationGraph = orchestrationGraph;
-        this.stateService = stateService;
         this.sinkRegistry = sinkRegistry;
         this.domainRouter = domainRouter;
         this.globalSessionStore = globalSessionStore;
@@ -69,9 +67,6 @@ public class GraphRunner {
         log.info("[GraphRunner.startOrchestration] Session={}, input={}", sessionId, userInput);
 
         L1InterruptScanner.L1InterruptScanResult l1ScanResult = l1InterruptScanner.scan(sessionId, userInput);
-
-        OrchestrationStateService.OrchestrationState state = new OrchestrationStateService.OrchestrationState();
-        stateService.saveState(sessionId, state);
 
         String plannerInput = userInput;
         String l1InterruptSummary = l1ScanResult.getSummary();
@@ -115,8 +110,8 @@ public class GraphRunner {
 
         inputs.put(OrchestrationStateKeys.GRAPH_THREAD_ID, threadId);
 
-        state.setGraphThreadId(threadId);
-        stateService.saveState(sessionId, state);
+        // D1-persist: save graphThreadId to SessionStateStore (via Facade)
+        globalSessionStore.saveGraphThreadId(sessionId, threadId);
 
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
         Sinks.Many<StreamChunk> sink = sinkRegistry.register(threadId);
@@ -143,7 +138,6 @@ public class GraphRunner {
      * @param resumeData state updates to inject on resume (null = state already updated via updateState)
      */
     public Flux<StreamChunk> resumeGraph(String sessionId, String graphThreadId,
-                                          OrchestrationStateService.OrchestrationState extState,
                                           String userInput, Map<String, Object> resumeData) {
         RunnableConfig config = RunnableConfig.builder().threadId(graphThreadId).build();
 

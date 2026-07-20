@@ -66,8 +66,7 @@ public class WaitingUserDecomposer {
      * WAITING_USER entry point — 3-level fallback chain.
      */
     public Flux<StreamChunk> handle(String sessionId, String userInput,
-                                     OrchestrationStateService.OrchestrationState extState) {
-        String graphThreadId = extState.getGraphThreadId();
+                                     String graphThreadId) {
         if (graphThreadId == null || graphThreadId.isEmpty()) {
             log.warn("[WaitingUserDecomposer] No graphThreadId in WAITING_USER, falling back to startOrchestration");
             return graphRunner.startOrchestration(sessionId, userInput);
@@ -86,7 +85,7 @@ public class WaitingUserDecomposer {
                 decomposeResult.getOperations().size());
             try {
                 applyDecomposeOperations(graphThreadId, userInput, decomposeResult);
-                return graphRunner.resumeGraph(sessionId, graphThreadId, extState, userInput, null);
+                return graphRunner.resumeGraph(sessionId, graphThreadId, userInput, null);
             } catch (Exception e) {
                 log.warn("[WaitingUserDecomposer.handle] applyDecomposeOperations failed: {}, falling to replan",
                     e.getMessage(), e);
@@ -97,7 +96,7 @@ public class WaitingUserDecomposer {
         log.info("[WaitingUserDecomposer.handle] ★ REPLAN FALLBACK — decompose failed or needsReplan=true");
         try {
             Map<String, Object> replanData = buildReplanData(graphThreadId, userInput);
-            return graphRunner.resumeGraph(sessionId, graphThreadId, extState, userInput, replanData);
+            return graphRunner.resumeGraph(sessionId, graphThreadId, userInput, replanData);
         } catch (Exception e) {
             log.warn("[WaitingUserDecomposer.handle] replan failed: {}, falling to terminal fallback",
                 e.getMessage());
@@ -109,7 +108,7 @@ public class WaitingUserDecomposer {
         fallbackData.put("messages", List.of(new UserMessage(userInput)));
         fallbackData.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
         fallbackData.put(OrchestrationStateKeys.WAITING_QUESTION, "");
-        return graphRunner.resumeGraph(sessionId, graphThreadId, extState, userInput, fallbackData);
+        return graphRunner.resumeGraph(sessionId, graphThreadId, userInput, fallbackData);
     }
 
     /**
