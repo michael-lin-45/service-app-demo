@@ -2,6 +2,7 @@ package com.mobileagent.app.orchestration;
 
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -12,6 +13,10 @@ import java.util.Map;
  *
  * <p>Ensures consistent key usage, enum enforcement for ORCH_STATUS,
  * and provides a clear audit trail of which keys are written where.
+ *
+ * <p>Dev-profile caller logging: when system property {@code orch.state.dev} is set,
+ * each write logs the caller class name for audit. This helps identify writes that
+ * bypass the facade (direct {@code put(OrchestrationStateKeys.*)} calls).
  *
  * <p>Usage: callers pass their target Map (node-return updates, tool extraState,
  * graph inputs, resumeData — all are {@code Map<String, Object>}):
@@ -30,39 +35,56 @@ import java.util.Map;
  * <p>The facade does NOT own the {@code updateState()} call — the caller retains
  * framework interaction. This supports both write paths (node-return and tool extraState)
  * which the framework merges differently.
- *
- * <p>Phase 4 (deferred): truth-source consolidation (L2_STEP_THREAD_MAP removal,
- * WAITING_STEP_ID derivation, waitingQuestion single-source) will be built on top
- * of this facade.
  */
+@Slf4j
 public final class OrchestrationStateWriter {
 
+    private static final boolean DEV_MODE = Boolean.getBoolean("orch.state.dev");
+
     private OrchestrationStateWriter() {}
+
+    /** Log caller for dev-profile audit. */
+    private static void audit(String key, Object value) {
+        if (DEV_MODE) {
+            StackWalker.StackFrame caller = StackWalker.getInstance()
+                .walk(frames -> frames.skip(1).findFirst().orElse(null));
+            if (caller != null) {
+                log.debug("[StateWriter] {} = {} — caller: {}.{}:{}",
+                    key, value != null ? (value.toString().length() > 80 ? value.toString().substring(0, 80) + "..." : value) : "null",
+                    caller.getClassName(), caller.getMethodName(), caller.getLineNumber());
+            }
+        }
+    }
 
     // ==================== ORCH_STATUS (enum-enforced) ====================
 
     public static void setOrchStatus(Map<String, Object> target, OrchestrationStatus status) {
         target.put(OrchestrationStateKeys.ORCH_STATUS, status.name());
+        audit(OrchestrationStateKeys.ORCH_STATUS, status.name());
     }
 
     // ==================== Waiting question ====================
 
     public static void setWaitingQuestion(Map<String, Object> target, String question) {
         target.put(OrchestrationStateKeys.WAITING_QUESTION, question != null ? question : "");
+        audit(OrchestrationStateKeys.WAITING_QUESTION, question);
     }
 
     public static void clearWaitingQuestion(Map<String, Object> target) {
         target.put(OrchestrationStateKeys.WAITING_QUESTION, "");
+        audit(OrchestrationStateKeys.WAITING_QUESTION, "(cleared)");
     }
 
     // ==================== Waiting step ID ====================
 
     public static void setWaitingStepId(Map<String, Object> target, String stepId) {
         target.put(OrchestrationStateKeys.WAITING_STEP_ID, stepId);
+        audit(OrchestrationStateKeys.WAITING_STEP_ID, stepId);
     }
 
     public static void clearWaitingStepId(Map<String, Object> target) {
         target.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
+        audit(OrchestrationStateKeys.WAITING_STEP_ID, "(cleared)");
     }
 
     // ==================== Interruption reason ====================
