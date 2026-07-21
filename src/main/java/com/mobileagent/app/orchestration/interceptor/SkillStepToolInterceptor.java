@@ -7,6 +7,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolInterceptor;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
@@ -106,10 +107,11 @@ public class SkillStepToolInterceptor extends ToolInterceptor {
         int currentIdx = state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1);
         if (currentIdx < 0) return null;
 
-        List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-        if (steps != null && currentIdx < steps.size()) {
-            Object stepObj = steps.get(currentIdx);
-            if (stepObj instanceof OrchestrationStep step) {
+        @SuppressWarnings("unchecked")
+        List<Object> steps = (List<Object>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+        if (currentIdx < steps.size()) {
+            OrchestrationStep step = StepFinder.findAtIndex(steps, currentIdx).orElse(null);
+            if (step != null) {
                 return step.getStatus();
             }
         }
@@ -132,10 +134,11 @@ public class SkillStepToolInterceptor extends ToolInterceptor {
         int currentIdx = state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1);
         if (currentIdx < 0) return null;
 
-        List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-        if (steps != null && currentIdx < steps.size()) {
-            Object stepObj = steps.get(currentIdx);
-            if (stepObj instanceof OrchestrationStep step) {
+        @SuppressWarnings("unchecked")
+        List<Object> steps = (List<Object>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+        if (currentIdx < steps.size()) {
+            OrchestrationStep step = StepFinder.findAtIndex(steps, currentIdx).orElse(null);
+            if (step != null) {
                 return step.getIntent();
             }
         }
@@ -143,26 +146,18 @@ public class SkillStepToolInterceptor extends ToolInterceptor {
     }
 
     private String findStepIntent(OverAllState state, String stepId) {
-        List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-        if (steps != null) {
-            for (Object obj : steps) {
-                if (obj instanceof OrchestrationStep step && stepId.equals(step.getStepId())) {
-                    return step.getIntent();
-                }
-            }
-        }
-        return null;
+        @SuppressWarnings("unchecked")
+        List<Object> steps = (List<Object>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+        return StepFinder.findById(steps, stepId)
+            .map(OrchestrationStep::getIntent)
+            .orElse(null);
     }
 
     private StepStatus findStepStatus(OverAllState state, String stepId) {
-        List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-        if (steps != null) {
-            for (Object obj : steps) {
-                if (obj instanceof OrchestrationStep step && stepId.equals(step.getStepId())) {
-                    return step.getStatus();
-                }
-            }
-        }
-        return null;
+        @SuppressWarnings("unchecked")
+        List<Object> steps = (List<Object>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+        return StepFinder.findById(steps, stepId)
+            .map(OrchestrationStep::getStatus)
+            .orElse(null);
     }
 }

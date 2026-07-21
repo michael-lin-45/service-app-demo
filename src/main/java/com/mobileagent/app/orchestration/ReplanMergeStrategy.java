@@ -1,6 +1,7 @@
 package com.mobileagent.app.orchestration;
 
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -44,15 +45,11 @@ public class ReplanMergeStrategy {
         for (OrchestrationStep newStep : newSteps) {
             OrchestrationStep matchedOldStep = null;
 
-            for (Object obj : existingSteps) {
-                if (obj instanceof OrchestrationStep oldStep
-                        && oldStep.getStatus() == StepStatus.PENDING
-                        && oldStep.getIntent() != null
-                        && oldStep.getIntent().equals(newStep.getIntent())) {
-                    matchedOldStep = oldStep;
-                    break;
-                }
-            }
+            matchedOldStep = StepFinder.stream(existingSteps)
+                .filter(s -> s.getStatus() == StepStatus.PENDING
+                    && s.getIntent() != null
+                    && s.getIntent().equals(newStep.getIntent()))
+                .findFirst().orElse(null);
 
             if (matchedOldStep != null) {
                 // Intent Merge: merge new info into old step

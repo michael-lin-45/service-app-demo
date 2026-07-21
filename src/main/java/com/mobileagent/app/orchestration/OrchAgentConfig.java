@@ -20,6 +20,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationProperties.AgentDefi
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
 import com.mobileagent.app.orchestration.tool.AskUserTool;
 import com.mobileagent.app.orchestration.tool.L2GraphTool;
+import com.mobileagent.app.orchestration.tool.OrchestrationStateAccessor;
 import com.mobileagent.app.tools.ExecuteScriptTool;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
@@ -64,6 +65,12 @@ public class OrchAgentConfig {
     @Bean
     public AtomicReference<CompiledGraph> orchestrationGraphRef() {
         return new AtomicReference<>();
+    }
+
+    /** 编排状态读取器 — 统一 L2GraphTool/AskUserTool 的 state 解析样板代码 */
+    @Bean
+    public OrchestrationStateAccessor orchestrationStateAccessor(AtomicReference<CompiledGraph> orchestrationGraphRef) {
+        return new OrchestrationStateAccessor(orchestrationGraphRef);
     }
 
     /** domain → SkillRegistry 映射 — StepPreparator 直接读取 SKILL.md fullContent 注入 prompt */
@@ -156,7 +163,7 @@ public class OrchAgentConfig {
             @Qualifier("orchModel") ChatModel chatModel,
             ApplicationContext applicationContext,
             ProgressTraceHook progressTraceHook,
-            AtomicReference<CompiledGraph> orchestrationGraphRef,
+            OrchestrationStateAccessor stateAccessor,
             com.mobileagent.app.execution.GraphExecutionEngine graphExecutionEngine,
             StepResultSinkRegistry sinkRegistry,
             Map<String, SkillRegistry> domainSkillRegistries,
@@ -217,7 +224,7 @@ public class OrchAgentConfig {
                             ? firstIntent.getDescription()
                             : "执行" + domain.toLowerCase() + "操作";
 
-                        allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, toolName, toolDesc, sinkRegistry, props, stepTypeResolver));
+                        allTools.add(new L2GraphTool(graph, graphExecutionEngine, stateAccessor, toolName, toolDesc, sinkRegistry, props, stepTypeResolver));
                         log.info("[OrchAgentConfig] Auto-derived tool: {} → graphBean={} (from routing.intents domain={})",
                             toolName, graphBeanName, domain);
                     }
@@ -238,7 +245,7 @@ public class OrchAgentConfig {
                             graphBeanName, td.getName());
                         continue;
                     }
-                    allTools.add(new L2GraphTool(graph, graphExecutionEngine, orchestrationGraphRef, td.getName(), td.getDescription(), sinkRegistry, props, stepTypeResolver));
+                    allTools.add(new L2GraphTool(graph, graphExecutionEngine, stateAccessor, td.getName(), td.getDescription(), sinkRegistry, props, stepTypeResolver));
                     log.info("[OrchAgentConfig] Extra tool: {} → graphBean={}", td.getName(), graphBeanName);
                 }
 
@@ -253,7 +260,7 @@ public class OrchAgentConfig {
 
                 // 3.5 为 Skill agent 添加 ask_user + execute_script 工具
                 if (hasSkills) {
-                    allTools.add(new AskUserTool(orchestrationGraphRef, sinkRegistry));
+                    allTools.add(new AskUserTool(stateAccessor, sinkRegistry));
                     allTools.add(new ExecuteScriptTool(System.getProperty("user.dir")));
                     log.info("[OrchAgentConfig] Added AskUserTool + ExecuteScriptTool for Skill agent: {}", def.getName());
                 }

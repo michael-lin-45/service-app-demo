@@ -3,6 +3,7 @@ package com.mobileagent.app.orchestration;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Component;
@@ -27,32 +28,30 @@ public class OrchestrationSummary {
     public Map<String, Object> buildSummaryPrompt(OverAllState state) {
         String originalRequest = (String) state.value(OrchestrationStateKeys.ORIGINAL_REQUEST).orElse("");
         @SuppressWarnings("unchecked")
-        List<?> stepsRaw = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+        List<Object> stepsRaw = (List<Object>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
 
         StringBuilder sb = new StringBuilder();
         sb.append("请汇总以下多意图请求的执行结果：\n\n");
         sb.append("用户原始请求：").append(originalRequest).append("\n\n");
 
-        for (Object obj : stepsRaw) {
-            if (obj instanceof OrchestrationStep step) {
-                sb.append(String.format("步骤%d [%s-%s]: %s → 状态: %s",
-                    step.getIndex(),
-                    step.getDomain(),
-                    step.getIntent(),
-                    step.getDescription(),
-                    step.getStatus()));
-                if (step.getCancelReason() != null) {
-                    sb.append(" (原因: ").append(step.getCancelReason()).append(")");
-                }
-                // For SKIPPED steps with condition, explain why they were skipped
-                if (step.getStatus() == com.mobileagent.app.orchestration.model.StepStatus.SKIPPED
-                        && step.getCondition() != null && !step.getCondition().isEmpty()) {
-                    sb.append(" (跳过原因: 用户设定的条件「")
-                      .append(step.getCondition())
-                      .append("」未满足，因此未执行此步骤。必须如实告知用户是因为该条件未满足，不得编造其他理由如权限不足、系统限制等)");
-                }
-                sb.append("\n");
+        for (OrchestrationStep step : StepFinder.stream(stepsRaw).toList()) {
+            sb.append(String.format("步骤%d [%s-%s]: %s → 状态: %s",
+                step.getIndex(),
+                step.getDomain(),
+                step.getIntent(),
+                step.getDescription(),
+                step.getStatus()));
+            if (step.getCancelReason() != null) {
+                sb.append(" (原因: ").append(step.getCancelReason()).append(")");
             }
+            // For SKIPPED steps with condition, explain why they were skipped
+            if (step.getStatus() == com.mobileagent.app.orchestration.model.StepStatus.SKIPPED
+                    && step.getCondition() != null && !step.getCondition().isEmpty()) {
+                sb.append(" (跳过原因: 用户设定的条件「")
+                  .append(step.getCondition())
+                  .append("」未满足，因此未执行此步骤。必须如实告知用户是因为该条件未满足，不得编造其他理由如权限不足、系统限制等)");
+            }
+            sb.append("\n");
         }
 
         // Append step result summaries for completed steps

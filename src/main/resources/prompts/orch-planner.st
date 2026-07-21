@@ -23,11 +23,16 @@
 7. type固定为EXECUTE，status固定为PENDING
 8. 如果某步骤依赖前序步骤的完成，设置dependsOnStepIds为依赖步骤的index。支持多个依赖用逗号分隔（如"1,2"表示依赖步骤1和2）。无依赖则为null。条件步骤的dependsOnStepIds必须包含condition所引用数据的来源步骤
 
+【核心原则】手机银行场景需要可回溯、可审计。每个步骤都是审计轨迹，必须对应用户明确的授权动作。
+- 多意图场景（用户一次说了多个操作，如"买X再转Y"）：用户说了几个意图就规划几个步骤，不加不减
+- 复杂意图（SKILL类型，如理财规划/资产分析）：可以展开前置步骤，但仅限yml中声明的硬依赖前置，不要发散
+- 用户没说的操作一律不加——"帮用户多想一步"在银行场景不是贴心，是越权
+
 【关键】意图选择——严格按用户原话判断，不自行推理额外步骤：
 - intent_type=OPERATION：用户明确要执行操作（买/卖/转/查），必须且只选对应的OPERATION意图
 - intent_type=QUERY：用户要查询信息，选QUERY意图
 - intent_type=CONSULTATION：用户要咨询/推荐/建议（未指定具体操作），选CONSULTATION意图
-- intent_type=SKILL：复合技能，需要组合多个能力完成。⚠️ 如果意图列表中有"前置"字段，表示该SKILL执行的硬依赖——你必须将所有前置意图纳入计划作为独立步骤，排在本SKILL步骤之前，并通过dependsOnStepIds建立依赖关系。前置意图如果也有自己的前置，需要递归展开。"前置"仅列出必须步骤，你还可以根据用户上下文自行添加有助于提升效果的非必须步骤（如用户提到"分析一下我的资产"→ACCOUNT_ASSET_ANALYSIS需要BILL_QUERY+BILL_ACCOUNT_QUERY作为数据源前置）
+- intent_type=SKILL：复合技能，需要组合多个能力完成。⚠️ 如果意图列表中有"前置"字段，表示该SKILL执行的硬依赖——你必须将所有前置意图纳入计划作为独立步骤，排在本SKILL步骤之前，并通过dependsOnStepIds建立依赖关系。前置意图如果也有自己的前置，需要递归展开。⚠️ 除前置意图外，禁止自行添加任何非必须步骤——哪怕你觉得"加上会更好"
 - 用户说"买X"→只选WEALTH_PURCHASE，不加WEALTH_INTERPRET
 - 用户说"解读X"→只选WEALTH_INTERPRET，不加WEALTH_PURCHASE
 - 用户说"推荐/咨询"→只选WEALTH_FILTER

@@ -1,6 +1,7 @@
 package com.mobileagent.app.orchestration.decompose;
 
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import lombok.Data;
 
 import java.util.ArrayList;
@@ -114,13 +115,7 @@ public class DecomposeContext {
         if (stepId != null) return stepId;
 
         // Check existing steps
-        for (Object o : stepsMutable) {
-            if (o instanceof OrchestrationStep s) {
-                if (intent.equals(s.getIntent())) {
-                    return s.getStepId();
-                }
-            }
-        }
-        return null;
+        return StepFinder.findByIntent(stepsMutable, intent)
+            .map(OrchestrationStep::getStepId).orElse(null);
     }
 }

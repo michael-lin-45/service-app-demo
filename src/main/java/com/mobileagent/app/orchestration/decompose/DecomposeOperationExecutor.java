@@ -1,10 +1,13 @@
 package com.mobileagent.app.orchestration.decompose;
 
 import com.mobileagent.app.data.SubGraphProperties;
+import com.mobileagent.app.orchestration.condition.ConditionFieldProviderResolver;
+import com.mobileagent.app.orchestration.condition.NumericCondition;
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
 import com.mobileagent.app.orchestration.model.DecomposeOperation;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
@@ -18,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -47,13 +51,16 @@ public class DecomposeOperationExecutor {
 
     private final SubGraphProperties subGraphProperties;
     private final StepTypeResolver stepTypeResolver;
+    private final ConditionFieldProviderResolver conditionFieldProviderResolver;
     private final Map<String, DecomposeOperationStrategy> strategyMap;
 
     public DecomposeOperationExecutor(SubGraphProperties subGraphProperties,
                                        StepTypeResolver stepTypeResolver,
+                                       ConditionFieldProviderResolver conditionFieldProviderResolver,
                                        List<DecomposeOperationStrategy> strategies) {
         this.subGraphProperties = subGraphProperties;
         this.stepTypeResolver = stepTypeResolver;
+        this.conditionFieldProviderResolver = conditionFieldProviderResolver;
         // Build strategy lookup map from all Strategy beans
         this.strategyMap = strategies.stream()
             .collect(Collectors.toMap(DecomposeOperationStrategy::type, Function.identity()));
@@ -85,7 +92,7 @@ public class DecomposeOperationExecutor {
         // 3. createInsertedSteps — batch-create steps from context.getInsertOps()
         createInsertedSteps(context);
 
-        // 4. Pass 2: strategies with pass() == 2 (ANSWER, CONDITION, MERGE)
+        // 5. Pass 2: strategies with pass() == 2 (ANSWER, CONDITION, MERGE)
         //    MUST run before setupInsertAutoResume so that ANSWER/CONDITION can set
         //    ConditionalAnswer first, then setupInsertAutoResume merges the INSERT dependency.
         //    If reversed, ANSWER would overwrite the auto-resume ConditionalAnswer.
@@ -98,20 +105,120 @@ public class DecomposeOperationExecutor {
             }
         }
 
-        // 5. setupInsertAutoResume — merge INSERT dependency into ConditionalAnswer
+        // 6. setupInsertAutoResume — merge INSERT dependency into ConditionalAnswer
         setupInsertAutoResume(context);
 
-        // 6. resortPendingSteps — re-sort by LLM order
+        // 7. resortPendingSteps — re-sort by LLM order
         resortPendingSteps(context, ops);
 
-        // 7. checkAtLeastOneApplied — sanity check
+        // 8. checkAtLeastOneApplied — sanity check
         checkAtLeastOneApplied(context);
 
-        // 8. buildStateUpdate — return updateData map
+        // 9. buildStateUpdate — return updateData map
         return buildStateUpdate(context, ops);
     }
 
     // ==================== Step creation ====================
+
+    /**
+     * Auto-add prerequisite query steps for condition fields not provided by any existing step.
+     *
+     * <p>For each condition found on PENDING/INTERRUPTED steps or in insertOps:
+     * <ol>
+     *   <li>Parse the condition via {@link NumericCondition#parse(String)} to extract fieldName</li>
+     *   <li>If parse fails (null), skip — will be handled by SEMANTIC evaluation later</li>
+     *   <li>Resolve provider intent via {@link ConditionFieldProviderResolver#resolveProviderIntent(String)}</li>
+     *   <li>If no provider found, skip — field may come from a step we don't have mapping for</li>
+     *   <li>Check if any step in stepsMutable already has that provider intent (any status except CANCELLED)</li>
+     *   <li>If already exists, skip — do NOT create duplicate steps</li>
+     *   <li>If not found → create a new step via {@link #createStepFromIntent}, set PENDING,
+     *       insert at currentIdx+1 (after INTERRUPTED step), record in insertedIntentToStepId</li>
+     * </ol>
+     *
+     * <p>After adding, re-indexes all steps (same pattern as createInsertedSteps).
+     */
+    private void addPrerequisiteStepsForConditions(DecomposeContext context) {
+        List<Object> stepsMutable = context.getStepsMutable();
+        int currentIdx = context.getCurrentIdx();
+
+        // 1. Collect all condition strings from existing steps (PENDING/INTERRUPTED) AND from insertOps
+        List<String> conditions = new ArrayList<>();
+        for (OrchestrationStep s : StepFinder.stream(stepsMutable).toList()) {
+            if (s.getStatus() == StepStatus.PENDING || s.getStatus() == StepStatus.INTERRUPTED) {
+                if (s.getCondition() != null && !s.getCondition().isEmpty()) {
+                    conditions.add(s.getCondition());
+                }
+            }
+        }
+        for (DecomposeOperation op : context.getInsertOps()) {
+            if (op.getCondition() != null && !op.getCondition().isEmpty()) {
+                conditions.add(op.getCondition());
+            }
+        }
+        if (conditions.isEmpty()) return;
+
+        // 2. For each condition, try to resolve a provider intent and add a prerequisite step if missing
+        int insertPos = currentIdx + 1; // after INTERRUPTED step
+        boolean addedAny = false;
+        for (String condition : conditions) {
+            NumericCondition parsed = NumericCondition.parse(condition);
+            if (parsed == null) continue; // SEMANTIC condition — handled later by LLM
+
+            String fieldName = parsed.fieldName();
+            var providerOpt = conditionFieldProviderResolver.resolveProviderIntent(fieldName);
+            if (providerOpt.isEmpty()) continue; // no mapping for this field
+
+            String providerIntent = providerOpt.get();
+
+            // Check if any step in stepsMutable already has that provider intent (any status except CANCELLED)
+            boolean alreadyExists = StepFinder.stream(stepsMutable)
+                .anyMatch(s -> providerIntent.equals(s.getIntent())
+                    && s.getStatus() != StepStatus.CANCELLED);
+            if (alreadyExists) continue;
+
+            // Also check if we've already inserted a prerequisite for this intent in this pass
+            if (context.getInsertedIntentToStepId().containsKey(providerIntent)) continue;
+
+            // Create a new prerequisite step
+            OrchestrationStep newStep = createStepFromIntent(providerIntent, "查询" + fieldName, context.getInterruptedStep());
+            if (newStep == null) {
+                log.warn("[DecomposeOperationExecutor] Cannot create prerequisite step for intent={}, field={}",
+                    providerIntent, fieldName);
+                continue;
+            }
+            newStep.setStatus(StepStatus.PENDING);
+            stepsMutable.add(insertPos, newStep);
+            context.getInsertedIntentToStepId().put(providerIntent, newStep.getStepId());
+            insertPos++;
+            addedAny = true;
+            log.info("[DecomposeOperationExecutor] Auto-added prerequisite step: stepId={}, intent={}, field={}, condition='{}'",
+                newStep.getStepId(), providerIntent, fieldName, condition);
+
+            // Wire the new prerequisite step as a dependency of the conditional step(s)
+            String newStepId = newStep.getStepId();
+            for (OrchestrationStep s : StepFinder.stream(stepsMutable).toList()) {
+                if (s.getStepId().equals(newStepId)) continue; // skip self
+                if (condition.equals(s.getCondition())) {
+                    String existingDeps = s.getDependsOnStepIds();
+                    if (existingDeps == null || existingDeps.isEmpty()) {
+                        s.setDependsOnStepIds(newStepId);
+                    } else if (!existingDeps.contains(newStepId)) {
+                        s.setDependsOnStepIds(existingDeps + "," + newStepId);
+                    }
+                    log.info("[DecomposeOperationExecutor] Wired dependency: conditional stepId={} now dependsOn={}",
+                        s.getStepId(), s.getDependsOnStepIds());
+                }
+            }
+        }
+
+        // 3. Re-index all steps if any were added (same pattern as createInsertedSteps)
+        if (addedAny) {
+            List<OrchestrationStep> indexed = StepFinder.stream(stepsMutable).toList();
+            for (int i = 0; i < indexed.size(); i++) {
+                indexed.get(i).setIndex(i);
+            }
+        }
+    }
 
     /**
      * Batch-create steps from context.getInsertOps().
@@ -157,11 +264,9 @@ public class DecomposeOperationExecutor {
         context.setLastInsertedStepIdForAutoResume(lastInsertedStepIdForAutoResume);
 
         // Re-index all steps
-        for (int i = 0; i < stepsMutable.size(); i++) {
-            Object obj = stepsMutable.get(i);
-            if (obj instanceof OrchestrationStep s) {
-                s.setIndex(i);
-            }
+        List<OrchestrationStep> indexed = StepFinder.stream(stepsMutable).toList();
+        for (int i = 0; i < indexed.size(); i++) {
+            indexed.get(i).setIndex(i);
         }
     }
 
@@ -219,14 +324,11 @@ public class DecomposeOperationExecutor {
                         break;
                     case "MERGE":
                         if (op.getIntent() != null) {
-                            for (Object o : stepsMutable) {
-                                if (o instanceof OrchestrationStep s
-                                        && op.getIntent().equals(s.getIntent())
-                                        && (s.getStatus() == StepStatus.PENDING || s.getStatus() == StepStatus.INTERRUPTED)) {
-                                    stepOrderMap.put(s.getStepId(), op.getOrder());
-                                    break;
-                                }
-                            }
+                            StepFinder.stream(stepsMutable)
+                                .filter(s -> op.getIntent().equals(s.getIntent())
+                                    && (s.getStatus() == StepStatus.PENDING || s.getStatus() == StepStatus.INTERRUPTED))
+                                .findFirst()
+                                .ifPresent(s -> stepOrderMap.put(s.getStepId(), op.getOrder()));
                         }
                         break;
                     default:
@@ -240,8 +342,8 @@ public class DecomposeOperationExecutor {
             List<Object> afterCurrent = new ArrayList<>(stepsMutable.subList(currentIdx + 1, stepsMutable.size()));
 
             afterCurrent.sort((a, b) -> {
-                OrchestrationStep sa = a instanceof OrchestrationStep ? (OrchestrationStep) a : null;
-                OrchestrationStep sb = b instanceof OrchestrationStep ? (OrchestrationStep) b : null;
+                OrchestrationStep sa = StepFinder.cast(a);
+                OrchestrationStep sb = StepFinder.cast(b);
                 if (sa == null || sb == null) return 0;
                 Integer orderA = stepOrderMap.get(sa.getStepId());
                 Integer orderB = stepOrderMap.get(sb.getStepId());
@@ -253,18 +355,16 @@ public class DecomposeOperationExecutor {
             stepsMutable.addAll(beforeCurrent);
             stepsMutable.addAll(afterCurrent);
 
-            for (int i = 0; i < stepsMutable.size(); i++) {
-                Object obj = stepsMutable.get(i);
-                if (obj instanceof OrchestrationStep s) {
-                    s.setIndex(i);
-                }
+            List<OrchestrationStep> reindexed = StepFinder.stream(stepsMutable).toList();
+            for (int i = 0; i < reindexed.size(); i++) {
+                reindexed.get(i).setIndex(i);
             }
 
             int firstInsertIndex = context.getFirstInsertIndex();
             if (firstInsertIndex >= 0) {
                 for (int i = currentIdx + 1; i < stepsMutable.size(); i++) {
-                    Object obj = stepsMutable.get(i);
-                    if (obj instanceof OrchestrationStep s && context.getInsertedIntentToStepId().containsValue(s.getStepId())) {
+                    Optional<OrchestrationStep> opt = StepFinder.findAtIndex(stepsMutable, i);
+                    if (opt.isPresent() && context.getInsertedIntentToStepId().containsValue(opt.get().getStepId())) {
                         firstInsertIndex = i;
                         break;
                     }
@@ -282,14 +382,12 @@ public class DecomposeOperationExecutor {
     private void checkAtLeastOneApplied(DecomposeContext context) {
         boolean anyApplied = context.isHasImmediateAnswer() || context.getFirstInsertIndex() >= 0;
         if (!anyApplied) {
-            for (Object o : context.getStepsMutable()) {
-                if (o instanceof OrchestrationStep s) {
-                    if (s.getStatus() == StepStatus.CANCELLED
-                            || s.isCancelSignal()
-                            || (s.getConditionalAnswer() != null && s.getStatus() == StepStatus.INTERRUPTED)) {
-                        anyApplied = true;
-                        break;
-                    }
+            for (OrchestrationStep s : StepFinder.stream(context.getStepsMutable()).toList()) {
+                if (s.getStatus() == StepStatus.CANCELLED
+                        || s.isCancelSignal()
+                        || (s.getConditionalAnswer() != null && s.getStatus() == StepStatus.INTERRUPTED)) {
+                    anyApplied = true;
+                    break;
                 }
             }
         }
@@ -320,8 +418,8 @@ public class DecomposeOperationExecutor {
         // Find first cancelSignal step index (for routing when no ANSWER/INSERT)
         int firstCancelSignalIndex = -1;
         String firstCancelSignalStepId = null;
-        for (Object o : stepsMutable) {
-            if (o instanceof OrchestrationStep s && s.isCancelSignal()
+        for (OrchestrationStep s : StepFinder.stream(stepsMutable).toList()) {
+            if (s.isCancelSignal()
                     && s.getStatus() != StepStatus.COMPLETED
                     && s.getStatus() != StepStatus.SKIPPED
                     && s.getStatus() != StepStatus.CANCELLED) {
@@ -362,10 +460,8 @@ public class DecomposeOperationExecutor {
         Map<String, String> stepThreadMap = context.getExistingStepThreadMap();
         if (stepThreadMap != null) {
             Set<String> cancelledStepIds = new LinkedHashSet<>();
-            for (Object o : stepsMutable) {
-                if (o instanceof OrchestrationStep s && s.getStatus() == StepStatus.CANCELLED) {
-                    cancelledStepIds.add(s.getStepId());
-                }
+            for (OrchestrationStep s : StepFinder.filterByStatus(stepsMutable, StepStatus.CANCELLED)) {
+                cancelledStepIds.add(s.getStepId());
             }
             if (!cancelledStepIds.isEmpty()) {
                 Map<String, String> mutableMap = new LinkedHashMap<>(stepThreadMap);

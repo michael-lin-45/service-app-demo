@@ -3,7 +3,6 @@ package com.mobileagent.app.orchestration.decompose;
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
 import com.mobileagent.app.orchestration.model.DecomposeOperation;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
-import com.mobileagent.app.orchestration.model.StepType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -81,31 +80,7 @@ public class ConditionOperation implements DecomposeOperationStrategy {
                 interruptedStep != null ? interruptedStep.getWaitingQuestion() : "null",
                 op.getContent());
             if (interruptedStep != null && op.getContent() != null) {
-                // Skill steps (no L2 subgraph): accumulate Q&A history for multi-round ask_user.
-                // L2 steps: replace rewrittenInput (L2 subgraph has its own checkpoint/resume context).
-                // Distinction: step.stepType == SKILL → Skill step, L2 → L2 step.
-                String currentQuestion = interruptedStep.getWaitingQuestion();
-                String oldRewrittenInput = interruptedStep.getRewrittenInput();
-
-                if (interruptedStep.getStepType() == StepType.SKILL && currentQuestion != null && !currentQuestion.isEmpty()) {
-                    // Skill step with ask_user: accumulate Q&A so ReactAgent sees full history on resume
-                    String qaEntry = currentQuestion + " → " + op.getContent();
-                    String existingInput = interruptedStep.getRewrittenInput();
-                    if (existingInput != null && existingInput.contains(" → ")) {
-                        // Already has accumulated Q&A entries, append new entry
-                        interruptedStep.setRewrittenInput(existingInput + "\n" + qaEntry);
-                    } else {
-                        // First round: start Q&A accumulation
-                        interruptedStep.setRewrittenInput(qaEntry);
-                    }
-                    log.info("[OrchestrationAgent] Skill step Q&A accumulated: stepId={}, entry={}",
-                        interruptedStep.getStepId(), qaEntry);
-                } else {
-                    // L2 step or no waitingQuestion: replace as before
-                    interruptedStep.setRewrittenInput(op.getContent());
-                    log.info("[OrchestrationAgent] L2 step setRewrittenInput: stepId={}, oldInput='{}', newInput='{}'",
-                        interruptedStep.getStepId(), oldRewrittenInput, op.getContent());
-                }
+                interruptedStep.applyAnswerInput(op.getContent());
             }
             // For CONDITION, also set ConditionalAnswer on INTERRUPTED step
             if (interruptedStep != null) {

@@ -3,10 +3,12 @@ package com.mobileagent.app.orchestration.model;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.annotation.JsonTypeName;
 import lombok.Data;
+import lombok.extern.slf4j.Slf4j;
 
 import java.io.Serializable;
 
 @Data
+@Slf4j
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "@type", defaultImpl = OrchestrationStep.class)
 @JsonTypeName("orchestrationStep")
 public class OrchestrationStep implements Serializable {
@@ -34,4 +36,34 @@ public class OrchestrationStep implements Serializable {
     // L2GraphTool 检测到此信号后调用 GES cancelAndResumeGraph 接口
     // 注入 _cancelSignal=true 到 L2 子图 state，让子图走 cancelExecution 干净终止
     private boolean cancelSignal;
+
+    /**
+     * Apply answer content to this step's rewrittenInput.
+     * <ul>
+     *   <li>SKILL steps with a waitingQuestion: accumulate Q&A history ("Q → A\nQ2 → A2")</li>
+     *   <li>L2 steps or no question: replace rewrittenInput entirely</li>
+     * </ul>
+     *
+     * @param answerContent the answer content to apply; no-op if null
+     */
+    public void applyAnswerInput(String answerContent) {
+        if (answerContent == null) return;
+        String currentQuestion = this.waitingQuestion;
+        if (this.stepType == StepType.SKILL && currentQuestion != null && !currentQuestion.isEmpty()) {
+            String qaEntry = currentQuestion + " → " + answerContent;
+            String existingInput = this.rewrittenInput;
+            if (existingInput != null && existingInput.contains(" → ")) {
+                this.rewrittenInput = existingInput + "\n" + qaEntry;
+            } else {
+                this.rewrittenInput = qaEntry;
+            }
+            log.info("[OrchestrationAgent] Skill step Q&A accumulated: stepId={}, entry={}",
+                this.stepId, qaEntry);
+        } else {
+            String oldRewrittenInput = this.rewrittenInput;
+            this.rewrittenInput = answerContent;
+            log.info("[OrchestrationAgent] L2 step setRewrittenInput: stepId={}, oldInput='{}', newInput='{}'",
+                this.stepId, oldRewrittenInput, answerContent);
+        }
+    }
 }

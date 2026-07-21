@@ -87,6 +87,7 @@ routing:
       param-schema: "时间范围, 支出/收入类型(可选)"
       is-write-op: false
       intent-type: QUERY
+      provides-fields: [收入, 支出, 流水]
       scope: "按时间段查询收支流水明细（收入多少、支出多少、花在哪了）；关键词：收入/支出/花了多少/赚了多少/流水/消费记录/账单明细；⚠️ 用户提到具体时间段（这个月/最近一周/上月）查收支 → 一定是 BILL_QUERY，不是 BILL_ACCOUNT_QUERY"
     - name: BILL_ACCOUNT_QUERY
       domain: BILL
@@ -95,6 +96,7 @@ routing:
       param-schema: "无"
       is-write-op: false
       intent-type: QUERY
+      provides-fields: [余额, 可用余额, 剩余金额, 总资产, 持仓]
       scope: "查账户此刻的状态快照——总资产、可用余额、持仓明细（股票/理财/基金/保险）；关键词：余额/账户/有多少钱/持仓/资产/总资产/存款；⚠️ 不查流水明细——'收入了多少钱'/'花了多少'是流水查询用 BILL_QUERY"
     - name: WEALTH_FILTER
       domain: WEALTH
@@ -137,6 +139,7 @@ routing:
       param-schema: "年龄段, 收入稳定性, 投资经验, 亏损承受力"
       is-write-op: false
       intent-type: CONSULTATION
+      provides-fields: [风险等级, 风险评估]
       scope: "正式风险承受能力评估问卷，合规要求的标准化问卷+评分算法"
     - name: WEALTH_PORTFOLIO_COMPARE
       domain: WEALTH

@@ -11,6 +11,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.router.domain.DomainRouter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -288,16 +289,17 @@ public class GraphRunner {
     private void saveWaitingQuestionToStep(OverAllState state) {
         try {
             int currentIdx = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
-            List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+            @SuppressWarnings("unchecked")
+            List<Object> steps = (List<Object>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
             String waitingQuestion = (String) state.value(OrchestrationStateKeys.WAITING_QUESTION).orElse("");
 
-            if (steps != null && currentIdx >= 0 && currentIdx < steps.size()) {
-                Object obj = steps.get(currentIdx);
-                if (obj instanceof OrchestrationStep step && waitingQuestion != null && !waitingQuestion.isEmpty()) {
+            if (currentIdx >= 0 && currentIdx < steps.size()
+                    && waitingQuestion != null && !waitingQuestion.isEmpty()) {
+                StepFinder.findAtIndex(steps, currentIdx).ifPresent(step -> {
                     step.setWaitingQuestion(waitingQuestion);
                     log.info("[GraphRunner] Saved waitingQuestion='{}' to step stepId={}",
                         waitingQuestion, step.getStepId());
-                }
+                });
             }
         } catch (Exception e) {
             log.debug("[GraphRunner.saveWaitingQuestionToStep] Error: {}", e.getMessage());

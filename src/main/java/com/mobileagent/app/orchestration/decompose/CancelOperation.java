@@ -2,6 +2,7 @@ package com.mobileagent.app.orchestration.decompose;
 
 import com.mobileagent.app.orchestration.model.DecomposeOperation;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -43,17 +44,12 @@ public class CancelOperation implements DecomposeOperationStrategy {
 
         if (op.getIntent() != null) {
             // Find the step matching op.getIntent()
-            OrchestrationStep cancelTarget = null;
-            for (Object o : context.getStepsMutable()) {
-                if (o instanceof OrchestrationStep s
-                        && op.getIntent().equals(s.getIntent())
-                        && s.getStatus() != StepStatus.COMPLETED
-                        && s.getStatus() != StepStatus.SKIPPED
-                        && s.getStatus() != StepStatus.CANCELLED) {
-                    cancelTarget = s;
-                    break;
-                }
-            }
+            OrchestrationStep cancelTarget = StepFinder.stream(context.getStepsMutable())
+                .filter(s -> op.getIntent().equals(s.getIntent())
+                    && s.getStatus() != StepStatus.COMPLETED
+                    && s.getStatus() != StepStatus.SKIPPED
+                    && s.getStatus() != StepStatus.CANCELLED)
+                .findFirst().orElse(null);
             if (cancelTarget != null) {
                 cancelStep(cancelTarget, context.getExistingStepThreadMap());
                 removeDownstreamDependsOn(context.getStepsMutable(), cancelTarget.getStepId());
@@ -101,9 +97,8 @@ public class CancelOperation implements DecomposeOperationStrategy {
      * @param cancelledStepId 被取消步骤的 stepId
      */
     static void removeDownstreamDependsOn(List<Object> stepsMutable, String cancelledStepId) {
-        for (Object o : stepsMutable) {
-            if (o instanceof OrchestrationStep s
-                    && s.getStatus() != StepStatus.COMPLETED
+        for (OrchestrationStep s : StepFinder.stream(stepsMutable).toList()) {
+            if (s.getStatus() != StepStatus.COMPLETED
                     && s.getStatus() != StepStatus.SKIPPED
                     && s.getStatus() != StepStatus.CANCELLED) {
                 String dependsOn = s.getDependsOnStepIds();

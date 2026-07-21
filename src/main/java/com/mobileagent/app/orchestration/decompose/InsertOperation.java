@@ -2,6 +2,7 @@ package com.mobileagent.app.orchestration.decompose;
 
 import com.mobileagent.app.orchestration.model.DecomposeOperation;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -40,25 +41,23 @@ public class InsertOperation implements DecomposeOperationStrategy {
         String existingIntent = op.getIntent();
         boolean converted = false;
         if (existingIntent != null) {
-            for (Object o : context.getStepsMutable()) {
-                if (o instanceof OrchestrationStep s) {
-                    if (existingIntent.equals(s.getIntent())) {
-                        if (s.getStatus() == StepStatus.INTERRUPTED && context.getInterruptedStep() != null
-                                && s.getStepId().equals(context.getInterruptedStep().getStepId())) {
-                            // Same intent as interrupted step → convert to ANSWER
-                            op.setType("ANSWER");
-                            converted = true;
-                            log.info("[OrchestrationAgent.applyDecomposeOperations] INSERT→ANSWER conversion: intent={} matches interrupted step",
-                                existingIntent);
-                            break;
-                        } else if (s.getStatus() == StepStatus.PENDING) {
-                            // Same intent as PENDING step → convert to MERGE
-                            op.setType("MERGE");
-                            converted = true;
-                            log.info("[OrchestrationAgent.applyDecomposeOperations] INSERT→MERGE conversion: intent={} matches pending step",
-                                existingIntent);
-                            break;
-                        }
+            for (OrchestrationStep s : StepFinder.stream(context.getStepsMutable()).toList()) {
+                if (existingIntent.equals(s.getIntent())) {
+                    if (s.getStatus() == StepStatus.INTERRUPTED && context.getInterruptedStep() != null
+                            && s.getStepId().equals(context.getInterruptedStep().getStepId())) {
+                        // Same intent as interrupted step → convert to ANSWER
+                        op.setType("ANSWER");
+                        converted = true;
+                        log.info("[OrchestrationAgent.applyDecomposeOperations] INSERT→ANSWER conversion: intent={} matches interrupted step",
+                            existingIntent);
+                        break;
+                    } else if (s.getStatus() == StepStatus.PENDING) {
+                        // Same intent as PENDING step → convert to MERGE
+                        op.setType("MERGE");
+                        converted = true;
+                        log.info("[OrchestrationAgent.applyDecomposeOperations] INSERT→MERGE conversion: intent={} matches pending step",
+                            existingIntent);
+                        break;
                     }
                 }
             }

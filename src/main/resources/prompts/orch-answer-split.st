@@ -73,13 +73,19 @@ CANCEL 是不可逆操作，会永久终止用户意图。只有用户明确表�
 3. ANSWER order>1 时必须输出 dependsOnIntent，指向排在该 ANSWER 前面的步骤 intent，确保前置步骤完成后才恢复中断步骤
 4. ANSWER+condition 时 dependsOnIntent 指向条件依赖的步骤，answerIfNotMet 为条件不满足时的替代回答
 5. MERGE 的 content 必须是与现有 rewrittenInput 合并后的完整输入
-6. INSERT 的 content 必须是自包含的完整输入，包含执行该意图所需的全部信息（如产品名、收款人、金额、用途等）。不能只写用户输入中的增量部分，必须补全所有必要参数。当用户使用"再""也""还""顺便""继续""另外"等表示追加/重复/延续的词语时，表示与之前同意图步骤的参数相同——必须从步骤列表中找到同意图的已完成步骤，将其 rewrittenInput 中用户未明确变更的参数（收款人、用途、产品名等）合并到新 content 中。隐式引用（如未指明对象的"解读一下"）同样必须参照步骤列表解析为完整信息
+6. INSERT 的 content 必须是自包含的完整输入，包含执行该意图所需的全部信息（如产品名、收款人、金额、用途等）。不能只写用户输入中的增量部分，必须补全所有必要参数。参数继承规则：
+    - 当步骤列表中已有同意图的步骤（不管状态是 PENDING/INTERRUPTED/COMPLETED），新 INSERT 的 content 必须从该步骤的 rewrittenInput 中继承用户未明确变更的参数
+    - 例1：已有 TRANSFER(rewrittenInput="转100元给我妈")，用户新说"转1000元"→ INSERT(TRANSFER, content="转1000元给我妈")，收款人"我妈"从已有步骤继承
+    - 例2：已有 WEALTH_PURCHASE(rewrittenInput="买朝朝盈")，用户新说"买通富微电"→ INSERT(WEALTH_PURCHASE, content="买通富微电的股票")，产品名已变更，无需继承
+    - 例3：已有 TRANSFER(rewrittenInput="转5000元给我妈家用")，用户新说"如果有剩余就转1000元"→ INSERT(TRANSFER, content="转1000元给我妈家用", condition="可用余额>1000")，收款人和用途从已有步骤继承
+    - 隐式引用（如未指明对象的"解读一下""转一下"）同样必须参照步骤列表解析为完整信息
 7. INSERT + condition 时 condition 和 dependsOnIntent 必须同时出现
 8. 用户打岔插入新意图时，只产生 INSERT，不产生 CANCEL。中断步骤会自动恢复重新提问，不会丢失。用户的沉默≠取消。例："先看看理财产品"→ INSERT(WEALTH_FILTER)，不要 CANCEL 现有步骤
 9. "如果X就Y" 的条件必须保留为 condition，不能丢弃
 10. 金额数字必须与用户输入完全一致
 11. ⚠️ condition 归属原则："如果X就Y"中，condition 约束的是 Y 的执行，必须放在 Y 对应的操作上，不能转移到其他操作。当 Y ≠ 当前中断步骤的意图时，Y 必须是 INSERT(带 condition)，不能把 condition 放到 ANSWER 上。ANSWER 的 condition 只控制中断步骤本身的恢复条件，不能为其他意图承载条件。
 12. ⚠️ 完整性原则：用户输入中的每一个独立动作都必须产生独立的操作，不能合并或遗漏。识别方法：每出现一个动词性意图（查询/转账/购买/解读/筛选等）就对应一个独立操作。"再"/"也"/"还"等修饰词表示新增独立动作，不能将其吞入其他操作的 condition 或 ANSWER 中。条件子句中的动作（"如果X就Y"中的 Y）同样是独立动作，必须产出独立操作（INSERT + condition），不能因为 Y 是条件触发的就省略它。
+13. ⚠️ 条件数据前置原则：当 condition 引用了某个数据字段（如"余额""可用余额""收入""剩余金额""总资产"等），该数据不会凭空出现——必须有前置步骤去获取。LLM 必须自动插入数据获取步骤（如 BILL_ACCOUNT_QUERY 查余额、BILL_QUERY 查收支），并将该查询步骤作为 condition 所在步骤的 dependsOnIntent。示例：用户说"如果有剩余的钱就转1000元"→ condition="可用余额>1000"，但当前步骤列表中没有查余额的步骤→必须额外 INSERT(BILL_ACCOUNT_QUERY, "查询账户余额")，且 TRANSFER 的 dependsOnIntent 必须包含 BILL_ACCOUNT_QUERY。
 
 输出JSON:
 {"operations": [{"type":"...","intent":"...","content":"...","condition":null,"dependsOnIntent":null,"answerIfNotMet":null,"order":1}]}

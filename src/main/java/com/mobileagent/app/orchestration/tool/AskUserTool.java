@@ -1,21 +1,16 @@
 package com.mobileagent.app.orchestration.tool;
 
-import com.alibaba.cloud.ai.graph.CompiledGraph;
-import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
-import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
 import org.springframework.ai.tool.definition.ToolDefinition;
 
-import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * AskUserTool — Skill 步骤向用户提问的工具 (StateAwareToolCallback)
@@ -64,12 +59,12 @@ public class AskUserTool implements StateAwareToolCallback {
     private static final String TOOL_DESCRIPTION = "向用户提问以获取必要信息。当你需要用户输入才能继续执行时调用此工具。";
 
     private final ToolDefinition toolDefinition;
-    private final AtomicReference<CompiledGraph> orchestrationGraphRef;
+    private final OrchestrationStateAccessor accessor;
     private final StepResultSinkRegistry sinkRegistry;
 
-    public AskUserTool(AtomicReference<CompiledGraph> orchestrationGraphRef,
+    public AskUserTool(OrchestrationStateAccessor accessor,
                        StepResultSinkRegistry sinkRegistry) {
-        this.orchestrationGraphRef = orchestrationGraphRef;
+        this.accessor = accessor;
         this.sinkRegistry = sinkRegistry;
         this.toolDefinition = DefaultToolDefinition.builder()
             .name(TOOL_NAME)
@@ -96,8 +91,8 @@ public class AskUserTool implements StateAwareToolCallback {
             question = "请提供更多信息以继续操作";
         }
 
-        String traceId = extractTraceId(toolContext);
-        String currentStepId = readCurrentStepId(toolContext);
+        String traceId = accessor.extractTraceId(toolContext);
+        String currentStepId = accessor.readCurrentStepId(toolContext).orElse(null);
         log.info("[AskUserTool] Asking user: question={}, stepId={}, traceId={}", question, currentStepId, traceId);
 
         // 2. Write WAITING_QUESTION to orchestration graph state — same mechanism as L2GraphTool.processOutput()
@@ -123,52 +118,6 @@ public class AskUserTool implements StateAwareToolCallback {
     }
 
     // ==================== Helper Methods ====================
-
-    /**
-     * Read current stepId from orchestration graph state.
-     * First tries WAITING_STEP_ID (set on interrupt), then falls back to
-     * finding the step at CURRENT_STEP_INDEX.
-     */
-    private String readCurrentStepId(ToolContext toolContext) {
-        if (orchestrationGraphRef == null || orchestrationGraphRef.get() == null) return null;
-        try {
-            String threadId = ToolContextHelper.getConfig(toolContext).flatMap(RunnableConfig::threadId).orElse(null);
-            if (threadId == null || threadId.isEmpty()) return null;
-            var snapshot = orchestrationGraphRef.get().getState(RunnableConfig.builder().threadId(threadId).build());
-            if (snapshot == null || snapshot.state() == null) return null;
-            var state = snapshot.state();
-
-            // Priority 1: WAITING_STEP_ID (set when step interrupts)
-            String waitingStepId = state.value(OrchestrationStateKeys.WAITING_STEP_ID, "");
-            if (waitingStepId != null && !waitingStepId.isEmpty()) {
-                return waitingStepId;
-            }
-
-            // Priority 2: Find step at CURRENT_STEP_INDEX
-            int currentIdx = state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1);
-            if (currentIdx >= 0) {
-                List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-                if (steps != null && currentIdx < steps.size()) {
-                    Object stepObj = steps.get(currentIdx);
-                    if (stepObj instanceof OrchestrationStep step) {
-                        return step.getStepId();
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.warn("[AskUserTool] Failed to read current stepId: {}", e.getMessage());
-        }
-        return null;
-    }
-
-    /**
-     * Extract traceId (orchestration graph threadId) from ToolContext.
-     * Same as L2GraphTool.extractTraceId().
-     */
-    private String extractTraceId(ToolContext toolContext) {
-        if (toolContext == null) return "unknown";
-        return ToolContextHelper.getConfig(toolContext).flatMap(RunnableConfig::threadId).orElse("no-thread");
-    }
 
     private String parseQuestion(String toolInput) {
         if (toolInput == null || toolInput.isEmpty()) return null;

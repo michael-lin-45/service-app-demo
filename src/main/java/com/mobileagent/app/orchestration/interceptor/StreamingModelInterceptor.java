@@ -8,6 +8,7 @@ import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -162,7 +163,8 @@ public class StreamingModelInterceptor extends ModelInterceptor {
             return null;
         }
         Object stepObj = steps.get(currentStepIndex);
-        if (!(stepObj instanceof OrchestrationStep step)) {
+        OrchestrationStep step = StepFinder.cast(stepObj);
+        if (step == null) {
             return null;
         }
         if (step.getStepType() != StepType.SKILL) {

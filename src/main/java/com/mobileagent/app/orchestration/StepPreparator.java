@@ -9,10 +9,13 @@ import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.domain.L1ContextSnapshot;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.orchestration.condition.ConditionFieldProviderResolver;
+import com.mobileagent.app.orchestration.condition.NumericCondition;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
@@ -58,6 +61,8 @@ public class StepPreparator {
     private final Map<String, SkillRegistry> domainSkillRegistries;
     /** P5 — ReplanMergeStrategy: replaces SKIPPED with Intent Merge for same-intent PENDING steps */
     private final ReplanMergeStrategy replanMergeStrategy;
+    /** Resolves condition field → provider intent for auto-adding prerequisite query steps */
+    private final ConditionFieldProviderResolver conditionFieldProviderResolver;
 
     public StepPreparator(DomainServiceRegistry domainServiceRegistry,
                           MemorySessionStateStoreAdapter globalSessionStore,
@@ -65,7 +70,8 @@ public class StepPreparator {
                           SubGraphProperties routingProps,
                           Map<String, SkillRegistry> domainSkillRegistries,
                           StepTypeResolver stepTypeResolver,
-                          ReplanMergeStrategy replanMergeStrategy) {
+                          ReplanMergeStrategy replanMergeStrategy,
+                          ConditionFieldProviderResolver conditionFieldProviderResolver) {
         this.domainServiceRegistry = domainServiceRegistry;
         this.globalSessionStore = globalSessionStore;
         this.orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
@@ -73,6 +79,7 @@ public class StepPreparator {
         this.domainSkillRegistries = domainSkillRegistries != null ? domainSkillRegistries : Map.of();
         this.stepTypeResolver = stepTypeResolver;
         this.replanMergeStrategy = replanMergeStrategy;
+        this.conditionFieldProviderResolver = conditionFieldProviderResolver;
     }
 
     /** 获取 SKILL 意图对应的 skill 名（如 WEALTH_PLANNING_REPORT → WEALTH_PLANNING_REPORT）*/
@@ -223,10 +230,8 @@ public class StepPreparator {
 
                 // Reassign indices to ensure contiguous sequence
                 int idx = 0;
-                for (Object obj : merged) {
-                    if (obj instanceof OrchestrationStep s) {
-                        s.setIndex(idx++);
-                    }
+                for (OrchestrationStep s : StepFinder.stream(merged).toList()) {
+                    s.setIndex(idx++);
                 }
 
                 // P5: Prepare the first step for execution
@@ -237,12 +242,7 @@ public class StepPreparator {
                     if (mergeResult.discardedNewStepIds().contains(firstNewStep.getStepId())) {
                         // First new step was merged — find the old PENDING step
                         String oldStepId = mergeResult.discardedNewStepIdToOldStepId().get(firstNewStep.getStepId());
-                        for (Object obj : merged) {
-                            if (obj instanceof OrchestrationStep s && oldStepId != null && oldStepId.equals(s.getStepId())) {
-                                firstStep = s;
-                                break;
-                            }
-                        }
+                        firstStep = StepFinder.findById(merged, oldStepId).orElse(null);
                         firstNewStepId = oldStepId;
                         log.info("[StepPreparator] First replan step was merged, using old step: stepId={}, intent={}",
                             firstStep != null ? firstStep.getStepId() : "null", firstNewStep.getIntent());
@@ -253,12 +253,9 @@ public class StepPreparator {
 
                 // Fallback: if firstStep is still null, find any PENDING step
                 if (firstStep == null) {
-                    for (Object obj : merged) {
-                        if (obj instanceof OrchestrationStep s && s.getStatus() == StepStatus.PENDING) {
-                            firstStep = s;
-                            break;
-                        }
-                    }
+                    firstStep = StepFinder.stream(merged)
+                        .filter(s -> s.getStatus() == StepStatus.PENDING)
+                        .findFirst().orElse(null);
                 }
 
                 if (firstStep != null) {
@@ -328,7 +325,9 @@ public class StepPreparator {
 
         // ===== 2. Get current step =====
         int currentIndex = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
-        OrchestrationStep step = getStepAtIndex(stepsRaw, currentIndex);
+        @SuppressWarnings("unchecked")
+        List<Object> stepsRawObj = (List<Object>) stepsRaw;
+        OrchestrationStep step = StepFinder.findAtIndex(stepsRawObj, currentIndex).orElse(null);
         if (step == null) {
             log.warn("[StepPreparator.prepareStep] No step at index {}, cannot prepare", currentIndex);
             return Map.of(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
@@ -666,10 +665,109 @@ public class StepPreparator {
             }
             log.info("[StepPreparator] ========== END PLAN ==========");
 
+            // Auto-add prerequisite query steps for condition fields not provided by any existing step.
+            // Runs after steps are parsed from Planner JSON, before returning to caller.
+            addPrerequisiteStepsForConditions(steps);
+
             return steps;
         } catch (Exception e) {
             log.error("[StepPreparator] Failed to parse orch_plan into steps", e);
             return null;
+        }
+    }
+
+    /**
+     * Auto-add prerequisite query steps for condition fields not provided by any existing step.
+     *
+     * <p>Simpler variant of {@link DecomposeOperationExecutor#addPrerequisiteStepsForConditions} —
+     * operates directly on a step list (no DecomposeContext). For each step with a non-null condition:
+     * <ol>
+     *   <li>Parse fieldName from condition via {@link NumericCondition#parse(String)}</li>
+     *   <li>Resolve provider intent via {@link ConditionFieldProviderResolver#resolveProviderIntent(String)}</li>
+     *   <li>Check if a step with that intent already exists in the list — skip if so (no duplicates)</li>
+     *   <li>If not → create a new OrchestrationStep, insert before the conditional step</li>
+     * </ol>
+     *
+     * <p>After adding, re-indexes all steps to maintain contiguous indices.
+     */
+    private void addPrerequisiteStepsForConditions(List<OrchestrationStep> steps) {
+        if (steps == null || steps.isEmpty()) return;
+
+        // Snapshot of original steps to avoid ConcurrentModificationException while inserting
+        List<OrchestrationStep> snapshot = new ArrayList<>(steps);
+        boolean addedAny = false;
+
+        for (OrchestrationStep step : snapshot) {
+            String condition = step.getCondition();
+            if (condition == null || condition.isEmpty()) continue;
+
+            NumericCondition parsed = NumericCondition.parse(condition);
+            if (parsed == null) continue; // SEMANTIC condition — handled later by LLM
+
+            String fieldName = parsed.fieldName();
+            var providerOpt = conditionFieldProviderResolver.resolveProviderIntent(fieldName);
+            if (providerOpt.isEmpty()) continue; // no mapping for this field
+
+            String providerIntent = providerOpt.get();
+
+            // Check if a step with that intent already exists in the list — skip if so (no duplicates)
+            boolean alreadyExists = steps.stream()
+                .anyMatch(s -> providerIntent.equals(s.getIntent())
+                    && s.getStatus() != StepStatus.CANCELLED);
+            if (alreadyExists) continue;
+
+            // Create a new prerequisite step
+            SubGraphProperties.SubGraphConfigProps intentConfig = null;
+            for (SubGraphProperties.SubGraphConfigProps props : routingProps.getIntents()) {
+                if (providerIntent.equals(props.getName())) {
+                    intentConfig = props;
+                    break;
+                }
+            }
+            if (intentConfig == null) {
+                log.warn("[StepPreparator] Provider intent not found in routing.intents: {}", providerIntent);
+                continue;
+            }
+
+            OrchestrationStep newStep = new OrchestrationStep();
+            newStep.setStepId("s-ins-" + Integer.toHexString((int)(System.nanoTime() & 0xFFFFFF)));
+            newStep.setDomain(intentConfig.getDomain());
+            newStep.setIntent(intentConfig.getName());
+            newStep.setDescription(intentConfig.getDescription());
+            newStep.setRewrittenInput("查询" + fieldName);
+            newStep.setStatus(StepStatus.PENDING);
+            newStep.setStepType(stepTypeResolver.resolve(intentConfig.getName()));
+
+            // Insert before the conditional step
+            int insertIdx = steps.indexOf(step);
+            if (insertIdx < 0) insertIdx = steps.size();
+            steps.add(insertIdx, newStep);
+            addedAny = true;
+            log.info("[StepPreparator] Auto-added prerequisite step: stepId={}, intent={}, field={}, condition='{}'",
+                newStep.getStepId(), providerIntent, fieldName, condition);
+
+            // Wire the new prerequisite step as a dependency of the conditional step(s)
+            String newStepId = newStep.getStepId();
+            for (OrchestrationStep s : steps) {
+                if (s.getStepId().equals(newStepId)) continue; // skip self
+                if (condition.equals(s.getCondition())) {
+                    String existingDeps = s.getDependsOnStepIds();
+                    if (existingDeps == null || existingDeps.isEmpty()) {
+                        s.setDependsOnStepIds(newStepId);
+                    } else if (!existingDeps.contains(newStepId)) {
+                        s.setDependsOnStepIds(existingDeps + "," + newStepId);
+                    }
+                    log.info("[StepPreparator] Wired dependency: conditional stepId={} now dependsOn={}",
+                        s.getStepId(), s.getDependsOnStepIds());
+                }
+            }
+        }
+
+        // Re-index all steps to maintain contiguous indices
+        if (addedAny) {
+            for (int i = 0; i < steps.size(); i++) {
+                steps.get(i).setIndex(i);
+            }
         }
     }
 
@@ -852,33 +950,33 @@ public class StepPreparator {
         }
 
         // 1. Set cancelSignal=true on matching steps + set l2ThreadId from cancelled L1 data
-        for (Object obj : stepsRaw) {
-            if (obj instanceof OrchestrationStep step) {
-                if (cancelledIntentNames.contains(step.getIntent())
-                        && step.getStatus() != StepStatus.COMPLETED
-                        && step.getStatus() != StepStatus.SKIPPED) {
-                    step.setCancelSignal(true);
-                    step.setRewrittenInput("用户取消该操作");
-                    // Set l2ThreadId from cancelled L1 data so L2GraphTool can find the checkpoint to cancel
-                    for (Map<String, String> ci : cancelledL1Raw) {
-                        if (step.getIntent().equals(ci.get("intent")) && ci.get("threadId") != null) {
-                            step.setL2ThreadId(ci.get("threadId"));
-                            // Also write to L2_STEP_THREAD_MAP
-                            @SuppressWarnings("unchecked")
-                            Map<String, String> stepThreadMap = (Map<String, String>) updates.getOrDefault(
-                                OrchestrationStateKeys.L2_STEP_THREAD_MAP,
-                                state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(new LinkedHashMap<>()));
-                            if (!(stepThreadMap instanceof LinkedHashMap)) {
-                                stepThreadMap = new LinkedHashMap<>(stepThreadMap);
-                            }
-                            stepThreadMap.put(step.getStepId(), ci.get("threadId"));
-                            updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
-                            break;
+        @SuppressWarnings("unchecked")
+        List<Object> stepsObj = (List<Object>) stepsRaw;
+        for (OrchestrationStep step : StepFinder.stream(stepsObj).toList()) {
+            if (cancelledIntentNames.contains(step.getIntent())
+                    && step.getStatus() != StepStatus.COMPLETED
+                    && step.getStatus() != StepStatus.SKIPPED) {
+                step.setCancelSignal(true);
+                step.setRewrittenInput("用户取消该操作");
+                // Set l2ThreadId from cancelled L1 data so L2GraphTool can find the checkpoint to cancel
+                for (Map<String, String> ci : cancelledL1Raw) {
+                    if (step.getIntent().equals(ci.get("intent")) && ci.get("threadId") != null) {
+                        step.setL2ThreadId(ci.get("threadId"));
+                        // Also write to L2_STEP_THREAD_MAP
+                        @SuppressWarnings("unchecked")
+                        Map<String, String> stepThreadMap = (Map<String, String>) updates.getOrDefault(
+                            OrchestrationStateKeys.L2_STEP_THREAD_MAP,
+                            state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(new LinkedHashMap<>()));
+                        if (!(stepThreadMap instanceof LinkedHashMap)) {
+                            stepThreadMap = new LinkedHashMap<>(stepThreadMap);
                         }
+                        stepThreadMap.put(step.getStepId(), ci.get("threadId"));
+                        updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+                        break;
                     }
-                    log.info("[StepPreparator] Set cancelSignal on step: stepId={}, intent={}, l2ThreadId={}",
-                        step.getStepId(), step.getIntent(), step.getL2ThreadId());
                 }
+                log.info("[StepPreparator] Set cancelSignal on step: stepId={}, intent={}, l2ThreadId={}",
+                    step.getStepId(), step.getIntent(), step.getL2ThreadId());
             }
         }
 
@@ -938,21 +1036,13 @@ public class StepPreparator {
 
     private String describeNextStep(List<?> steps, OrchestrationStep current) {
         int nextIdx = current.getIndex() + 1;
-        OrchestrationStep next = getStepAtIndex(steps, nextIdx);
+        @SuppressWarnings("unchecked")
+        List<Object> stepsObj = (List<Object>) steps;
+        OrchestrationStep next = StepFinder.findAtIndex(stepsObj, nextIdx).orElse(null);
         if (next != null) {
             return next.getIntent() + "→" + next.getDescription();
         }
         return "无（最后一步）";
-    }
-
-    @SuppressWarnings("unchecked")
-    private OrchestrationStep getStepAtIndex(List<?> steps, int index) {
-        if (steps == null || index < 0 || index >= steps.size()) return null;
-        Object obj = steps.get(index);
-        if (obj instanceof OrchestrationStep) return (OrchestrationStep) obj;
-        // PlannerAgent may output steps as LinkedHashMap (from JSON deserialization)
-        // Handle this gracefully — return null, caller should handle
-        return null;
     }
 
     /**
@@ -1016,14 +1106,14 @@ public class StepPreparator {
 
         // Find COMPLETED steps with same intent
         List<String> completedInputs = new ArrayList<>();
-        for (Object obj : steps) {
-            if (obj instanceof OrchestrationStep s) {
-                if (s.getStepId().equals(currentStep.getStepId())) continue; // skip self
-                if (currentStep.getIntent().equals(s.getIntent())
-                        && s.getStatus() == StepStatus.COMPLETED
-                        && s.getRewrittenInput() != null && !s.getRewrittenInput().isEmpty()) {
-                    completedInputs.add(s.getRewrittenInput());
-                }
+        @SuppressWarnings("unchecked")
+        List<Object> stepsObj = (List<Object>) steps;
+        for (OrchestrationStep s : StepFinder.stream(stepsObj).toList()) {
+            if (s.getStepId().equals(currentStep.getStepId())) continue; // skip self
+            if (currentStep.getIntent().equals(s.getIntent())
+                    && s.getStatus() == StepStatus.COMPLETED
+                    && s.getRewrittenInput() != null && !s.getRewrittenInput().isEmpty()) {
+                completedInputs.add(s.getRewrittenInput());
             }
         }
 

@@ -13,6 +13,7 @@ import com.mobileagent.app.orchestration.model.DecomposeResult;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
@@ -137,7 +138,8 @@ public class WaitingUserDecomposer {
             StringBuilder stepList = new StringBuilder();
             for (int i = 0; i < stepsRaw.size(); i++) {
                 Object obj = stepsRaw.get(i);
-                if (obj instanceof OrchestrationStep step) {
+                OrchestrationStep step = StepFinder.cast(obj);
+                if (step != null) {
                     stepList.append("- index=").append(i)
                         .append(", stepId=").append(step.getStepId())
                         .append(", intent=").append(step.getIntent())
@@ -244,8 +246,8 @@ public class WaitingUserDecomposer {
 
         OrchestrationStep interruptedStep = null;
         if (currentIdx >= 0 && currentIdx < stepsMutable.size()) {
-            Object obj = stepsMutable.get(currentIdx);
-            if (obj instanceof OrchestrationStep step) {
+            OrchestrationStep step = StepFinder.findAtIndex(stepsMutable, currentIdx).orElse(null);
+            if (step != null) {
                 interruptedStep = step;
                 if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
                     step.setWaitingQuestion(waitingQuestion);
@@ -269,18 +271,16 @@ public class WaitingUserDecomposer {
             stepsMutable.size(), context.isHasImmediateAnswer(), context.getFirstInsertIndex(), currentIdx);
 
         log.info("[WaitingUserDecomposer.applyDecomposeOperations] ========== DECOMPOSED STEPS ({} steps) ==========", stepsMutable.size());
-        for (Object o : stepsMutable) {
-            if (o instanceof OrchestrationStep s) {
-                log.info("[WaitingUserDecomposer.applyDecomposeOperations]   ── Step {} (stepId={}) ──", s.getIndex(), s.getStepId());
-                log.info("[WaitingUserDecomposer.applyDecomposeOperations]     domain={}  intent={}  status={}  condition={}  dependsOn={}",
-                    s.getDomain(), s.getIntent(), s.getStatus(), s.getCondition(), s.getDependsOnStepIds());
-                log.info("[WaitingUserDecomposer.applyDecomposeOperations]     rewrittenInput='{}'", s.getRewrittenInput());
-                if (s.getConditionalAnswer() != null) {
-                    log.info("[WaitingUserDecomposer.applyDecomposeOperations]     conditionalAnswer: condition='{}' answerIfMet='{}' dependsOnStepId='{}'",
-                        s.getConditionalAnswer().getCondition(), s.getConditionalAnswer().getAnswerIfMet(), s.getConditionalAnswer().getDependsOnStepId());
-                }
+        StepFinder.stream(stepsMutable).forEach(s -> {
+            log.info("[WaitingUserDecomposer.applyDecomposeOperations]   ── Step {} (stepId={}) ──", s.getIndex(), s.getStepId());
+            log.info("[WaitingUserDecomposer.applyDecomposeOperations]     domain={}  intent={}  status={}  condition={}  dependsOn={}",
+                s.getDomain(), s.getIntent(), s.getStatus(), s.getCondition(), s.getDependsOnStepIds());
+            log.info("[WaitingUserDecomposer.applyDecomposeOperations]     rewrittenInput='{}'", s.getRewrittenInput());
+            if (s.getConditionalAnswer() != null) {
+                log.info("[WaitingUserDecomposer.applyDecomposeOperations]     conditionalAnswer: condition='{}' answerIfMet='{}' dependsOnStepId='{}'",
+                    s.getConditionalAnswer().getCondition(), s.getConditionalAnswer().getAnswerIfMet(), s.getConditionalAnswer().getDependsOnStepId());
             }
-        }
+        });
         log.info("[WaitingUserDecomposer.applyDecomposeOperations] ========== END DECOMPOSED STEPS ==========");
     }
 

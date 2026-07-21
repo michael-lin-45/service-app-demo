@@ -2,6 +2,7 @@ package com.mobileagent.app.orchestration.decompose;
 
 import com.mobileagent.app.orchestration.model.DecomposeOperation;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -36,25 +37,23 @@ public class CancelAllOperation implements DecomposeOperationStrategy {
 
     @Override
     public void apply(DecomposeOperation op, DecomposeContext context) {
-        for (Object o : context.getStepsMutable()) {
-            if (o instanceof OrchestrationStep s) {
-                if (s.getStatus() != StepStatus.COMPLETED && s.getStatus() != StepStatus.SKIPPED) {
-                    String threadId = context.getExistingStepThreadMap().get(s.getStepId());
-                    if (threadId != null && !threadId.isEmpty()) {
-                        // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
-                        s.setCancelSignal(true);
-                        s.setRewrittenInput("用户取消该操作");
-                        s.setL2ThreadId(threadId);
-                        // Keep status as-is (INTERRUPTED/PENDING) so L2GraphTool can pick it up
-                        log.info("[CancelAllOperation] cancelSignal: stepId={} intent={} l2ThreadId={}",
-                            s.getStepId(), s.getIntent(), threadId);
-                    } else {
-                        // No L2 subgraph — mark CANCELLED directly, will be skipped
-                        s.setStatus(StepStatus.CANCELLED);
-                        s.setCancelReason("用户主动取消");
-                        log.info("[CancelAllOperation] cancelled: stepId={} intent={}",
-                            s.getStepId(), s.getIntent());
-                    }
+        for (OrchestrationStep s : StepFinder.stream(context.getStepsMutable()).toList()) {
+            if (s.getStatus() != StepStatus.COMPLETED && s.getStatus() != StepStatus.SKIPPED) {
+                String threadId = context.getExistingStepThreadMap().get(s.getStepId());
+                if (threadId != null && !threadId.isEmpty()) {
+                    // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
+                    s.setCancelSignal(true);
+                    s.setRewrittenInput("用户取消该操作");
+                    s.setL2ThreadId(threadId);
+                    // Keep status as-is (INTERRUPTED/PENDING) so L2GraphTool can pick it up
+                    log.info("[CancelAllOperation] cancelSignal: stepId={} intent={} l2ThreadId={}",
+                        s.getStepId(), s.getIntent(), threadId);
+                } else {
+                    // No L2 subgraph — mark CANCELLED directly, will be skipped
+                    s.setStatus(StepStatus.CANCELLED);
+                    s.setCancelReason("用户主动取消");
+                    log.info("[CancelAllOperation] cancelled: stepId={} intent={}",
+                        s.getStepId(), s.getIntent());
                 }
             }
         }

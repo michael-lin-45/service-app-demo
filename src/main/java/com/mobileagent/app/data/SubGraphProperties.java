@@ -51,6 +51,9 @@ public class SubGraphProperties {
         private String scope;
         /** 前置依赖意图列表 — SKILL 类型意图声明执行前必须完成的其他意图，PlannerAgent 据此展开多步骤计划 */
         private List<String> prerequisites = new ArrayList<>();
+        /** 本意图能提供的数据字段列表 — 供 ConditionFieldProviderResolver 反查"条件字段→提供者意图"，
+         *  当条件引用了计划中不存在步骤所提供的字段时，自动编排该意图作为前置查询步骤 */
+        private List<String> providesFields = new ArrayList<>();
         /** 是否支持流式输出 — 仅 SKILL 类型意图有效。设为 true 时，ReactAgent 的推理过程逐 token 推送到前端 */
         private boolean streamable;
     }

@@ -16,6 +16,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.Message;
@@ -293,16 +294,8 @@ public class OrchestrationGraphConfig {
         // Check if any non-COMPLETED steps were CANCELLED by decomposeByIntent
         // If CANCELLED steps exist → route to conditionCheckNode to find next step
         @SuppressWarnings("unchecked")
-        List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
-        boolean hasCancelled = false;
-        if (steps != null) {
-            for (Object obj : steps) {
-                if (obj instanceof OrchestrationStep step && step.getStatus() == StepStatus.CANCELLED) {
-                    hasCancelled = true;
-                    break;
-                }
-            }
-        }
+        List<Object> steps = (List<Object>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+        boolean hasCancelled = !StepFinder.filterByStatus(steps, StepStatus.CANCELLED).isEmpty();
 
         if (hasCancelled) {
             log.info("[OrchestrationGraphConfig.routeAfterWaitUser] Cancelled steps detected → conditionCheckNode");
@@ -325,11 +318,12 @@ public class OrchestrationGraphConfig {
      */
     private String routeByIntent(OverAllState state) {
         int currentIndex = state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX, 0);
-        List<?> steps = state.value(OrchestrationStateKeys.STEPS, List.of());
+        @SuppressWarnings("unchecked")
+        List<Object> steps = (List<Object>) state.value(OrchestrationStateKeys.STEPS, List.of());
 
-        if (steps != null && currentIndex >= 0 && currentIndex < steps.size()) {
-            Object stepObj = steps.get(currentIndex);
-            if (stepObj instanceof OrchestrationStep step) {
+        if (currentIndex >= 0 && currentIndex < steps.size()) {
+            OrchestrationStep step = StepFinder.findAtIndex(steps, currentIndex).orElse(null);
+            if (step != null) {
                 String domain = step.getDomain(); // e.g. "TRANSFER" — maps via intentToAgentMap
                 log.info("[OrchestrationGraphConfig.routeByIntent] Step index={}, domain={}", currentIndex, domain);
                 return domain;
@@ -339,7 +333,7 @@ public class OrchestrationGraphConfig {
         // Fallback: 无法确定路由 — STEPS 为空或步骤索引越界
         // 这种情况在 PlannerAgent 输出无效 JSON / 空 steps 数组时出现
         log.warn("[OrchestrationGraphConfig.routeByIntent] Cannot determine route — no step at index {} (steps size={}), routing to planFailureNode",
-            currentIndex, steps != null ? steps.size() : 0);
+            currentIndex, steps.size());
         return "planFailure";
     }
 
@@ -381,32 +375,24 @@ public class OrchestrationGraphConfig {
         }
 
         // 2. Check pending steps
-        List<?> steps = state.value(OrchestrationStateKeys.STEPS, List.of());
+        @SuppressWarnings("unchecked")
+        List<Object> steps = (List<Object>) state.value(OrchestrationStateKeys.STEPS, List.of());
 
         // 3.5 Resume INTERRUPTED step — conditionCheckNode popped an INTERRUPTED step and set EXECUTING.
         // Route to executeStepNode to resume it with the user's latest input.
         // L2GraphTool will resume the L2 subgraph — if input has the answer, step completes; if not, L2 interrupts again.
         int currentIdx = state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1);
-        if (currentIdx >= 0 && steps != null && currentIdx < steps.size()) {
-            Object stepObj = steps.get(currentIdx);
-            if (stepObj instanceof OrchestrationStep step && step.getStatus() == StepStatus.INTERRUPTED) {
+        if (currentIdx >= 0 && currentIdx < steps.size()) {
+            OrchestrationStep step = StepFinder.findAtIndex(steps, currentIdx).orElse(null);
+            if (step != null && step.getStatus() == StepStatus.INTERRUPTED) {
                 log.info("[OrchestrationGraphConfig.routeAfterCondition] Current step INTERRUPTED → nextStep (resume with user input)");
                 return "nextStep";
             }
         }
 
         // 4. Check pending steps
-        boolean hasPending = false;
-        if (steps != null) {
-            for (Object obj : steps) {
-                if (obj instanceof OrchestrationStep step) {
-                    if (step.getStatus() == StepStatus.PENDING || step.getStatus() == null) {
-                        hasPending = true;
-                        break;
-                    }
-                }
-            }
-        }
+        boolean hasPending = StepFinder.stream(steps)
+            .anyMatch(step -> step.getStatus() == StepStatus.PENDING || step.getStatus() == null);
 
         if (hasPending) {
             log.info("[OrchestrationGraphConfig.routeAfterCondition] Has pending steps → nextStep");
