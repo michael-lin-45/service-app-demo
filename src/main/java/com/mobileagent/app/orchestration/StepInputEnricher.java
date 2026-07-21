@@ -416,4 +416,64 @@ public class StepInputEnricher {
         if (stepResults.isEmpty()) return false;
         return stepResults.keySet().stream().anyMatch(k -> k.startsWith("s-") && !k.endsWith("_display"));
     }
+
+    // ==================== Enrichment Pipeline ====================
+
+    /**
+     * Build step boundary instruction — tells the LLM which step it's executing and constrains its behavior.
+     */
+    private String buildStepBoundary(OrchestrationStep step, int totalSteps) {
+        return String.format(
+            "\n\n【步骤边界】你是编排计划的第 %d/%d 步（stepId=%s, intent=%s）。\n" +
+            "1. 只调用与意图 %s 匹配的工具，不要调用其他工具。\n" +
+            "2. 完成本步骤任务后立即输出结果，不要继续追问或执行额外操作。\n" +
+            "3. 不要试图完成其他步骤的工作。本步骤完成后系统会自动调度下一步。",
+            step.getIndex() + 1, totalSteps, step.getStepId(), step.getIntent(), step.getIntent());
+    }
+
+    /**
+     * Execute the standard enrichment pipeline for a step's rewritten input.
+     * This is the shared sequence between normal step preparation and replan first-step preparation.
+     *
+     * <p>Pipeline: rewrittenInput fallback → step boundary (optional) → completed-step context →
+     *           prior-step results → skill instruction → L1 context
+     *
+     * @param steps raw step list from state
+     * @param step the step to enrich
+     * @param initialInput pre-resolved rewrittenInput (caller resolves fallback + cancel override)
+     * @param state current OverAllState
+     * @param sessionId current session ID
+     * @param updates mutable state updates map (for L1 context writes)
+     * @param skipBoundary true to skip step boundary instruction (e.g., for cancel steps)
+     * @return the fully enriched input string ready for agent consumption
+     */
+    public String executeEnrichmentPipeline(List<?> steps, OrchestrationStep step,
+                                             String initialInput, OverAllState state, String sessionId,
+                                             Map<String, Object> updates, boolean skipBoundary) {
+        // 1. rewrittenInput with fallback to description
+        String rewrittenInput = initialInput;
+        if (rewrittenInput == null || rewrittenInput.isEmpty()) {
+            rewrittenInput = step.getDescription();
+        }
+
+        // 2. Step boundary instruction (skip for cancel steps)
+        if (!skipBoundary) {
+            rewrittenInput = rewrittenInput + buildStepBoundary(step, steps.size());
+        }
+
+        // 3. Enrich with context from COMPLETED steps of same intent
+        rewrittenInput = enrichWithCompletedStepContext(steps, step, rewrittenInput);
+
+        // 4. Enrich with structured summaries from prior completed steps
+        rewrittenInput = enrichWithPriorStepResults(state, step, rewrittenInput);
+
+        // 5. SKILL intent → inject SKILL.md fullContent
+        String skillInstruction = buildSkillInstruction(state, step);
+        if (skillInstruction != null) {
+            rewrittenInput = rewrittenInput + skillInstruction;
+        }
+
+        // 6. L1 context adoption
+        return enrichWithL1Context(state, sessionId, step.getDomain(), step, rewrittenInput, updates);
+    }
 }

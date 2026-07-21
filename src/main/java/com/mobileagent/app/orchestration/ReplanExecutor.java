@@ -182,35 +182,9 @@ public class ReplanExecutor {
 
         if (firstStep != null) {
             firstStep.setStatus(StepStatus.RUNNING);
-            String rewrittenInput = firstStep.getRewrittenInput();
-            if (rewrittenInput == null || rewrittenInput.isEmpty()) {
-                rewrittenInput = firstStep.getDescription();
-            }
-
-            // ★ Step boundary instruction — same as normal prepareStep path
-            String stepBoundary = String.format(
-                "【步骤边界】你是编排计划的第 %d/%d 步（stepId=%s, intent=%s）。\n" +
-                "1. 只调用与意图 %s 匹配的工具，不要调用其他工具。\n" +
-                "2. 完成本步骤任务后立即输出结果，不要继续追问或执行额外操作。\n" +
-                "3. 不要试图完成其他步骤的工作。本步骤完成后系统会自动调度下一步。",
-                firstStep.getIndex() + 1, merged.size(), firstStep.getStepId(), firstStep.getIntent(), firstStep.getIntent());
-            rewrittenInput = rewrittenInput + "\n\n" + stepBoundary;
-
-            // Enrich with context from COMPLETED steps of same intent (cross-step context inheritance)
-            rewrittenInput = stepInputEnricher.enrichWithCompletedStepContext(merged, firstStep, rewrittenInput);
-
-            // Enrich with structured summaries from prior completed steps (STEP_RESULTS)
-            rewrittenInput = stepInputEnricher.enrichWithPriorStepResults(state, firstStep, rewrittenInput);
-
-            // SKILL intent → inject SKILL.md fullContent (SkillPromptAugment)
-            String skillInstruction = stepInputEnricher.buildSkillInstruction(state, firstStep);
-            if (skillInstruction != null) {
-                rewrittenInput = rewrittenInput + skillInstruction;
-            }
-
-            // L1 context adoption — step execution context transfer
             String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
-            String enrichedInput = stepInputEnricher.enrichWithL1Context(state, sessionId, firstStep.getDomain(), firstStep, rewrittenInput, updates);
+            String enrichedInput = stepInputEnricher.executeEnrichmentPipeline(
+                merged, firstStep, firstStep.getRewrittenInput(), state, sessionId, updates, false);
 
             updates.put(OrchestrationStateKeys.STEPS, merged);
             updates.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, firstStep.getIndex());
