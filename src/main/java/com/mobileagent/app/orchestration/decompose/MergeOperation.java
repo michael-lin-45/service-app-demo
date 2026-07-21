@@ -76,7 +76,7 @@ public class MergeOperation implements DecomposeOperationStrategy {
                         merged = existing;
                     }
                     s.setRewrittenInput(merged);
-                    log.info("[OrchestrationAgent.applyDecomposeOperations] MERGE stepId={}: rewrittenInput='{}' → '{}'",
+                    log.info("[MergeOperation] MERGE stepId={}: rewrittenInput='{}' → '{}'",
                         s.getStepId(), existing, merged);
 
                     // Preserve condition/dependsOn if present (from INSERT→MERGE conversion)
@@ -86,7 +86,7 @@ public class MergeOperation implements DecomposeOperationStrategy {
                         if (depStepId != null) {
                             s.setDependsOnStepIds(depStepId);
                         }
-                        log.info("[OrchestrationAgent.applyDecomposeOperations] MERGE condition on stepId={}: condition={}, dependsOnStepId={}",
+                        log.info("[MergeOperation] MERGE condition on stepId={}: condition={}, dependsOnStepId={}",
                             s.getStepId(), op.getCondition(), depStepId);
                     }
                     // Preserve answerIfNotMet if present — store as ConditionalAnswer on the step
@@ -99,7 +99,7 @@ public class MergeOperation implements DecomposeOperationStrategy {
                         String depStepId = context.resolveDependsOnStepId(op.getDependsOnIntent());
                         ca.setDependsOnStepId(depStepId);
                         s.setConditionalAnswer(ca);
-                        log.info("[OrchestrationAgent.applyDecomposeOperations] MERGE ConditionalAnswer on stepId={}: condition={}, answerIfMet={}, cancelIfNotMet=true, dependsOnStepId={}",
+                        log.info("[MergeOperation] MERGE ConditionalAnswer on stepId={}: condition={}, answerIfMet={}, cancelIfNotMet=true, dependsOnStepId={}",
                             s.getStepId(), ca.getCondition(), ca.getAnswerIfMet(), ca.getDependsOnStepId());
                     }
                     break;

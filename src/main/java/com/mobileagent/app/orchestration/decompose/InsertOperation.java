@@ -48,14 +48,14 @@ public class InsertOperation implements DecomposeOperationStrategy {
                         // Same intent as interrupted step → convert to ANSWER
                         op.setType("ANSWER");
                         converted = true;
-                        log.info("[OrchestrationAgent.applyDecomposeOperations] INSERT→ANSWER conversion: intent={} matches interrupted step",
+                        log.info("[InsertOperation] INSERT→ANSWER conversion: intent={} matches interrupted step",
                             existingIntent);
                         break;
                     } else if (s.getStatus() == StepStatus.PENDING) {
                         // Same intent as PENDING step → convert to MERGE
                         op.setType("MERGE");
                         converted = true;
-                        log.info("[OrchestrationAgent.applyDecomposeOperations] INSERT→MERGE conversion: intent={} matches pending step",
+                        log.info("[InsertOperation] INSERT→MERGE conversion: intent={} matches pending step",
                             existingIntent);
                         break;
                     }

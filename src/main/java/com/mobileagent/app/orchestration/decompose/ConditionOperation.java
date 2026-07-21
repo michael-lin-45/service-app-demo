@@ -62,7 +62,7 @@ public class ConditionOperation implements DecomposeOperationStrategy {
         // Validate: CONDITION intent must match the interrupted step's intent
         if (interruptedStep != null && op.getIntent() != null
                 && !op.getIntent().equals(interruptedStep.getIntent())) {
-            log.warn("[OrchestrationAgent.applyDecomposeOperations] CONDITION intent={} does not match interrupted step intent={}, skipping",
+            log.warn("[ConditionOperation] CONDITION intent={} does not match interrupted step intent={}, skipping",
                 op.getIntent(), interruptedStep.getIntent());
             return;
         }
@@ -73,7 +73,7 @@ public class ConditionOperation implements DecomposeOperationStrategy {
             context.setHasImmediateAnswer(true);
             // Update INTERRUPTED step's rewrittenInput with answer content
             // (StepPreparator reads rewrittenInput, not LATEST_USER_INPUT)
-            log.info("[OrchestrationAgent.applyDecomposeOperations] ANSWER order=1: interruptedStep={}, stepId={}, intent={}, l2ThreadId={}, waitingQuestion={}, op.content='{}'",
+            log.info("[ConditionOperation] CONDITION order=1: interruptedStep={}, stepId={}, intent={}, l2ThreadId={}, waitingQuestion={}, op.content='{}'",
                 interruptedStep != null, interruptedStep != null ? interruptedStep.getStepId() : "null",
                 interruptedStep != null ? interruptedStep.getIntent() : "null",
                 interruptedStep != null ? interruptedStep.getL2ThreadId() : "null",
@@ -91,7 +91,7 @@ public class ConditionOperation implements DecomposeOperationStrategy {
                 String depStepId = context.resolveDependsOnStepId(op.getDependsOnIntent());
                 ca.setDependsOnStepId(depStepId);
                 interruptedStep.setConditionalAnswer(ca);
-                log.info("[OrchestrationAgent.applyDecomposeOperations] Set ConditionalAnswer on stepId={}: condition={}, answerIfMet={}, dependsOnStepId={}",
+                log.info("[ConditionOperation] Set ConditionalAnswer on stepId={}: condition={}, answerIfMet={}, dependsOnStepId={}",
                     interruptedStep.getStepId(), ca.getCondition(), ca.getAnswerIfMet(), ca.getDependsOnStepId());
             }
         } else {
@@ -120,7 +120,7 @@ public class ConditionOperation implements DecomposeOperationStrategy {
                 if (op.getContent() != null) {
                     interruptedStep.setRewrittenInput(op.getContent());
                 }
-                log.info("[OrchestrationAgent.applyDecomposeOperations] Delayed answer (condition={}): stepId={}, answerIfMet={}, dependsOnStepId={}",
+                log.info("[ConditionOperation] Delayed answer (condition={}): stepId={}, answerIfMet={}, dependsOnStepId={}",
                     op.getCondition(), interruptedStep.getStepId(), ca.getAnswerIfMet(), ca.getDependsOnStepId());
             }
         }
