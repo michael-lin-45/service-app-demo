@@ -1,8 +1,7 @@
 package com.mobileagent.app.orchestration.decompose;
 
 import com.mobileagent.app.data.SubGraphProperties;
-import com.mobileagent.app.orchestration.condition.ConditionFieldProviderResolver;
-import com.mobileagent.app.orchestration.condition.NumericCondition;
+
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
 import com.mobileagent.app.orchestration.model.DecomposeOperation;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
@@ -51,16 +50,13 @@ public class DecomposeOperationExecutor {
 
     private final SubGraphProperties subGraphProperties;
     private final StepTypeResolver stepTypeResolver;
-    private final ConditionFieldProviderResolver conditionFieldProviderResolver;
     private final Map<String, DecomposeOperationStrategy> strategyMap;
 
     public DecomposeOperationExecutor(SubGraphProperties subGraphProperties,
                                        StepTypeResolver stepTypeResolver,
-                                       ConditionFieldProviderResolver conditionFieldProviderResolver,
                                        List<DecomposeOperationStrategy> strategies) {
         this.subGraphProperties = subGraphProperties;
         this.stepTypeResolver = stepTypeResolver;
-        this.conditionFieldProviderResolver = conditionFieldProviderResolver;
         // Build strategy lookup map from all Strategy beans
         this.strategyMap = strategies.stream()
             .collect(Collectors.toMap(DecomposeOperationStrategy::type, Function.identity()));
@@ -119,106 +115,6 @@ public class DecomposeOperationExecutor {
     }
 
     // ==================== Step creation ====================
-
-    /**
-     * Auto-add prerequisite query steps for condition fields not provided by any existing step.
-     *
-     * <p>For each condition found on PENDING/INTERRUPTED steps or in insertOps:
-     * <ol>
-     *   <li>Parse the condition via {@link NumericCondition#parse(String)} to extract fieldName</li>
-     *   <li>If parse fails (null), skip — will be handled by SEMANTIC evaluation later</li>
-     *   <li>Resolve provider intent via {@link ConditionFieldProviderResolver#resolveProviderIntent(String)}</li>
-     *   <li>If no provider found, skip — field may come from a step we don't have mapping for</li>
-     *   <li>Check if any step in stepsMutable already has that provider intent (any status except CANCELLED)</li>
-     *   <li>If already exists, skip — do NOT create duplicate steps</li>
-     *   <li>If not found → create a new step via {@link #createStepFromIntent}, set PENDING,
-     *       insert at currentIdx+1 (after INTERRUPTED step), record in insertedIntentToStepId</li>
-     * </ol>
-     *
-     * <p>After adding, re-indexes all steps (same pattern as createInsertedSteps).
-     */
-    private void addPrerequisiteStepsForConditions(DecomposeContext context) {
-        List<Object> stepsMutable = context.getStepsMutable();
-        int currentIdx = context.getCurrentIdx();
-
-        // 1. Collect all condition strings from existing steps (PENDING/INTERRUPTED) AND from insertOps
-        List<String> conditions = new ArrayList<>();
-        for (OrchestrationStep s : StepFinder.stream(stepsMutable).toList()) {
-            if (s.getStatus() == StepStatus.PENDING || s.getStatus() == StepStatus.INTERRUPTED) {
-                if (s.getCondition() != null && !s.getCondition().isEmpty()) {
-                    conditions.add(s.getCondition());
-                }
-            }
-        }
-        for (DecomposeOperation op : context.getInsertOps()) {
-            if (op.getCondition() != null && !op.getCondition().isEmpty()) {
-                conditions.add(op.getCondition());
-            }
-        }
-        if (conditions.isEmpty()) return;
-
-        // 2. For each condition, try to resolve a provider intent and add a prerequisite step if missing
-        int insertPos = currentIdx + 1; // after INTERRUPTED step
-        boolean addedAny = false;
-        for (String condition : conditions) {
-            NumericCondition parsed = NumericCondition.parse(condition);
-            if (parsed == null) continue; // SEMANTIC condition — handled later by LLM
-
-            String fieldName = parsed.fieldName();
-            var providerOpt = conditionFieldProviderResolver.resolveProviderIntent(fieldName);
-            if (providerOpt.isEmpty()) continue; // no mapping for this field
-
-            String providerIntent = providerOpt.get();
-
-            // Check if any step in stepsMutable already has that provider intent (any status except CANCELLED)
-            boolean alreadyExists = StepFinder.stream(stepsMutable)
-                .anyMatch(s -> providerIntent.equals(s.getIntent())
-                    && s.getStatus() != StepStatus.CANCELLED);
-            if (alreadyExists) continue;
-
-            // Also check if we've already inserted a prerequisite for this intent in this pass
-            if (context.getInsertedIntentToStepId().containsKey(providerIntent)) continue;
-
-            // Create a new prerequisite step
-            OrchestrationStep newStep = createStepFromIntent(providerIntent, "查询" + fieldName, context.getInterruptedStep());
-            if (newStep == null) {
-                log.warn("[DecomposeOperationExecutor] Cannot create prerequisite step for intent={}, field={}",
-                    providerIntent, fieldName);
-                continue;
-            }
-            newStep.setStatus(StepStatus.PENDING);
-            stepsMutable.add(insertPos, newStep);
-            context.getInsertedIntentToStepId().put(providerIntent, newStep.getStepId());
-            insertPos++;
-            addedAny = true;
-            log.info("[DecomposeOperationExecutor] Auto-added prerequisite step: stepId={}, intent={}, field={}, condition='{}'",
-                newStep.getStepId(), providerIntent, fieldName, condition);
-
-            // Wire the new prerequisite step as a dependency of the conditional step(s)
-            String newStepId = newStep.getStepId();
-            for (OrchestrationStep s : StepFinder.stream(stepsMutable).toList()) {
-                if (s.getStepId().equals(newStepId)) continue; // skip self
-                if (condition.equals(s.getCondition())) {
-                    String existingDeps = s.getDependsOnStepIds();
-                    if (existingDeps == null || existingDeps.isEmpty()) {
-                        s.setDependsOnStepIds(newStepId);
-                    } else if (!existingDeps.contains(newStepId)) {
-                        s.setDependsOnStepIds(existingDeps + "," + newStepId);
-                    }
-                    log.info("[DecomposeOperationExecutor] Wired dependency: conditional stepId={} now dependsOn={}",
-                        s.getStepId(), s.getDependsOnStepIds());
-                }
-            }
-        }
-
-        // 3. Re-index all steps if any were added (same pattern as createInsertedSteps)
-        if (addedAny) {
-            List<OrchestrationStep> indexed = StepFinder.stream(stepsMutable).toList();
-            for (int i = 0; i < indexed.size(); i++) {
-                indexed.get(i).setIndex(i);
-            }
-        }
-    }
 
     /**
      * Batch-create steps from context.getInsertOps().

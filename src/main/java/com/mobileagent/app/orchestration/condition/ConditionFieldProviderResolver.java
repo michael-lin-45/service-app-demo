@@ -76,7 +76,7 @@ public class ConditionFieldProviderResolver {
      * @param fieldName the field name extracted from a condition (e.g., "收入", "账户可用余额")
      * @return the provider intent name, or empty if no configured pattern matches
      */
-    public Optional<String> resolveProviderIntent(String fieldName) {
+    private Optional<String> resolveProviderIntent(String fieldName) {
         if (fieldName == null || fieldName.isEmpty()) {
             return Optional.empty();
         }

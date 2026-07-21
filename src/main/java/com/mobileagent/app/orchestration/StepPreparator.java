@@ -9,8 +9,7 @@ import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.domain.L1ContextSnapshot;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
-import com.mobileagent.app.orchestration.condition.ConditionFieldProviderResolver;
-import com.mobileagent.app.orchestration.condition.NumericCondition;
+
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
@@ -61,8 +60,6 @@ public class StepPreparator {
     private final Map<String, SkillRegistry> domainSkillRegistries;
     /** P5 — ReplanMergeStrategy: replaces SKIPPED with Intent Merge for same-intent PENDING steps */
     private final ReplanMergeStrategy replanMergeStrategy;
-    /** Resolves condition field → provider intent for auto-adding prerequisite query steps */
-    private final ConditionFieldProviderResolver conditionFieldProviderResolver;
 
     public StepPreparator(DomainServiceRegistry domainServiceRegistry,
                           MemorySessionStateStoreAdapter globalSessionStore,
@@ -70,8 +67,7 @@ public class StepPreparator {
                           SubGraphProperties routingProps,
                           Map<String, SkillRegistry> domainSkillRegistries,
                           StepTypeResolver stepTypeResolver,
-                          ReplanMergeStrategy replanMergeStrategy,
-                          ConditionFieldProviderResolver conditionFieldProviderResolver) {
+                          ReplanMergeStrategy replanMergeStrategy) {
         this.domainServiceRegistry = domainServiceRegistry;
         this.globalSessionStore = globalSessionStore;
         this.orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
@@ -79,7 +75,6 @@ public class StepPreparator {
         this.domainSkillRegistries = domainSkillRegistries != null ? domainSkillRegistries : Map.of();
         this.stepTypeResolver = stepTypeResolver;
         this.replanMergeStrategy = replanMergeStrategy;
-        this.conditionFieldProviderResolver = conditionFieldProviderResolver;
     }
 
     /** 获取 SKILL 意图对应的 skill 名（如 WEALTH_PLANNING_REPORT → WEALTH_PLANNING_REPORT）*/
@@ -665,109 +660,10 @@ public class StepPreparator {
             }
             log.info("[StepPreparator] ========== END PLAN ==========");
 
-            // Auto-add prerequisite query steps for condition fields not provided by any existing step.
-            // Runs after steps are parsed from Planner JSON, before returning to caller.
-            addPrerequisiteStepsForConditions(steps);
-
             return steps;
         } catch (Exception e) {
             log.error("[StepPreparator] Failed to parse orch_plan into steps", e);
             return null;
-        }
-    }
-
-    /**
-     * Auto-add prerequisite query steps for condition fields not provided by any existing step.
-     *
-     * <p>Simpler variant of {@link DecomposeOperationExecutor#addPrerequisiteStepsForConditions} —
-     * operates directly on a step list (no DecomposeContext). For each step with a non-null condition:
-     * <ol>
-     *   <li>Parse fieldName from condition via {@link NumericCondition#parse(String)}</li>
-     *   <li>Resolve provider intent via {@link ConditionFieldProviderResolver#resolveProviderIntent(String)}</li>
-     *   <li>Check if a step with that intent already exists in the list — skip if so (no duplicates)</li>
-     *   <li>If not → create a new OrchestrationStep, insert before the conditional step</li>
-     * </ol>
-     *
-     * <p>After adding, re-indexes all steps to maintain contiguous indices.
-     */
-    private void addPrerequisiteStepsForConditions(List<OrchestrationStep> steps) {
-        if (steps == null || steps.isEmpty()) return;
-
-        // Snapshot of original steps to avoid ConcurrentModificationException while inserting
-        List<OrchestrationStep> snapshot = new ArrayList<>(steps);
-        boolean addedAny = false;
-
-        for (OrchestrationStep step : snapshot) {
-            String condition = step.getCondition();
-            if (condition == null || condition.isEmpty()) continue;
-
-            NumericCondition parsed = NumericCondition.parse(condition);
-            if (parsed == null) continue; // SEMANTIC condition — handled later by LLM
-
-            String fieldName = parsed.fieldName();
-            var providerOpt = conditionFieldProviderResolver.resolveProviderIntent(fieldName);
-            if (providerOpt.isEmpty()) continue; // no mapping for this field
-
-            String providerIntent = providerOpt.get();
-
-            // Check if a step with that intent already exists in the list — skip if so (no duplicates)
-            boolean alreadyExists = steps.stream()
-                .anyMatch(s -> providerIntent.equals(s.getIntent())
-                    && s.getStatus() != StepStatus.CANCELLED);
-            if (alreadyExists) continue;
-
-            // Create a new prerequisite step
-            SubGraphProperties.SubGraphConfigProps intentConfig = null;
-            for (SubGraphProperties.SubGraphConfigProps props : routingProps.getIntents()) {
-                if (providerIntent.equals(props.getName())) {
-                    intentConfig = props;
-                    break;
-                }
-            }
-            if (intentConfig == null) {
-                log.warn("[StepPreparator] Provider intent not found in routing.intents: {}", providerIntent);
-                continue;
-            }
-
-            OrchestrationStep newStep = new OrchestrationStep();
-            newStep.setStepId("s-ins-" + Integer.toHexString((int)(System.nanoTime() & 0xFFFFFF)));
-            newStep.setDomain(intentConfig.getDomain());
-            newStep.setIntent(intentConfig.getName());
-            newStep.setDescription(intentConfig.getDescription());
-            newStep.setRewrittenInput("查询" + fieldName);
-            newStep.setStatus(StepStatus.PENDING);
-            newStep.setStepType(stepTypeResolver.resolve(intentConfig.getName()));
-
-            // Insert before the conditional step
-            int insertIdx = steps.indexOf(step);
-            if (insertIdx < 0) insertIdx = steps.size();
-            steps.add(insertIdx, newStep);
-            addedAny = true;
-            log.info("[StepPreparator] Auto-added prerequisite step: stepId={}, intent={}, field={}, condition='{}'",
-                newStep.getStepId(), providerIntent, fieldName, condition);
-
-            // Wire the new prerequisite step as a dependency of the conditional step(s)
-            String newStepId = newStep.getStepId();
-            for (OrchestrationStep s : steps) {
-                if (s.getStepId().equals(newStepId)) continue; // skip self
-                if (condition.equals(s.getCondition())) {
-                    String existingDeps = s.getDependsOnStepIds();
-                    if (existingDeps == null || existingDeps.isEmpty()) {
-                        s.setDependsOnStepIds(newStepId);
-                    } else if (!existingDeps.contains(newStepId)) {
-                        s.setDependsOnStepIds(existingDeps + "," + newStepId);
-                    }
-                    log.info("[StepPreparator] Wired dependency: conditional stepId={} now dependsOn={}",
-                        s.getStepId(), s.getDependsOnStepIds());
-                }
-            }
-        }
-
-        // Re-index all steps to maintain contiguous indices
-        if (addedAny) {
-            for (int i = 0; i < steps.size(); i++) {
-                steps.get(i).setIndex(i);
-            }
         }
     }
 
