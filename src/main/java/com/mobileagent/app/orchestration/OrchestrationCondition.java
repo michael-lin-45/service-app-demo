@@ -765,26 +765,14 @@ public class OrchestrationCondition {
 
     /**
      * Collect step results from state for condition evaluation.
-     * Gathers both explicit STEP_RESULTS and agent outputKey results (bill_result, transfer_result, etc.).
+     * STEP_RESULTS is the single source — written by writeStepResults() on every step COMPLETED,
+     * which already includes outputKey + _text entries. No naming convention scan needed.
      */
     private Map<String, Object> collectStepResults(OverAllState state) {
         Map<String, Object> stepResults = new LinkedHashMap<>();
         @SuppressWarnings("unchecked")
         Map<String, Object> rawResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(Map.of());
         if (rawResults != null) stepResults.putAll(rawResults);
-
-        // Also collect agent outputKey results (bill_result, transfer_result, etc.)
-        for (String key : state.data().keySet()) {
-            if (key.endsWith("_result") && !stepResults.containsKey(key)) {
-                Object val = state.value(key).orElse(null);
-                if (val != null) {
-                    stepResults.put(key, val);
-                    if (val instanceof org.springframework.ai.chat.messages.Message msg) {
-                        stepResults.put(key + "_text", msg.getText());
-                    }
-                }
-            }
-        }
         return stepResults;
     }
 

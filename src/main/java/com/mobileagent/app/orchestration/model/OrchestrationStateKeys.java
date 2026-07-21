@@ -53,6 +53,9 @@ public final class OrchestrationStateKeys {
     // 等价于 RunnableConfig.threadId()，但 node action 无需 RunnableConfig 即可访问
     public static final String GRAPH_THREAD_ID = "_graphThreadId";
 
+    // 规划失败标记 — planFailureNode 写入，extractFinalResult 消费后返回 StreamChunk.error()
+    public static final String ORCH_PLAN_FAILED = "orch_planFailed";
+
     // L1 取消意图领养 — scanL1Interrupts 检测到取消信号时写入，StepPreparator 消费后清除
     // 类型: List<Map<String,String>> 每项含 intent/domain/threadId
     public static final String CANCELLED_L1_INTENTS = "orch_cancelledL1Intents";

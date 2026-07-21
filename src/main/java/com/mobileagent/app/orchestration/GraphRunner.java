@@ -88,6 +88,7 @@ public class GraphRunner {
         inputs.put(OrchestrationStateKeys.ORIGINAL_REQUEST, plannerInput);
         inputs.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
         inputs.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.PLANNING.name());
+        inputs.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, false);
         inputs.put(OrchestrationStateKeys.SESSION_ID, sessionId);
 
         if (!l1ScanResult.getCancelledL1Intents().isEmpty()) {
@@ -249,7 +250,7 @@ public class GraphRunner {
                         return null;
                     }
 
-                    // 编排到达 END（正常完成 / CANCEL_ALL 全部取消后结束）
+                    // 编排到达 END（正常完成 / CANCEL_ALL 全部取消后结束 / 规划失败）
                     // 参考 GES clearCheckpoint：完成后释放 checkpoint，防止 Redis key 残留
                     String content = extractTextFromState(state, "orch_outputContent");
                     log.info("[GraphRunner] Final orch_outputContent: '{}'", content);
@@ -262,6 +263,17 @@ public class GraphRunner {
                     }
 
                     clearOrchestrationCheckpoint(sessionId, threadId);
+
+                    // 规划失败 → 返回 StreamChunk.error()，让前端展示错误提示
+                    Boolean planFailed = (Boolean) state.value(OrchestrationStateKeys.ORCH_PLAN_FAILED).orElse(false);
+                    if (planFailed) {
+                        log.info("[GraphRunner] Returning ERROR: planFailed, contentLen={}", content != null ? content.length() : 0);
+                        return StreamChunk.builder()
+                            .type(com.mobileagent.app.data.ChunkType.ERROR)
+                            .intent("ORCHESTRATION")
+                            .errorMessage(content)
+                            .build();
+                    }
 
                     log.info("[GraphRunner] Returning COMPLETE: contentLen={}", content != null ? content.length() : 0);
                     return StreamChunk.complete("ORCHESTRATION", content);

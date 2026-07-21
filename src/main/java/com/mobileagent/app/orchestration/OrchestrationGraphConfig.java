@@ -103,6 +103,16 @@ public class OrchestrationGraphConfig {
 
         // ===== 2. 固定控制节点 =====
         graph.addNode("planNode", plannerAgent.asNode(true, false));
+        graph.addNode("planFailureNode", node_async(state -> {
+            List<?> steps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+            String source = (steps == null || steps.isEmpty()) ? "planNode (no plan)" : "executeStepNode (empty/invalid steps)";
+            log.warn("[planFailureNode] Plan failure reached via: {}", source);
+            Map<String, Object> updates = new LinkedHashMap<>();
+            updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
+            updates.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, true);
+            updates.put("orch_outputContent", "抱歉，无法理解您的请求，请重新描述您的需求。");
+            return updates;
+        }));
         graph.addNode("executeStepNode", node_async(stepPreparator::prepareStep));
         graph.addNode("conditionCheckNode", node_async(condition::checkAndRoute));
         graph.addNode("waitUserNode", node_async(state -> Map.of())); // 等待用户输入的中断点
@@ -110,13 +120,15 @@ public class OrchestrationGraphConfig {
         graph.addNode("prepareSummary", node_async(state -> {
             log.info("[prepareSummary] Preparing summary prompt with step results");
 
-            // 收集所有 _result key（域 Agent 输出）供诊断
-            for (String key : state.data().keySet()) {
-                if (key.endsWith("_result")) {
-                    Object val = state.value(key).orElse(null);
-                    String valStr = val != null ? val.toString() : "null";
+            // 从 STEP_RESULTS 收集步骤结果供诊断 — 不使用 _result 命名惯例扫描
+            @SuppressWarnings("unchecked")
+            Map<String, Object> stepResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(Map.of());
+            for (Map.Entry<String, Object> entry : stepResults.entrySet()) {
+                String key = entry.getKey();
+                if (key.startsWith("s-") && !key.endsWith("_text")) {
+                    String valStr = entry.getValue() != null ? entry.getValue().toString() : "null";
                     if (valStr.length() > 200) valStr = valStr.substring(0, 200) + "...";
-                    log.info("[prepareSummary] Step result {}: {}", key, valStr);
+                    log.debug("[prepareSummary] Step result {}: {}", key, valStr);
                 }
             }
 
@@ -175,7 +187,6 @@ public class OrchestrationGraphConfig {
             }),
             Map.of("plan", "planNode", "execute", "executeStepNode"));
 
-        // FIXME: planNode → END 是异常路径（PlannerAgent输出为空），应走兜底输出告知用户规划失败，而非直接END静默结束
         graph.addConditionalEdges("planNode",
             edge_async(state -> {
                 // Debug: 打印 orch_plan 的实际类型和内容
@@ -191,15 +202,20 @@ public class OrchestrationGraphConfig {
                 // 检查 orch_plan（Planner 输出）—— STEPS 由 StepPreparator 在 executeStepNode 中从 orch_plan 解析
                 boolean hasPlan = planText != null && !planText.isEmpty();
                 log.info("[OrchestrationGraphConfig] planNode routing: hasPlan={} → {}",
-                    hasPlan, hasPlan ? "execute" : "end");
-                return hasPlan ? "execute" : "end";
+                    hasPlan, hasPlan ? "execute" : "planFailure");
+                return hasPlan ? "execute" : "planFailure";
             }),
-            Map.of("execute", "executeStepNode", "end", END));
+            Map.of("execute", "executeStepNode", "planFailure", "planFailureNode"));
+
+        graph.addEdge("planFailureNode", END);
 
         if (!intentToAgentMap.isEmpty()) {
+            // 加入 planFailure 映射，防止 routeByIntent 返回空字符串时图崩溃
+            Map<String, String> routingMap = new LinkedHashMap<>(intentToAgentMap);
+            routingMap.put("planFailure", "planFailureNode");
             graph.addConditionalEdges("executeStepNode",
                 edge_async(this::routeByIntent),
-                intentToAgentMap);
+                routingMap);
         } else {
             log.warn("[OrchestrationGraphConfig] No domain routing available, executeStepNode → conditionCheckNode directly");
             graph.addEdge("executeStepNode", "conditionCheckNode");
@@ -320,11 +336,11 @@ public class OrchestrationGraphConfig {
             }
         }
 
-        // Fallback: 无法确定路由 — 记录警告
-        // 这种情况不应在正常流程中出现，说明 PlannerAgent 输出了无效步骤
-        log.warn("[OrchestrationGraphConfig.routeByIntent] Cannot determine route — no step at index {} (steps size={})",
+        // Fallback: 无法确定路由 — STEPS 为空或步骤索引越界
+        // 这种情况在 PlannerAgent 输出无效 JSON / 空 steps 数组时出现
+        log.warn("[OrchestrationGraphConfig.routeByIntent] Cannot determine route — no step at index {} (steps size={}), routing to planFailureNode",
             currentIndex, steps != null ? steps.size() : 0);
-        return "";
+        return "planFailure";
     }
 
     /**
@@ -457,6 +473,9 @@ public class OrchestrationGraphConfig {
             // ReactAgent outputKey — 必须注册否则 output 写入丢失
             strategies.put("orch_plan", new ReplaceStrategy());
             strategies.put("orch_outputContent", new ReplaceStrategy());
+
+            // 规划失败标记
+            strategies.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, new ReplaceStrategy());
 
             return strategies;
         };
