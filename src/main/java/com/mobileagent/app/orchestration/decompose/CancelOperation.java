@@ -65,9 +65,28 @@ public class CancelOperation implements DecomposeOperationStrategy {
 
     /**
      * Cancel a single step: set cancelSignal (L2 active) or CANCELLED (no L2).
+     *
+     * <p>l2ThreadId resolution order:
+     * <ol>
+     *   <li>existingStepThreadMap (from L2_STEP_THREAD_MAP in graph state) — most up-to-date if present</li>
+     *   <li>step.getL2ThreadId() — saved by StepLifecycleManager on interrupt, always available
+     *       on INTERRUPTED steps even if the map hasn't been merged yet</li>
+     * </ol>
+     *
+     * <p>Why fallback: the graph state's L2_STEP_THREAD_MAP may not reflect the latest
+     * threadId due to state merge timing (updates written by L2GraphTool are only merged
+     * into state after the node completes). But the step object's l2ThreadId field is set
+     * synchronously by StepLifecycleManager on interrupt, so it's always reliable.
      */
     private void cancelStep(OrchestrationStep step, java.util.Map<String, String> existingStepThreadMap) {
+        // Dual-source resolution: map first, then step's own field
         String threadId = existingStepThreadMap.get(step.getStepId());
+        if ((threadId == null || threadId.isEmpty()) && step.getL2ThreadId() != null && !step.getL2ThreadId().isEmpty()) {
+            threadId = step.getL2ThreadId();
+            log.debug("[CancelOperation] l2ThreadId not in stepThreadMap, using step's own l2ThreadId: stepId={}, threadId={}",
+                step.getStepId(), threadId);
+        }
+
         if (threadId != null && !threadId.isEmpty()) {
             // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
             step.setCancelSignal(true);

@@ -66,4 +66,16 @@ public class OrchestrationStep implements Serializable {
                 this.stepId, oldRewrittenInput, answerContent);
         }
     }
+
+    /**
+     * Human-readable description for observability (CURRENT_ACTION, NEXT_ACTION).
+     * Format: "INTENT→description". Uses defensive defaults for null/empty fields.
+     *
+     * @return formatted description, never null or "null→null"
+     */
+    public String describe() {
+        String i = (intent != null && !intent.isEmpty()) ? intent : "UNKNOWN";
+        String d = (description != null && !description.isEmpty()) ? description : "(no description)";
+        return i + "→" + d;
+    }
 }

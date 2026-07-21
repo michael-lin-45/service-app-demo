@@ -38,8 +38,17 @@ public class CancelAllOperation implements DecomposeOperationStrategy {
     @Override
     public void apply(DecomposeOperation op, DecomposeContext context) {
         for (OrchestrationStep s : StepFinder.stream(context.getStepsMutable()).toList()) {
-            if (s.getStatus() != StepStatus.COMPLETED && s.getStatus() != StepStatus.SKIPPED) {
+            if (s.getStatus() != StepStatus.COMPLETED
+                    && s.getStatus() != StepStatus.SKIPPED
+                    && s.getStatus() != StepStatus.CANCELLED) {
+                // Dual-source resolution: map first, then step's own l2ThreadId field
                 String threadId = context.getExistingStepThreadMap().get(s.getStepId());
+                if ((threadId == null || threadId.isEmpty()) && s.getL2ThreadId() != null && !s.getL2ThreadId().isEmpty()) {
+                    threadId = s.getL2ThreadId();
+                    log.debug("[CancelAllOperation] l2ThreadId not in stepThreadMap, using step's own l2ThreadId: stepId={}, threadId={}",
+                        s.getStepId(), threadId);
+                }
+
                 if (threadId != null && !threadId.isEmpty()) {
                     // L2 subgraph active — set cancelSignal so L2GraphTool cancels it cleanly
                     s.setCancelSignal(true);

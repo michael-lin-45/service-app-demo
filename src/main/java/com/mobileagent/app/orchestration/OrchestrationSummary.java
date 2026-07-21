@@ -51,6 +51,11 @@ public class OrchestrationSummary {
                   .append(step.getCondition())
                   .append("」未满足，因此未执行此步骤。必须如实告知用户是因为该条件未满足，不得编造其他理由如权限不足、系统限制等)");
             }
+            // For PENDING steps, explicitly mark as NOT executed to prevent LLM hallucination
+            if (step.getStatus() == com.mobileagent.app.orchestration.model.StepStatus.PENDING
+                    || step.getStatus() == com.mobileagent.app.orchestration.model.StepStatus.INTERRUPTED) {
+                sb.append(" ⚠️此步骤未执行，没有产生任何结果，不得编造执行结果");
+            }
             sb.append("\n");
         }
 

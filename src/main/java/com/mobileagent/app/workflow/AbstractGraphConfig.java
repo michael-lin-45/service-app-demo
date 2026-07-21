@@ -338,7 +338,7 @@ public abstract class AbstractGraphConfig {
     }
 
     /**
-     * 带取消检查的extractParams - 自动拦截_cancelSignal + 关键字/LLM取消检测,子类无需关心
+     * 带取消检查的extractParams - 自动拦截_cancelSignal,子类无需关心
      *
      * 子类的extractParamsNode实现应使用此方法包装:
      *   private Map<String, Object> extractParamsNode(OverAllState state) {
@@ -347,20 +347,14 @@ public abstract class AbstractGraphConfig {
      *       // ... 原有extractParams逻辑 ...
      *   }
      *
-     * 检测逻辑 (分层优化):
-     * 1. 检查_cancelSignal信号(由L1注入)
-     * 2. 关键字匹配 (0ms) - 常见取消表达直接命中
-     * 3. LLM判断 (200-500ms) - 关键字未命中时的兜底
+     * 检测逻辑: 只检查_cancelSignal信号(由编排层CancelOperation→StepPreparator注入)
+     * 不再检测用户输入中的取消意图——取消由编排层统一处理，L2子图不直接面对用户。
      *
      * @return 非null表示检测到取消(子类应直接return此结果), null表示正常执行
      */
     protected Map<String, Object> cancelAwareExtractParams(OverAllState state) {
         if (isCancelled(state)) {
             log.info("[{}.extractParams] Cancel signal detected, skipping LLM", getGraphName());
-            return Map.of("_cancelSignal", true);
-        }
-        if (detectCancelFromInput(state)) {
-            log.info("[{}.extractParams] Cancel intent detected from user input, injecting _cancelSignal", getGraphName());
             return Map.of("_cancelSignal", true);
         }
         return null;
@@ -389,19 +383,14 @@ public abstract class AbstractGraphConfig {
     /**
      * 带取消检查的ask节点 - 由askNode()内部调用, 子类不再需要手动调用
      *
-     * 检测逻辑:
-     * 1. 检查_cancelSignal信号(由L1注入)
-     * 2. 关键字+LLM检测用户输入中的取消意图(ask节点在清空_latestUserInput前检测)
+     * 检测逻辑: 只检查_cancelSignal信号(由编排层注入)
+     * 不再检测用户输入中的取消意图——取消由编排层统一处理，L2子图不直接面对用户。
      *
      * @return 非null表示检测到取消, null表示正常执行
      */
     private Map<String, Object> cancelAwareAsk(OverAllState state) {
         if (isCancelled(state)) {
             log.info("[{}.askNode] Cancel signal detected", getGraphName());
-            return Map.of("_cancelSignal", true);
-        }
-        if (detectCancelFromInput(state)) {
-            log.info("[{}.askNode] Cancel intent detected from user input", getGraphName());
             return Map.of("_cancelSignal", true);
         }
         return null;
