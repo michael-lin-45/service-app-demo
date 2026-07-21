@@ -223,8 +223,8 @@ public class StepInputEnricher {
         List<String> priorSummaries = new ArrayList<>();
         for (Map.Entry<String, Object> entry : stepResults.entrySet()) {
             String key = entry.getKey();
-            // Skip _text variants (condition evaluation duplicates) and non-stepId keys
-            if (key.endsWith("_text")) continue;
+            // Skip _display variants (natural language) and non-stepId keys
+            if (key.endsWith("_display")) continue;
             Object val = entry.getValue();
             if (val == null) continue;
             String summaryText = val instanceof String s ? s : val.toString();
@@ -414,6 +414,6 @@ public class StepInputEnricher {
         @SuppressWarnings("unchecked")
         Map<String, Object> stepResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(Map.of());
         if (stepResults.isEmpty()) return false;
-        return stepResults.keySet().stream().anyMatch(k -> k.startsWith("s-") && !k.endsWith("_text"));
+        return stepResults.keySet().stream().anyMatch(k -> k.startsWith("s-") && !k.endsWith("_display"));
     }
 }

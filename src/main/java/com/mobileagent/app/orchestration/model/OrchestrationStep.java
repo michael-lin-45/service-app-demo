@@ -12,7 +12,7 @@ import java.io.Serializable;
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "@type", defaultImpl = OrchestrationStep.class)
 @JsonTypeName("orchestrationStep")
 public class OrchestrationStep implements Serializable {
-    private String stepId;          // 编排内唯一稳定ID，如 "s-0", "s-ins-a3f2"
+    private String stepId;          // 编排内唯一稳定ID，如 "s-0"(初始计划), "s-ins-0"(运行时插入)
     private int index;              // 位置序号（插入步骤后可能变化）
     private String domain;          // "TRANSFER" / "BILL" / "WEALTH" — from yaml, NOT hardcoded in Java
     private String intent;          // "TRANSFER_QUERY" / "TRANSFER_CONFIRM" / "BILL_QUERY"

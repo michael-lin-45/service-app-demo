@@ -9,6 +9,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.model.StepIdGenerator;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -390,7 +391,7 @@ public class DecomposeOperationExecutor {
         }
 
         OrchestrationStep step = new OrchestrationStep();
-        step.setStepId("s-ins-" + Integer.toHexString((int)(System.nanoTime() & 0xFFFFFF)));
+        step.setStepId(StepIdGenerator.nextInsertedStepId());
         step.setDomain(intentConfig.getDomain());
         step.setIntent(intentConfig.getName());
         step.setDescription(intentConfig.getDescription());

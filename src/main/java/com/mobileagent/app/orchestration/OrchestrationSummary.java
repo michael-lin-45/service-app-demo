@@ -66,8 +66,8 @@ public class OrchestrationSummary {
             List<String> resultSummaries = new ArrayList<>();
             for (Map.Entry<String, Object> entry : stepResults.entrySet()) {
                 String key = entry.getKey();
-                // Only include stepId-keyed summaries (structured, not _text duplicates)
-                if (key.startsWith("s-") && !key.endsWith("_text")) {
+                // Only include stepId-keyed summaries (structured output, not _display variants)
+                if (key.startsWith("s-") && !key.endsWith("_display")) {
                     Object val = entry.getValue();
                     if (val != null) {
                         String text = val instanceof String s ? s : val.toString();

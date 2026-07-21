@@ -5,6 +5,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
+import com.mobileagent.app.orchestration.model.StepIdGenerator;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -90,7 +91,7 @@ public class ReplanExecutor {
         // P5: Pre-assign stepIds to ALL new steps (needed for merge + remapping)
         for (int i = 0; i < newPlannedSteps.size(); i++) {
             OrchestrationStep ps = newPlannedSteps.get(i);
-            String newStepId = "s-ins-" + Integer.toHexString((int)(System.nanoTime() & 0xFFFFFF)) + "-" + i;
+            String newStepId = StepIdGenerator.nextInsertedStepId();
             ps.setStepId(newStepId);
         }
 

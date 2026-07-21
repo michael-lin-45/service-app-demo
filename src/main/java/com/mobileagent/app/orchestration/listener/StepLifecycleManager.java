@@ -198,7 +198,6 @@ public class StepLifecycleManager {
             String outputKey = domainOutputKeyResolver.getOutputKey(currentStep.getDomain());
             if (outputKey != null && !outputKey.isEmpty()) {
                 mutableResults.put(outputKey, summary);
-                mutableResults.put(outputKey + "_text", summary);
             }
 
             // Also write STEP_DISPLAY_CONTENT (client-visible natural language) into STEP_RESULTS

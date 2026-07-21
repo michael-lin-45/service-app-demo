@@ -231,9 +231,9 @@ public class ConditionEvaluator {
      */
     public ConditionResult evaluateStepCondition(OrchestrationStep step,
                                             List<Object> allSteps, Map<String, Object> allResults) {
-        Map<String, Object> scopedResults = scopeResultsForDependency(
+        Map<String, Object> filteredResults = filterResultsByDependency(
             step.getDependsOnStepIds(), allSteps, allResults);
-        return evaluateCondition(step.getCondition(), scopedResults);
+        return evaluateCondition(step.getCondition(), filteredResults);
     }
 
     /**
@@ -243,13 +243,13 @@ public class ConditionEvaluator {
      */
     private ConditionResult evaluateConditionalAnswerCondition(ConditionalAnswer ca,
                                                          List<Object> allSteps, Map<String, Object> allResults) {
-        Map<String, Object> scopedResults = scopeResultsForDependency(
+        Map<String, Object> filteredResults = filterResultsByDependency(
             ca.getDependsOnStepId(), allSteps, allResults);
-        return evaluateCondition(ca.getCondition(), scopedResults);
+        return evaluateCondition(ca.getCondition(), filteredResults);
     }
 
     /**
-     * Scope step results to only the depended-on step(s)' results.
+     * Filter step results to only the depended-on step(s)' results.
      *
      * <p>Supports comma-separated dependency identifiers (e.g., "1,2" or "s-0,s-1"),
      * enabling conditions that depend on multiple steps' results.
@@ -257,23 +257,24 @@ public class ConditionEvaluator {
      * <p>Behavior:
      * <ul>
      *   <li>dependsOn is null/empty → return allResults (backward compatible)</li>
-     *   <li>dependsOn is single value → scope to that step's result</li>
-     *   <li>dependsOn is comma-separated → scope to all listed steps' results</li>
-     *   <li>depended-on step not found or no outputKey mapping → return allResults (safe fallback)</li>
+     *   <li>dependsOn is single value → filter to that step's result</li>
+     *   <li>dependsOn is comma-separated → filter to all listed steps' results</li>
+     *   <li>depended-on step not found or no outputKey mapping → skip (log warning)</li>
+     *   <li>no results resolved at all → return empty map (NOT_EVALUABLE downstream)</li>
      * </ul>
      *
      * <p>Domain→outputKey mapping is from yml config ({@code orchestration.agents[].domain + .outputKey}),
      * NOT from naming conventions — consistent with the project's config-as-truth principle.
      */
-    private Map<String, Object> scopeResultsForDependency(String dependsOn,
-                                                            List<Object> allSteps, Map<String, Object> allResults) {
+    private Map<String, Object> filterResultsByDependency(String dependsOn,
+                                                             List<Object> allSteps, Map<String, Object> allResults) {
         if (dependsOn == null || dependsOn.isEmpty()) {
             return allResults; // No dependency — evaluate against all results
         }
 
         // Parse comma-separated dependency identifiers
         String[] depIdentifiers = dependsOn.split("\\s*,\\s*");
-        Map<String, Object> scopedResults = new LinkedHashMap<>();
+        Map<String, Object> filteredResults = new LinkedHashMap<>();
         boolean anyResolved = false;
 
         for (String depId : depIdentifiers) {
@@ -292,39 +293,41 @@ public class ConditionEvaluator {
                 continue;
             }
 
-            // Add the result and its _text and _display variants
+            // Add the result and its _display variant
             if (allResults.containsKey(outputKey)) {
-                scopedResults.put(outputKey, allResults.get(outputKey));
+                filteredResults.put(outputKey, allResults.get(outputKey));
                 anyResolved = true;
-            }
-            String textKey = outputKey + "_text";
-            if (allResults.containsKey(textKey)) {
-                scopedResults.put(textKey, allResults.get(textKey));
             }
             // Also include _display variant (client-visible natural language from STEP_DISPLAY_CONTENT)
             // so FieldTargetedExtractor can match Chinese field names in natural language output
             String displayKey = outputKey + "_display";
             if (allResults.containsKey(displayKey)) {
-                scopedResults.put(displayKey, allResults.get(displayKey));
+                filteredResults.put(displayKey, allResults.get(displayKey));
             }
             // Also include stepId-level entries (s-1, s-1_display) for FieldTargetedExtractor
             String stepIdKey = depStep.getStepId();
             if (allResults.containsKey(stepIdKey)) {
-                scopedResults.put(stepIdKey, allResults.get(stepIdKey));
+                filteredResults.put(stepIdKey, allResults.get(stepIdKey));
             }
             String stepIdDisplayKey = stepIdKey + "_display";
             if (allResults.containsKey(stepIdDisplayKey)) {
-                scopedResults.put(stepIdDisplayKey, allResults.get(stepIdDisplayKey));
+                filteredResults.put(stepIdDisplayKey, allResults.get(stepIdDisplayKey));
             }
         }
 
         if (!anyResolved) {
-            log.warn("[ConditionEvaluator.scopeResultsForDependency] No results resolved for dependsOn='{}', falling back to all results", dependsOn);
-            return allResults; // Safe fallback — no scoping if nothing resolved
+            log.error("[ConditionEvaluator.filterResultsByDependency] No results resolved for dependsOn='{}', availableStepIds={}, availableResultKeys={}",
+                dependsOn,
+                allSteps.stream()
+                    .filter(s -> s instanceof OrchestrationStep)
+                    .map(s -> ((OrchestrationStep) s).getStepId())
+                    .toList(),
+                allResults.keySet());
+            return Map.of(); // No data → NOT_EVALUABLE downstream (honest signal, not cross-step contamination)
         }
 
-        log.info("[ConditionEvaluator.scopeResultsForDependency] Scoped results: dependsOn='{}' → scopedKeys={}", dependsOn, scopedResults.keySet());
-        return scopedResults;
+        log.info("[ConditionEvaluator.filterResultsByDependency] Filtered results: dependsOn='{}' → keys={}", dependsOn, filteredResults.keySet());
+        return filteredResults;
     }
 
     // ==================== Condition Evaluation (classification-first pipeline) ====================

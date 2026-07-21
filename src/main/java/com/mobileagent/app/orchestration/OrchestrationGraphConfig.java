@@ -126,7 +126,7 @@ public class OrchestrationGraphConfig {
             Map<String, Object> stepResults = (Map<String, Object>) state.value(OrchestrationStateKeys.STEP_RESULTS).orElse(Map.of());
             for (Map.Entry<String, Object> entry : stepResults.entrySet()) {
                 String key = entry.getKey();
-                if (key.startsWith("s-") && !key.endsWith("_text")) {
+                if (key.startsWith("s-") && !key.endsWith("_display")) {
                     String valStr = entry.getValue() != null ? entry.getValue().toString() : "null";
                     if (valStr.length() > 200) valStr = valStr.substring(0, 200) + "...";
                     log.debug("[prepareSummary] Step result {}: {}", key, valStr);
