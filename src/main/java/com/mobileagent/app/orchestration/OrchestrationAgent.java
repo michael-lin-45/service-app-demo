@@ -4,6 +4,7 @@ import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -48,12 +49,12 @@ public class OrchestrationAgent implements DomainHandler {
         // Read ORCH_STATUS from graph state (single source of truth)
         String orchStatus = globalSessionStore.readOrchStatus(sessionId, orchestrationGraph);
 
-        if ("EXECUTING".equals(orchStatus)) {
+        if (OrchestrationStatus.EXECUTING.name().equals(orchStatus)) {
             log.info("[OrchestrationAgent.handle] Session={} EXECUTING, input dropped", sessionId);
             return Flux.just(StreamChunk.chunk("ORCHESTRATION", "当前步骤执行中，请稍候..."));
         }
 
-        if ("WAITING_USER".equals(orchStatus)) {
+        if (OrchestrationStatus.WAITING_USER.name().equals(orchStatus)) {
             log.info("[OrchestrationAgent.handle] Session={} WAITING_USER, decomposing input", sessionId);
             return waitingUserDecomposer.handle(sessionId, userInput, graphThreadId);
         }

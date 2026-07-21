@@ -63,7 +63,7 @@ public class ConditionOperation implements DecomposeOperationStrategy {
         // Validate: CONDITION intent must match the interrupted step's intent
         if (interruptedStep != null && op.getIntent() != null
                 && !op.getIntent().equals(interruptedStep.getIntent())) {
-            log.warn("[OrchestrationAgent.applyDecomposeOperations] ANSWER intent={} does not match interrupted step intent={}, skipping",
+            log.warn("[OrchestrationAgent.applyDecomposeOperations] CONDITION intent={} does not match interrupted step intent={}, skipping",
                 op.getIntent(), interruptedStep.getIntent());
             return;
         }
