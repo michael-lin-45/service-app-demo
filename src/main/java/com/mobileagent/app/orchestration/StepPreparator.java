@@ -355,7 +355,7 @@ public class StepPreparator {
         if (rewrittenInput == null || rewrittenInput.isEmpty()) {
             rewrittenInput = step.getDescription(); // fallback
         }
-        log.info("[StepPreparator] Step resume debug: stepId={}, intent={}, status={}, l2ThreadId={}, waitingQuestion={}, rewrittenInput='{}'",
+        log.debug("[StepPreparator] Step resume debug: stepId={}, intent={}, status={}, l2ThreadId={}, waitingQuestion={}, rewrittenInput='{}'",
             step.getStepId(), step.getIntent(), step.getStatus(), step.getL2ThreadId(), step.getWaitingQuestion(), rewrittenInput);
 
         // ★ L2 cancelSignal：覆盖 rewrittenInput 为强制调 L2 工具的指令
@@ -487,7 +487,7 @@ public class StepPreparator {
         // ★ 打印 ReactAgent 收到的完整任务（调试必备）— 全文不截断
         log.info("[StepPreparator] ========== ReactAgent TASK for stepId={} intent={} ==========", step.getStepId(), step.getIntent());
         log.info("[StepPreparator]   agent={}  step {}/{}", step.getDomain().toLowerCase() + "_agent", step.getIndex() + 1, stepsRaw.size());
-        log.info("[StepPreparator]   enrichedInput ({} chars):\n{}", enrichedInput.length(), enrichedInput);
+        log.debug("[StepPreparator]   enrichedInput ({} chars):\n{}", enrichedInput.length(), enrichedInput);
         log.info("[StepPreparator] ========== END TASK ==========");
 
         // ===== 4. Update observability fields =====
@@ -662,7 +662,7 @@ public class StepPreparator {
                 log.info("[StepPreparator]     domain={}  intent={}  condition={}  dependsOn={}",
                     s.getDomain(), s.getIntent(), s.getCondition(), s.getDependsOnStepIds());
                 log.info("[StepPreparator]     desc='{}'", s.getDescription());
-                log.info("[StepPreparator]     rewrittenInput='{}'", s.getRewrittenInput());
+                log.debug("[StepPreparator]     rewrittenInput='{}'", s.getRewrittenInput());
             }
             log.info("[StepPreparator] ========== END PLAN ==========");
 
@@ -805,7 +805,7 @@ public class StepPreparator {
 
                     log.info("[StepPreparator] L1 context adopted (resume mode): domain={}, adoptedIntents={}, l1ThreadId={}, ActiveAgentInfo released (checkpoint preserved)",
                         stepDomain, adoptedIntents, l1ThreadId);
-                    log.info("[StepPreparator] enrichWithL1Context: domain={}, rewrittenInput=[{}], enrichedResult=[{}]", stepDomain, rewrittenInput, enriched);
+                    log.debug("[StepPreparator] enrichWithL1Context: domain={}, rewrittenInput=[{}], enrichedResult=[{}]", stepDomain, rewrittenInput, enriched);
 
                     return enriched.toString();
                 }
@@ -1036,7 +1036,7 @@ public class StepPreparator {
         for (int i = 0; i < completedInputs.size(); i++) {
             enriched.append("\n- 已完成步骤").append(i + 1).append(": ").append(completedInputs.get(i));
         }
-        log.info("[StepPreparator] enrichWithCompletedStepContext: intent={}, rewrittenInput=[{}], completedSteps={}",
+        log.debug("[StepPreparator] enrichWithCompletedStepContext: intent={}, rewrittenInput=[{}], completedSteps={}",
             currentStep.getIntent(), rewrittenInput, completedInputs.size());
         return enriched.toString();
     }
