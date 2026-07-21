@@ -63,7 +63,9 @@ public class ConditionEvaluator {
      *
      * <p>Supports comma-separated dependsOnStepId in ConditionalAnswer (e.g., "s-0,s-1").
      * Only evaluates when ALL depended-on steps have completed — prevents premature
-     * condition evaluation before all required data is available.
+     * condition evaluation before all required data is available. Dependency resolution
+     * is checked via {@link StepFinder#areDependenciesResolved}, the single canonical
+     * implementation shared with {@code StepRouter.findNextPendingStep}.
      *
      * <p>Returns:
      * <ul>
@@ -85,7 +87,7 @@ public class ConditionEvaluator {
             if (!isDependedOnBy(completedStepId, dependsOnStepIds)) continue;
 
             // Check if ALL depended-on steps have completed
-            if (!areAllDependenciesMet(dependsOnStepIds, steps)) {
+            if (!StepFinder.areDependenciesResolved(dependsOnStepIds, steps)) {
                 log.info("[ConditionEvaluator] Conditional answer not all dependencies met yet: stepId={}, dependsOn={}, completed={}",
                     step.getStepId(), dependsOnStepIds, completedStepId);
                 continue;
@@ -136,37 +138,6 @@ public class ConditionEvaluator {
             if (completedStepId.equals(depId.trim())) return true;
         }
         return false;
-    }
-
-    /**
-     * Check if ALL depended-on steps (comma-separated) have reached a resolved status.
-     *
-     * <p>Resolved statuses: COMPLETED, SKIPPED, CANCELLED.
-     * <ul>
-     *   <li>COMPLETED — step executed successfully, result data available</li>
-     *   <li>SKIPPED — condition not met, step bypassed</li>
-     *   <li>CANCELLED — user cancelled, no result data but dependency is "resolved"
-     *       (condition evaluation will return NOT_EVALUABLE, clearing conditionalAnswer
-     *       so popTopInterrupted can recover the step — preventing deadlock)</li>
-     * </ul>
-     *
-     * <p><b>CANCELLED divergence from {@link StepRouter#isDependencyMet}</b>:
-     * Both methods now include CANCELLED as resolved. The semantic difference is that
-     * condition evaluation on a CANCELLED dependency returns NOT_EVALUABLE (no result data),
-     * while routing past a CANCELLED dependency simply skips the step. Previously,
-     * excluding CANCELLED here caused a deadlock: conditionalAnswer was never cleared,
-     * popTopInterrupted skipped the step, and the orchestration stalled.
-     */
-    private boolean areAllDependenciesMet(String dependsOnStepIds, List<Object> steps) {
-        for (String depId : dependsOnStepIds.split("\\s*,\\s*")) {
-            if (depId.isEmpty()) continue;
-            OrchestrationStep depStep = StepFinder.findById(steps, depId.trim()).orElse(null);
-            if (depStep == null
-                    || (depStep.getStatus() != StepStatus.COMPLETED
-                        && depStep.getStatus() != StepStatus.SKIPPED
-                        && depStep.getStatus() != StepStatus.CANCELLED)) return false;
-        }
-        return true;
     }
 
     // ==================== Redundant Condition Step Collapse ====================

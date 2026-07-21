@@ -74,6 +74,50 @@ public final class StepFinder {
     }
 
     /**
+     * Check if all dependencies of a step are resolved (COMPLETED, SKIPPED, or CANCELLED).
+     * Returns true if dependsOnStepIds is null or empty (no dependencies = all met).
+     *
+     * <p>This is the single canonical dependency-resolution check used by both
+     * {@code StepRouter.findNextPendingStep} (routing past unresolved dependencies)
+     * and {@code ConditionEvaluator.findConditionalAnswerTarget} (guarding condition
+     * evaluation until all depended-on steps are resolved). Previously these two
+     * call sites maintained near-identical private copies
+     * ({@code StepRouter.isDependencyMet} and
+     * {@code ConditionEvaluator.areAllDependenciesMet}) kept in sync by hand via
+     * Javadoc cross-references — now unified here.
+     *
+     * <p>Resolved statuses: COMPLETED, SKIPPED, CANCELLED.
+     * <ul>
+     *   <li>COMPLETED — step executed successfully, result data available</li>
+     *   <li>SKIPPED — condition not met, step bypassed</li>
+     *   <li>CANCELLED — user cancelled, no result data but dependency is "resolved"
+     *       (condition evaluation on a CANCELLED dependency returns NOT_EVALUABLE,
+     *       clearing conditionalAnswer so popTopInterrupted can recover the step —
+     *       preventing deadlock)</li>
+     * </ul>
+     *
+     * @param dependsOnStepIds comma-separated dependency step IDs (e.g., "s-0,s-1")
+     * @param steps raw step list from state
+     * @return true if all dependencies are resolved (or there are none)
+     */
+    public static boolean areDependenciesResolved(String dependsOnStepIds, List<Object> steps) {
+        if (dependsOnStepIds == null || dependsOnStepIds.isEmpty()) {
+            return true;
+        }
+        for (String depId : dependsOnStepIds.split("\\s*,\\s*")) {
+            if (depId.isEmpty()) continue;
+            OrchestrationStep depStep = findById(steps, depId.trim()).orElse(null);
+            if (depStep == null
+                    || (depStep.getStatus() != StepStatus.COMPLETED
+                        && depStep.getStatus() != StepStatus.SKIPPED
+                        && depStep.getStatus() != StepStatus.CANCELLED)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Safe cast of a single object to OrchestrationStep.
      * Returns null and logs a warning if the object is not an OrchestrationStep.
      * Prefer findById/findAtIndex over cast when possible.

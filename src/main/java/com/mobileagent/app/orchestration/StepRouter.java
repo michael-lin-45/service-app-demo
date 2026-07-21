@@ -33,6 +33,8 @@ import java.util.Map;
  *   <li>{@link StepFinder#findById} — dependency lookup</li>
  *   <li>{@link StepFinder#findAtIndex} — index-based step access</li>
  *   <li>{@link StepFinder#stream} — streaming OrchestrationStep entries from List&lt;Object&gt;</li>
+ *   <li>{@link StepFinder#areDependenciesResolved} — dependency resolution check
+ *       (single canonical implementation, shared with ConditionEvaluator)</li>
  * </ul>
  */
 @Slf4j
@@ -115,42 +117,6 @@ public class StepRouter {
         return top;
     }
 
-    // ==================== Dependency Check ====================
-
-    /**
-     * Check if a step's dependency is met.
-     * Supports comma-separated dependsOnStepIds (e.g., "1,2" or "s-0,s-1").
-     * ALL dependencies must be in a terminal state (COMPLETED, SKIPPED, or CANCELLED)
-     * for the step to proceed.
-     *
-     * <p><b>Aligned with {@code ConditionEvaluator.areAllDependenciesMet}</b>:
-     * both methods include CANCELLED as resolved. The semantic difference is that
-     * routing past a CANCELLED dependency simply skips (no result data needed),
-     * while condition evaluation on a CANCELLED dependency returns NOT_EVALUABLE
-     * (no result data to evaluate against), which clears conditionalAnswer and
-     * prevents deadlock.
-     *
-     * @return true if the step has no dependency or ALL its dependencies are resolved
-     */
-    boolean isDependencyMet(OrchestrationStep step, List<Object> allSteps) {
-        String dependsOn = step.getDependsOnStepIds();
-        if (dependsOn == null || dependsOn.isEmpty()) {
-            return true; // No dependency
-        }
-        String[] depIdentifiers = dependsOn.split("\\s*,\\s*");
-        for (String depId : depIdentifiers) {
-            if (depId.isEmpty()) continue;
-            OrchestrationStep depStep = StepFinder.findById(allSteps, depId).orElse(null);
-            if (depStep == null
-                    || (depStep.getStatus() != StepStatus.COMPLETED
-                        && depStep.getStatus() != StepStatus.SKIPPED
-                        && depStep.getStatus() != StepStatus.CANCELLED)) {
-                return false; // At least one dependency not resolved
-            }
-        }
-        return true; // All dependencies resolved
-    }
-
     // ==================== Step Finding ====================
 
     /**
@@ -159,7 +125,8 @@ public class StepRouter {
      * <p>DecomposeByIntent refactor: level system removed. Steps execute in index order.
      * <ul>
      *   <li>PENDING steps execute in ascending index order</li>
-     *   <li>Dependency check: dependsOnStepIds must be COMPLETED before step can execute</li>
+     *   <li>Dependency check: dependsOnStepIds must be resolved (COMPLETED, SKIPPED, or
+     *       CANCELLED) before step can execute — via {@link StepFinder#areDependenciesResolved}</li>
      *   <li>Condition evaluation: scoped to depended-on step's result only (not ALL results)</li>
      *   <li>Condition not met → SKIPPED</li>
      * </ul>
@@ -169,7 +136,7 @@ public class StepRouter {
             OrchestrationStep step = StepFinder.findAtIndex(steps, i).orElse(null);
             if (step == null) continue;
             if (step.getStatus() != StepStatus.PENDING && step.getStatus() != null) continue;
-            if (!isDependencyMet(step, steps)) {
+            if (!StepFinder.areDependenciesResolved(step.getDependsOnStepIds(), steps)) {
                 log.info("[StepRouter.findNextPendingStep] Step {} (stepId={}) SKIPPED — dependency not met (dependsOnStepIds={})",
                     i, step.getStepId(), step.getDependsOnStepIds());
                 continue;
