@@ -10,6 +10,11 @@ import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.condition.ConditionClassifier;
+import com.mobileagent.app.orchestration.condition.ConditionClassifier.CompoundParts;
+import com.mobileagent.app.orchestration.condition.ConditionType;
+import com.mobileagent.app.orchestration.condition.FieldTargetedExtractor;
+import com.mobileagent.app.orchestration.condition.NumericCondition;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
@@ -602,111 +607,114 @@ public class OrchestrationCondition {
         return null;
     }
 
-    // ==================== Condition Evaluation (core logic unchanged) ====================
+    // ==================== Condition Evaluation (classification-first pipeline) ====================
 
     /**
-     * Evaluate a step's condition string (e.g. "余额>50000")
-     * Code-first approach: try pattern matching first, LLM fallback later.
+     * Evaluate a step's condition string using classification-first pipeline.
+     *
+     * <p><b>Architecture: classify → route → evaluate</b>
+     * <ol>
+     *   <li>Classify condition into NUMERIC / SEMANTIC / COMPOUND (examines condition string ONLY)</li>
+     *   <li>NUMERIC → parse field+operator+threshold → field-targeted extraction → compare</li>
+     *   <li>SEMANTIC → LLM evaluation with orch-condition-eval.st template</li>
+     *   <li>COMPOUND → split on conjunctions → evaluate each sub-condition recursively → combine</li>
+     * </ol>
+     *
+     * <p>This eliminates the old code-first approach where regex scanning ALL numbers in results
+     * produced false positives (serial numbers, dates, values from unrelated fields).
+     * Now, semantic conditions are never hijacked because classification happens BEFORE
+     * any result inspection.
      *
      * <p>IMPORTANT: Callers should use {@link #evaluateStepCondition} or
      * {@link #evaluateConditionalAnswerCondition} which scope results to
      * depended-on steps. Calling this directly with all stepResults may
      * produce false matches from unrelated step results.
-     *
-     * <p>Evaluation strategy:
-     * 1. Fast path: try code-based evaluation for simple numeric comparisons (zero latency)
-     * 2. LLM fallback: for complex/semantic conditions that code can't handle, call lightweight LLM
-     *    (only triggered when condition exists, ~300-500ms latency)
      */
     private boolean evaluateCondition(String condition, Map<String, Object> stepResults) {
         if (condition == null || condition.isEmpty()) return true;
 
-        // 1. Fast path: try code-based evaluation for simple numeric comparisons
-        Boolean codeResult = tryCodeEvaluation(condition, stepResults);
-        if (codeResult != null) {
-            log.info("[OrchestrationCondition.evaluateCondition] Code path: condition='{}' → {}", condition, codeResult);
-            return codeResult;
-        }
+        ConditionType type = ConditionClassifier.classify(condition);
+        log.info("[OrchestrationCondition.evaluateCondition] Classified: condition='{}' → type={}", condition, type);
 
-        // 2. LLM fallback: for complex/semantic conditions
-        log.info("[OrchestrationCondition.evaluateCondition] Code path cannot evaluate '{}', falling back to LLM", condition);
-        boolean llmResult = evaluateWithLLM(condition, stepResults);
-        log.info("[OrchestrationCondition.evaluateCondition] LLM path: condition='{}' → {}", condition, llmResult);
-        return llmResult;
+        return switch (type) {
+            case COMPOUND -> evaluateCompoundCondition(condition, stepResults);
+            case NUMERIC  -> evaluateNumericCondition(condition, stepResults);
+            case SEMANTIC -> evaluateWithLLM(condition, stepResults);
+        };
     }
 
     /**
-     * Try code-based evaluation for simple numeric comparisons.
-     * Returns null if condition is too complex for code (semantic, range, etc.).
+     * Evaluate a NUMERIC condition: parse field+operator+threshold, extract field value, compare.
+     *
+     * <p>Pipeline:
+     * <ol>
+     *   <li>Parse condition → NumericCondition (fieldName, operator, threshold)</li>
+     *   <li>Field-targeted extraction from stepResults → Double value</li>
+     *   <li>Compare value against threshold</li>
+     *   <li>If field not found or parse fails → LLM fallback</li>
+     * </ol>
+     *
+     * <p>This replaces the old tryCodeEvaluation + compareStepResults which scanned ALL numbers.
      */
-    private Boolean tryCodeEvaluation(String condition, Map<String, Object> stepResults) {
-        try {
-            String trimmed = condition.trim();
-
-            // Normalize Chinese operators to symbolic form
-            String normalized = trimmed
-                .replaceAll("大于等于|不小于|≥", ">=")
-                .replaceAll("小于等于|不超过|不大于|≤", "<=")
-                .replaceAll("大于|超过|高于|多于", ">")
-                .replaceAll("小于|低于|少于|不足", "<")
-                .replaceAll("等于|相等|一样", "==");
-
-            // Simple single comparison: field op number
-            // Only handle the simplest case — if it has AND/且/并且/、 connectors, fall through to LLM
-            if (normalized.contains("且") || normalized.contains("并且") || normalized.contains(" AND ")
-                    || (normalized.contains("、") && normalized.chars().filter(c -> c == '>' || c == '<' || c == '=').count() > 1)) {
-                // Complex condition — let LLM handle it
-                return null;
-            }
-
-            // Order matters: check >= before >, <= before <, == last
-            if (normalized.contains(">=")) {
-                String[] parts = normalized.split(">=");
-                if (parts.length == 2) {
-                    double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
-                    return compareStepResults(stepResults, threshold, (val, thresh) -> val >= thresh);
-                }
-            }
-
-            if (normalized.contains("<=")) {
-                String[] parts = normalized.split("<=");
-                if (parts.length == 2) {
-                    double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
-                    return compareStepResults(stepResults, threshold, (val, thresh) -> val <= thresh);
-                }
-            }
-
-            if (normalized.contains(">")) {
-                String[] parts = normalized.split(">");
-                if (parts.length == 2) {
-                    double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
-                    return compareStepResults(stepResults, threshold, (val, thresh) -> val > thresh);
-                }
-            }
-
-            if (normalized.contains("<")) {
-                String[] parts = normalized.split("<");
-                if (parts.length == 2) {
-                    double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
-                    return compareStepResults(stepResults, threshold, (val, thresh) -> val < thresh);
-                }
-            }
-
-            if (normalized.contains("==")) {
-                String[] parts = normalized.split("==");
-                if (parts.length == 2) {
-                    double threshold = Double.parseDouble(parts[1].trim().replaceAll("[^0-9.]", ""));
-                    return compareStepResults(stepResults, threshold, (val, thresh) ->
-                        Math.abs(val - thresh) < 0.01);
-                }
-            }
-
-            // Not a simple numeric comparison — fall through to LLM
-            return null;
-        } catch (Exception e) {
-            log.debug("[OrchestrationCondition.tryCodeEvaluation] Code evaluation failed for '{}': {}", condition, e.getMessage());
-            return null;
+    private boolean evaluateNumericCondition(String condition, Map<String, Object> stepResults) {
+        NumericCondition parsed = NumericCondition.parse(condition);
+        if (parsed == null) {
+            // Parse failed — should not happen if classifier said NUMERIC, but defensive
+            log.info("[OrchestrationCondition.evaluateNumericCondition] Condition classified as NUMERIC but cannot be parsed: '{}', delegating to LLM", condition);
+            return evaluateWithLLM(condition, stepResults);
         }
+
+        Double value = FieldTargetedExtractor.extract(parsed.fieldName(), stepResults);
+        if (value == null) {
+            // Field not found in results — fall back to LLM instead of guessing
+            log.info("[OrchestrationCondition.evaluateNumericCondition] Field '{}' not found in step results for condition '{}', falling back to LLM",
+                parsed.fieldName(), condition);
+            return evaluateWithLLM(condition, stepResults);
+        }
+
+        boolean result = parsed.compare(value);
+        log.info("[OrchestrationCondition.evaluateNumericCondition] condition='{}', field='{}', extractedValue={}, threshold={}, operator={} → {}",
+            condition, parsed.fieldName(), value, parsed.threshold(), parsed.operator(), result);
+        return result;
+    }
+
+    /**
+     * Evaluate a COMPOUND condition: split on conjunctions, evaluate each sub-condition, combine.
+     *
+     * <p>Short-circuit evaluation:
+     * <ul>
+     *   <li>AND (且/并且/和): stops at first false → returns false without evaluating remaining parts</li>
+     *   <li>OR (或/或者): stops at first true → returns true without evaluating remaining parts</li>
+     * </ul>
+     *
+     * <p>This saves LLM calls when the result is already determined by a code-evaluated part.
+     */
+    private boolean evaluateCompoundCondition(String condition, Map<String, Object> stepResults) {
+        CompoundParts parts = ConditionClassifier.splitCompound(condition);
+        List<String> subConditions = parts.subConditions();
+        boolean isAnd = parts.isAnd();
+
+        log.info("[OrchestrationCondition.evaluateCompoundCondition] condition='{}', isAnd={}, parts={}", condition, isAnd, subConditions);
+
+        for (String subCondition : subConditions) {
+            boolean subResult = evaluateCondition(subCondition, stepResults);  // recursive — each part is classified independently
+
+            if (isAnd && !subResult) {
+                // AND: short-circuit — one false means whole condition is false
+                log.info("[OrchestrationCondition.evaluateCompoundCondition] AND short-circuit: sub='{}' → false, whole condition → false", subCondition);
+                return false;
+            }
+            if (!isAnd && subResult) {
+                // OR: short-circuit — one true means whole condition is true
+                log.info("[OrchestrationCondition.evaluateCompoundCondition] OR short-circuit: sub='{}' → true, whole condition → true", subCondition);
+                return true;
+            }
+        }
+
+        // AND: all true → true. OR: all false → false.
+        boolean result = isAnd;  // AND with all true = true; OR with all false = false
+        log.info("[OrchestrationCondition.evaluateCompoundCondition] Final: condition='{}', isAnd={} → {}", condition, isAnd, result);
+        return result;
     }
 
     /**
@@ -719,7 +727,7 @@ public class OrchestrationCondition {
             // Build step results summary
             StringBuilder resultsText = new StringBuilder();
             for (Map.Entry<String, Object> entry : stepResults.entrySet()) {
-                String val = extractTextValue(entry.getValue());
+                String val = FieldTargetedExtractor.extractTextValue(entry.getValue());
                 if (val != null && !val.isEmpty()) {
                     // Truncate long results to keep prompt small
                     if (val.length() > 300) val = val.substring(0, 300) + "...";
@@ -750,61 +758,6 @@ public class OrchestrationCondition {
         }
 
         // LLM failed — default to false (safe: don't execute conditional step if we can't verify condition)
-        return false;
-    }
-
-    /**
-     * Extract text value from various result types (String, Message, Number, etc.)
-     */
-    private String extractTextValue(Object value) {
-        if (value == null) return null;
-        if (value instanceof String s) return s;
-        if (value instanceof org.springframework.ai.chat.messages.Message msg) return msg.getText();
-        return value.toString();
-    }
-
-    @FunctionalInterface
-    private interface ThresholdComparator {
-        boolean compare(double value, double threshold);
-    }
-
-    private boolean compareStepResults(Map<String, Object> stepResults, double threshold, ThresholdComparator comparator) {
-        boolean anyNumberFound = false;
-
-        for (Object val : stepResults.values()) {
-            String text = null;
-
-            if (val instanceof Number) {
-                double d = ((Number) val).doubleValue();
-                anyNumberFound = true;
-                if (comparator.compare(d, threshold)) return true;
-                continue;
-            }
-
-            if (val instanceof String) {
-                text = (String) val;
-            } else if (val instanceof org.springframework.ai.chat.messages.Message msg) {
-                text = msg.getText();
-            }
-
-            if (text != null) {
-                String normalized = text.replaceAll("(\\d),(\\d)", "$1$2");
-                java.util.regex.Matcher m = java.util.regex.Pattern.compile("[\\d]+\\.?[\\d]*").matcher(normalized);
-                while (m.find()) {
-                    try {
-                        double d = Double.parseDouble(m.group());
-                        anyNumberFound = true;
-                        if (comparator.compare(d, threshold)) return true;
-                    } catch (NumberFormatException ignored) {}
-                }
-            }
-        }
-
-        if (!anyNumberFound) {
-            log.info("[OrchestrationCondition.compareStepResults] No numbers found in step results, defaulting to false");
-            return false;
-        }
-
         return false;
     }
 
