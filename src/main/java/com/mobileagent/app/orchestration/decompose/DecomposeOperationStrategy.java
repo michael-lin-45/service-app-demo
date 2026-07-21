@@ -4,8 +4,10 @@ import com.mobileagent.app.orchestration.model.DecomposeOperation;
 
 /**
  * Strategy for applying a single decompose operation.
- * Complex operations (INSERT, ANSWER, MERGE, CONDITION) implement this interface.
- * Simple operations (CANCEL, CANCEL_ALL) are handled directly by DecomposeOperationExecutor.
+ * All operation types implement this interface: INSERT, ANSWER, MERGE, CONDITION, CANCEL, CANCEL_ALL.
+ * DecomposeOperationExecutor resolves strategies via type-based lookup — no inline operation handling.
+ *
+ * @see DecomposeOperationExecutor
  */
 public interface DecomposeOperationStrategy {
     /** Operation type this strategy handles (e.g., "INSERT", "ANSWER") */
