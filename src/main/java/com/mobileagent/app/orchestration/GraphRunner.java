@@ -169,6 +169,45 @@ public class GraphRunner {
             }));
     }
 
+    // ==================== Checkpoint cleanup (reference: GES clearCheckpoint) ====================
+
+    /**
+     * 清理编排图 checkpoint — 编排正常完成后释放该 threadId 的所有 checkpoint
+     *
+     * <p>参考 {@link com.mobileagent.app.execution.GraphExecutionEngine#clearCheckpoint} 实现，
+     * L2 子图完成后也会调用 saver.release() 清理 checkpoint。编排图应有同样的生命周期管理。
+     *
+     * <p>调用时机：编排到达 END（正常完成或 CANCEL 完成）。
+     * <p>不调用时机：INTERRUPTED（需要保留 checkpoint 供 resume 恢复）。
+     *
+     * <p>清理内容：
+     * <ol>
+     *   <li>checkpointSaver.release(config) — 删除 CheckpointSaver 中该 threadId 的所有 checkpoint</li>
+     *   <li>globalSessionStore.removeGraphThreadId(sessionId) — 删除 SessionStateStore 中的 graphThreadId，
+     *       下次进入 OrchestrationAgent.handle() 直接走 startOrchestration，不再尝试读取已删除的 checkpoint</li>
+     * </ol>
+     */
+    private void clearOrchestrationCheckpoint(String sessionId, String threadId) {
+        try {
+            var saverOpt = orchestrationGraph.compileConfig.checkpointSaver();
+            if (saverOpt.isPresent()) {
+                var tag = saverOpt.get().release(
+                    RunnableConfig.builder().threadId(threadId).build());
+                log.info("[GraphRunner] Orchestration checkpoint cleared: threadId={}, checkpointsRemoved={}",
+                    threadId, tag.checkpoints().size());
+            }
+        } catch (Exception e) {
+            log.warn("[GraphRunner] Failed to clear orchestration checkpoint: threadId={}, error={}",
+                threadId, e.getMessage());
+        }
+        try {
+            globalSessionStore.removeGraphThreadId(sessionId);
+            log.info("[GraphRunner] Removed graphThreadId for session={}", sessionId);
+        } catch (Exception e) {
+            log.warn("[GraphRunner] Failed to remove graphThreadId for session={}, error={}", sessionId, e.getMessage());
+        }
+    }
+
     // ==================== Private helpers ====================
 
     private StreamChunk handleGraphResponse(GraphResponse<NodeOutput> response, String sessionId) {
@@ -206,9 +245,12 @@ public class GraphRunner {
                         log.info("[GraphRunner] L2 interrupt detected: question={} — INTERRUPT SSE emitted by LifecycleListener",
                             waitingQuestion);
                         saveWaitingQuestionToStep(state);
+                        // INTERRUPTED — 保留 checkpoint 供 resume 恢复，不清理
                         return null;
                     }
 
+                    // 编排到达 END（正常完成 / CANCEL_ALL 全部取消后结束）
+                    // 参考 GES clearCheckpoint：完成后释放 checkpoint，防止 Redis key 残留
                     String content = extractTextFromState(state, "orch_outputContent");
                     log.info("[GraphRunner] Final orch_outputContent: '{}'", content);
 
@@ -218,6 +260,8 @@ public class GraphRunner {
                     } catch (Exception clearEx) {
                         log.warn("[GraphRunner] Failed to clear lastDomain for session={}: {}", sessionId, clearEx.getMessage());
                     }
+
+                    clearOrchestrationCheckpoint(sessionId, threadId);
 
                     log.info("[GraphRunner] Returning COMPLETE: contentLen={}", content != null ? content.length() : 0);
                     return StreamChunk.complete("ORCHESTRATION", content);

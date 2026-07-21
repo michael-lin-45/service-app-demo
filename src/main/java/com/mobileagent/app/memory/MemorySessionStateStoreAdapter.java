@@ -143,6 +143,11 @@ public class MemorySessionStateStoreAdapter {
         sessionStore.saveGraphThreadId(sessionId, threadId);
     }
 
+    /** 删除编排图 threadId — 编排完成后清理，下次进入直接走 startOrchestration */
+    public void removeGraphThreadId(String sessionId) {
+        sessionStore.removeGraphThreadId(sessionId);
+    }
+
     /** 刷新会话活跃时间 */
     public void touchSession(String sessionId) {
         sessionStore.touchSession(sessionId);
