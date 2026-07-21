@@ -569,8 +569,9 @@ public class OrchestrationCondition {
     /**
      * Check if a step's dependency is met.
      * Supports comma-separated dependsOnStepIds (e.g., "1,2" or "s-0,s-1").
-     * ALL dependencies must be COMPLETED for the step to proceed.
-     * @return true if the step has no dependency or ALL its dependencies are COMPLETED
+     * ALL dependencies must be in a terminal state (COMPLETED, SKIPPED, or CANCELLED)
+     * for the step to proceed — consistent with {@link #areAllDependenciesMet}.
+     * @return true if the step has no dependency or ALL its dependencies are resolved
      */
     private boolean isDependencyMet(OrchestrationStep step, List<Object> allSteps) {
         String dependsOn = step.getDependsOnStepIds();
@@ -581,11 +582,14 @@ public class OrchestrationCondition {
         for (String depId : depIdentifiers) {
             if (depId.isEmpty()) continue;
             OrchestrationStep depStep = StepFinder.findById(allSteps, depId).orElse(null);
-            if (depStep == null || depStep.getStatus() != StepStatus.COMPLETED) {
-                return false; // At least one dependency not met
+            if (depStep == null
+                    || (depStep.getStatus() != StepStatus.COMPLETED
+                        && depStep.getStatus() != StepStatus.SKIPPED
+                        && depStep.getStatus() != StepStatus.CANCELLED)) {
+                return false; // At least one dependency not resolved
             }
         }
-        return true; // All dependencies met
+        return true; // All dependencies resolved
     }
 
     // ==================== Scoped Condition Evaluation ====================
@@ -891,9 +895,9 @@ public class OrchestrationCondition {
             if (response != null) {
                 String trimmed = response.trim().toLowerCase();
                 ConditionResult result;
-                if (trimmed.contains("unevaluable")) {
+                if (trimmed.matches(".*\\bunevaluable\\b.*")) {
                     result = ConditionResult.NOT_EVALUABLE;
-                } else if (trimmed.contains("true") && !trimmed.contains("false")) {
+                } else if (trimmed.matches(".*\\btrue\\b.*") && !trimmed.matches(".*\\bfalse\\b.*")) {
                     result = ConditionResult.MET;
                 } else {
                     result = ConditionResult.NOT_MET;
@@ -969,9 +973,10 @@ public class OrchestrationCondition {
                     i, step.getStepId(), step.getDomain());
                 return i;
             } else if (result == ConditionResult.NOT_EVALUABLE) {
-                step.setStatus(StepStatus.SKIPPED);
-                step.setCancelReason("条件数据不可用: " + step.getCondition());
-                log.warn("[OrchestrationCondition.findNextPendingStep] Step {} NOT_EVALUABLE — condition data unavailable: {}",
+                // NOT_EVALUABLE: leave step PENDING (do NOT mark SKIPPED — data may become available later).
+                // Consistent with collapseRedundantConditionSteps which also leaves NOT_EVALUABLE steps PENDING.
+                // If this is the only remaining step, findNextPendingStep returns -1 → popTopInterrupted or DONE.
+                log.warn("[OrchestrationCondition.findNextPendingStep] Step {} NOT_EVALUABLE — condition data unavailable, leaving PENDING: {}",
                     i, step.getCondition());
             } else {
                 step.setStatus(StepStatus.SKIPPED);
