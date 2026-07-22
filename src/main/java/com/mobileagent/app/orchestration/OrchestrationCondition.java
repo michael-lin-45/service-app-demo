@@ -108,7 +108,7 @@ public class OrchestrationCondition {
         if (currentStep == null) return false;
 
         // 3.1 Collect step results for condition evaluation
-        log.info("[checkAndRoute] stepResults available: keys={}", stepResults.keySet());
+        log.info("[OrchestrationCondition] stepResults available: keys={}", stepResults.keySet());
 
         // 3.2 Collapse pure condition-evaluation steps
         conditionEvaluator.collapseRedundantConditionSteps(stepsRaw, stepResults);
@@ -118,7 +118,7 @@ public class OrchestrationCondition {
         if (conditionalStep == null) return false;
 
         if (conditionalStep.getStatus() == StepStatus.CANCELLED) {
-            log.info("[checkAndRoute] Conditional cancel: stepId={} cancelled (condition not met)",
+            log.info("[OrchestrationCondition] Conditional cancel: stepId={} cancelled (condition not met)",
                 conditionalStep.getStepId());
             // 短路返回：不执行 advanceToNextStep，下一轮 checkAndRoute 会重新走到 advanceToNextStep
             updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
@@ -126,7 +126,7 @@ public class OrchestrationCondition {
         }
 
         ConditionalAnswer ca = conditionalStep.getConditionalAnswer();
-        log.info("[checkAndRoute] Conditional answer met for stepId={}, condition={}, answerIfMet={}",
+        log.info("[OrchestrationCondition] Conditional answer met for stepId={}, condition={}, answerIfMet={}",
             conditionalStep.getStepId(), ca.getCondition(), ca.getAnswerIfMet());
         updates.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, conditionalStep.getStepId());
         updates.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, ca.getAnswerIfMet());

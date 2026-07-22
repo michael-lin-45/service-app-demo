@@ -73,7 +73,7 @@ public class ReplanExecutor {
         String orchStatus = state.value(OrchestrationStateKeys.ORCH_STATUS, "");
 
         // ===== 0. REPLANNING merge: planNode just re-planned (simplified — no level, no REPLAN_* signals) =====
-        if (!OrchestrationStatus.REPLANNING.name().equals(orchStatus) || state.value("orch_plan").isEmpty()) {
+        if (!OrchestrationStatus.REPLANNING.name().equals(orchStatus) || state.value(OrchestrationStateKeys.ORCH_PLAN).isEmpty()) {
             return Map.of();
         }
 

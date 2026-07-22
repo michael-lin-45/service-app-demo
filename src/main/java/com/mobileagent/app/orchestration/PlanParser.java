@@ -3,6 +3,7 @@ package com.mobileagent.app.orchestration;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
@@ -46,7 +47,7 @@ public class PlanParser {
      */
     public List<OrchestrationStep> parsePlanIntoSteps(OverAllState state) {
         try {
-            Object planObj = state.value("orch_plan").orElse(null);
+            Object planObj = state.value(OrchestrationStateKeys.ORCH_PLAN).orElse(null);
             if (planObj == null) return null;
 
             // ReactAgent outputKey writes AssistantMessage, not String

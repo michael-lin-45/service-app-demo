@@ -9,7 +9,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
-import com.mobileagent.app.orchestration.tool.StepThreadMapHelper;
+import com.mobileagent.app.orchestration.model.StepThreadMapHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 

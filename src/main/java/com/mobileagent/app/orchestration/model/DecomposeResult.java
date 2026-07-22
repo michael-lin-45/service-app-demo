@@ -10,6 +10,6 @@ import java.util.List;
  */
 @Data
 public class DecomposeResult {
-    List<DecomposeOperation> operations = new ArrayList<>();
-    boolean needsReplan = false;
+    private List<DecomposeOperation> operations = new ArrayList<>();
+    private boolean needsReplan = false;
 }

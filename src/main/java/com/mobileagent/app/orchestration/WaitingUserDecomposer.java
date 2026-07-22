@@ -15,7 +15,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
-import com.mobileagent.app.orchestration.tool.StepThreadMapHelper;
+import com.mobileagent.app.orchestration.model.StepThreadMapHelper;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
@@ -312,7 +312,7 @@ public class WaitingUserDecomposer {
         replanData.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, "");
         replanData.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, "");
         replanData.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.REPLANNING.name());
-        replanData.put("orch_plan", "");
+            replanData.put(OrchestrationStateKeys.ORCH_PLAN, "");
 
         log.info("[WaitingUserDecomposer.buildReplanData] Built replan data: replanInput='{}'", replanInput);
         return replanData;

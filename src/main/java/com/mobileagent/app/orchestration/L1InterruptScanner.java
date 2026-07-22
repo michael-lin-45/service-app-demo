@@ -127,21 +127,11 @@ public class L1InterruptScanner {
 
     // ==================== Inner classes ====================
 
-    @Data
-    public static class CancelledL1Intent {
-        private final String intent;
-        private final String domain;
-        private final String threadId;
-    }
+    public record CancelledL1Intent(String intent, String domain, String threadId) {}
 
-    @Data
-    public static class L1InterruptScanResult {
-        private final String summary;
-        private final List<CancelledL1Intent> cancelledL1Intents;
-
-        public L1InterruptScanResult(String summary, List<CancelledL1Intent> cancelledL1Intents) {
-            this.summary = summary;
-            this.cancelledL1Intents = cancelledL1Intents != null ? cancelledL1Intents : List.of();
+    public record L1InterruptScanResult(String summary, List<CancelledL1Intent> cancelledL1Intents) {
+        public L1InterruptScanResult {
+            cancelledL1Intents = cancelledL1Intents != null ? cancelledL1Intents : List.of();
         }
     }
 }

@@ -43,9 +43,7 @@ public class ReplanMergeStrategy {
         Map<String, String> discardedToOldStepId = new LinkedHashMap<>();
 
         for (OrchestrationStep newStep : newSteps) {
-            OrchestrationStep matchedOldStep = null;
-
-            matchedOldStep = StepFinder.stream(existingSteps)
+            OrchestrationStep matchedOldStep = StepFinder.stream(existingSteps)
                 .filter(s -> s.getStatus() == StepStatus.PENDING
                     && s.getIntent() != null
                     && s.getIntent().equals(newStep.getIntent()))

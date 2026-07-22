@@ -287,7 +287,7 @@ public class ConditionEvaluator {
         }
 
         if (!anyResolved) {
-            log.error("[ConditionEvaluator.filterResultsByDependency] No results resolved for dependsOn='{}', availableStepIds={}, availableResultKeys={}",
+            log.error("[ConditionEvaluator] No results resolved for dependsOn='{}', availableStepIds={}, availableResultKeys={}",
                 dependsOn,
                 allSteps.stream()
                     .filter(s -> s instanceof OrchestrationStep)
@@ -297,7 +297,7 @@ public class ConditionEvaluator {
             return Map.of(); // No data → NOT_EVALUABLE downstream (honest signal, not cross-step contamination)
         }
 
-        log.info("[ConditionEvaluator.filterResultsByDependency] Filtered results: dependsOn='{}' → keys={}", dependsOn, filteredResults.keySet());
+        log.info("[ConditionEvaluator] Filtered results: dependsOn='{}' → keys={}", dependsOn, filteredResults.keySet());
         return filteredResults;
     }
 

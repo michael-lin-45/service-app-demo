@@ -11,7 +11,7 @@ import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
 import com.mobileagent.app.orchestration.model.StepIdGenerator;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
-import com.mobileagent.app.orchestration.tool.StepThreadMapHelper;
+import com.mobileagent.app.orchestration.model.StepThreadMapHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Component;
@@ -90,7 +90,7 @@ public class DecomposeOperationExecutor {
         // 3. createInsertedSteps — batch-create steps from context.getInsertOps()
         createInsertedSteps(context);
 
-        // 5. Pass 2: strategies with pass() == 2 (ANSWER, CONDITION, MERGE)
+        // 4. Pass 2: strategies with pass() == 2 (ANSWER, CONDITION, MERGE)
         //    MUST run before setupInsertAutoResume so that ANSWER/CONDITION can set
         //    ConditionalAnswer first, then setupInsertAutoResume merges the INSERT dependency.
         //    If reversed, ANSWER would overwrite the auto-resume ConditionalAnswer.

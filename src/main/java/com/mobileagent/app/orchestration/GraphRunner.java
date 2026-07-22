@@ -70,7 +70,7 @@ public class GraphRunner {
         L1InterruptScanner.L1InterruptScanResult l1ScanResult = l1InterruptScanner.scan(sessionId, userInput);
 
         String plannerInput = userInput;
-        String l1InterruptSummary = l1ScanResult.getSummary();
+        String l1InterruptSummary = l1ScanResult.summary();
         if (l1InterruptSummary != null && !l1InterruptSummary.isEmpty()) {
             plannerInput = userInput + "\n\n" + l1InterruptSummary;
             log.info("[GraphRunner.startOrchestration] Injected L1 interrupt context into PlannerAgent input");
@@ -92,13 +92,13 @@ public class GraphRunner {
         inputs.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, false);
         inputs.put(OrchestrationStateKeys.SESSION_ID, sessionId);
 
-        if (!l1ScanResult.getCancelledL1Intents().isEmpty()) {
-            List<Map<String, String>> cancelledList = l1ScanResult.getCancelledL1Intents().stream()
+        if (!l1ScanResult.cancelledL1Intents().isEmpty()) {
+            List<Map<String, String>> cancelledList = l1ScanResult.cancelledL1Intents().stream()
                 .map(c -> {
                     Map<String, String> m = new LinkedHashMap<>();
-                    m.put("intent", c.getIntent());
-                    m.put("domain", c.getDomain());
-                    m.put("threadId", c.getThreadId());
+                    m.put("intent", c.intent());
+                    m.put("domain", c.domain());
+                    m.put("threadId", c.threadId());
                     return m;
                 })
                 .toList();
@@ -230,7 +230,7 @@ public class GraphRunner {
             }
             return null;
         } catch (Exception e) {
-            log.debug("[GraphRunner.handleGraphResponse] Error", e);
+            log.warn("[GraphRunner.handleGraphResponse] Error processing graph response", e);
             return null;
         }
     }
@@ -253,7 +253,7 @@ public class GraphRunner {
 
                     // 编排到达 END（正常完成 / CANCEL_ALL 全部取消后结束 / 规划失败）
                     // 参考 GES clearCheckpoint：完成后释放 checkpoint，防止 Redis key 残留
-                    String content = extractTextFromState(state, "orch_outputContent");
+                    String content = extractTextFromState(state, OrchestrationStateKeys.ORCH_OUTPUT_CONTENT);
                     log.info("[GraphRunner] Final orch_outputContent: '{}'", content);
 
                     try {
@@ -282,7 +282,9 @@ public class GraphRunner {
             }
         } catch (Exception e) {
             log.error("[GraphRunner.extractFinalResult] Error reading final state", e);
+            return StreamChunk.error("编排执行异常: " + e.getMessage());
         }
+        // Fallback: no valid content found in state
         return StreamChunk.complete("ORCHESTRATION", "");
     }
 

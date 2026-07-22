@@ -7,11 +7,11 @@ import lombok.Data;
  */
 @Data
 public class DecomposeOperation {
-    String type;          // ANSWER / MERGE / INSERT / CANCEL / CANCEL_ALL / REPLAN / CONDITION
-    String intent;
-    String content;
-    String condition;
-    String dependsOnIntent;
-    String answerIfNotMet;
-    int order;
+    private String type;          // ANSWER / MERGE / INSERT / CANCEL / CANCEL_ALL / REPLAN / CONDITION
+    private String intent;
+    private String content;
+    private String condition;
+    private String dependsOnIntent;
+    private String answerIfNotMet;
+    private int order;
 }

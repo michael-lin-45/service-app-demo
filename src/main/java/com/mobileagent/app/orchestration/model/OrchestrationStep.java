@@ -57,12 +57,12 @@ public class OrchestrationStep implements Serializable {
             } else {
                 this.rewrittenInput = qaEntry;
             }
-            log.info("[OrchestrationAgent] Skill step Q&A accumulated: stepId={}, entry={}",
+            log.info("[OrchestrationStep] Skill step Q&A accumulated: stepId={}, entry={}",
                 this.stepId, qaEntry);
         } else {
             String oldRewrittenInput = this.rewrittenInput;
             this.rewrittenInput = answerContent;
-            log.info("[OrchestrationAgent] L2 step setRewrittenInput: stepId={}, oldInput='{}', newInput='{}'",
+            log.info("[OrchestrationStep] L2 step setRewrittenInput: stepId={}, oldInput='{}', newInput='{}'",
                 this.stepId, oldRewrittenInput, answerContent);
         }
     }

@@ -119,14 +119,16 @@ public class AskUserTool implements StateAwareToolCallback {
 
     // ==================== Helper Methods ====================
 
+    private static final com.fasterxml.jackson.databind.ObjectMapper OBJECT_MAPPER =
+        new com.fasterxml.jackson.databind.ObjectMapper();
+
     private String parseQuestion(String toolInput) {
         if (toolInput == null || toolInput.isEmpty()) return null;
 
         // Try JSON parse
         if (toolInput.startsWith("{")) {
             try {
-                var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-                Map<String, Object> parsed = mapper.readValue(toolInput,
+                Map<String, Object> parsed = OBJECT_MAPPER.readValue(toolInput,
                     new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
                 Object question = parsed.get("question");
                 if (question != null) return question.toString();

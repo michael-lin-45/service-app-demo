@@ -17,6 +17,7 @@ import com.mobileagent.app.orchestration.interceptor.StreamingMode;
 import com.mobileagent.app.orchestration.interceptor.StreamingModelInterceptor;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties.AgentDefinition;
+import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
 import com.mobileagent.app.orchestration.tool.AskUserTool;
 import com.mobileagent.app.orchestration.tool.L2GraphTool;
@@ -131,7 +132,7 @@ public class OrchAgentConfig {
             .name("planNode")
             .model(model)
             .instruction(instruction)
-            .outputKey("orch_plan")
+            .outputKey(OrchestrationStateKeys.ORCH_PLAN)
             .interceptors(List.of(
                 new StreamingModelInterceptor(sinkRegistry, StreamingMode.THINK, Set.of())
             ))
@@ -399,7 +400,7 @@ public class OrchAgentConfig {
             .name("summarizeNode")
             .model(model)
             .instruction(instruction)
-            .outputKey("orch_outputContent")
+            .outputKey(OrchestrationStateKeys.ORCH_OUTPUT_CONTENT)
             .build();
     }
 }

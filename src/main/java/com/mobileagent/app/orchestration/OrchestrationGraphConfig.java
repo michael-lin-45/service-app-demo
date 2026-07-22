@@ -111,7 +111,7 @@ public class OrchestrationGraphConfig {
             Map<String, Object> updates = new LinkedHashMap<>();
             updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
             updates.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, true);
-            updates.put("orch_outputContent", "抱歉，无法理解您的请求，请重新描述您的需求。");
+            updates.put(OrchestrationStateKeys.ORCH_OUTPUT_CONTENT, "抱歉，无法理解您的请求，请重新描述您的需求。");
             return updates;
         }));
         graph.addNode("executeStepNode", node_async(stepPreparator::prepareStep));
@@ -191,7 +191,7 @@ public class OrchestrationGraphConfig {
         graph.addConditionalEdges("planNode",
             edge_async(state -> {
                 // Debug: 打印 orch_plan 的实际类型和内容
-                Object planObj = state.value("orch_plan").orElse(null);
+                Object planObj = state.value(OrchestrationStateKeys.ORCH_PLAN).orElse(null);
                 String planText = extractPlanText(planObj);
                 log.info("[OrchestrationGraphConfig] planNode routing: orch_plan type={}, textLen={}",
                     planObj != null ? planObj.getClass().getSimpleName() : "null",
@@ -342,14 +342,15 @@ public class OrchestrationGraphConfig {
      *
      * <p>路由逻辑（优先级从高到低）：
      * <ol>
-     *   <li>重路由信号 → replan（意图变更）</li>
-     *   <li>参数保真度失败且重规划次数未超限 → replan</li>
-     *   <li>所有步骤完成 → complete</li>
-     *   <li>还有待执行步骤 → nextStep</li>
+     *   <li>WAITING_USER → waitUserNode（步骤中断等待用户输入）</li>
+     *   <li>ORCH_STATUS=DONE → completeNode（所有步骤完成）</li>
+     *   <li>AUTO_RESUME 信号或 INTERRUPTED 步骤 → nextStep（条件性回答自动恢复）</li>
+     *   <li>还有 PENDING 步骤 → nextStep（继续执行）</li>
+     *   <li>否则 → completeNode（无待执行步骤）</li>
      * </ol>
      *
      * @param state 当前 OverAllState
-     * @return 路由目标：nextStep / replan / complete
+     * @return 路由目标：nextStep / waitUser / complete
      */
     private String routeAfterCondition(OverAllState state) {
         // 0. L2 子图 interrupt → 暂停等待用户输入
@@ -447,18 +448,22 @@ public class OrchestrationGraphConfig {
             // L2 execution status
             strategies.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, new ReplaceStrategy());
 
-            // stepId → threadId 映射 + 步骤级等待
+            // stepId → threadId 映射 + 步骤级等待 + 图线程ID
             strategies.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.WAITING_STEP_ID, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.GRAPH_THREAD_ID, new ReplaceStrategy());
+
+            // 步骤级结构化摘要 (L2GraphTool writes, StepLifecycleManager reads)
+            strategies.put(OrchestrationStateKeys.STEP_SUMMARIES, new ReplaceStrategy());
 
             // Phase 2D: 条件性回答自动恢复信号
-        strategies.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, new ReplaceStrategy());
-        strategies.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, new ReplaceStrategy());
-        strategies.put(OrchestrationStateKeys.CANCELLED_L1_INTENTS, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.AUTO_RESUME_STEP_ID, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.AUTO_RESUME_ANSWER, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.CANCELLED_L1_INTENTS, new ReplaceStrategy());
 
             // ReactAgent outputKey — 必须注册否则 output 写入丢失
-            strategies.put("orch_plan", new ReplaceStrategy());
-            strategies.put("orch_outputContent", new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.ORCH_PLAN, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.ORCH_OUTPUT_CONTENT, new ReplaceStrategy());
 
             // 规划失败标记
             strategies.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, new ReplaceStrategy());

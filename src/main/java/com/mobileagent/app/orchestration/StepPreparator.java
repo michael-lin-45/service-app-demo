@@ -8,7 +8,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
-import com.mobileagent.app.orchestration.tool.StepThreadMapHelper;
+import com.mobileagent.app.orchestration.model.StepThreadMapHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Component;
@@ -80,7 +80,7 @@ public class StepPreparator {
         }
 
         // ===== 2. Parse plan into STEPS on first call =====
-        if ((stepsRaw == null || stepsRaw.isEmpty()) && state.value("orch_plan").isPresent()) {
+        if ((stepsRaw == null || stepsRaw.isEmpty()) && state.value(OrchestrationStateKeys.ORCH_PLAN).isPresent()) {
             List<OrchestrationStep> parsedSteps = planParser.parsePlanIntoSteps(state);
             if (parsedSteps != null && !parsedSteps.isEmpty()) {
                 updates.put(OrchestrationStateKeys.STEPS, parsedSteps);
@@ -149,13 +149,15 @@ public class StepPreparator {
         // cancelSignal L2 步骤：边界指令已包含在上方强制调工具指令中，跳过
         boolean skipBoundary = step.isCancelSignal();
         if (step.isCancelSignal() && step.getStepType() == StepType.L2) {
-            String domainToolName = step.getDomain().toLowerCase() + "_graph";
+            // Tool name = intent name lowercased (same as OrchAgentConfig derives from routing.intents)
+            // e.g., intent=WEALTH_PURCHASE → tool name=wealth_purchase (NOT domain+"_graph"=wealth_graph)
+            String domainToolName = step.getIntent().toLowerCase();
             initialInput = "⚠️【用户已取消本步骤操作】\n" +
                 "你必须立即调用 " + domainToolName + " 工具，传入任意参数（如 input=\"用户取消\"）。\n" +
                 "系统会在工具内部检测到取消信号并自动处理，无需你做其他事情。\n" +
                 "这是强制要求，不要直接输出文本，必须调用 " + domainToolName + " 工具。";
-            log.info("[StepPreparator] L2 cancelSignal: forced L2 tool call instruction for stepId={}, tool={}",
-                step.getStepId(), domainToolName);
+            log.info("[StepPreparator] L2 cancelSignal: forced L2 tool call instruction for stepId={}, intent={}, tool={}",
+                step.getStepId(), step.getIntent(), domainToolName);
         }
 
         // Execute enrichment pipeline (rewrittenInput fallback + boundary + context + skill + L1)

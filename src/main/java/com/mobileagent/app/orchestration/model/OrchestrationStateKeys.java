@@ -1,10 +1,13 @@
 package com.mobileagent.app.orchestration.model;
 
-import java.util.List;
-import java.util.Map;
-
 /**
  * OverAllState key constants for the orchestration StateGraph.
+ *
+ * <p><b>Key prefix convention:</b>
+ * <ul>
+ *   <li>{@code orch_} — framework-visible observability &amp; control keys (e.g., orch_steps, orch_status)</li>
+ *   <li>{@code _} — internal orchestration state keys, not exposed to frontend (e.g., _stepSummaries, _l2_stepThreadMap)</li>
+ * </ul>
  */
 public final class OrchestrationStateKeys {
     private OrchestrationStateKeys() {}
@@ -55,6 +58,10 @@ public final class OrchestrationStateKeys {
 
     // 规划失败标记 — planFailureNode 写入，extractFinalResult 消费后返回 StreamChunk.error()
     public static final String ORCH_PLAN_FAILED = "orch_planFailed";
+
+    // ReactAgent outputKey — 由 ReactAgent 自动写入，需注册 KeyStrategy
+    public static final String ORCH_PLAN = "orch_plan";
+    public static final String ORCH_OUTPUT_CONTENT = "orch_outputContent";
 
     // L1 取消意图领养 — scanL1Interrupts 检测到取消信号时写入，StepPreparator 消费后清除
     // 类型: List<Map<String,String>> 每项含 intent/domain/threadId
