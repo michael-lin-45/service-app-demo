@@ -11,7 +11,6 @@ import com.mobileagent.app.orchestration.model.StepStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -199,15 +198,8 @@ public class OrchestrationStateAccessor {
     /** Read L2_STEP_THREAD_MAP from orchestration graph state */
     public Optional<Map<String, String>> readStepThreadMap(ToolContext ctx) {
         return withState(ctx, state -> {
-            Object rawMap = state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
-            if (rawMap instanceof Map) {
-                Map<String, String> result = new LinkedHashMap<>();
-                for (Map.Entry<?, ?> entry : ((Map<?, ?>) rawMap).entrySet()) {
-                    result.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
-                }
-                return result;
-            }
-            return null;
+            Map<String, String> map = StepThreadMapHelper.get(state);
+            return map.isEmpty() ? null : map;
         });
     }
 

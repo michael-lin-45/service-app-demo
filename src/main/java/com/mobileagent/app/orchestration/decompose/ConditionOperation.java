@@ -96,33 +96,7 @@ public class ConditionOperation implements DecomposeOperationStrategy {
             }
         } else {
             // Delayed answer (order>1)
-            if (interruptedStep != null) {
-                // Always use ConditionalAnswer mechanism — even for unconditional answers.
-                // condition=null means condition is always met (evaluateCondition returns true).
-                // dependsOnStepId points to the last INSERT step, so the answer is
-                // applied when that step completes (PENDING steps run before INTERRUPTED).
-                ConditionalAnswer ca = new ConditionalAnswer();
-                ca.setCondition(op.getCondition());  // NOT null for CONDITION — this is the key difference from ANSWER order>1
-                ca.setAnswerIfMet(op.getContent());
-                ca.setCancelIfNotMet(false);
-                // Resolve dependsOnStepId: use op's dependsOnIntent if provided,
-                // otherwise default to the LAST inserted step
-                String depStepId = context.resolveDependsOnStepId(op.getDependsOnIntent());
-                if (depStepId == null && !context.getInsertedIntentToStepId().isEmpty()) {
-                    // No explicit dependsOnIntent — depend on last INSERT step
-                    String lastInsertedStepId = context.getInsertedIntentToStepId().values().stream()
-                        .reduce((first, second) -> second).orElse(null);
-                    depStepId = lastInsertedStepId;
-                }
-                ca.setDependsOnStepId(depStepId);
-                interruptedStep.setConditionalAnswer(ca);
-                // Also update rewrittenInput so StepPreparator has the answer
-                if (op.getContent() != null) {
-                    interruptedStep.setRewrittenInput(op.getContent());
-                }
-                log.info("[ConditionOperation] Delayed answer (condition={}): stepId={}, answerIfMet={}, dependsOnStepId={}",
-                    op.getCondition(), interruptedStep.getStepId(), ca.getAnswerIfMet(), ca.getDependsOnStepId());
-            }
+            DecomposeStrategyHelper.applyDelayedAnswer(op, interruptedStep, context, "ConditionOperation");
         }
     }
 }

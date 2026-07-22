@@ -15,6 +15,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.tool.StepThreadMapHelper;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
@@ -256,9 +257,7 @@ public class WaitingUserDecomposer {
             }
         }
 
-        @SuppressWarnings("unchecked")
-        Map<String, String> existingStepThreadMap = (Map<String, String>) graphState
-            .value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(new LinkedHashMap<>());
+        Map<String, String> existingStepThreadMap = StepThreadMapHelper.get(graphState);
 
         DecomposeContext context = new DecomposeContext(stepsMutable, currentIdx, interruptedStep,
             waitingQuestion, existingStepThreadMap, userInput);

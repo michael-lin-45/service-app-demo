@@ -11,6 +11,7 @@ import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
 import com.mobileagent.app.orchestration.model.StepIdGenerator;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
+import com.mobileagent.app.orchestration.tool.StepThreadMapHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Component;
@@ -354,19 +355,13 @@ public class DecomposeOperationExecutor {
         }
 
         // Clean up: remove threadId entries for truly CANCELLED steps
-        Map<String, String> stepThreadMap = context.getExistingStepThreadMap();
-        if (stepThreadMap != null) {
-            Set<String> cancelledStepIds = new LinkedHashSet<>();
-            for (OrchestrationStep s : StepFinder.filterByStatus(stepsMutable, StepStatus.CANCELLED)) {
-                cancelledStepIds.add(s.getStepId());
-            }
-            if (!cancelledStepIds.isEmpty()) {
-                Map<String, String> mutableMap = new LinkedHashMap<>(stepThreadMap);
-                mutableMap.keySet().removeAll(cancelledStepIds);
-                updateData.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, mutableMap);
-                log.info("[DecomposeOperationExecutor] Cleaned {} cancelled stepIds from L2_STEP_THREAD_MAP",
-                    cancelledStepIds.size());
-            }
+        Set<String> cancelledStepIds = new LinkedHashSet<>();
+        for (OrchestrationStep s : StepFinder.filterByStatus(stepsMutable, StepStatus.CANCELLED)) {
+            cancelledStepIds.add(s.getStepId());
+        }
+        if (StepThreadMapHelper.removeAll(updateData, context.getExistingStepThreadMap(), cancelledStepIds)) {
+            log.info("[DecomposeOperationExecutor] Cleaned {} cancelled stepIds from L2_STEP_THREAD_MAP",
+                cancelledStepIds.size());
         }
 
         return updateData;

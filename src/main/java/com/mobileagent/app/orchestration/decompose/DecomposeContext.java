@@ -118,4 +118,5 @@ public class DecomposeContext {
         return StepFinder.findByIntent(stepsMutable, intent)
             .map(OrchestrationStep::getStepId).orElse(null);
     }
+
 }

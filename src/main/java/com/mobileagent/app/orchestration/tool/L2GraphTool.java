@@ -376,11 +376,7 @@ public class L2GraphTool implements StateAwareToolCallback {
 
                 // Phase 2A: Store threadId in L2_STEP_THREAD_MAP (keyed by stepId)
                 if (stepId != null && !stepId.isEmpty()) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, String> stepThreadMap = (Map<String, String>) extraState.getOrDefault(
-                        OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
-                    stepThreadMap.put(stepId, l2ThreadId);
-                    extraState.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+                    StepThreadMapHelper.put(extraState, StepThreadMapHelper.get(extraState), stepId, l2ThreadId);
                     extraState.put(OrchestrationStateKeys.WAITING_STEP_ID, stepId);
                     log.info("[L2GraphTool] Saved stepId={} → threadId={} in L2_STEP_THREAD_MAP", stepId, l2ThreadId);
                 }
@@ -392,12 +388,7 @@ public class L2GraphTool implements StateAwareToolCallback {
         if (extraState != null) {
             // Phase 2A: Remove threadId from L2_STEP_THREAD_MAP (step completed)
             if (stepId != null && !stepId.isEmpty()) {
-                @SuppressWarnings("unchecked")
-                Map<String, String> stepThreadMap = (Map<String, String>) extraState.getOrDefault(
-                    OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
-                String removed = stepThreadMap.remove(stepId);
-                extraState.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
-                if (removed != null) {
+                if (StepThreadMapHelper.remove(extraState, StepThreadMapHelper.get(extraState), stepId)) {
                     log.info("[L2GraphTool] Removed stepId={} from L2_STEP_THREAD_MAP (completed)", stepId);
                 }
 
@@ -431,11 +422,7 @@ public class L2GraphTool implements StateAwareToolCallback {
     private void clearPendingInExtraState(ToolContext toolContext, String stepId) {
         ToolContextHelper.getStateForUpdate(toolContext).ifPresent(es -> {
             if (stepId != null && !stepId.isEmpty()) {
-                @SuppressWarnings("unchecked")
-                Map<String, String> stepThreadMap = (Map<String, String>) es.getOrDefault(
-                    OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
-                stepThreadMap.remove(stepId);
-                es.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+                StepThreadMapHelper.remove(es, StepThreadMapHelper.get(es), stepId);
             }
         });
     }
@@ -563,16 +550,7 @@ public class L2GraphTool implements StateAwareToolCallback {
 
         // Remove stepId from L2_STEP_THREAD_MAP
         if (stepId != null && !stepId.isEmpty()) {
-            @SuppressWarnings("unchecked")
-            Map<String, String> stepThreadMap = (Map<String, String>) extraState.getOrDefault(
-                OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
-            if (stepThreadMap.containsKey(stepId)) {
-                if (!(stepThreadMap instanceof LinkedHashMap)) {
-                    stepThreadMap = new LinkedHashMap<>(stepThreadMap);
-                }
-                stepThreadMap.remove(stepId);
-                extraState.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
-            }
+            StepThreadMapHelper.remove(extraState, StepThreadMapHelper.get(extraState), stepId);
         }
 
         // Clear WAITING state + write display content
@@ -596,16 +574,7 @@ public class L2GraphTool implements StateAwareToolCallback {
         if (extraState == null) return;
         // Remove stepId from L2_STEP_THREAD_MAP
         if (stepId != null && !stepId.isEmpty()) {
-            @SuppressWarnings("unchecked")
-            Map<String, String> stepThreadMap = (Map<String, String>) extraState.getOrDefault(
-                OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
-            if (stepThreadMap.containsKey(stepId)) {
-                if (!(stepThreadMap instanceof LinkedHashMap)) {
-                    stepThreadMap = new LinkedHashMap<>(stepThreadMap);
-                }
-                stepThreadMap.remove(stepId);
-                extraState.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
-            }
+            StepThreadMapHelper.remove(extraState, StepThreadMapHelper.get(extraState), stepId);
         }
         // Clear ALL WAITING state — consistent with writeCancelResultToState
         extraState.put(OrchestrationStateKeys.WAITING_QUESTION, "");

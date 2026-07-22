@@ -7,6 +7,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
+import com.mobileagent.app.orchestration.tool.StepThreadMapHelper;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -85,15 +86,7 @@ public class L1CancelIntentProcessor {
                     if (step.getIntent().equals(ci.get("intent")) && ci.get("threadId") != null) {
                         step.setL2ThreadId(ci.get("threadId"));
                         // Also write to L2_STEP_THREAD_MAP
-                        @SuppressWarnings("unchecked")
-                        Map<String, String> stepThreadMap = (Map<String, String>) updates.getOrDefault(
-                            OrchestrationStateKeys.L2_STEP_THREAD_MAP,
-                            state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(new LinkedHashMap<>()));
-                        if (!(stepThreadMap instanceof LinkedHashMap)) {
-                            stepThreadMap = new LinkedHashMap<>(stepThreadMap);
-                        }
-                        stepThreadMap.put(step.getStepId(), ci.get("threadId"));
-                        updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+                        StepThreadMapHelper.put(updates, StepThreadMapHelper.get(updates, state), step.getStepId(), ci.get("threadId"));
                         break;
                     }
                 }

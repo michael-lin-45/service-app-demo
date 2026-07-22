@@ -13,6 +13,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.tool.StepThreadMapHelper;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -150,17 +151,7 @@ public class StepInputEnricher {
                         log.info("[StepInputEnricher] L1 threadId inherited: stepId={}, l2ThreadId={}", step.getStepId(), l1ThreadId);
 
                         // 写入L2_STEP_THREAD_MAP，让L2GraphTool能通过stepThreadMap找到threadId
-                        @SuppressWarnings("unchecked")
-                        Map<String, String> stepThreadMap = (Map<String, String>) updates.getOrDefault(
-                            OrchestrationStateKeys.L2_STEP_THREAD_MAP,
-                            state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(new LinkedHashMap<>()));
-                        if (!(stepThreadMap instanceof LinkedHashMap)) {
-                            // 防止不可变map
-                            Map<String, String> mutable = new LinkedHashMap<>(stepThreadMap);
-                            stepThreadMap = mutable;
-                        }
-                        stepThreadMap.put(step.getStepId(), l1ThreadId);
-                        updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+                        StepThreadMapHelper.put(updates, StepThreadMapHelper.get(updates, state), step.getStepId(), l1ThreadId);
                         log.info("[StepInputEnricher] L1 threadId written to L2_STEP_THREAD_MAP: stepId={} → threadId={}", step.getStepId(), l1ThreadId);
                     }
 

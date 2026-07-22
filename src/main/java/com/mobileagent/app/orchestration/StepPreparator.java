@@ -8,6 +8,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.tool.StepThreadMapHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Component;
@@ -266,13 +267,7 @@ public class StepPreparator {
         updates.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
 
         // 清理 L2_STEP_THREAD_MAP 中该步骤的 entry（如果有）
-        @SuppressWarnings("unchecked")
-        Map<String, String> stepThreadMap = (Map<String, String>) state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP)
-            .orElse(new LinkedHashMap<>());
-        if (stepThreadMap.containsKey(step.getStepId())) {
-            Map<String, String> mutable = new LinkedHashMap<>(stepThreadMap);
-            mutable.remove(step.getStepId());
-            updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, mutable);
+        if (StepThreadMapHelper.remove(updates, StepThreadMapHelper.get(state), step.getStepId())) {
             log.info("[StepPreparator] SKILL cancelSignal: removed stepId={} from L2_STEP_THREAD_MAP", step.getStepId());
         }
 

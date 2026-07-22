@@ -7,7 +7,9 @@ import com.mobileagent.app.orchestration.model.StepStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Strategy for CANCEL operations (Pass 1).
@@ -51,20 +53,23 @@ public class CancelOperation implements DecomposeOperationStrategy {
                     && s.getStatus() != StepStatus.CANCELLED)
                 .findFirst().orElse(null);
             if (cancelTarget != null) {
-                cancelStep(cancelTarget, context.getExistingStepThreadMap());
+                applyCancelToStep(cancelTarget, context.getExistingStepThreadMap(), "CancelOperation");
                 removeDownstreamDependsOn(context.getStepsMutable(), cancelTarget.getStepId());
             } else {
                 log.warn("[CancelOperation] No active step found for intent={}", op.getIntent());
             }
         } else if (interruptedStep != null) {
             // No intent specified — cancel the interrupted step (backward compatible)
-            cancelStep(interruptedStep, context.getExistingStepThreadMap());
+            applyCancelToStep(interruptedStep, context.getExistingStepThreadMap(), "CancelOperation");
             removeDownstreamDependsOn(context.getStepsMutable(), interruptedStep.getStepId());
         }
     }
 
     /**
      * Cancel a single step: set cancelSignal (L2 active) or CANCELLED (no L2).
+     *
+     * <p>Shared between CancelOperation (single-step cancel) and CancelAllOperation
+     * (cancel all steps). The {@code logTag} parameter preserves per-caller log tags.
      *
      * <p>l2ThreadId resolution order:
      * <ol>
@@ -77,14 +82,18 @@ public class CancelOperation implements DecomposeOperationStrategy {
      * threadId due to state merge timing (updates written by L2GraphTool are only merged
      * into state after the node completes). But the step object's l2ThreadId field is set
      * synchronously by StepLifecycleManager on interrupt, so it's always reliable.
+     *
+     * @param step the step to cancel
+     * @param existingStepThreadMap stepId → threadId map from graph state
+     * @param logTag log tag for per-caller identification (e.g., "CancelOperation", "CancelAllOperation")
      */
-    private void cancelStep(OrchestrationStep step, java.util.Map<String, String> existingStepThreadMap) {
+    static void applyCancelToStep(OrchestrationStep step, Map<String, String> existingStepThreadMap, String logTag) {
         // Dual-source resolution: map first, then step's own field
         String threadId = existingStepThreadMap.get(step.getStepId());
         if ((threadId == null || threadId.isEmpty()) && step.getL2ThreadId() != null && !step.getL2ThreadId().isEmpty()) {
             threadId = step.getL2ThreadId();
-            log.debug("[CancelOperation] l2ThreadId not in stepThreadMap, using step's own l2ThreadId: stepId={}, threadId={}",
-                step.getStepId(), threadId);
+            log.debug("[{}] l2ThreadId not in stepThreadMap, using step's own l2ThreadId: stepId={}, threadId={}",
+                logTag, step.getStepId(), threadId);
         }
 
         if (threadId != null && !threadId.isEmpty()) {
@@ -92,14 +101,14 @@ public class CancelOperation implements DecomposeOperationStrategy {
             step.setCancelSignal(true);
             step.setRewrittenInput("用户取消该操作");
             step.setL2ThreadId(threadId);
-            log.info("[CancelOperation] cancelSignal: stepId={} intent={} l2ThreadId={}",
-                step.getStepId(), step.getIntent(), threadId);
+            log.info("[{}] cancelSignal: stepId={} intent={} l2ThreadId={}",
+                logTag, step.getStepId(), step.getIntent(), threadId);
         } else {
             // No L2 subgraph — mark CANCELLED directly, will be skipped
             step.setStatus(StepStatus.CANCELLED);
             step.setCancelReason("用户主动取消");
-            log.info("[CancelOperation] cancelled: stepId={} intent={}",
-                step.getStepId(), step.getIntent());
+            log.info("[{}] cancelled: stepId={} intent={}",
+                logTag, step.getStepId(), step.getIntent());
         }
     }
 
@@ -124,7 +133,7 @@ public class CancelOperation implements DecomposeOperationStrategy {
                 if (dependsOn != null && dependsOn.contains(cancelledStepId)) {
                     // 移除对被取消步骤的依赖引用
                     String[] deps = dependsOn.split("\\s*,\\s*");
-                    java.util.List<String> remaining = new java.util.ArrayList<>();
+                    List<String> remaining = new ArrayList<>();
                     for (String dep : deps) {
                         if (!dep.trim().equals(cancelledStepId)) {
                             remaining.add(dep.trim());

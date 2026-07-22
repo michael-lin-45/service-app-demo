@@ -9,6 +9,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.tool.StepThreadMapHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -67,9 +68,8 @@ public class StepLifecycleManager {
         if (currentStep != null) {
             currentStep.setStatus(StepStatus.INTERRUPTED);
             currentStep.setWaitingQuestion(waitingQuestion);
-            @SuppressWarnings("unchecked")
-            Map<String, String> stepThreadMap = (Map<String, String>) state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP).orElse(null);
-            if (stepThreadMap != null && currentStep.getStepId() != null) {
+            Map<String, String> stepThreadMap = StepThreadMapHelper.get(state);
+            if (currentStep.getStepId() != null) {
                 String l2ThreadId = stepThreadMap.get(currentStep.getStepId());
                 if (l2ThreadId != null && !l2ThreadId.isEmpty()) {
                     currentStep.setL2ThreadId(l2ThreadId);
@@ -108,13 +108,7 @@ public class StepLifecycleManager {
             // 1. 清空 STEP_DISPLAY_CONTENT — 避免上一步内容残留
             updates.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, "");
             // 2. 移除 L2_STEP_THREAD_MAP 中该步骤的 entry
-            @SuppressWarnings("unchecked")
-            Map<String, String> stepThreadMap = (Map<String, String>) state.value(OrchestrationStateKeys.L2_STEP_THREAD_MAP)
-                .orElse(new LinkedHashMap<>());
-            if (stepThreadMap.containsKey(currentStep.getStepId())) {
-                Map<String, String> mutableMap = new LinkedHashMap<>(stepThreadMap);
-                mutableMap.remove(currentStep.getStepId());
-                updates.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, mutableMap);
+            if (StepThreadMapHelper.remove(updates, StepThreadMapHelper.get(state), currentStep.getStepId())) {
                 log.info("[StepLifecycleManager] Cleaned stepId={} from L2_STEP_THREAD_MAP (CANCELLED)", currentStep.getStepId());
             }
             // 3. 清理 WAITING 状态（可能残留）
