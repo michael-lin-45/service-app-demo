@@ -10,6 +10,7 @@ import com.mobileagent.app.router.subgraph.SubGraphRouter;
 import com.mobileagent.app.execution.GraphExecutionEngine;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.messages.Message;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
@@ -24,8 +25,8 @@ import java.util.Objects;
 @Slf4j
 public class SingleSubAgentDomainService extends AbstractDomainService {
 
-    private static final String DEFAULT_ROUTING_TEMPLATE = "prompts/l1-context-simple.st";
-    private static final String DEFAULT_INTENTION_TEMPLATE = "prompts/l1-intention.st";
+    private static final String DEFAULT_ROUTING_TEMPLATE = "prompts/l1-context-simple-rules.st";
+    private static final String DEFAULT_INTENTION_TEMPLATE = "prompts/l1-intention-rules.st";
 
     private final String intent;
     private final String intentDescription;
@@ -130,11 +131,11 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
     private Flux<StreamChunk> handleWithLastQuestion(String sessionId, String userInput,
                                                        ActiveAgentInfo ownActive) {
         String currentAgent = ownActive.getIntent();
-        String chatHistory = getFormattedChatHistory(sessionId);
+        List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId);
 
         RoutingResult phase1 = contextRouter.route(sessionId, userInput,
                 currentAgent, true,
-                contextRoutingTemplatePath, domainName, chatHistory,
+                contextRoutingTemplatePath, domainName, chatHistoryMessages,
                 ownActive.getLastQuestion());
         log.info("[{}] Phase1 (activeAgent+lastQuestion): routeType={}",
                 logTag, phase1.getRouteType());
@@ -171,12 +172,12 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
     }
 
     private Flux<StreamChunk> handleNewIntention(String sessionId, String userInput) {
-        String chatHistory = getFormattedChatHistory(sessionId);
+        List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId);
 
         // 无活跃意图 → ContextRouter直接短路SWITCH，省一次LLM调用
         RoutingResult phase1 = contextRouter.route(sessionId, userInput,
                 null, false,
-                contextRoutingTemplatePath, domainName, chatHistory, null);
+                contextRoutingTemplatePath, domainName, chatHistoryMessages, null);
         log.info("[{}] Phase1 (no activeAgent): routeType={}",
                 logTag, phase1.getRouteType());
 
@@ -195,11 +196,11 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
     private RoutingResult runSubGraphRouter(String sessionId, String userInput, RoutingResult phase1,
                                            String currentAgent) {
         String domainIntentScopeList = subGraphRegistry.getDomainIntentScopeDescription(List.of(intent));
-        String chatHistory = getFormattedChatHistory(sessionId);
+        List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId);
 
         RoutingResult phase2 = subGraphRouter.rewriteAndIdentify(sessionId, userInput, phase1,
                 currentAgent, null, null,
-                intentRoutingTemplatePath, chatHistory, domainIntentScopeList);
+                intentRoutingTemplatePath, chatHistoryMessages, domainIntentScopeList);
         log.info("[{}] Phase2 SubGraphRouter: intent={}, belongsToDomain={}, rewritten=[{}]",
                 logTag, phase2.getIntentName(), phase2.isBelongsToDomain(), phase2.getRewrittenInput());
         return phase2;

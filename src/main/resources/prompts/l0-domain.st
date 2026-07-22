@@ -13,8 +13,7 @@
 ===当前会话状态结束===
 
 ===排除领域===
-{ex
-cluded_domains_context}
+{excluded_domains_context}
 ===排除领域结束===
 
 ===对话历史===

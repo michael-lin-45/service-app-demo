@@ -7,8 +7,11 @@ import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
+
+import java.util.List;
 
 /**
  * 上下文路由器 - Phase1: 使用LLM判断意图类型 (FOLLOW / SWITCH / CANCEL)
@@ -49,15 +52,15 @@ public class ContextRouter {
      * @param userInput 用户输入
      * @param currentAgent 当前活跃意图名称(如"TRANSFER")，无活跃意图时传null
      * @param hasActiveAgent 是否存在活跃意图(用于短路判断，避免魔法字符串)
-     * @param templatePath 提示词模板路径
+     * @param templatePath 提示词模板路径(纯规则模板)
      * @param domainName 领域名称
-     * @param chatHistory 已格式化的对话历史字符串(由调用方从MemorySessionStateStoreAdapter获取)
+     * @param chatHistoryMessages 对话历史Message对象列表(由调用方从MemorySessionStateStoreAdapter获取)
      * @param lastQuestion 子智能体最后的提问，null表示无
      * @return 路由结果(至少包含routeType)
      */
     public RoutingResult route(String sessionId, String userInput,
                                String currentAgent, boolean hasActiveAgent,
-                               String templatePath, String domainName, String chatHistory,
+                               String templatePath, String domainName, List<Message> chatHistoryMessages,
                                String lastQuestion) {
         // 无活跃意图 → FOLLOW/CANCEL无意义，直接SWITCH（省一次LLM调用）
         if (!hasActiveAgent) {
@@ -71,12 +74,17 @@ public class ContextRouter {
         try {
             String currentAgentDisplay = currentAgent != null ? currentAgent : "无";
             String sessionState = buildSessionStateDescription(currentAgentDisplay);
-            String systemPrompt = buildRoutingSystemPrompt(userInput, currentAgentDisplay,
-                    sessionState, templatePath, domainName, chatHistory, lastQuestion);
+
+            // 静态规则 + 动态上下文分离 (参照 DomainRouter + l0-domain-rules.st 的范式)
+            String staticRules = loadTemplate(templatePath);
+            String dynamicContext = buildDynamicContext(sessionState, currentAgentDisplay,
+                    domainName, lastQuestion, subGraphRegistry.getIntentListDescription());
+            String systemPrompt = staticRules + "\n\n" + dynamicContext;
 
             long startMs = System.currentTimeMillis();
             String content = chatClient.prompt()
                     .system(systemPrompt)
+                    .messages(chatHistoryMessages)
                     .user(userInput)
                     .call()
                     .content();
@@ -105,53 +113,46 @@ public class ContextRouter {
         return "当前无活跃意图";
     }
 
-    private String buildRoutingSystemPrompt(String userInput,
-                                             String currentAgent,
-                                             String sessionState,
-                                             String templatePath, String domainName,
-                                             String chatHistory, String lastQuestion) {
-        String template = loadTemplate(templatePath);
-        String intentList = subGraphRegistry.getIntentListDescription();
-
-        String lastQuestionContext;
-        if (lastQuestion != null && !lastQuestion.isBlank()) {
-            lastQuestionContext = """
-                
-                ===子智能体正在等待回答的问题===
-                %s
-                ===问题结束===
-                
-                ★ 关键判断 ★
-                如果【子智能体的问题】非空，首要判断: 用户当前消息是否是在回答这个问题？
-                  - 是(语义上直接回答/补充参数) → FOLLOW
-                    例: 问题"风险偏好？"，用户"稳健" → FOLLOW
-                    例: 问题"转给谁？"，用户"张三" → FOLLOW
-                    例: 问题"金额？"，用户"500" → FOLLOW
-                  - 取消/放弃(如"算了""不转了""取消") → CANCEL
-                    例: 问题"转给谁？"，用户"不转了" → CANCEL（取消当前操作，不是回答问题）
-                    例: 问题"金额？"，用户"算了" → CANCEL
-                  - 否(用户提出了新问题/新需求/与问题无关) → SWITCH
-                    例: 问题"风险偏好？"，用户"什么是风险等级" → SWITCH（不是在回答，是在反问）
-                    例: 问题"转给谁？"，用户"查账单" → SWITCH（完全无关）
-                """.formatted(lastQuestion);
-        } else {
-            lastQuestionContext = "";
-        }
-
-        String prompt = template
-                .replace("{intent_list}", intentList)
-                .replace("{message}", userInput)
-                .replace("{current_agent}", currentAgent)
-                .replace("{last_agent}", currentAgent)
-                .replace("{session_state}", sessionState)
-                .replace("{chat_history}", chatHistory)
-                .replace("{last_question_context}", lastQuestionContext);
+    /**
+     * 构建动态上下文section — 追加到system末尾，与静态规则分离
+     * (参照 DomainRouter.buildDynamicContext 的范式)
+     */
+    private String buildDynamicContext(String sessionState, String currentAgent,
+                                       String domainName, String lastQuestion,
+                                       String intentList) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("=== 当前会话上下文 ===\n");
 
         if (domainName != null) {
-            prompt = prompt.replace("{domain_name}", domainName);
+            sb.append("当前领域: ").append(domainName).append("\n");
+        }
+        sb.append(sessionState).append("\n");
+        sb.append("当前活跃意图: ").append(currentAgent).append("\n");
+
+        if (lastQuestion != null && !lastQuestion.isBlank()) {
+            sb.append("\n=== 子智能体正在等待回答的问题 ===\n");
+            sb.append(lastQuestion).append("\n");
+            sb.append("=== 问题结束 ===\n");
+            sb.append("\n★ 关键判断 ★\n");
+            sb.append("如果子智能体的问题非空，首要判断: 用户当前消息是否是在回答这个问题？\n");
+            sb.append("  - 是(语义上直接回答/补充参数) → FOLLOW\n");
+            sb.append("    例: 问题\"风险偏好？\"，用户\"稳健\" → FOLLOW\n");
+            sb.append("    例: 问题\"转给谁？\"，用户\"张三\" → FOLLOW\n");
+            sb.append("    例: 问题\"金额？\"，用户\"500\" → FOLLOW\n");
+            sb.append("  - 取消/放弃(如\"算了\"\"不转了\"\"取消\") → CANCEL\n");
+            sb.append("    例: 问题\"转给谁？\"，用户\"不转了\" → CANCEL\n");
+            sb.append("    例: 问题\"金额？\"，用户\"算了\" → CANCEL\n");
+            sb.append("  - 否(用户提出了新问题/新需求/与问题无关) → SWITCH\n");
+            sb.append("    例: 问题\"风险偏好？\"，用户\"什么是风险等级\" → SWITCH\n");
+            sb.append("    例: 问题\"转给谁？\"，用户\"查账单\" → SWITCH\n");
         }
 
-        return prompt;
+        sb.append("\n=== 已注册意图列表 ===\n");
+        sb.append(intentList).append("\n");
+        sb.append("=== 意图列表结束 ===\n");
+
+        sb.append("=== 上下文结束 ===");
+        return sb.toString();
     }
 
     private RoutingResult parseRoutingResponse(String content, String templatePath) {

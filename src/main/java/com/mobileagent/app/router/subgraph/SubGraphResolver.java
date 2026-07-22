@@ -4,6 +4,7 @@ import com.mobileagent.app.data.RoutingResolution;
 import com.mobileagent.app.data.RoutingResult;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -37,11 +38,11 @@ public class SubGraphResolver {
     /**
      * 路由决策 - 统一入口
      *
-     * @param chatHistory 已格式化的对话历史字符串(由调用方从MemorySessionStateStoreAdapter获取)
+     * @param chatHistoryMessages 对话历史Message对象列表(由调用方从MemorySessionStateStoreAdapter获取)
      * @param domainIntentScopeList 本领域意图的范围描述(含intentType+scope)，供belongs_to_domain判断
      */
     public RoutingResolution resolve(String sessionId, String userInput, RoutingResult phase1Result,
-                                      String chatHistory,
+                                      List<Message> chatHistoryMessages,
                                       boolean inDisambiguation, String disambiguationGroupId,
                                       String intentRoutingTemplatePath,
                                       String domainIntentScopeList) {
@@ -50,23 +51,23 @@ public class SubGraphResolver {
                 log.info("[SubGraphResolver] Cancel detected during disambiguation");
                 return RoutingResolution.cancelled();
             }
-            return handleDisambiguationAnswer(sessionId, userInput, phase1Result, chatHistory,
+            return handleDisambiguationAnswer(sessionId, userInput, phase1Result, chatHistoryMessages,
                     disambiguationGroupId, intentRoutingTemplatePath,
                     domainIntentScopeList);
         }
-        return resolveNewIntention(sessionId, userInput, phase1Result, chatHistory,
+        return resolveNewIntention(sessionId, userInput, phase1Result, chatHistoryMessages,
                 intentRoutingTemplatePath, domainIntentScopeList);
     }
 
     private RoutingResolution resolveNewIntention(String sessionId, String userInput, RoutingResult phase1Result,
-                                                    String chatHistory,
+                                                    List<Message> chatHistoryMessages,
                                                     String intentRoutingTemplatePath,
                                                     String domainIntentScopeList) {
         String currentAgent = phase1Result.getRouteType() != null ? phase1Result.getRouteType() : "无";
 
         RoutingResult phase2 = subGraphRouter.rewriteAndIdentify(sessionId, userInput, phase1Result,
                 currentAgent, null, null,
-                intentRoutingTemplatePath, chatHistory, domainIntentScopeList);
+                intentRoutingTemplatePath, chatHistoryMessages, domainIntentScopeList);
         log.info("[SubGraphResolver] Phase2: intent={}, ambiguous={}, candidates={}",
                 phase2.getIntentName(), phase2.isAmbiguous(), phase2.getCandidateIntents());
 
@@ -154,11 +155,11 @@ public class SubGraphResolver {
     }
 
     private RoutingResolution handleDisambiguationAnswer(String sessionId, String userInput,
-                                                              RoutingResult phase1Result,
-                                                              String chatHistory,
-                                                              String disambiguationGroupId,
-                                                              String intentRoutingTemplatePath,
-                                                              String domainIntentScopeList) {
+                                                               RoutingResult phase1Result,
+                                                               List<Message> chatHistoryMessages,
+                                                               String disambiguationGroupId,
+                                                               String intentRoutingTemplatePath,
+                                                               String domainIntentScopeList) {
         if (disambiguationGroupId == null) {
             return RoutingResolution.rejected();
         }
@@ -188,7 +189,7 @@ public class SubGraphResolver {
                 .routeType("SWITCH").reasoning("消歧回答重新识别").build();
         RoutingResult phase2 = subGraphRouter.rewriteAndIdentify(sessionId, userInput, rePhase1,
                 currentAgent, null, disambigContext,
-                intentRoutingTemplatePath, chatHistory, domainIntentScopeList);
+                intentRoutingTemplatePath, chatHistoryMessages, domainIntentScopeList);
         log.info("[SubGraphResolver] Disambiguation re-identify: intent={}, ambiguous={}",
                 phase2.getIntentName(), phase2.isAmbiguous());
 

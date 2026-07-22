@@ -8,6 +8,7 @@ import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import java.util.*;
@@ -98,17 +99,19 @@ public class DomainRouter {
             }
         }
 
-        // 2. 模型路由
+        // 2. 模型路由: system(静态规则+动态上下文) + messages(对话历史) + user(当前输入)
         try {
-            String chatHistory = formatChatHistory(sessionId);
-            String lastDomainContext = formatLastDomainContext(sessionId);
-            String excludedDomainsContext = formatExcludedDomainsContext(excludedDomains);
-            String systemPrompt = buildDomainPrompt(userInput, chatHistory, lastDomainContext, excludedDomainsContext);
+            String staticRules = loadTemplate("prompts/l0-domain-rules.st");
+            String dynamicContext = buildDynamicContext(sessionId, excludedDomains);
+            String systemPrompt = staticRules + "\n\n" + dynamicContext;
+
+            List<Message> chatHistoryMessages = globalSessionStore.formatChatHistoryAsMessages(sessionId, l0MaxPairs);
 
             long startMs = System.currentTimeMillis();
 
             String content = domainChatClient.prompt()
                     .system(systemPrompt)
+                    .messages(chatHistoryMessages)
                     .user(userInput)
                     .call()
                     .content();
@@ -229,18 +232,16 @@ public class DomainRouter {
 
     // ==================== Prompt构建 ====================
 
-    private String formatChatHistory(String sessionId) {
-        return globalSessionStore.formatRecentMessages(sessionId, l0MaxPairs);
-    }
-
-    private String buildDomainPrompt(String userInput, String chatHistory, String lastDomainContext,
-                                      String excludedDomainsContext) {
-        String template = loadTemplate("prompts/l0-domain.st");
-        return template
-                .replace("{message}", userInput)
-                .replace("{chat_history}", chatHistory)
-                .replace("{last_domain_context}", lastDomainContext)
-                .replace("{excluded_domains_context}", excludedDomainsContext);
+    /** 构建动态上下文section — 追加到system末尾，与静态规则分离 */
+    private String buildDynamicContext(String sessionId, Set<String> excludedDomains) {
+        String lastDomainContext = formatLastDomainContext(sessionId);
+        String excludedDomainsContext = formatExcludedDomainsContext(excludedDomains);
+        StringBuilder sb = new StringBuilder();
+        sb.append("=== 当前会话上下文 ===\n");
+        sb.append(lastDomainContext).append("\n");
+        sb.append(excludedDomainsContext).append("\n");
+        sb.append("=== 上下文结束 ===");
+        return sb.toString();
     }
 
     // ==================== 响应解析 ====================

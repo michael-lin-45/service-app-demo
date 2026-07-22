@@ -14,6 +14,7 @@ import com.mobileagent.app.router.subgraph.SubGraphResolver;
 import com.mobileagent.app.execution.GraphExecutionEngine;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.messages.Message;
 import reactor.core.publisher.Flux;
 
 import java.util.*;
@@ -27,8 +28,8 @@ import java.util.*;
 @Slf4j
 public class MultiSubAgentDomainService extends AbstractDomainService {
 
-    private static final String DEFAULT_ROUTING_TEMPLATE = "prompts/l1-context.st";
-    private static final String DEFAULT_INTENTION_TEMPLATE = "prompts/l1-intention.st";
+    private static final String DEFAULT_ROUTING_TEMPLATE = "prompts/l1-context-rules.st";
+    private static final String DEFAULT_INTENTION_TEMPLATE = "prompts/l1-intention-rules.st";
 
     private final SubGraphResolver intentResolver;
     private final String contextRoutingTemplatePath;
@@ -251,11 +252,11 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
             ActiveAgentInfo activeAgentForRouting = getOwnActiveAgent(sessionId);
             boolean hasActiveAgent = activeAgentForRouting != null;
             String lastQuestion = hasActiveAgent ? activeAgentForRouting.getLastQuestion() : null;
-            String chatHistory = getFormattedChatHistory(sessionId);
+            List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId);
 
             RoutingResult phase1 = contextRouter.route(sessionId, userInput,
                     buildCurrentAgent(sessionId), hasActiveAgent,
-                    contextRoutingTemplatePath, domainName, chatHistory, lastQuestion);
+                    contextRoutingTemplatePath, domainName, chatHistoryMessages, lastQuestion);
             log.info("[{}] Phase1: routeType={}", logTag, phase1.getRouteType());
 
             if (phase1.isFollow() && !isInDisambiguation(sessionId)) {
@@ -303,7 +304,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
             String domainIntentScopeList = subGraphRegistry.getDomainIntentScopeDescription(
                     handledIntents.stream().map(IntentInfo::getIntentName).toList());
 
-            RoutingResolution resolution = intentResolver.resolve(sessionId, userInput, phase1, chatHistory,
+            RoutingResolution resolution = intentResolver.resolve(sessionId, userInput, phase1, chatHistoryMessages,
                     isInDisambiguation(sessionId), disambigGroupId,
                     intentRoutingTemplatePath, domainIntentScopeList);
 

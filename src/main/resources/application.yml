@@ -14,7 +14,7 @@ models:
   context:
     base-url: ${CONTEXT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}    # L1 上下文路由模型API地址
     api-key: ${CONTEXT_API_KEY:REDACTED_WP104}                  # L1 上下文路由模型API密钥
-    model: ${CONTEXT_MODEL:qwen-plus}                                                 # L1 上下文路由模型名称
+    model: ${CONTEXT_MODEL:qwen3.6-35b-a3b}                                                 # L1 上下文路由模型名称
   # L1 意图路由+改写 (理财L1)
   intent:
     base-url: ${INTENT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}     # L1 意图路由模型API地址

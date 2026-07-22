@@ -7,8 +7,11 @@ import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
+
+import java.util.List;
 
 /**
  * 意图识别+上下文改写服务 - Phase2: 使用LLM同时完成意图识别和上下文改写
@@ -48,8 +51,8 @@ public class SubGraphRouter {
      * @param currentAgent 当前活跃意图名称
      * @param sessionState 会话状态描述
      * @param disambigContext 消歧上下文
-     * @param templatePath 提示词模板路径
-     * @param chatHistory 已格式化的对话历史字符串(由调用方从MemorySessionStateStoreAdapter获取)
+     * @param templatePath 提示词模板路径(纯规则模板)
+     * @param chatHistoryMessages 对话历史Message对象列表(由调用方从MemorySessionStateStoreAdapter获取)
      * @param domainIntentScopeList 本领域意图的范围描述
      * @return 包含意图名称、改写后输入、归属判断的完整路由结果
      */
@@ -58,17 +61,18 @@ public class SubGraphRouter {
                                              String currentAgent,
                                              String sessionState, String disambigContext,
                                              String templatePath,
-                                             String chatHistory,
+                                             List<Message> chatHistoryMessages,
                                              String domainIntentScopeList) {
         try {
-            String systemPrompt = buildIntentionSystemPrompt(userInput, phase1Result,
-                    currentAgent, sessionState, disambigContext, chatHistory,
-                    templatePath != null ? templatePath : DEFAULT_TEMPLATE_PATH,
-                    domainIntentScopeList);
+            // 静态规则 + 动态上下文分离 (参照 DomainRouter + l0-domain-rules.st 的范式)
+            String staticRules = loadTemplate(templatePath != null ? templatePath : DEFAULT_TEMPLATE_PATH);
+            String dynamicContext = buildDynamicContext(domainIntentScopeList, disambigContext);
+            String systemPrompt = staticRules + "\n\n" + dynamicContext;
 
             long startMs = System.currentTimeMillis();
             String content = chatClient.prompt()
                     .system(systemPrompt)
+                    .messages(chatHistoryMessages)
                     .user(userInput)
                     .call()
                     .content();
@@ -93,34 +97,33 @@ public class SubGraphRouter {
         }
     }
 
-    private String buildIntentionSystemPrompt(String userInput,
-                                               RoutingResult phase1Result,
-                                               String currentAgent,
-                                               String sessionState, String disambigContext,
-                                               String chatHistory,
-                                               String templatePath,
-                                               String domainIntentScopeList) {
-        String template = loadTemplate(templatePath);
-        String allIntentList = subGraphRegistry.getIntentListDescription();
-        String scopeList = domainIntentScopeList != null ? domainIntentScopeList : allIntentList;
+    /**
+     * 构建动态上下文section — 追加到system末尾，与静态规则分离
+     * (参照 DomainRouter.buildDynamicContext 的范式)
+     */
+    private String buildDynamicContext(String domainIntentScopeList, String disambigContext) {
+        String scopeList = domainIntentScopeList != null ? domainIntentScopeList
+                : subGraphRegistry.getIntentListDescription();
 
-        // Disambiguation section: only inject when disambigContext has real content
-        String disambigSection = "";
+        StringBuilder sb = new StringBuilder();
+        sb.append("=== 当前领域意图 ===\n");
+        sb.append(scopeList).append("\n");
+        sb.append("=== 意图结束 ===\n");
+
+        // 消歧上下文: 仅在消歧模式时注入
         if (disambigContext != null && !"无".equals(disambigContext) && !disambigContext.isBlank()) {
-            disambigSection = "\n消歧回答处理:\n"
-                + "- 用户正在回答消歧追问，简短回答是对候选意图的选择\n"
-                + "- 必须将用户回答映射到候选意图之一\n"
-                + "- 明确选择后不再标记is_ambiguous=true\n"
-                + "- 回答与候选意图都不相关 → intent_name=UNKNOWN\n"
-                + "\n消歧上下文:\n" + disambigContext;
+            sb.append("\n=== 消歧上下文 ===\n");
+            sb.append("消歧回答处理:\n");
+            sb.append("- 用户正在回答消歧追问，简短回答是对候选意图的选择\n");
+            sb.append("- 必须将用户回答映射到候选意图之一\n");
+            sb.append("- 明确选择后不再标记is_ambiguous=true\n");
+            sb.append("- 回答与候选意图都不相关 → intent_name=UNKNOWN\n");
+            sb.append("\n消歧上下文:\n");
+            sb.append(disambigContext).append("\n");
+            sb.append("=== 消歧结束 ===\n");
         }
 
-        return template
-                .replace("{intent_scope_list}", scopeList)
-                .replace("{message}", userInput)
-                .replace("{chat_history}", chatHistory)
-                .replace("{domain_name}", "")
-                .replace("{disambig_section}", disambigSection);
+        return sb.toString();
     }
 
     private RoutingResult parseRewriteResponse(String content, RoutingResult phase1Result) {

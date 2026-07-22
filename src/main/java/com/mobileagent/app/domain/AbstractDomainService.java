@@ -12,6 +12,7 @@ import com.mobileagent.app.router.subgraph.ContextRouter;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.messages.Message;
 import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
@@ -135,9 +136,14 @@ public abstract class AbstractDomainService implements DomainHandler {
 
     // ==================== 对话历史 ====================
 
-    /** 从 MemorySessionStateStoreAdapter 获取最近X对消息 */
+    /** 从 MemorySessionStateStoreAdapter 获取最近X对消息(文本格式) */
     protected String getFormattedChatHistory(String sessionId) {
         return globalSessionStore.formatRecentMessages(sessionId, l1DomainPairs);
+    }
+
+    /** 从 MemorySessionStateStoreAdapter 获取最近X对消息(Message对象列表, 用于ChatClient .messages() API) */
+    protected List<Message> getChatHistoryAsMessages(String sessionId) {
+        return globalSessionStore.formatChatHistoryAsMessages(sessionId, l1DomainPairs);
     }
 
     // ==================== activeAgent状态管理 ====================

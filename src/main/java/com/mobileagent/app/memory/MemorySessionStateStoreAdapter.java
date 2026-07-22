@@ -9,10 +9,14 @@ import com.mobilebank.memory.message.MessageType;
 import com.mobilebank.memory.message.MemoryRecord;
 import com.mobileagent.app.memory.model.DomainState;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -100,6 +104,45 @@ public class MemorySessionStateStoreAdapter {
     /** 获取格式化聊天历史 (D17: 按 MessageType 过滤) */
     public String getFormattedChatHistory(String sessionId, int maxPairs, Set<MessageType> msgTypes) {
         return formatHistory(sessionId, maxPairs, msgTypes);
+    }
+
+    /**
+     * 获取最近对话历史作为 Spring AI Message 对象列表（保留角色语义）。
+     *
+     * <p>用于 ChatClient 的 {@code .messages()} API，替代 {@code formatRecentMessages()} 的扁平文本。
+     * L0 DomainRouter 使用此方法，对话历史以正确的 User/Assistant 角色传递给模型，
+     * 而不是塞进 system prompt 的纯文本段落。
+     *
+     * @param sessionId 会话ID
+     * @param maxPairs 最大对话轮数（1 pair = 1 user + 1 assistant）
+     * @return 按时间排序的 Message 列表，空会话返回空列表
+     */
+    public List<Message> formatChatHistoryAsMessages(String sessionId, int maxPairs) {
+        MemorySessionState state = getSession(sessionId);
+        if (state == null) return Collections.emptyList();
+
+        List<MemoryRecord> records = new ArrayList<>(state.getMessageQueue());
+        if (records.isEmpty()) return Collections.emptyList();
+
+        // 默认: 只保留 user/assistant（编排层历史对 L0 路由无帮助，反而干扰）
+        List<MemoryRecord> filtered = records.stream()
+                .filter(r -> "user".equals(r.getMsgType()) || "assistant".equals(r.getMsgType()))
+                .toList();
+
+        if (filtered.isEmpty()) return Collections.emptyList();
+
+        int maxItems = maxPairs * 2;
+        int start = Math.max(0, filtered.size() - maxItems);
+        List<MemoryRecord> recent = filtered.subList(start, filtered.size());
+
+        List<Message> messages = new ArrayList<>();
+        for (MemoryRecord record : recent) {
+            switch (record.getMsgType()) {
+                case "user" -> messages.add(new UserMessage(record.getContent()));
+                case "assistant" -> messages.add(new AssistantMessage(record.getContent()));
+            }
+        }
+        return messages;
     }
 
     // ==================== lastDomain（委托到 SessionStateStore） ====================

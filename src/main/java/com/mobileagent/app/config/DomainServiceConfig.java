@@ -81,8 +81,8 @@ public class DomainServiceConfig {
                 .graphExecutionEngine(graphExecutionEngine)
                 .subGraphRegistry(subGraphRegistry)
                 .globalSessionStore(globalSessionStore)
-                .contextRoutingTemplatePath("prompts/l1-context.st")
-                .intentRoutingTemplatePath("prompts/l1-intention.st")
+                .contextRoutingTemplatePath("prompts/l1-context-rules.st")
+                .intentRoutingTemplatePath("prompts/l1-intention-rules.st")
                 .rejectedMessage("该功能暂不支持，目前仅支持账单查询和账户余额查询")
                 .handledIntents(List.of(
                         new AbstractDomainService.IntentInfo("BILL_QUERY", "账单明细查询"),
@@ -116,8 +116,8 @@ public class DomainServiceConfig {
                 .graphExecutionEngine(graphExecutionEngine)
                 .subGraphRegistry(subGraphRegistry)
                 .globalSessionStore(globalSessionStore)
-                .contextRoutingTemplatePath("prompts/l1-context.st")
-                .intentRoutingTemplatePath("prompts/l1-intention.st")
+                .contextRoutingTemplatePath("prompts/l1-context-rules.st")
+                .intentRoutingTemplatePath("prompts/l1-intention-rules.st")
                 .rejectedMessage("该理财功能暂不支持，目前仅支持理财筛选、理财产品解读和购买理财产品")
                 .handledIntents(List.of(
                         new AbstractDomainService.IntentInfo("WEALTH_FILTER", "理财筛选"),
