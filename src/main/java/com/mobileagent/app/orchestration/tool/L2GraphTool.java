@@ -58,6 +58,9 @@ public class L2GraphTool implements StateAwareToolCallback {
         }
         """;
 
+    /** Reusable ObjectMapper — avoids allocating a new instance on every parseToolInput() call. */
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
     private final CompiledGraph l2Graph;
     private final GraphExecutionEngine graphExecutionEngine;
     private final OrchestrationStateAccessor accessor;
@@ -142,6 +145,7 @@ public class L2GraphTool implements StateAwareToolCallback {
                         log.warn("[L2GraphTool] cancelGraph failed for timed-out L2: threadId={} error={}", plan.l2ThreadId, ce.getMessage());
                     }
                 }
+                cleanupStateOnTimeout(toolContext, currentStepId);
                 log.info("[L2GraphTool] call() TIMEOUT | tool={} | elapsed={}ms", toolName, System.currentTimeMillis() - startTime);
                 return bridgeResult.timeoutMessage;
             }
@@ -441,8 +445,7 @@ public class L2GraphTool implements StateAwareToolCallback {
         String actualInput = toolInput;
         try {
             if (toolInput != null && toolInput.startsWith("{")) {
-                var mapper = new ObjectMapper();
-                Map<String, Object> parsed = mapper.readValue(toolInput,
+                Map<String, Object> parsed = OBJECT_MAPPER.readValue(toolInput,
                     new TypeReference<Map<String, Object>>() {});
                 if (parsed.containsKey("input")) actualInput = String.valueOf(parsed.get("input"));
                 inputs.putAll(parsed);
@@ -577,6 +580,37 @@ public class L2GraphTool implements StateAwareToolCallback {
         extraState.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
         extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
         extraState.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, content != null ? content : "操作已取消");
+    }
+
+    /**
+     * Cleanup orchestration state on normal-path timeout — clears stale L2_STEP_THREAD_MAP
+     * entry and WAITING state that processOutput() would have handled.
+     *
+     * <p>Clears ALL WAITING keys (WAITING_QUESTION, WAITING_STEP_ID, INTERRUPTION_REASON),
+     * consistent with writeCancelResultToState (cancel path). Safe because this architecture
+     * uses sequential execution: no other step can be "legitimately waiting" while this step
+     * timed out. Not clearing WAITING_STEP_ID would cause a re-entry loop on resume.
+     */
+    private void cleanupStateOnTimeout(ToolContext toolContext, String stepId) {
+        Map<String, Object> extraState = ToolContextHelper.getStateForUpdate(toolContext).orElse(null);
+        if (extraState == null) return;
+        // Remove stepId from L2_STEP_THREAD_MAP
+        if (stepId != null && !stepId.isEmpty()) {
+            @SuppressWarnings("unchecked")
+            Map<String, String> stepThreadMap = (Map<String, String>) extraState.getOrDefault(
+                OrchestrationStateKeys.L2_STEP_THREAD_MAP, new LinkedHashMap<>());
+            if (stepThreadMap.containsKey(stepId)) {
+                if (!(stepThreadMap instanceof LinkedHashMap)) {
+                    stepThreadMap = new LinkedHashMap<>(stepThreadMap);
+                }
+                stepThreadMap.remove(stepId);
+                extraState.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, stepThreadMap);
+            }
+        }
+        // Clear ALL WAITING state — consistent with writeCancelResultToState
+        extraState.put(OrchestrationStateKeys.WAITING_QUESTION, "");
+        extraState.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
+        extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
     }
 
     @Override

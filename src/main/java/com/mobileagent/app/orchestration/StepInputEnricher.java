@@ -51,8 +51,9 @@ public class StepInputEnricher {
     private final SubGraphProperties routingProps;
     private final Map<String, SkillRegistry> domainSkillRegistries;
 
-    /** 缓存 intent → skillName 映射，SKILL 类型步骤用 read_skill 加载 */
-    private Map<String, String> intentSkillNameCache;
+    /** 缓存 intent → skillName 映射，SKILL 类型步骤用 read_skill 加载。
+     *  final + 构造器初始化 — 线程安全（Spring 单例安全发布后只读）。 */
+    private final Map<String, String> intentSkillNameCache;
 
     public StepInputEnricher(DomainServiceRegistry domainServiceRegistry,
                              MemorySessionStateStoreAdapter globalSessionStore,
@@ -64,6 +65,15 @@ public class StepInputEnricher {
         this.orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
         this.routingProps = routingProps;
         this.domainSkillRegistries = domainSkillRegistries != null ? domainSkillRegistries : Map.of();
+
+        // Eagerly initialize intentSkillNameCache from routingProps — thread-safe (final, never mutated)
+        Map<String, String> cache = new HashMap<>();
+        for (SubGraphProperties.SubGraphConfigProps props : routingProps.getIntents()) {
+            if (props.getName() != null && props.getSkillName() != null) {
+                cache.put(props.getName(), props.getSkillName());
+            }
+        }
+        this.intentSkillNameCache = cache;
     }
 
     // ==================== L1 Context Adoption (Step-Level) ====================
@@ -363,14 +373,6 @@ public class StepInputEnricher {
 
     /** 获取 SKILL 意图对应的 skill 名（如 WEALTH_PLANNING_REPORT → WEALTH_PLANNING_REPORT）*/
     String getSkillName(String intent) {
-        if (intentSkillNameCache == null) {
-            intentSkillNameCache = new HashMap<>();
-            for (SubGraphProperties.SubGraphConfigProps props : routingProps.getIntents()) {
-                if (props.getName() != null && props.getSkillName() != null) {
-                    intentSkillNameCache.put(props.getName(), props.getSkillName());
-                }
-            }
-        }
         return intentSkillNameCache.get(intent);
     }
 
