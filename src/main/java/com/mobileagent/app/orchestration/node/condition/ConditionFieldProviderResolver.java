@@ -1,4 +1,4 @@
-package com.mobileagent.app.orchestration.condition;
+package com.mobileagent.app.orchestration.node.condition;
 
 import com.mobileagent.app.data.SubGraphProperties;
 import lombok.extern.slf4j.Slf4j;

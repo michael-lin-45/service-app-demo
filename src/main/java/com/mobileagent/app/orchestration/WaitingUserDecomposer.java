@@ -127,7 +127,7 @@ public class WaitingUserDecomposer {
             }
             OverAllState graphState = snapshot.state();
 
-            List<?> stepsRaw = (List<?>) graphState.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+            List<?> existingSteps = (List<?>) graphState.value(OrchestrationStateKeys.STEPS).orElse(List.of());
             int currentIdx = (int) graphState.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
             String waitingQuestion = (String) graphState.value(OrchestrationStateKeys.WAITING_QUESTION).orElse("");
 
@@ -137,8 +137,8 @@ public class WaitingUserDecomposer {
                 .value(OrchestrationStateKeys.STEP_RESULTS).orElse(new LinkedHashMap<>());
 
             StringBuilder stepList = new StringBuilder();
-            for (int i = 0; i < stepsRaw.size(); i++) {
-                Object obj = stepsRaw.get(i);
+            for (int i = 0; i < existingSteps.size(); i++) {
+                Object obj = existingSteps.get(i);
                 OrchestrationStep step = StepFinder.cast(obj);
                 if (step != null) {
                     stepList.append("- index=").append(i)

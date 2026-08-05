@@ -99,7 +99,7 @@ public class L1InterruptScanner {
             }
         }
         summary.append("\n注意：被领养意图的 rewrittenInput 只需写用户本次输入中与该意图相关的内容，" +
-            "中断提问和用户历史交互会在步骤执行前由系统自动合并补全。");
+                "中断提问和用户历史交互会在步骤执行前由系统自动合并补全。");
 
         log.info("[L1InterruptScanner.scan] Found {} L1 interrupts across all domains", allInterrupts.size());
         return new L1InterruptScanResult(summary.toString(), null);

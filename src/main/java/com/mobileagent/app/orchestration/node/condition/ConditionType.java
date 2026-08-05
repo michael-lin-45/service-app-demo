@@ -1,4 +1,4 @@
-package com.mobileagent.app.orchestration.condition;
+package com.mobileagent.app.orchestration.node.condition;
 
 /**
  * Condition type classification — determines evaluation strategy.

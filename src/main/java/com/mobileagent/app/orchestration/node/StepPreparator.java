@@ -1,4 +1,4 @@
-package com.mobileagent.app.orchestration;
+package com.mobileagent.app.orchestration.node;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 
@@ -69,22 +69,21 @@ public class StepPreparator {
     public Map<String, Object> prepareStep(OverAllState state) {
         Map<String, Object> updates = new LinkedHashMap<>();
 
-        String orchStatus = state.value(OrchestrationStateKeys.ORCH_STATUS, "");
         @SuppressWarnings("unchecked")
-        List<?> stepsRaw = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+        List<?> existingSteps = (List<?>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
 
         // ===== 1. REPLANNING merge: planNode just re-planned — delegated to ReplanExecutor =====
-        Map<String, Object> replanUpdates = replanExecutor.handleReplanning(state, stepsRaw);
+        Map<String, Object> replanUpdates = replanExecutor.handleReplanning(state, existingSteps);
         if (!replanUpdates.isEmpty()) {
             return replanUpdates;
         }
 
         // ===== 2. Parse plan into STEPS on first call =====
-        if ((stepsRaw == null || stepsRaw.isEmpty()) && state.value(OrchestrationStateKeys.ORCH_PLAN).isPresent()) {
+        if ((existingSteps == null || existingSteps.isEmpty()) && state.value(OrchestrationStateKeys.ORCH_PLAN).isPresent()) {
             List<OrchestrationStep> parsedSteps = planParser.parsePlanIntoSteps(state);
             if (parsedSteps != null && !parsedSteps.isEmpty()) {
                 updates.put(OrchestrationStateKeys.STEPS, parsedSteps);
-                stepsRaw = parsedSteps;
+                existingSteps = parsedSteps;
                 log.info("[StepPreparator] Parsed {} steps from orch_plan", parsedSteps.size());
             } else {
                 log.warn("[StepPreparator] orch_plan present but failed to parse steps — aborting");
@@ -99,21 +98,21 @@ public class StepPreparator {
         // via _cancelSignal → cancelExecution), release L1 ActiveAgentInfo, then clear the key.
         // Steps stay PENDING (not CANCELLED) so L2GraphTool can execute the cancel flow.
         @SuppressWarnings("unchecked")
-        List<Map<String, String>> cancelledL1Raw = (List<Map<String, String>>)
+        List<Map<String, String>> cancelledL1Intents = (List<Map<String, String>>)
             state.value(OrchestrationStateKeys.CANCELLED_L1_INTENTS).orElse(null);
-        if (cancelledL1Raw != null && !cancelledL1Raw.isEmpty()) {
-            l1CancelIntentProcessor.processCancelledL1Intents(state, cancelledL1Raw, stepsRaw, updates);
+        if (cancelledL1Intents != null && !cancelledL1Intents.isEmpty()) {
+            l1CancelIntentProcessor.processCancelledL1Intents(state, cancelledL1Intents, existingSteps, updates);
             updates.put(OrchestrationStateKeys.CANCELLED_L1_INTENTS, List.of()); // clear after processing
             if (!updates.containsKey(OrchestrationStateKeys.STEPS)) {
-                updates.put(OrchestrationStateKeys.STEPS, stepsRaw);
+                updates.put(OrchestrationStateKeys.STEPS, existingSteps);
             }
         }
 
         // ===== 4. Get current step =====
         int currentIndex = (int) state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX).orElse(0);
         @SuppressWarnings("unchecked")
-        List<Object> stepsRawObj = (List<Object>) stepsRaw;
-        OrchestrationStep step = StepFinder.findAtIndex(stepsRawObj, currentIndex).orElse(null);
+        List<Object> stepsAsObjects = (List<Object>) existingSteps;
+        OrchestrationStep step = StepFinder.findAtIndex(stepsAsObjects, currentIndex).orElse(null);
         if (step == null) {
             log.warn("[StepPreparator.prepareStep] No step at index {}, cannot prepare", currentIndex);
             return Map.of(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
@@ -163,7 +162,7 @@ public class StepPreparator {
         // Execute enrichment pipeline (rewrittenInput fallback + boundary + context + skill + L1)
         String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
         String enrichedInput = stepInputEnricher.executeEnrichmentPipeline(
-            stepsRaw, step, initialInput, state, sessionId, updates, skipBoundary);
+            existingSteps, step, initialInput, state, sessionId, updates, skipBoundary);
 
         // 7. Resume 上下文注入 — L2 Graph 与 Skill 的架构差异决定了不同的 resume 策略
         //
@@ -216,7 +215,7 @@ public class StepPreparator {
         updates.put("messages", List.of(new UserMessage(enrichedInput)));
         // ★ 打印 ReactAgent 收到的完整任务（调试必备）— 全文不截断
         log.info("[StepPreparator] ========== ReactAgent TASK for stepId={} intent={} ==========", step.getStepId(), step.getIntent());
-        log.info("[StepPreparator]   agent={}  step {}/{}", step.getDomain().toLowerCase() + "_agent", step.getIndex() + 1, stepsRaw.size());
+        log.info("[StepPreparator]   agent={}  step {}/{}", step.getDomain().toLowerCase() + "_agent", step.getIndex() + 1, existingSteps.size());
         log.debug("[StepPreparator]   enrichedInput ({} chars):\n{}", enrichedInput.length(), enrichedInput);
         log.info("[StepPreparator] ========== END TASK ==========");
 
@@ -226,14 +225,14 @@ public class StepPreparator {
         updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.RUNNING.name());
         updates.put(OrchestrationStateKeys.AGENT_NAME, step.getDomain().toLowerCase() + "_agent");
         updates.put(OrchestrationStateKeys.AGENT_PHASE, "REASONING");
-        updates.put(OrchestrationStateKeys.NEXT_ACTION, describeNextStep(stepsRaw, step));
+        updates.put(OrchestrationStateKeys.NEXT_ACTION, describeNextStep(existingSteps, step));
         updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.EXECUTING.name());
 
         // 8. Mark step as RUNNING
         step.setStatus(StepStatus.RUNNING);
 
         log.info("[StepPreparator.prepareStep] Prepared step {}/{}: domain={} intent={} action={}",
-            step.getIndex(), stepsRaw.size(), step.getDomain(), step.getIntent(),
+            step.getIndex(), existingSteps.size(), step.getDomain(), step.getIntent(),
             step.describe());
 
         return updates;

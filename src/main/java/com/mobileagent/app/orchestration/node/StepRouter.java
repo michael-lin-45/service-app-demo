@@ -1,7 +1,7 @@
-package com.mobileagent.app.orchestration;
+package com.mobileagent.app.orchestration.node;
 
-import com.mobileagent.app.orchestration.condition.ConditionEvaluator;
-import com.mobileagent.app.orchestration.condition.ConditionResult;
+import com.mobileagent.app.orchestration.node.condition.ConditionEvaluator;
+import com.mobileagent.app.orchestration.node.condition.ConditionResult;
 import com.mobileagent.app.orchestration.listener.StepLifecycleEventEmitter;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;

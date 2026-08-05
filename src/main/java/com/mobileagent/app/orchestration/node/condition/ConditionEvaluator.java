@@ -1,4 +1,4 @@
-package com.mobileagent.app.orchestration.condition;
+package com.mobileagent.app.orchestration.node.condition;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.mobileagent.app.orchestration.DomainOutputKeyResolver;
@@ -7,7 +7,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
-import com.mobileagent.app.orchestration.condition.ConditionClassifier.CompoundParts;
+import com.mobileagent.app.orchestration.node.condition.ConditionClassifier.CompoundParts;
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;

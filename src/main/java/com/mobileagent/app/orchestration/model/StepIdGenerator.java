@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * globally unique, which is strictly stronger than session-unique).
  *
  * <p>Initial plan steps use {@code "s-{index}"} format (assigned by
- * {@link com.mobileagent.app.orchestration.PlanParser}) — this generator
+ * {@link com.mobileagent.app.orchestration.node.PlanParser}) — this generator
  * is only for steps inserted at runtime (decompose operations, replanning).
  *
  * <h3>Why not {@code System.nanoTime()}</h3>

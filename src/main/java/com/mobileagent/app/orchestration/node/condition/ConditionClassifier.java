@@ -1,4 +1,4 @@
-package com.mobileagent.app.orchestration.condition;
+package com.mobileagent.app.orchestration.node.condition;
 
 import java.util.List;
 import java.util.regex.Pattern;

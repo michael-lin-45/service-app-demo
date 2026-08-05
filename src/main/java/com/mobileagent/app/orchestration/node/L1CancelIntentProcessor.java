@@ -1,4 +1,4 @@
-package com.mobileagent.app.orchestration;
+package com.mobileagent.app.orchestration.node;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.mobileagent.app.domain.DomainHandler;
@@ -54,15 +54,15 @@ public class L1CancelIntentProcessor {
      * <p>Unified operation: same releaseL1Resources for both cancel and answer scenarios —
      * clear ActiveAgentInfo, preserve L2 checkpoint (GES handles cleanup).
      */
-    public void processCancelledL1Intents(OverAllState state, List<Map<String, String>> cancelledL1Raw,
-                                          List<?> stepsRaw, Map<String, Object> updates) {
+    public void processCancelledL1Intents(OverAllState state, List<Map<String, String>> cancelledL1Intents,
+                                          List<?> existingSteps, Map<String, Object> updates) {
         String sessionId = state.value(OrchestrationStateKeys.SESSION_ID, "");
 
         // Collect cancelled intent names and group by domain
         List<String> cancelledIntentNames = new ArrayList<>();
         Map<String, List<String>> domainToCancelledIntents = new LinkedHashMap<>();
 
-        for (Map<String, String> ci : cancelledL1Raw) {
+                for (Map<String, String> ci : cancelledL1Intents) {
             String intent = ci.get("intent");
             String domain = ci.get("domain");
             String threadId = ci.get("threadId");
@@ -74,7 +74,7 @@ public class L1CancelIntentProcessor {
 
         // 1. Set cancelSignal=true on matching steps + set l2ThreadId from cancelled L1 data
         @SuppressWarnings("unchecked")
-        List<Object> stepsObj = (List<Object>) stepsRaw;
+        List<Object> stepsObj = (List<Object>) existingSteps;
         for (OrchestrationStep step : StepFinder.stream(stepsObj).toList()) {
             if (cancelledIntentNames.contains(step.getIntent())
                     && step.getStatus() != StepStatus.COMPLETED
@@ -82,7 +82,7 @@ public class L1CancelIntentProcessor {
                 step.setCancelSignal(true);
                 step.setRewrittenInput("用户取消该操作");
                 // Set l2ThreadId from cancelled L1 data so L2GraphTool can find the checkpoint to cancel
-                for (Map<String, String> ci : cancelledL1Raw) {
+        for (Map<String, String> ci : cancelledL1Intents) {
                     if (step.getIntent().equals(ci.get("intent")) && ci.get("threadId") != null) {
                         step.setL2ThreadId(ci.get("threadId"));
                         // Also write to L2_STEP_THREAD_MAP
@@ -112,6 +112,6 @@ public class L1CancelIntentProcessor {
         }
 
         log.info("[L1CancelIntentProcessor] Processed {} cancelled L1 intents (cancelSignal set, ActiveAgentInfo released)",
-            cancelledL1Raw.size());
+            cancelledL1Intents.size());
     }
 }
