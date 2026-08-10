@@ -469,17 +469,20 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         if (result.isSuccess()) {
             updates.putAll(filterNonNull(result.getStateUpdates()));
             String fundType = result.getString("fundType");
-            if (result.getInt("matches", 0) == 1 && fundType != null && !"PUBLIC".equals(fundType)) {
+            int matches = result.getInt("matches", 0);
+            if (matches == 1 && fundType != null && !"PUBLIC".equals(fundType)) {
                 String displayName = result.getString("fundName") + "（" + result.getString("fundCode") + "）";
                 updates.put("_outputContent", displayName + "为" + fundType + "类型基金，暂不支持在线购买，请咨询客户经理了解详情。");
-            } else if (result.getInt("matches", 0) > 1) {
+            } else if (matches > 1) {
                 String candidates = result.getData().get("candidates") != null
                         ? result.getData().get("candidates").toString() : "[]";
                 updates.put("_question", formatFundChoiceQuestion(candidates));
+            } else if (matches == 0) {
+                updates.put("_question", "未找到匹配的基金「" + fundName + "」，请确认基金名称或代码后重试。");
             }
         } else {
             updates.put("fundPurchase.resolveMatches", 0);
-            updates.put("_outputContent", "未找到匹配的基金，请确认基金名称或代码后重试。");
+            updates.put("_outputContent", "基金查询失败，请稍后重试。");
         }
         log.info("[Timing] resolveFundNode took {}ms", System.currentTimeMillis() - start);
         return updates;
