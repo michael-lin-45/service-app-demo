@@ -500,9 +500,10 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         result.put("_latestUserInput", "");
         if (userInput != null && !userInput.isEmpty()) {
             String candidates = getStringValue(state, "fundPurchase.resolveCandidates");
-            String selectedCode = matchFundFromCandidates(userInput, candidates);
-            if (selectedCode != null) {
-                result.put("fundPurchase.fundCode", selectedCode);
+            String[] matched = matchFundFromCandidates(userInput, candidates);
+            if (matched != null) {
+                result.put("fundPurchase.fundCode", matched[0]);
+                result.put("fundPurchase.fundName", matched[1]);
             } else {
                 result.put("fundPurchase.fundName", userInput);
             }
@@ -966,7 +967,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         }
     }
 
-    private String matchFundFromCandidates(String userInput, String candidatesJson) {
+    private String[] matchFundFromCandidates(String userInput, String candidatesJson) {
         if (candidatesJson == null || candidatesJson.isEmpty()) return null;
         try {
             var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
@@ -975,12 +976,15 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             // 尝试按序号
             try {
                 int idx = Integer.parseInt(userInput.trim()) - 1;
-                if (idx >= 0 && idx < list.size()) return (String) list.get(idx).get("fundCode");
+                if (idx >= 0 && idx < list.size())
+                    return new String[]{(String) list.get(idx).get("fundCode"), (String) list.get(idx).get("fundName")};
             } catch (NumberFormatException ignored) {}
             // 尝试按 fundCode 或 fundName 匹配
             for (var c : list) {
-                if (userInput.contains((CharSequence) c.get("fundCode")) || userInput.contains((CharSequence) c.get("fundName"))) {
-                    return (String) c.get("fundCode");
+                String code = (String) c.get("fundCode");
+                String name = (String) c.get("fundName");
+                if ((code != null && userInput.contains(code)) || (name != null && userInput.contains(name))) {
+                    return new String[]{code, name};
                 }
             }
         } catch (Exception ignored) {}
