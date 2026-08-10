@@ -474,9 +474,14 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 String displayName = result.getString("fundName") + "（" + result.getString("fundCode") + "）";
                 updates.put("_outputContent", displayName + "为" + fundType + "类型基金，暂不支持在线购买，请咨询客户经理了解详情。");
             } else if (matches > 1) {
-                String candidates = result.getData().get("candidates") != null
-                        ? result.getData().get("candidates").toString() : "[]";
-                updates.put("_question", formatFundChoiceQuestion(candidates));
+                // 从 stateUpdates 取 JSON 字符串（Python json.dumps 生成），不要用 data.candidates.toString()（Java 格式非 JSON）
+                String candidatesJson = getStringValue(state, "fundPurchase.resolveCandidates");
+                if (candidatesJson == null || candidatesJson.isEmpty()) {
+                    // resolveCandidates 还没写入 state，从 updates 里取
+                    Object fromUpdates = updates.get("fundPurchase.resolveCandidates");
+                    candidatesJson = fromUpdates != null ? fromUpdates.toString() : "[]";
+                }
+                updates.put("_question", formatFundChoiceQuestion(candidatesJson));
             } else if (matches == 0) {
                 updates.put("_question", "未找到匹配的基金「" + fundName + "」，请确认基金名称或代码后重试。");
             }
