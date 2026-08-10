@@ -413,11 +413,14 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             updates.put("fundPurchase.agreementsSigned", result.getBool("agreementsSigned"));
             // 检查前置条件（KYC/AML/协议/类别）
             if (!result.getBool("kycPassed") || !result.getBool("amlPassed")) {
-                updates.put("_outputContent", "您的客户身份信息需更新，请到网点办理。");
+                String msg = !result.getBool("kycPassed")
+                        ? "KYC身份认证未通过，请前往柜台完成身份认证。"
+                        : "反洗钱筛查未通过，请咨询客户经理。";
+                updates.put("_outputContent", msg);
             } else if (!result.getBool("agreementsSigned")) {
-                updates.put("_outputContent", "您尚未签署基金交易协议，请先在手机银行完成签署。");
+                updates.put("_outputContent", "您尚未签署基金交易协议，请先在手机银行「基金开户」中完成签署后再购买。");
             } else if ("RESTRICTED".equals(result.getString("customerCategory"))) {
-                updates.put("_outputContent", "您的客户类别受限，请到网点咨询。");
+                updates.put("_outputContent", "您的客户类别当前受限，暂无法购买基金产品。请前往网点咨询客户经理解除限制。");
             } else if (!"valid".equals(result.getString("riskAssessmentStatus"))) {
                 String statusText = "missing".equals(result.getString("riskAssessmentStatus"))
                         ? "您尚未完成风险评估" : "您的风险评估已过期";
@@ -510,6 +513,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     private Map<String, Object> batchEligibilityNode(OverAllState state) {
         long start = System.currentTimeMillis();
         String fundCode = getStringValue(state, "fundPurchase.fundCode");
+        String fundName = getStringValue(state, "fundPurchase.fundName");
         String customerId = customerIdOrFallback(state);
         ScriptExecutor.ScriptResult result = scriptExecutor.execute(SCRIPT,
                 "--action", "eligibility_batch", "--customer-id", customerId,
@@ -517,17 +521,22 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         Map<String, Object> updates = new HashMap<>();
         if (result.isSuccess()) {
             updates.putAll(filterNonNull(result.getStateUpdates()));
+            String displayName = (fundName != null ? fundName : "") + "（" + (fundCode != null ? fundCode : "") + "）";
             if (!result.getBool("isOnSale")) {
-                updates.put("_outputContent", "该基金当前暂不支持购买。");
+                String salesStatus = result.getString("salesStatus");
+                updates.put("_outputContent", displayName + "当前状态为「" + (salesStatus != null ? salesStatus : "暂停申购")
+                        + "」，暂不支持购买。您可以选择其他基金产品，或稍后再试。");
             } else if (!"matched".equals(result.getString("suitabilityResult"))) {
                 String suit = result.getString("suitabilityResult");
+                String riskLevel = result.getString("riskLevel");
                 String msg = "mismatched".equals(suit)
-                        ? "该基金风险等级高于您的风险承受能力，无法继续购买。"
-                        : "无法评估适当性，请稍后重试或联系客服。";
+                        ? displayName + "的风险等级为" + (riskLevel != null ? riskLevel : "未知")
+                        + "，高于您的风险承受能力，无法购买。建议选择风险等级较低的产品，或前往手机银行重新进行风险评估。"
+                        : "暂时无法评估适当性，请稍后重试或联系客服。";
                 updates.put("_outputContent", msg);
             }
         } else {
-            updates.put("_outputContent", "准入评估失败，请稍后重试。");
+            updates.put("_outputContent", "系统查询失败，请稍后重试。");
         }
         log.info("[Timing] batchEligibilityNode took {}ms (suit={})", System.currentTimeMillis() - start,
                 result.isSuccess() ? result.getString("suitabilityResult") : "ERROR");
@@ -689,7 +698,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 "--action", "perform_auth", "--customer-id", customerId);
         Map<String, Object> result = new HashMap<>();
         if (!authResult.isSuccess() || !"SUCCESS".equals(authResult.getString("authStatus"))) {
-            result.put("_outputContent", "身份验证失败，请通过其他渠道完成购买。");
+            result.put("_outputContent", "身份验证失败，请重试或前往柜台办理。");
             result.put("_isFinal", true);
             log.info("[Timing] authNode took {}ms (FAILED)", System.currentTimeMillis() - start);
             return result;
@@ -719,7 +728,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             ScriptExecutor.ScriptResult saleCheck = scriptExecutor.execute(SCRIPT,
                     "--action", "get_sale_facts", "--customer-id", customerId, "--fund-code", fundCode);
             if (!saleCheck.isSuccess() || !saleCheck.getBool("isOnSale")) {
-                result.put("_outputContent", "该基金已暂停申购，无法提交。");
+                result.put("_outputContent", "该基金在提交时已不可购买，请稍后重试或选择其他基金。");
                 result.put("_isFinal", true);
                 log.warn("[Timing] submitNode took {}ms (FUND_NOT_ON_SALE)", System.currentTimeMillis() - start);
                 return result;
@@ -730,7 +739,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 "--confirmation-id", previewRef != null ? previewRef : "",
                 "--auth-id", authId != null ? authId : "");
         if (!submitResult.isSuccess()) {
-            result.put("_outputContent", "提交结果不确定，请通过手机银行APP或客服热线确认订单状态。");
+            result.put("_outputContent", "订单提交失败，请通过手机银行APP确认订单状态或联系客服。");
             result.put("_isFinal", true);
             log.warn("[Timing] submitNode took {}ms (FAILED)", System.currentTimeMillis() - start);
             return result;
@@ -798,7 +807,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         Map<String, Object> result = new HashMap<>();
         String existingOutput = getStringValue(state, "_outputContent");
         if (existingOutput == null || existingOutput.isEmpty()) {
-            result.put("_outputContent", "购买流程未通过合规检查，已终止。");
+            result.put("_outputContent", "很抱歉，基金购买未能完成。如有疑问，请咨询客户经理或拨打客服热线。");
         }
         result.put("_isFinal", true);
         return result;
