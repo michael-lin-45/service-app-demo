@@ -52,8 +52,7 @@ execute_script_stateful(command="python scripts/wealth/FUND_PURCHASE/fund_purcha
 ```
 
 - `isOnSale=true` → 继续第三步
-- `isOnSale=false` → 输出以下内容（包含基金名+状态+建议），然后**停止**：
-  "{fundName}（{fundCode}）当前状态为「{salesStatus}」，暂不支持购买。您可以选择其他基金产品，或稍后再试。"
+- `isOnSale=false` → 输出"该基金当前暂不支持购买"，然后**停止**
 
 ### 第三步：检查客户前置条件
 ```
@@ -61,20 +60,19 @@ execute_script_stateful(command="python scripts/wealth/FUND_PURCHASE/fund_purcha
 ```
 
 根据返回判断：
-- `agreementsSigned=false` → 输出"您尚未签署基金交易协议，请先在手机银行「基金开户」中完成签署后再购买。"，然后**停止**
-- `customerCategory=RESTRICTED` → 输出"您的客户类别当前受限，暂无法购买基金产品。请前往网点咨询客户经理解除限制。"，然后**停止**
+- `agreementsSigned=false` → 输出"您尚未签署基金交易协议，请先在手机银行完成签署"，然后**停止**
+- `customerCategory=RESTRICTED` → 输出"您的客户类别受限，请到网点咨询"，然后**停止**
 - `riskAssessmentStatus=valid` → 继续第四步
-- `riskAssessmentStatus≠valid` → 输出"您的风险评估状态异常，请先完成风险评估后再购买。"，然后**停止**
+- `riskAssessmentStatus≠valid` → 输出"您的风险评估状态异常，请先完成风险评估"，然后**停止**
 
 ### 第四步：评估适当性
 ```
 execute_script_stateful(command="python scripts/wealth/FUND_PURCHASE/fund_purchase.py --action evaluate_suitability --customer-id {customerId} --fund-code {fundCode}")
 ```
 
-- `result=matched` → 输出"适当性评估通过，可以继续购买。"，然后**停止**
-- `result=mismatched` → 输出以下内容（包含基金名+风险等级+建议），然后**停止**：
-  "{fundName}（{fundCode}）的风险等级为{riskLevel}，高于您的风险承受能力，无法购买。建议选择风险等级较低的产品，或前往手机银行重新进行风险评估。"
-- `result=unknown` → 输出"暂时无法评估适当性，请稍后重试或联系客服。"，然后**停止**
+- `result=matched` → 输出"适当性评估通过，可以继续购买"，然后**停止**
+- `result=mismatched` → 输出"该基金风险等级高于您的风险承受能力，无法继续购买"，然后**停止**
+- `result=unknown` → 输出"无法评估适当性，请稍后重试或联系客服"，然后**停止**
 
 **⚠️ 第四步是最后一步。调用 evaluate_suitability 后，输出结果文本并立即停止。不要重复调用任何工具。**
 
