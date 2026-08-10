@@ -132,6 +132,17 @@ public class ModelConfig {
         return buildChatClient(chatModel);
     }
 
+    // ==================== wealthPurchase: L2 理财产品购买(ReactAgent Skill) ====================
+
+    @Bean("wealthPurchaseChatModel")
+    public ChatModel wealthPurchaseChatModel(
+            @Value("${models.wealth-purchase.base-url}") String baseUrl,
+            @Value("${models.wealth-purchase.api-key}") String apiKey,
+            @Value("${models.wealth-purchase.model}") String model) {
+        log.info("[ModelConfig] wealthPurchaseChatModel: baseUrl={}, model={}", baseUrl, model);
+        return buildChatModel(baseUrl, apiKey, model);
+    }
+
     // ==================== chat: L1 闲聊 ====================
 
     @Bean("chatChatModel")

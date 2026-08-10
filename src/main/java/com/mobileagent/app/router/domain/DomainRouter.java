@@ -128,8 +128,9 @@ public class DomainRouter {
             return result;
 
         } catch (Exception e) {
-            log.error("[DomainRouter] LLM call failed, defaulting to CHAT", e);
-            return new DomainResult("CHAT", null, null);
+            String lastDomain = globalSessionStore.getLastDomain(sessionId);
+            log.warn("[DomainRouter] LLM parse failed, falling back to lastDomain={} (input='{}')", lastDomain, userInput);
+            return new DomainResult(lastDomain != null ? lastDomain : "CHAT", null, null);
         }
     }
 

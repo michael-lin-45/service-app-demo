@@ -268,22 +268,24 @@ public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
     }
 
     private Map<String, Object> executeRiskAssessmentNode(OverAllState state) {
-        String ageRange = getStringValue(state, "risk.ageRange");
-        String incomeStability = getStringValue(state, "risk.incomeStability");
-        String investmentExperience = getStringValue(state, "risk.investmentExperience");
-        String lossTolerance = getStringValue(state, "risk.lossTolerance");
+        // 复用 RiskAssessmentSubgraphBuilder 的评分逻辑（Python + SQLite）
+        String customerId = getStringValue(state, "fundPurchase.customerId");
+        if (customerId == null || customerId.isEmpty()) customerId = "沈砚";
 
-        log.info("[RiskAssessmentGraph.executeRiskAssessment] ageRange={}, incomeStability={}, investmentExperience={}, lossTolerance={}",
-                ageRange, incomeStability, investmentExperience, lossTolerance);
-
-        MockBankingService.RiskAssessmentResult assessResult = mockBankingService.riskAssessment(
-                ageRange, incomeStability, investmentExperience, lossTolerance);
+        String scriptPath = "scripts/wealth/FUND_PURCHASE/fund_purchase.py";
+        ScriptExecutor scriptExecutor = new ScriptExecutor(System.getProperty("user.dir"));
+        Map<String, Object> scoringResult = RiskAssessmentSubgraphBuilder.scoreRisk(
+                state, scriptExecutor, scriptPath, customerId);
 
         Map<String, Object> result = new HashMap<>();
-        result.put("_outputContent", assessResult.message());
+        result.putAll(scoringResult);
+
+        String riskLevel = scoringResult.get("fundPurchase.customerRiskLevel") != null
+                ? scoringResult.get("fundPurchase.customerRiskLevel").toString() : "未知";
+        result.put("_outputContent", "您的风险评估已完成，风险等级：" + riskLevel + "。");
         result.put("_outputType", "TEXT");
         result.put("_isFinal", true);
-        result.put("_summaryContent", assessResult.summary());
+        result.put("_summaryContent", "WEALTH_RISK_ASSESSMENT: riskLevel=" + riskLevel);
         return result;
     }
 

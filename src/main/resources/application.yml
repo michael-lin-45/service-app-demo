@@ -35,6 +35,11 @@ models:
     base-url: ${WEALTH_INTERPRET_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # 理财解读模型API地址
     api-key: ${WEALTH_INTERPRET_API_KEY:REDACTED_WP104}                # 理财解读模型API密钥
     model: ${WEALTH_INTERPRET_MODEL:qwen-plus}                                               # 理财解读模型名称
+  # L2 理财产品购买 - ReactAgent Skill 节点使用，需要强指令遵循能力（多步工具调用 + l2_ask_user）
+  wealth-purchase:
+    base-url: ${WEALTH_PURCHASE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # 理财购买模型API地址
+    api-key: ${WEALTH_PURCHASE_API_KEY:REDACTED_WP104}                # 理财购买模型API密钥
+    model: ${WEALTH_PURCHASE_MODEL:qwen3.7-max}                                             # 理财购买模型名称
   # Orchestration Planner模型 - 多意图规划需要较强的推理能力
   orch-planner:
     base-url: ${ORCH_PLANNER_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # 编排规划模型API地址
@@ -50,6 +55,15 @@ models:
     base-url: ${DECOMPOSE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # 拆解模型API地址
     api-key: ${DECOMPOSE_API_KEY:REDACTED_WP104}                # 拆解模型API密钥
     model: ${DECOMPOSE_MODEL:qwen3.7-max}                                           # 拆解模型名称
+
+# ==================== 银行客户配置 ====================
+# 当前从 yml 配置读取，后续重构为 sessionId 关联用户身份
+banking:
+  customer:
+    name: ${BANKING_CUSTOMER_NAME:沈砚}
+    customer-id: ${BANKING_CUSTOMER_ID:沈砚}
+    customer-type: NATURAL_RETAIL
+    channel: MOBILE_BANKING
 
 # ==================== 路由配置 ====================
 # 绑定到 SubGraphProperties, 新增领域只需改yml不动Java
