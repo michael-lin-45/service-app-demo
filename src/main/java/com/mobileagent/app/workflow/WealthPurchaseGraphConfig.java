@@ -528,9 +528,9 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                         + "」，暂不支持购买。您可以选择其他基金产品，或稍后再试。");
             } else if (!"matched".equals(result.getString("suitabilityResult"))) {
                 String suit = result.getString("suitabilityResult");
-                String riskLevel = result.getString("riskLevel");
+                String fundLevel = result.getString("fundLevel");
                 String msg = "mismatched".equals(suit)
-                        ? displayName + "的风险等级为" + (riskLevel != null ? riskLevel : "未知")
+                        ? displayName + "的风险等级为" + (fundLevel != null ? fundLevel : "未知")
                         + "，高于您的风险承受能力，无法购买。建议选择风险等级较低的产品，或前往手机银行重新进行风险评估。"
                         : "暂时无法评估适当性，请稍后重试或联系客服。";
                 updates.put("_outputContent", msg);
