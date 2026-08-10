@@ -678,14 +678,19 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     // ==================== confirmation ReactAgent ====================
 
     private Map<String, Object> prepareConfirmationInputNode(OverAllState state) {
+        String fundName = getStringValue(state, "fundPurchase.fundName");
+        String amount = getStringValue(state, "fundPurchase.amount");
+        String accountLabel = getStringValue(state, "fundPurchase.accountLabel");
         String input = String.format(
-                "previewRef: %s\npreviewContent: %s\nfundName: %s\namount: %s\naccountLabel: %s\n"
-                        + "请向客户展示预览并获取精准确认（复述基金名称+金额+账户尾号）。",
-                state.value("fundPurchase.previewRef").orElse(""),
-                state.value("fundPurchase.previewContent").orElse(""),
-                state.value("fundPurchase.fundName").orElse(""),
-                state.value("fundPurchase.amount").orElse(""),
-                state.value("fundPurchase.accountLabel").orElse(""));
+                "previewRef: %s\npreviewContent: %s\n\n=== 客户必须复述以下三要素（值必须完全匹配）===\n"
+                        + "基金名称: %s\n购买金额: %s 元\n扣款账户: %s\n=== 三要素结束 ===\n\n"
+                        + "请向客户展示预览并获取精准确认。\n"
+                        + "客户复述时，三个值必须与上面的完全匹配。金额数值不一致（如预览30000但客户说3000）则不匹配，必须要求重新复述。",
+                getStringValue(state, "fundPurchase.previewRef"),
+                getStringValue(state, "fundPurchase.previewContent"),
+                fundName != null ? fundName : "",
+                amount != null ? amount : "",
+                accountLabel != null ? accountLabel : "");
         Map<String, Object> result = new HashMap<>();
         result.put("messages", List.of(new UserMessage(input)));
         return result;
