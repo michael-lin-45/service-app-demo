@@ -468,13 +468,18 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         Map<String, Object> updates = new HashMap<>();
         if (result.isSuccess()) {
             updates.putAll(filterNonNull(result.getStateUpdates()));
-            if (result.getInt("matches", 0) > 1) {
+            String fundType = result.getString("fundType");
+            if (result.getInt("matches", 0) == 1 && fundType != null && !"PUBLIC".equals(fundType)) {
+                String displayName = result.getString("fundName") + "（" + result.getString("fundCode") + "）";
+                updates.put("_outputContent", displayName + "为" + fundType + "类型基金，暂不支持在线购买，请咨询客户经理了解详情。");
+            } else if (result.getInt("matches", 0) > 1) {
                 String candidates = result.getData().get("candidates") != null
                         ? result.getData().get("candidates").toString() : "[]";
                 updates.put("_question", formatFundChoiceQuestion(candidates));
             }
         } else {
             updates.put("fundPurchase.resolveMatches", 0);
+            updates.put("_outputContent", "未找到匹配的基金，请确认基金名称或代码后重试。");
         }
         log.info("[Timing] resolveFundNode took {}ms", System.currentTimeMillis() - start);
         return updates;
@@ -583,7 +588,9 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         if (result.isSuccess()) {
             updates.putAll(filterNonNull(result.getStateUpdates()));
             int count = result.getInt("count", 0);
-            if (count > 1) {
+            if (count == 0) {
+                updates.put("_outputContent", "未找到可用的扣款账户，请前往网点开通基金交易账户后再购买。");
+            } else if (count > 1) {
                 // 从 stateUpdates 取 Python 脚本写的 JSON 字符串（不是 data 的 Java toString）
                 Object accountsJson = result.getStateUpdates().get("fundPurchase.availableAccounts");
                 String accounts = accountsJson != null ? accountsJson.toString() : null;
@@ -641,6 +648,11 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 String reasons = result.getData().get("reasons") != null
                         ? result.getData().get("reasons").toString() : "验证失败";
                 updates.put("_question", "金额验证失败：" + reasons + "，请重新输入购买金额");
+            } else {
+                String mode = result.getString("mode");
+                if (mode != null && !"transaction_enabled".equals(mode)) {
+                    updates.put("_outputContent", "该基金当前仅支持预览，无法完成交易。请稍后再试或选择其他基金。");
+                }
             }
         } else {
             updates.put("_outputContent", "交易组装失败，请稍后重试。");
