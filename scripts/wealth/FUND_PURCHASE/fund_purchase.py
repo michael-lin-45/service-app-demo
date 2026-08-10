@@ -47,6 +47,22 @@ def resolve_fund(args):
             WHERE fund_code = ? OR fund_name LIKE ? OR fund_short_name LIKE ?
         """, (query, f"%{query}%", f"%{query}%")).fetchall()
 
+        # 模糊匹配兜底：去掉常见后缀后重试
+        if not rows:
+            for suffix in ["基金", "理财产品", "理财", "产品", "指数", "LOF", "A", "C"]:
+                stripped = query
+                if stripped.endswith(suffix) and len(stripped) > len(suffix):
+                    stripped = stripped[:-len(suffix)].strip()
+                    if stripped and stripped != query:
+                        rows = conn.execute("""
+                            SELECT fund_code, fund_name, fund_short_name, fund_type, risk_level,
+                                   is_on_sale, min_amount, fee_rate, nav
+                            FROM fund_product
+                            WHERE fund_code = ? OR fund_name LIKE ? OR fund_short_name LIKE ?
+                        """, (stripped, f"%{stripped}%", f"%{stripped}%")).fetchall()
+                        if rows:
+                            break
+
     if not rows:
         output({"matches": 0, "candidates": []},
                {"fundPurchase.resolveMatches": 0})
