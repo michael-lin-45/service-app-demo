@@ -29,7 +29,7 @@ models:
   chat:
     base-url: ${CHAT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}       # 闲聊模型API地址
     api-key: ${CHAT_API_KEY:REDACTED_WP104}                     # 闲聊模型API密钥
-    model: ${CHAT_MODEL:qwen-turbo}                                                   # 闲聊模型名称(可用更快的turbo)
+    model: ${CHAT_MODEL:qwen-plus}                                                     # 闲聊模型名称(需支持tool calling)
   # L2 理财产品解读 - 流式输出，需要较好的模型生成高质量解读内容
   wealth-interpret:
     base-url: ${WEALTH_INTERPRET_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # 理财解读模型API地址
@@ -119,7 +119,7 @@ routing:
       param-schema: "风险偏好(可选,默认稳健), 关注领域(可选,默认全部)"
       is-write-op: false
       intent-type: CONSULTATION
-      scope: "用户想看理财产品，只要有任何筛选意图(风险偏好/关注领域/模糊倾向)即可筛选；完全无倾向时追问；关键词：筛选/有什么产品/查产品/列一下/看看理财"
+      scope: "用户想浏览/筛选理财产品列表，不执行购买；关键词：筛选/有什么产品/查产品/列一下/看看理财；⚠️ 用户说买/购买/申购 → WEALTH_PURCHASE，不是 WEALTH_FILTER"
     - name: WEALTH_RECOMMEND
       domain: WEALTH
       graph-bean: wealthRecommendGraph
@@ -137,7 +137,7 @@ routing:
       is-write-op: false
       intent-type: CONSULTATION
       streamable: true
-      scope: "理财产品/标的解读，分析具体理财产品的详情"
+      scope: "具体理财产品的解读与详情分析。触发词：解读XX产品、XX产品怎么样、分析XX基金详情。⚠️ 板块/类别层面的宏观比较(如'哪个板块涨得多')、概念/定义类知识问答(如'基金是什么') → 不匹配，应reroute到L0"
     - name: WEALTH_PURCHASE
       domain: WEALTH
       graph-bean: wealthPurchaseGraph
@@ -145,7 +145,7 @@ routing:
       param-schema: "理财产品名称, 购买份额数"
       is-write-op: true
       intent-type: OPERATION
-      scope: "理财产品购买操作，买入指定理财产品的指定份额"
+      scope: "理财产品购买操作；关键词：买/购买/申购/买入/认购；⚠️ 用户说筛选/看看/有什么产品/浏览 → WEALTH_FILTER，不是 WEALTH_PURCHASE"
     - name: WEALTH_RISK_ASSESSMENT
       domain: WEALTH
       graph-bean: riskAssessmentGraph
@@ -191,6 +191,14 @@ routing:
       streamable: true
       scope: "综合分析用户账户资产配置、收支模式、储蓄能力与风险承受力。⚠️用户说'资产分析'、'财务分析'、'收支分析'、'分析一下我的资产/收入/支出'→一定是ACCOUNT_ASSET_ANALYSIS（分析型），不是BILL_ACCOUNT_QUERY（查询型）。前置步骤BILL_ACCOUNT_QUERY已提供近3个月收支概况和资产持仓数据，不需要额外编排BILL_QUERY"
       prerequisites: [BILL_ACCOUNT_QUERY]
+
+    - name: CLARIFY_PENDING
+      domain: CLARIFY
+      description: "对话澄清 — 用户意图模糊，需要通过对话明确需求"
+      intent-type: SKILL
+      streamable: true
+      clarify-peer: true
+      scope: "用户输入包含模糊/半闲聊段落，无法直接映射到具体业务意图。如'帮我回忆一下'、'我之前买过什么来着'、'看看最近涨了没有'"
 
   # 意图消歧组 — 多个意图共享关键词时需要消歧追问
   # 当LLM无法区分具体意图时, 系统向用户追问以明确意图
@@ -374,12 +382,19 @@ orchestration:
       #     description: 查询账户余额（跨域辅助工具）
       output-key: wealth_result
 
+    - name: chat_agent
+      domain: CLARIFY
+      instruction: prompts/chat-dialog.st
+      tool-beans: [memoryQueryTool, askUserTool]
+      output-key: clarify_result
+
   # ★ 不再需要 routing 段 — domain→agent 映射从 agents[].domain + agents[].name 自动推导 ★
 
   global:
     recursion-limit: 50
     timeout-seconds: 300
     orch-max-messages: 10
+    max-clarify-cycles: 6
 
 # ==================== 转账HTTP API配置 ====================
 # 转账L2子图改造为HTTP代理模式，通过此配置指定后端API地址和请求参数

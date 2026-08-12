@@ -111,65 +111,67 @@ public class StepInputEnricher {
         // L1上下文领养（如有）
         try {
             DomainHandler handler = domainServiceRegistry.getHandler(stepDomain);
-            if (handler != null) {
-                L1ContextSnapshot snapshot = handler.collectL1Context(sessionId);
-                if (snapshot != null && !snapshot.isEmpty()) {
-                    // === 1. enrichedInput: 保留原有的文本拼装逻辑 ===
-                    StringBuilder enriched = new StringBuilder(rewrittenInput);
-                    enriched.append("\n\n【L1上下文 — 请将以下信息与上方任务合并改写后再执行】");
+            if (handler == null) {
+                // 无 L1 handler 的域（如 CLARIFY）→ 跳过 L1 上下文领养
+                return rewrittenInput;
+            }
+            L1ContextSnapshot snapshot = handler.collectL1Context(sessionId);
+            if (snapshot != null && !snapshot.isEmpty()) {
+                // === 1. enrichedInput: 保留原有的文本拼装逻辑 ===
+                StringBuilder enriched = new StringBuilder(rewrittenInput);
+                enriched.append("\n\n【L1上下文 — 请将以下信息与上方任务合并改写后再执行】");
 
-                    String l1ThreadId = null; // 只领养与step intent匹配的threadId
+                String l1ThreadId = null; // 只领养与step intent匹配的threadId
 
-                    for (L1ContextSnapshot.ActiveContext ac : snapshot.activeContexts()) {
-                        enriched.append("\n- 域: ").append(ac.domain())
-                                .append(", 意图: ").append(ac.intent());
-                        // 用户交互历史
-                        if (ac.userMessages() != null && !ac.userMessages().isEmpty()) {
-                            enriched.append(", 用户输入: ");
-                            for (String msg : ac.userMessages()) {
-                                enriched.append("\"").append(msg).append("\" ");
-                            }
-                        }
-                        // 中断时的提问
-                        if (ac.lastQuestion() != null && !ac.lastQuestion().isEmpty()) {
-                            enriched.append(", 中断提问: \"").append(ac.lastQuestion()).append("\"");
-                        }
-                        // 只领养与step intent匹配的threadId — 不同intent的checkpoint属于不同子图，不能cross-resume
-                        if (l1ThreadId == null && ac.threadId() != null && !ac.threadId().isEmpty()
-                                && ac.intent() != null && ac.intent().equals(step.getIntent())) {
-                            l1ThreadId = ac.threadId();
+                for (L1ContextSnapshot.ActiveContext ac : snapshot.activeContexts()) {
+                    enriched.append("\n- 域: ").append(ac.domain())
+                            .append(", 意图: ").append(ac.intent());
+                    // 用户交互历史
+                    if (ac.userMessages() != null && !ac.userMessages().isEmpty()) {
+                        enriched.append(", 用户输入: ");
+                        for (String msg : ac.userMessages()) {
+                            enriched.append("\"").append(msg).append("\" ");
                         }
                     }
-                    for (L1ContextSnapshot.SuspendedContext sc : snapshot.suspendedContexts()) {
-                        enriched.append("\n- 域: ").append(sc.domain())
-                                .append(", 挂起意图: ").append(sc.intent());
+                    // 中断时的提问
+                    if (ac.lastQuestion() != null && !ac.lastQuestion().isEmpty()) {
+                        enriched.append(", 中断提问: \"").append(ac.lastQuestion()).append("\"");
                     }
-
-                    // === 2. threadId传递: 设置step.l2ThreadId + L2_STEP_THREAD_MAP ===
-                    if (l1ThreadId != null) {
-                        step.setL2ThreadId(l1ThreadId);
-                        log.info("[StepInputEnricher] L1 threadId inherited: stepId={}, l2ThreadId={}", step.getStepId(), l1ThreadId);
-
-                        // 写入L2_STEP_THREAD_MAP，让L2GraphTool能通过stepThreadMap找到threadId
-                        StepThreadMapHelper.put(updates, StepThreadMapHelper.get(updates, state), step.getStepId(), l1ThreadId);
-                        log.info("[StepInputEnricher] L1 threadId written to L2_STEP_THREAD_MAP: stepId={} → threadId={}", step.getStepId(), l1ThreadId);
+                    // 只领养与step intent匹配的threadId — 不同intent的checkpoint属于不同子图，不能cross-resume
+                    if (l1ThreadId == null && ac.threadId() != null && !ac.threadId().isEmpty()
+                            && ac.intent() != null && ac.intent().equals(step.getIntent())) {
+                        l1ThreadId = ac.threadId();
                     }
-
-                    // === 3. Release L1 ownership — clear ActiveAgentInfo so domain no longer claims ownership ===
-                    // L2 checkpoint is preserved so L2GraphTool can resume it.
-                    // For cancel scenarios, L2GraphTool will set _cancelSignal to let L2 subgraph cancel cleanly,
-                    // then GES auto-clears checkpoint on completion.
-                    List<String> adoptedIntents = snapshot.activeContexts().stream()
-                        .map(L1ContextSnapshot.ActiveContext::intent)
-                        .toList();
-                    handler.releaseL1Resources(sessionId, adoptedIntents);
-
-                    log.info("[StepInputEnricher] L1 context adopted (resume mode): domain={}, adoptedIntents={}, l1ThreadId={}, ActiveAgentInfo released (checkpoint preserved)",
-                        stepDomain, adoptedIntents, l1ThreadId);
-                    log.debug("[StepInputEnricher] enrichWithL1Context: domain={}, rewrittenInput=[{}], enrichedResult=[{}]", stepDomain, rewrittenInput, enriched);
-
-                    return enriched.toString();
                 }
+                for (L1ContextSnapshot.SuspendedContext sc : snapshot.suspendedContexts()) {
+                    enriched.append("\n- 域: ").append(sc.domain())
+                            .append(", 挂起意图: ").append(sc.intent());
+                }
+
+                // === 2. threadId传递: 设置step.l2ThreadId + L2_STEP_THREAD_MAP ===
+                if (l1ThreadId != null) {
+                    step.setL2ThreadId(l1ThreadId);
+                    log.info("[StepInputEnricher] L1 threadId inherited: stepId={}, l2ThreadId={}", step.getStepId(), l1ThreadId);
+
+                    // 写入L2_STEP_THREAD_MAP，让L2GraphTool能通过stepThreadMap找到threadId
+                    StepThreadMapHelper.put(updates, StepThreadMapHelper.get(updates, state), step.getStepId(), l1ThreadId);
+                    log.info("[StepInputEnricher] L1 threadId written to L2_STEP_THREAD_MAP: stepId={} → threadId={}", step.getStepId(), l1ThreadId);
+                }
+
+                // === 3. Release L1 ownership — clear ActiveAgentInfo so domain no longer claims ownership ===
+                // L2 checkpoint is preserved so L2GraphTool can resume it.
+                // For cancel scenarios, L2GraphTool will set _cancelSignal to let L2 subgraph cancel cleanly,
+                // then GES auto-clears checkpoint on completion.
+                List<String> adoptedIntents = snapshot.activeContexts().stream()
+                    .map(L1ContextSnapshot.ActiveContext::intent)
+                    .toList();
+                handler.releaseL1Resources(sessionId, adoptedIntents);
+
+                log.info("[StepInputEnricher] L1 context adopted (resume mode): domain={}, adoptedIntents={}, l1ThreadId={}, ActiveAgentInfo released (checkpoint preserved)",
+                    stepDomain, adoptedIntents, l1ThreadId);
+                log.debug("[StepInputEnricher] enrichWithL1Context: domain={}, rewrittenInput=[{}], enrichedResult=[{}]", stepDomain, rewrittenInput, enriched);
+
+                return enriched.toString();
             }
         } catch (Exception e) {
             log.warn("[StepInputEnricher] L1 context adoption failed for domain={}: {}", stepDomain, e.getMessage());
@@ -322,7 +324,9 @@ public class StepInputEnricher {
 
         String skillName = getSkillName(step.getIntent());
         if (skillName == null) {
-            skillName = step.getIntent(); // 降级：intent 名即 skill 名
+            // 无 skill-name 配置 → 非 SKILL.md 步骤（如 CLARIFY_PENDING）
+            // chatAgent 的指令来自 yml instruction，不注入 SKILL.md
+            return null;
         }
 
         // 从 domainSkillRegistries 读取 SKILL.md fullContent

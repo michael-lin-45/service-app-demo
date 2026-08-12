@@ -82,16 +82,19 @@ public class ConditionEvaluator {
             if (ca == null) continue;
 
             // Check if completedStepId is one of the depended-on steps
+            // If dependsOnStepId is null/empty → no data dependency → evaluate immediately
             String dependsOnStepIds = ca.getDependsOnStepId();
-            if (dependsOnStepIds == null || dependsOnStepIds.isEmpty()) continue;
-            if (!isDependedOnBy(completedStepId, dependsOnStepIds)) continue;
+            if (dependsOnStepIds != null && !dependsOnStepIds.isEmpty()) {
+                if (!isDependedOnBy(completedStepId, dependsOnStepIds)) continue;
 
-            // Check if ALL depended-on steps have completed
-            if (!StepFinder.areDependenciesResolved(dependsOnStepIds, steps)) {
-                log.info("[ConditionEvaluator] Conditional answer not all dependencies met yet: stepId={}, dependsOn={}, completed={}",
-                    step.getStepId(), dependsOnStepIds, completedStepId);
-                continue;
+                // Check if ALL depended-on steps have completed
+                if (!StepFinder.areDependenciesResolved(dependsOnStepIds, steps)) {
+                    log.info("[ConditionEvaluator] Conditional answer not all dependencies met yet: stepId={}, dependsOn={}, completed={}",
+                        step.getStepId(), dependsOnStepIds, completedStepId);
+                    continue;
+                }
             }
+            // null/empty dependsOnStepId → no dependency → fall through to evaluate immediately
 
             // All dependencies met — evaluate condition with scoped results
             ConditionResult conditionResult = evaluateConditionalAnswerCondition(ca, steps, stepResults);

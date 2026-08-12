@@ -59,6 +59,12 @@ public class StreamingModelInterceptor extends ModelInterceptor {
     private final StreamingMode mode;
     /** streamable SKILL 意图集合 — 仅这些意图的 SKILL 步骤会推送流式 CHUNK */
     private final Set<String> streamableIntents;
+    /**
+     * SKILL 模式下，跟踪当前 ReactAgent 循环中是否已见过 tool-call。
+     * 如果已见过 tool-call，则后续的非 tool-call 文本是最终回答（应推送）；
+     * 如果没见过 tool-call，则是工具调用前的推理文本（不应推送给用户）。
+     */
+    private boolean hasSeenToolCallInCurrentLoop = false;
 
     public StreamingModelInterceptor(StepResultSinkRegistry sinkRegistry,
                                         StreamingMode mode,
@@ -99,6 +105,44 @@ public class StreamingModelInterceptor extends ModelInterceptor {
             @SuppressWarnings("unchecked")
             Flux<ChatResponse> chatResponseFlux = (Flux<ChatResponse>) flux;
 
+            // SKILL 模式流式：需要检测是否有 toolCall，有则抑制推理文本
+            // 流式 delta 无法逐 chunk 判断是否有 toolCall（toolCall 信息在流结束时才知道），
+            // 所以 SKILL 模式下使用缓冲策略：先缓冲所有 delta，流结束后判断：
+            //   - 如果最终有 toolCall → 丢弃整轮文本（推理文本）
+            //   - 如果最终无 toolCall → 推送整轮文本（最终回答）
+            if (mode == StreamingMode.SKILL) {
+                StringBuilder buffer = new StringBuilder();
+                boolean[] hadToolCall = {false};
+
+                Flux<ChatResponse> wrappedFlux = chatResponseFlux
+                    .doOnNext(chatResponse -> {
+                        if (chatResponse.getResult() != null
+                                && chatResponse.getResult().getOutput() != null) {
+                            String delta = chatResponse.getResult().getOutput().getText();
+                            if (delta != null && !delta.isEmpty()) {
+                                buffer.append(delta);
+                            }
+                            // 检测 toolCall
+                            if (chatResponse.getResult().getOutput().getToolCalls() != null
+                                    && !chatResponse.getResult().getOutput().getToolCalls().isEmpty()) {
+                                hadToolCall[0] = true;
+                            }
+                        }
+                    })
+                    .doOnComplete(() -> {
+                        // 流结束：如果是最终回答（无 toolCall），推送缓冲的文本
+                        if (!hadToolCall[0] && buffer.length() > 0) {
+                            pushToSink(request, intent, buffer.toString());
+                        } else if (hadToolCall[0]) {
+                            hasSeenToolCallInCurrentLoop = true;
+                            log.debug("[SKILL] Streaming round had toolCall, suppressing {} chars of reasoning text", buffer.length());
+                        }
+                    });
+
+                return ModelResponse.of(wrappedFlux);
+            }
+
+            // THINK 模式流式：直接逐 chunk 推送（PlannerAgent 无工具，所有文本都是思考过程）
             Flux<ChatResponse> wrappedFlux = chatResponseFlux
                 .doOnNext(chatResponse -> {
                     if (chatResponse.getResult() != null
@@ -177,13 +221,36 @@ public class StreamingModelInterceptor extends ModelInterceptor {
         return intent;
     }
 
-    /** SKILL 模式：只推非 tool-call 的 AssistantMessage（最终文本输出）。THINK 模式：全部推送。 */
+    /**
+     * SKILL 模式：只推最终文本输出，不推工具调用前的推理文本。
+     *
+     * <p>ReactAgent 循环中模型调用可能有多轮：
+     * <ol>
+     *   <li>轮1：LLM 输出推理文字 + toolCall → 推理文字不推（用户不需要看分析过程）</li>
+     *   <li>轮2：LLM 输出推理文字 + toolCall → 同上不推</li>
+     *   <li>轮N：LLM 输出最终文本（无 toolCall）→ 推送（这是给用户的最终回答）</li>
+     * </ol>
+     *
+     * <p>判断逻辑：
+     * <ul>
+     *   <li>THINK 模式：全部推送</li>
+     *   <li>SKILL + 含 toolCalls：标记 hasSeenToolCall，不推送</li>
+     *   <li>SKILL + 无 toolCalls + 已见过 toolCall：这是最终回答，推送</li>
+     *   <li>SKILL + 无 toolCalls + 未见过 toolCall：这是首轮推理（无工具的纯对话），推送</li>
+     * </ul>
+     */
     private boolean shouldStream(AssistantMessage am) {
         if (mode == StreamingMode.THINK) {
             return true;
         }
-        // SKILL 模式：过滤中间 tool-call 轮次
-        return am.getToolCalls() == null || am.getToolCalls().isEmpty();
+        // SKILL 模式
+        boolean hasToolCalls = am.getToolCalls() != null && !am.getToolCalls().isEmpty();
+        if (hasToolCalls) {
+            hasSeenToolCallInCurrentLoop = true;
+            return false;  // tool-call 轮次本身不推
+        }
+        // 无 toolCalls：如果是纯对话（没调过工具）或最终回答（调过工具后的最后一轮），都推
+        return true;
     }
 
     /**

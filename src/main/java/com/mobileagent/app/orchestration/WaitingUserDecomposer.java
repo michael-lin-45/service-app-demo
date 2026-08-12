@@ -146,6 +146,7 @@ public class WaitingUserDecomposer {
                         .append(", intent=").append(step.getIntent())
                         .append(", domain=").append(step.getDomain())
                         .append(", status=").append(step.getStatus())
+                        .append(", description=").append(step.getDescription())
                         .append(", rewrittenInput=").append(step.getRewrittenInput());
                     // Append step result for COMPLETED steps — gives LLM actual parameters (receiver, amount, etc.)
                     if (step.getStatus() == StepStatus.COMPLETED) {
@@ -207,6 +208,7 @@ public class WaitingUserDecomposer {
                     op.setDependsOnIntent(opNode.has("dependsOnIntent") && !opNode.get("dependsOnIntent").isNull() ? opNode.get("dependsOnIntent").asText() : null);
                     op.setAnswerIfNotMet(opNode.has("answerIfNotMet") && !opNode.get("answerIfNotMet").isNull() ? opNode.get("answerIfNotMet").asText() : null);
                     op.setOrder(opNode.has("order") && !opNode.get("order").isNull() ? opNode.get("order").asInt() : 1);
+                    op.setInsertBefore(!opNode.has("insertBefore") || opNode.get("insertBefore").isNull() || opNode.get("insertBefore").asBoolean(true));
                     result.getOperations().add(op);
                 }
             }

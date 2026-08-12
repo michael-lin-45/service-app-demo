@@ -55,9 +55,6 @@ public class DecomposeContext {
     /** Set during INSERT step creation */
     private int firstInsertIndex = -1;
 
-    /** Set during INSERT step creation */
-    private String lastInsertedStepIdForAutoResume;
-
     /**
      * Constructor with only the immutable fields.
      */

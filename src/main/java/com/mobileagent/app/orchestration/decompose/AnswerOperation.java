@@ -31,7 +31,7 @@ import org.springframework.stereotype.Component;
  *       <li>condition = null (unconditional → always met)</li>
  *       <li>answerIfMet = op.getContent()</li>
  *       <li>cancelIfNotMet = false</li>
- *       <li>dependsOnStepId = resolveDependsOnStepId(op.getDependsOnIntent()), fallback to last inserted stepId</li>
+ *       <li>dependsOnStepId = resolveDependsOnStepId(op.getDependsOnIntent()), fallback to first INSERT BEFORE stepId</li>
  *     </ul>
  *   </li>
  *   <li>Also update rewrittenInput with op.getContent()</li>

@@ -132,10 +132,31 @@ public class StepRouter {
      * </ul>
      */
     public int findNextPendingStep(List<Object> steps, Map<String, Object> stepResults) {
+        // Find the lowest index among INTERRUPTED steps — steps after it should not execute
+        // until the interrupted step completes (time-ordering: "然后" means after).
+        int interruptedFloor = Integer.MAX_VALUE;
+        for (OrchestrationStep s : StepFinder.stream(steps).toList()) {
+            if (s.getStatus() == StepStatus.INTERRUPTED && s.getIndex() < interruptedFloor) {
+                interruptedFloor = s.getIndex();
+            }
+        }
+
         for (int i = 0; i < steps.size(); i++) {
             OrchestrationStep step = StepFinder.findAtIndex(steps, i).orElse(null);
             if (step == null) continue;
             if (step.getStatus() != StepStatus.PENDING && step.getStatus() != null) continue;
+
+            // Skip PENDING steps whose index is after an INTERRUPTED step —
+            // the interrupted step must complete first (time-ordering constraint).
+            // EXCEPTION: INSERT BEFORE (打岔) steps are exempt — they execute
+            // BEFORE the INTERRUPTED step resumes, so interruptedFloor doesn't apply.
+            if (interruptedFloor != Integer.MAX_VALUE && step.getIndex() > interruptedFloor
+                    && !step.isInsertBefore()) {
+                log.info("[StepRouter.findNextPendingStep] Step {} (stepId={}) DEFERRED — INTERRUPTED step at index={} must complete first",
+                    i, step.getStepId(), interruptedFloor);
+                continue;
+            }
+
             if (!StepFinder.areDependenciesResolved(step.getDependsOnStepIds(), steps)) {
                 log.info("[StepRouter.findNextPendingStep] Step {} (stepId={}) SKIPPED — dependency not met (dependsOnStepIds={})",
                     i, step.getStepId(), step.getDependsOnStepIds());

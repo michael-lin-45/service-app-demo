@@ -56,6 +56,8 @@ public class SubGraphProperties {
         private List<String> providesFields = new ArrayList<>();
         /** 是否支持流式输出 — 仅 SKILL 类型意图有效。设为 true 时，ReactAgent 的推理过程逐 token 推送到前端 */
         private boolean streamable;
+        /** C2 fix: 标记为 clarify-peer 步骤 — 绕过 decompose、触发 REPLANNING/complete 路由、排除出 PENDING 业务步骤计数 */
+        private boolean clarifyPeer;
     }
 
     @Data

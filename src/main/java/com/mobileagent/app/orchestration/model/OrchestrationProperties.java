@@ -80,6 +80,8 @@ public class OrchestrationProperties {
         private String outputKey;
         /** Skills配置 — 启用 Spring AI Alibaba Skills 框架（read_skill/search_skills/disable_skill + SkillsInterceptor） */
         private SkillsConfig skills;
+        /** Spring Bean 名列表 — 引用已注册的 ToolCallback bean，用于非 L2GraphTool 的工具（如 MemoryQueryTool、AskUserTool） */
+        private List<String> toolBeans = new ArrayList<>();
     }
 
     // ==================== Skills 配置 ====================
@@ -114,5 +116,7 @@ public class OrchestrationProperties {
         private int timeoutSeconds = 300;
         /** 编排层获取对话历史的条数（用于PlannerAgent解析指代，如"刚才推荐的"） */
         private int orchMaxMessages = 6;
+        /** 同一编排中最多连续 CLARIFY 步骤数（循环防护） */
+        private int maxClarifyCycles = 6;
     }
 }

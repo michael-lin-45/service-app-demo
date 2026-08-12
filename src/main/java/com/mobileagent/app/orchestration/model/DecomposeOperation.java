@@ -14,4 +14,8 @@ public class DecomposeOperation {
     private String dependsOnIntent;
     private String answerIfNotMet;
     private int order;
+    // INSERT BEFORE (打岔): execute before INTERRUPTED step resumes → exempt from interruptedFloor
+    // INSERT AFTER (顺便): execute after INTERRUPTED step completes → subject to interruptedFloor
+    // Default: true — all INSERTs default to INSERT BEFORE (backward compatible)
+    private boolean insertBefore = true;
 }

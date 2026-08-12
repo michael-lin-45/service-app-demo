@@ -41,7 +41,7 @@ import java.util.stream.Collectors;
  *   <li>Sort ops by order</li>
  *   <li>Pass 1: CANCEL_ALL, CANCEL, INSERT (via strategies)</li>
  *   <li>createInsertedSteps — batch-create steps from context.getInsertOps()</li>
- *   <li>setupInsertAutoResume — set ConditionalAnswer on INTERRUPTED step</li>
+ *   <li>setConditionDependencyOnInsert — set ConditionalAnswer on INTERRUPTED step</li>
  *   <li>Pass 2: ANSWER, CONDITION, MERGE (via strategies)</li>
  *   <li>resortPendingSteps — re-sort by LLM order</li>
  *   <li>checkAtLeastOneApplied — sanity check</li>
@@ -105,9 +105,15 @@ public class DecomposeOperationExecutor {
         // 3. createInsertedSteps — batch-create steps from context.getInsertOps()
         createInsertedSteps(context);
 
+        // 3b. Promote INSERT AFTER → INSERT BEFORE when CONDITION depends on it.
+        // If a CONDITION op has dependsOnIntent pointing to an INSERT AFTER step,
+        // that INSERT must execute before the INTERRUPTED step resumes
+        // (otherwise the condition can't be evaluated → deadlock).
+        promoteConditionDependenciesToInsertBefore(context, ops);
+
         // 4. Pass 2: strategies with pass() == 2 (ANSWER, CONDITION, MERGE)
-        //    MUST run before setupInsertAutoResume so that ANSWER/CONDITION can set
-        //    ConditionalAnswer first, then setupInsertAutoResume merges the INSERT dependency.
+        //    MUST run before setConditionDependencyOnInsert so that ANSWER/CONDITION can set
+        //    ConditionalAnswer first, then setConditionDependencyOnInsert merges the INSERT dependency.
         //    If reversed, ANSWER would overwrite the auto-resume ConditionalAnswer.
         for (DecomposeOperation op : ops) {
             String type = op.getType();
@@ -118,8 +124,8 @@ public class DecomposeOperationExecutor {
             }
         }
 
-        // 6. setupInsertAutoResume — merge INSERT dependency into ConditionalAnswer
-        setupInsertAutoResume(context);
+        // 6. setConditionDependencyOnInsert — merge INSERT dependency into ConditionalAnswer
+        setConditionDependencyOnInsert(context);
 
         // 7. resortPendingSteps — re-sort by LLM order
         resortPendingSteps(context, ops);
@@ -211,7 +217,6 @@ public class DecomposeOperationExecutor {
 
         int insertPos = context.getCurrentIdx() + 1; // after INTERRUPTED step
         int firstInsertIndex = -1;
-        String lastInsertedStepIdForAutoResume = null;
         for (DecomposeOperation op : insertOps) {
             // CLARIFY 操作的 intent 为 null（LLM 输出 type=CLARIFY 时不设 intent），
             // 但创建步骤需要 intent → 强制设为 CLARIFY_PENDING
@@ -226,9 +231,11 @@ public class DecomposeOperationExecutor {
                 continue;
             }
             stepsMutable.add(insertPos, newStep);
-            if (firstInsertIndex < 0) firstInsertIndex = insertPos;
+            // Propagate insertBefore from DecomposeOperation to step
+            newStep.setInsertBefore(op.isInsertBefore());
+            // firstInsertIndex tracks the first INSERT BEFORE step (for routing + interruptedFloor exemption)
+            if (firstInsertIndex < 0 && op.isInsertBefore()) firstInsertIndex = insertPos;
             context.getInsertedIntentToStepId().put(intentName, newStep.getStepId());
-            lastInsertedStepIdForAutoResume = newStep.getStepId();
             insertPos++;
 
             // Transfer condition and dependsOnStepIds from DecomposeOperation to the new step.
@@ -247,12 +254,52 @@ public class DecomposeOperationExecutor {
         }
 
         context.setFirstInsertIndex(firstInsertIndex);
-        context.setLastInsertedStepIdForAutoResume(lastInsertedStepIdForAutoResume);
 
         // Re-index all steps
         List<OrchestrationStep> indexed = StepFinder.stream(stepsMutable).toList();
         for (int i = 0; i < indexed.size(); i++) {
             indexed.get(i).setIndex(i);
+        }
+    }
+
+    /**
+     * Promote INSERT AFTER steps to INSERT BEFORE when a CONDITION operation depends on them.
+     *
+     * <p>If a CONDITION op has {@code dependsOnIntent} pointing to an INSERT AFTER step,
+     * that INSERT must execute before the INTERRUPTED step resumes — otherwise the condition
+     * can't be evaluated (the depended-on step's result isn't available) → deadlock.
+     *
+     * <p>After promotion, recalculate {@code firstInsertIndex} if the promoted step
+     * now has a lower index than the current firstInsertIndex.
+     */
+    private void promoteConditionDependenciesToInsertBefore(DecomposeContext context, List<DecomposeOperation> ops) {
+        for (DecomposeOperation op : ops) {
+            if (!"CONDITION".equals(op.getType())) continue;
+            String depIntent = op.getDependsOnIntent();
+            if (depIntent == null || depIntent.isEmpty()) continue;
+
+            // Handle comma-separated dependsOnIntent (e.g., "BILL_QUERY,WEALTH_FILTER")
+            for (String singleIntent : depIntent.split(",")) {
+                String trimmed = singleIntent.trim();
+                if (trimmed.isEmpty()) continue;
+                String depStepId = context.getInsertedIntentToStepId().get(trimmed);
+                if (depStepId == null) continue;
+
+                // Find the step and promote if it's INSERT AFTER
+                for (OrchestrationStep step : StepFinder.stream(context.getStepsMutable()).toList()) {
+                    if (step.getStepId().equals(depStepId) && !step.isInsertBefore()) {
+                        step.setInsertBefore(true);
+                        log.info("[DecomposeOperationExecutor] Promoted INSERT AFTER → INSERT BEFORE for CONDITION dependency: stepId={}, intent={}, dependsOnIntent={}",
+                            step.getStepId(), step.getIntent(), trimmed);
+
+                        // Recalculate firstInsertIndex if promoted step has lower index
+                        int currentFirst = context.getFirstInsertIndex();
+                        if (currentFirst < 0 || step.getIndex() < currentFirst) {
+                            context.setFirstInsertIndex(step.getIndex());
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -276,7 +323,7 @@ public class DecomposeOperationExecutor {
      * as a "fake answer" to the pending question (e.g., "购买多少金额？"), leading the LLM
      * to skip the question and advance to the next step incorrectly.
      */
-    private void setupInsertAutoResume(DecomposeContext context) {
+    private void setConditionDependencyOnInsert(DecomposeContext context) {
         OrchestrationStep interruptedStep = context.getInterruptedStep();
 
         if (interruptedStep == null || context.getInsertOps().isEmpty()) return;
@@ -292,18 +339,27 @@ public class DecomposeOperationExecutor {
             return;
         }
 
-        // Merge INSERT dependency into existing ConditionalAnswer (from CONDITION operation)
-        String lastInsertId = context.getLastInsertedStepIdForAutoResume();
-        if (lastInsertId != null && !lastInsertId.isEmpty()) {
-            String existingDeps = existing.getDependsOnStepId();
-            if (existingDeps == null || existingDeps.isEmpty()) {
-                existing.setDependsOnStepId(lastInsertId);
-            } else if (!existingDeps.contains(lastInsertId)) {
-                existing.setDependsOnStepId(existingDeps + "," + lastInsertId);
+        // dependsOnStepId is set once by ConditionOperation/applyDelayedAnswer (write-once principle).
+        // Only set fallback when null — never append to an already-set dependency.
+        // Appending creates deadlocks: adds steps whose results are irrelevant to condition evaluation,
+        // and those steps may be deferred by interruptedFloor (circular wait).
+        String existingDeps = existing.getDependsOnStepId();
+        if (existingDeps == null || existingDeps.isEmpty()) {
+            // Fallback: use FIRST INSERT step (not last — under interruptedFloor,
+            // only the first INSERT can execute before the INTERRUPTED step resumes).
+            // Use firstInsertIndex (not findFirst on the map) to avoid duplicate-intent overwrite bug.
+            String firstInsertId = StepFinder.findAtIndex(context.getStepsMutable(), context.getFirstInsertIndex())
+                .map(OrchestrationStep::getStepId).orElse(null);
+            if (firstInsertId != null && !firstInsertId.isEmpty()) {
+                existing.setDependsOnStepId(firstInsertId);
             }
+            log.info("[DecomposeOperationExecutor] Set null dependsOnStepId to FIRST INSERT: stepId={}, dependsOnStepId={}",
+                interruptedStep.getStepId(), existing.getDependsOnStepId());
+        } else {
+            // dependsOnStepId already set by ConditionOperation/applyDelayedAnswer — do NOT modify.
+            log.info("[DecomposeOperationExecutor] dependsOnStepId already set (write-once): stepId={}, dependsOnStepId={}",
+                interruptedStep.getStepId(), existingDeps);
         }
-        log.info("[DecomposeOperationExecutor] Merged INSERT dependency into existing ConditionalAnswer: stepId={}, dependsOnStepId={}",
-            interruptedStep.getStepId(), existing.getDependsOnStepId());
     }
 
     // ==================== Post-Pass-2: resort & check ====================
@@ -349,9 +405,14 @@ public class DecomposeOperationExecutor {
                 OrchestrationStep sa = StepFinder.cast(a);
                 OrchestrationStep sb = StepFinder.cast(b);
                 if (sa == null || sb == null) return 0;
+                // Primary sort: insertBefore desc (true before false — 打岔 before 顺便)
+                int beforeCmp = Boolean.compare(sb.isInsertBefore(), sa.isInsertBefore());
+                if (beforeCmp != 0) return beforeCmp;
+                // Secondary sort: order asc (LLM's explicit ordering)
                 Integer orderA = stepOrderMap.get(sa.getStepId());
                 Integer orderB = stepOrderMap.get(sb.getStepId());
                 if (orderA != null && orderB != null) return orderA.compareTo(orderB);
+                // Tertiary sort: index asc (position-based)
                 return Integer.compare(sa.getIndex(), sb.getIndex());
             });
 
@@ -368,7 +429,8 @@ public class DecomposeOperationExecutor {
             if (firstInsertIndex >= 0) {
                 for (int i = currentIdx + 1; i < stepsMutable.size(); i++) {
                     Optional<OrchestrationStep> opt = StepFinder.findAtIndex(stepsMutable, i);
-                    if (opt.isPresent() && context.getInsertedIntentToStepId().containsValue(opt.get().getStepId())) {
+                    if (opt.isPresent() && opt.get().isInsertBefore()
+                            && context.getInsertedIntentToStepId().containsValue(opt.get().getStepId())) {
                         firstInsertIndex = i;
                         break;
                     }
@@ -385,6 +447,10 @@ public class DecomposeOperationExecutor {
      */
     private void checkAtLeastOneApplied(DecomposeContext context) {
         boolean anyApplied = context.isHasImmediateAnswer() || context.getFirstInsertIndex() >= 0;
+        if (!anyApplied) {
+            // Also check for INSERT AFTER steps (insertBefore=false) which firstInsertIndex doesn't track
+            anyApplied = !context.getInsertedIntentToStepId().isEmpty();
+        }
         if (!anyApplied) {
             for (OrchestrationStep s : StepFinder.stream(context.getStepsMutable()).toList()) {
                 if (s.getStatus() == StepStatus.CANCELLED
@@ -440,7 +506,9 @@ public class DecomposeOperationExecutor {
             updateData.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
             updateData.put("messages", List.of(new UserMessage(context.getAnswerContent())));
         } else if (context.getFirstInsertIndex() >= 0) {
-            updateData.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, context.getCurrentIdx() + 1);
+            // Route to firstInsertIndex (the first INSERT BEFORE step) — not currentIdx+1,
+            // because resortPendingSteps may have reordered steps after insertion.
+            updateData.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, context.getFirstInsertIndex());
             updateData.put(OrchestrationStateKeys.WAITING_QUESTION, "");
             updateData.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
             updateData.put(OrchestrationStateKeys.LATEST_USER_INPUT, context.getUserInput());

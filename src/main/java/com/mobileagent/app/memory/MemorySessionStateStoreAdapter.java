@@ -1,13 +1,19 @@
 package com.mobileagent.app.memory;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
+import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.mobilebank.memory.MemoryStoreService;
 import com.mobilebank.memory.session.MemorySessionManager;
 import com.mobilebank.memory.session.MemorySessionState;
 import com.mobilebank.memory.session.SessionStateInterface;
 import com.mobilebank.memory.message.MessageType;
 import com.mobilebank.memory.message.MemoryRecord;
+import com.mobileagent.app.config.BankingCustomerProperties;
 import com.mobileagent.app.memory.model.DomainState;
+import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.OrchestrationStep;
+import com.mobileagent.app.orchestration.model.StepFinder;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -44,14 +50,17 @@ public class MemorySessionStateStoreAdapter {
     private final MemorySessionManager<SessionStateInterface> memorySessionManager;
     private final MemoryStoreService memoryStoreService;
     private final SessionStateStore sessionStore; // D1-persist — 统一存储后端
+    private final BankingCustomerProperties bankingCustomerProperties;
 
     public MemorySessionStateStoreAdapter(
             MemorySessionManager<SessionStateInterface> memorySessionManager,
             MemoryStoreService memoryStoreService,
-            SessionStateStore sessionStore) {
+            SessionStateStore sessionStore,
+            BankingCustomerProperties bankingCustomerProperties) {
         this.memorySessionManager = memorySessionManager;
         this.memoryStoreService = memoryStoreService;
         this.sessionStore = sessionStore;
+        this.bankingCustomerProperties = bankingCustomerProperties;
         log.info("[MemorySessionStateStoreAdapter] Initialized as Facade with SessionStateStore delegation (D1-persist)");
     }
 
@@ -205,6 +214,173 @@ public class MemorySessionStateStoreAdapter {
         return sessionStore.readOrchStatus(threadId, graph);
     }
 
+    /**
+     * 读取当前步骤的 domain — 从编排图 state 的 STEPS[CURRENT_STEP_INDEX] 读取。
+     * 用于 OrchestrationAgent 判断 WAITING_USER 时当前步骤是否为 CLARIFY domain。
+     *
+     * @param sessionId 会话ID
+     * @param graph     编排图实例
+     * @return 当前步骤的 domain 字符串，读不到返回 null
+     */
+    public String readCurrentStepDomain(String sessionId, CompiledGraph graph) {
+        if (graph == null) return null;
+        String threadId = sessionStore.getGraphThreadId(sessionId);
+        if (threadId == null || threadId.isEmpty()) return null;
+        try {
+            RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
+            var snapshot = graph.getState(config);
+            if (snapshot == null || snapshot.state() == null) return null;
+            OverAllState state = snapshot.state();
+            int currentIdx = state.value(OrchestrationStateKeys.CURRENT_STEP_INDEX, -1);
+            if (currentIdx < 0) return null;
+            @SuppressWarnings("unchecked")
+            List<Object> steps = (List<Object>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+            return StepFinder.findAtIndex(steps, currentIdx)
+                .map(OrchestrationStep::getDomain)
+                .orElse(null);
+        } catch (Exception e) {
+            log.debug("[Adapter] readCurrentStepDomain failed: sessionId={}, error={}", sessionId, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 查询冷存储历史记录 — 按 query/domain/days 过滤，返回格式化文本摘要。
+     * 供 MemoryQueryTool 调用，chatAgent 和 ChatService 共享。
+     *
+     * @param sessionId 会话ID（用于解析 userId）
+     * @param query     自由文本搜索（当前实现按 domain 过滤，query 保留供未来全文搜索扩展）
+     * @param domain    域过滤（WEALTH/BILL/TRANSFER 等），null 或 "ALL" 表示不过滤
+     * @param days      时间窗口（天数，当前实现按 limit 条数加载，days 保留供未来时间过滤扩展）
+     * @return 格式化的历史记录文本摘要，无记录返回提示文本
+     */
+    public String queryHistory(String sessionId, String query, String domain, int days) {
+        String userId = resolveUserId(sessionId);
+        if (userId == null || userId.isEmpty()) {
+            log.warn("[Adapter] queryHistory: cannot resolve userId for sessionId={}", sessionId);
+            return "无法查询历史记录：用户身份未知。";
+        }
+
+        int limit = Math.max(days, 30); // 简化：days 作为条数上限，至少 30 条
+        List<MemoryRecord> records;
+        if (domain != null && !domain.isEmpty() && !"ALL".equalsIgnoreCase(domain)) {
+            records = memoryStoreService.loadArchivedRecordsByDomain(userId, domain, limit);
+        } else {
+            records = memoryStoreService.loadArchivedRecords(userId, limit);
+        }
+
+        if (records == null || records.isEmpty()) {
+            return "未找到相关历史记录。";
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("找到 ").append(records.size()).append(" 条历史记录：\n");
+        for (MemoryRecord record : records) {
+            String prefix = switch (record.getMsgType() != null ? record.getMsgType() : "unknown") {
+                case "user" -> "用户";
+                case "assistant" -> "助手";
+                case "agent" -> "智能体";
+                case "agent_summary" -> "摘要";
+                default -> record.getMsgType();
+            };
+            String content = record.getContent();
+            if (content != null && content.length() > 200) {
+                content = content.substring(0, 200) + "...";
+            }
+            sb.append("- [").append(record.getTimestamp() != null ? record.getTimestamp().toLocalDate() : "未知时间")
+              .append("] ").append(prefix).append(": ").append(content).append("\n");
+        }
+        log.info("[Adapter] queryHistory: sessionId={}, userId={}, domain={}, records={}",
+            sessionId, userId, domain, records.size());
+        return sb.toString().trim();
+    }
+
+    /**
+     * 查询长期记忆（冷存储 agent_summary） — 供 MemoryQueryTool 跨会话查询用户历史业务摘要。
+     *
+     * <p>与 queryHistory 的区别：
+     * <ul>
+     *   <li>userId 来自 bankingCustomerProperties（客户级身份），非 sessionId</li>
+     *   <li>只返回 agent_summary 类型记录（业务摘要，非原始对话）</li>
+     *   <li>按天数过滤</li>
+     * </ul>
+     */
+    public String queryLongTermHistory(String sessionId, String domain, int days) {
+        // userId 来源：优先用 customerId（跨 session 长期身份），fallback 到 sessionId 派生
+        // 当前写入路径用 resolveUserId(sessionId) → "user_2102"，
+        // 所以查询也必须用同一 userId 才能匹配冷存储记录
+        String userId = resolveUserId(sessionId);
+        if (userId == null || userId.isEmpty()) {
+            String customerId = bankingCustomerProperties.getCustomerId();
+            userId = "user_" + customerId;
+            log.debug("[Adapter] queryLongTermHistory: resolveUserId failed, fallback to customerId={}", customerId);
+        }
+
+        int limit = 100;
+        List<MemoryRecord> records;
+        try {
+            if (domain != null && !domain.isEmpty()) {
+                records = memoryStoreService.loadArchivedRecordsByDomain(userId, domain, limit);
+            } else {
+                records = memoryStoreService.loadArchivedRecords(userId, limit);
+            }
+        } catch (Exception e) {
+            log.warn("[Adapter] queryLongTermHistory: cold storage query failed for userId={}: {}", userId, e.getMessage());
+            return "查询长期记忆时出错：" + e.getMessage();
+        }
+
+        if (records == null || records.isEmpty()) {
+            log.debug("[Adapter] queryLongTermHistory: no cold records for userId={}, domain={}", userId, domain);
+            return String.format("未找到%s最近%d天的历史记录。",
+                domain != null ? domain + "领域" : "", days);
+        }
+
+        LocalDateTime cutoff = LocalDateTime.now().minusDays(days);
+        List<MemoryRecord> filtered = records.stream()
+                .filter(r -> "agent_summary".equals(r.getMsgType()))
+                .filter(r -> domain == null || domain.isEmpty() || domain.equals(r.getDomain()))
+                .filter(r -> r.getTimestamp() != null && r.getTimestamp().isAfter(cutoff))
+                .toList();
+
+        if (filtered.isEmpty()) {
+            log.debug("[Adapter] queryLongTermHistory: no matching agent_summary for userId={}, domain={}, days={}",
+                userId, domain, days);
+            return String.format("未找到%s最近%d天的历史记录。",
+                domain != null ? domain + "领域" : "", days);
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format("找到%d条历史记录：\n", filtered.size()));
+        for (MemoryRecord r : filtered) {
+            sb.append(String.format("- [%s] %s%s: %s\n",
+                r.getTimestamp() != null ? r.getTimestamp().toLocalDate().toString() : "未知日期",
+                r.getDomain() != null ? "[" + r.getDomain() + "] " : "",
+                r.getAgent() != null ? r.getAgent() : "",
+                r.getContent()));
+        }
+        String result = sb.toString().trim();
+        log.info("[Adapter] queryLongTermHistory: found {} records for userId={}, domain={}, days={}",
+            filtered.size(), userId, domain, days);
+        return result;
+    }
+
+    /**
+     * 按域加载冷存储归档记录 — facade 方法，解析 userId 后委托到 MemoryStoreService。
+     *
+     * @param sessionId 会话ID（用于解析 userId）
+     * @param domain    域名（如 WEALTH/BILL/TRANSFER）
+     * @param limit     最大条数
+     * @return 归档记录列表，无记录返回空列表
+     */
+    public List<MemoryRecord> loadArchivedRecordsByDomain(String sessionId, String domain, int limit) {
+        String userId = resolveUserId(sessionId);
+        if (userId == null || userId.isEmpty()) {
+            log.warn("[Adapter] loadArchivedRecordsByDomain: cannot resolve userId for sessionId={}", sessionId);
+            return Collections.emptyList();
+        }
+        return memoryStoreService.loadArchivedRecordsByDomain(userId, domain, limit);
+    }
+
     // ==================== D16: 业务完成标记 ====================
 
     /** 标记业务完成 — 写 AGENT_SUMMARY 到 MemorySessionState + 持久化 */
@@ -275,10 +451,29 @@ public class MemorySessionStateStoreAdapter {
 
     /** 确保 userId 不为空 — 持久化需要 userId */
     private void ensureUserId(MemorySessionState state, String sessionId) {
-        if (state.getUserId() == null || state.getUserId().isEmpty()) {
-            String userId = "user_" + sessionId.replace("-", "_");
-            state.setUserId(userId);
+        if (state.getUserId() != null && !state.getUserId().isEmpty()) return;
+        // 优先用 customerId（跨 session 稳定的客户身份），fallback 到 sessionId 派生
+        String customerId = bankingCustomerProperties.getCustomerId();
+        if (customerId != null && !customerId.isEmpty()) {
+            state.setUserId("user_" + customerId);
+        } else {
+            state.setUserId("user_" + sessionId.replace("-", "_"));
         }
+    }
+
+    /** 从 sessionId 解析 userId — 供冷存储查询使用 */
+    private String resolveUserId(String sessionId) {
+        if (sessionId == null || sessionId.isEmpty()) return null;
+        MemorySessionState state = getSession(sessionId);
+        if (state != null && state.getUserId() != null && !state.getUserId().isEmpty()) {
+            return state.getUserId();
+        }
+        // fallback: 优先用 customerId（跨 session），再 fallback 到 sessionId 派生
+        String customerId = bankingCustomerProperties.getCustomerId();
+        if (customerId != null && !customerId.isEmpty()) {
+            return "user_" + customerId;
+        }
+        return "user_" + sessionId.replace("-", "_");
     }
 
     /** 持久化消息 — 内部由 MemoryStoreService.save() 根据 LevelSavePolicy 决定写 hot-only 或 hot+cold */

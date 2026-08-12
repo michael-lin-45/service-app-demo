@@ -10,6 +10,7 @@ import com.alibaba.cloud.ai.graph.skills.registry.SkillRegistry;
 import com.alibaba.cloud.ai.graph.skills.registry.filesystem.FileSystemSkillRegistry;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.data.SubGraphProperties.SubGraphConfigProps;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.orchestration.hook.ProgressTraceHook;
 import com.mobileagent.app.orchestration.hook.WaitingUserHook;
 import com.mobileagent.app.orchestration.interceptor.SkillStepToolInterceptor;
@@ -21,6 +22,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
 import com.mobileagent.app.orchestration.tool.AskUserTool;
 import com.mobileagent.app.orchestration.tool.L2GraphTool;
+import com.mobileagent.app.orchestration.tool.MemoryQueryTool;
 import com.mobileagent.app.orchestration.tool.OrchestrationStateAccessor;
 import com.mobileagent.app.tools.ExecuteScriptTool;
 import lombok.extern.slf4j.Slf4j;
@@ -72,6 +74,20 @@ public class OrchAgentConfig {
     @Bean
     public OrchestrationStateAccessor orchestrationStateAccessor(AtomicReference<CompiledGraph> orchestrationGraphRef) {
         return new OrchestrationStateAccessor(orchestrationGraphRef);
+    }
+
+    /** MemoryQueryTool — 查询冷存储历史记录，chatAgent 和 ChatService 共享 */
+    @Bean
+    public MemoryQueryTool memoryQueryTool(OrchestrationStateAccessor accessor,
+                                            MemorySessionStateStoreAdapter sessionStore) {
+        return new MemoryQueryTool(accessor, sessionStore);
+    }
+
+    /** AskUserTool — 向用户提问触发 WAITING_USER 中断，注册为 bean 供 tool-beans 引用 */
+    @Bean
+    public AskUserTool askUserTool(OrchestrationStateAccessor accessor,
+                                    StepResultSinkRegistry sinkRegistry) {
+        return new AskUserTool(accessor, sinkRegistry);
     }
 
     /** domain → SkillRegistry 映射 — StepPreparator 直接读取 SKILL.md fullContent 注入 prompt */
@@ -175,6 +191,19 @@ public class OrchAgentConfig {
             .filter(i -> i.getDomain() != null && !i.getDomain().isEmpty())
             .collect(Collectors.groupingBy(SubGraphConfigProps::getDomain, LinkedHashMap::new, Collectors.toList()));
 
+        // 预处理：构建意图列表文本 — 供 .st 模板 {intents} 占位符替换（B1+D1: chat-dialog.st 需要）
+        StringBuilder domainIntentList = new StringBuilder();
+        for (SubGraphConfigProps intent : routingProps.getIntents()) {
+            domainIntentList.append("- 域: ").append(intent.getDomain())
+                .append(", 意图: ").append(intent.getName())
+                .append(", 类型: ").append(intent.getIntentType() != null ? intent.getIntentType() : "UNKNOWN")
+                .append(", 说明: ").append(intent.getDescription());
+            if (intent.getScope() != null && !intent.getScope().isEmpty()) {
+                domainIntentList.append(", 适用场景: ").append(intent.getScope());
+            }
+            domainIntentList.append("\n");
+        }
+
         // 预处理：构建 streamable SKILL 意图集合 — 供 StreamingModelInterceptor 判断是否推送流式 CHUNK
         Set<String> streamableIntents = new HashSet<>();
         for (SubGraphConfigProps intent : routingProps.getIntents()) {
@@ -250,6 +279,20 @@ public class OrchAgentConfig {
                     log.info("[OrchAgentConfig] Extra tool: {} → graphBean={}", td.getName(), graphBeanName);
                 }
 
+                // 2.5 解析 tool-beans — 从 ApplicationContext 按 bean 名解析 ToolCallback（如 MemoryQueryTool、AskUserTool）
+                if (def.getToolBeans() != null) {
+                    for (String beanName : def.getToolBeans()) {
+                        if (beanName == null || beanName.isEmpty()) continue;
+                        try {
+                            ToolCallback tool = applicationContext.getBean(beanName, ToolCallback.class);
+                            allTools.add(tool);
+                            log.info("[OrchAgentConfig] Tool-bean resolved: {} → {}", beanName, tool.getClass().getSimpleName());
+                        } catch (Exception e) {
+                            log.warn("[OrchAgentConfig] Tool-bean '{}' not found, skipping", beanName);
+                        }
+                    }
+                }
+
                 // 3. 跳过无工具且无 skills 的 agent
                 boolean hasSkills = def.getSkills() != null && def.getSkills().getDirectory() != null
                         && !def.getSkills().getDirectory().isEmpty();
@@ -292,10 +335,21 @@ public class OrchAgentConfig {
                 }
 
                 // 5. 构建 ReactAgent
+                // ★ B1+D1 fix: instruction 从 .st 文件加载 + 替换 {intents}（与 plannerAgent 同模式）
+                String agentInstruction;
+                String rawInstruction = def.getInstruction();
+                if (rawInstruction != null && rawInstruction.endsWith(".st")) {
+                    String loaded = com.mobileagent.app.util.TemplateUtils.loadTemplate(rawInstruction);
+                    agentInstruction = loaded.replace("{intents}", domainIntentList.toString());
+                    log.info("[OrchAgentConfig] Agent '{}' instruction loaded from '{}' with intents injected", def.getName(), rawInstruction);
+                } else {
+                    agentInstruction = rawInstruction;
+                }
+
                 Builder agentBuilder = ReactAgent.builder()
                     .name(def.getName())
                     .model(chatModel)
-                    .instruction(def.getInstruction())
+                    .instruction(agentInstruction)
                     .hooks(agentHooks)
                     // ask_user 使用控制：INTERRUPTED 禁用 + 非 SKILL 禁用；SKILL 禁用 L2 由 L2GraphTool 内部守卫处理
                     // StreamingModelInterceptor：SKILL 模式推送流式 CHUNK，THINK 模式推送流式 THINK

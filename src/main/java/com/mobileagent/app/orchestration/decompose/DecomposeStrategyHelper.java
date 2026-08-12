@@ -37,20 +37,23 @@ final class DecomposeStrategyHelper {
         if (interruptedStep == null) return;
         // Always use ConditionalAnswer mechanism — even for unconditional answers.
         // condition=null means condition is always met (evaluateCondition returns true).
-        // dependsOnStepId points to the last INSERT step, so the answer is
+        // dependsOnStepId points to the first INSERT BEFORE step, so the answer is
         // applied when that step completes (PENDING steps run before INTERRUPTED).
         ConditionalAnswer ca = new ConditionalAnswer();
         ca.setCondition(op.getCondition());  // null for ANSWER → always met; non-null for CONDITION
         ca.setAnswerIfMet(op.getContent());
         ca.setCancelIfNotMet(false);
         // Resolve dependsOnStepId: use op's dependsOnIntent if provided,
-        // otherwise default to the LAST inserted step
+        // otherwise default to the FIRST inserted step (not last — under interruptedFloor,
+        // only the first INSERT can execute before the INTERRUPTED step resumes;
+        // a LAST INSERT fallback creates deadlocks with multiple INSERTs).
+        // Use firstInsertIndex (not findFirst on the map) to avoid duplicate-intent overwrite bug.
         String depStepId = context.resolveDependsOnStepId(op.getDependsOnIntent());
-        if (depStepId == null && !context.getInsertedIntentToStepId().isEmpty()) {
-            // No explicit dependsOnIntent — depend on last INSERT step
-            String lastInsertedStepId = context.getInsertedIntentToStepId().values().stream()
-                .reduce((first, second) -> second).orElse(null);
-            depStepId = lastInsertedStepId;
+        if (depStepId == null && context.getFirstInsertIndex() >= 0) {
+            String firstInsertStepId = com.mobileagent.app.orchestration.model.StepFinder
+                .findAtIndex(context.getStepsMutable(), context.getFirstInsertIndex())
+                .map(com.mobileagent.app.orchestration.model.OrchestrationStep::getStepId).orElse(null);
+            depStepId = firstInsertStepId;
         }
         ca.setDependsOnStepId(depStepId);
         interruptedStep.setConditionalAnswer(ca);

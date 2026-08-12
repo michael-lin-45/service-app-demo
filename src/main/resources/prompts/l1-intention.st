@@ -68,7 +68,11 @@ is_ambiguous 的含义是"无法确定具体意图"，与 intent_name 互斥:
 判断原则:
 - 同intentType的意图之间容易歧义，当用户输入模糊(仅提及领域未提及具体动作)时，必须标is_ambiguous=true
 - 但当用户输入包含能区分意图的明确信号词时，不构成歧义，必须标is_ambiguous=false
-  信号词示例: "推荐/配置/投资建议"→WEALTH_RECOMMEND, "筛选/有什么产品/查产品"→WEALTH_FILTER, "解读/分析"→WEALTH_INTERPRET, "买/购买"→WEALTH_PURCHASE, "风险评估/风险问卷"→WEALTH_RISK_ASSESSMENT, "对比/比较"→WEALTH_PORTFOLIO_COMPARE
+  信号词示例: "推荐/配置/投资建议"→WEALTH_RECOMMEND, "筛选/有什么产品/查产品"→WEALTH_FILTER, "解读具体产品/分析产品详情"→WEALTH_INTERPRET, "买/购买"→WEALTH_PURCHASE, "风险评估/风险问卷"→WEALTH_RISK_ASSESSMENT, "对比/比较"→WEALTH_PORTFOLIO_COMPARE, "行情/大盘/市场走势"→WEALTH_MARKET_INSIGHT
+  ★ 通用知识/市场分析类问题(不属于任何L2子图) → intent_name=UNKNOWN, belongs_to_domain=false:
+    - "哪个板块涨得最多"、"最近什么板块表现好"、"哪类基金收益最高" — 板块/类别层面的宏观比较，不是具体产品解读
+    - "基金是什么"、"货币基金和债券基金区别" — 概念/定义类知识问答
+    - 任何无对应L2子图意图的金融知识/市场分析问题 — 都应reroute到L0通用对话
 {disambig_section}
 
 输出JSON:

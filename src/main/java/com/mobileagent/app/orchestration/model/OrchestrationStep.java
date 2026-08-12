@@ -37,20 +37,38 @@ public class OrchestrationStep implements Serializable {
     // 注入 _cancelSignal=true 到 L2 子图 state，让子图走 cancelExecution 干净终止
     private boolean cancelSignal;
 
+    // INSERT BEFORE / INSERT AFTER distinction
+    // INSERT BEFORE (打岔): execute before INTERRUPTED step resumes → exempt from interruptedFloor
+    // INSERT AFTER (顺便): execute after INTERRUPTED step completes → subject to interruptedFloor
+    // Default: true — all INSERTs default to INSERT BEFORE (backward compatible with current behavior)
+    private boolean insertBefore = true;
+
+    /**
+     * Override Lombok-generated setter to auto-sanitize rewrittenInput.
+     * Strips emoji and other Unicode supplementary-plane characters (code point &gt; U+FFFF)
+     * that corrupt L2 input parsing and SSE delivery (e.g., 📋 U+1F4CB rendered as '?' in logs).
+     * BMP characters (CJK, ASCII, etc.) are preserved.
+     */
+    public void setRewrittenInput(String rewrittenInput) {
+        this.rewrittenInput = sanitizeRewrittenInput(rewrittenInput);
+    }
+
     /**
      * Apply answer content to this step's rewrittenInput.
      * <ul>
      *   <li>SKILL steps with a waitingQuestion: accumulate Q&A history ("Q → A\nQ2 → A2")</li>
      *   <li>L2 steps or no question: replace rewrittenInput entirely</li>
      * </ul>
+     * Both paths sanitize emoji/supplementary characters before writing.
      *
      * @param answerContent the answer content to apply; no-op if null
      */
     public void applyAnswerInput(String answerContent) {
         if (answerContent == null) return;
+        String sanitized = sanitizeRewrittenInput(answerContent);
         String currentQuestion = this.waitingQuestion;
         if (this.stepType == StepType.SKILL && currentQuestion != null && !currentQuestion.isEmpty()) {
-            String qaEntry = currentQuestion + " → " + answerContent;
+            String qaEntry = currentQuestion + " → " + sanitized;
             String existingInput = this.rewrittenInput;
             if (existingInput != null && existingInput.contains(" → ")) {
                 this.rewrittenInput = existingInput + "\n" + qaEntry;
@@ -61,10 +79,46 @@ public class OrchestrationStep implements Serializable {
                 this.stepId, qaEntry);
         } else {
             String oldRewrittenInput = this.rewrittenInput;
-            this.rewrittenInput = answerContent;
+            this.rewrittenInput = sanitized;
             log.info("[OrchestrationStep] L2 step setRewrittenInput: stepId={}, oldInput='{}', newInput='{}'",
-                this.stepId, oldRewrittenInput, answerContent);
+                this.stepId, oldRewrittenInput, sanitized);
         }
+    }
+
+    /**
+     * Strip Unicode supplementary-plane characters (code point &gt; U+FFFF) from input.
+     * <p>These are 4-byte UTF-8 characters (emoji like 📋, various symbols) that:
+     * <ul>
+     *   <li>Render as '?' in console/log output (encoding mismatch)</li>
+     *   <li>Corrupt L2 subgraph input parsing when passed as userInput</li>
+     *   <li>Break SSE event delivery (encoding errors in JSON serialization)</li>
+     * </ul>
+     * BMP characters (U+0000–U+FFFF) including CJK, ASCII, Latin, etc. are preserved.
+     * CJK Extension B-F characters (U+20000–U+2EBEF) are also stripped, but these are
+     * extremely rare in banking app input and acceptable to lose.
+     *
+     * @param input the raw input string, may be null
+     * @return sanitized string with supplementary characters removed, or null if input was null
+     */
+    public static String sanitizeRewrittenInput(String input) {
+        if (input == null || input.isEmpty()) return input;
+        // Fast path: check if any supplementary char exists (avoid allocation for clean strings)
+        boolean hasSupplementary = false;
+        for (int i = 0; i < input.length(); i++) {
+            if (Character.isSurrogate(input.charAt(i))) {
+                hasSupplementary = true;
+                break;
+            }
+        }
+        if (!hasSupplementary) return input;
+        // Slow path: filter out code points > U+FFFF (supplementary plane)
+        String sanitized = input.codePoints()
+            .filter(cp -> cp <= 0xFFFF)
+            .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
+            .toString();
+        log.debug("[OrchestrationStep] Sanitized rewrittenInput: {} chars → {} chars (stripped supplementary)",
+            input.length(), sanitized.length());
+        return sanitized;
     }
 
     /**

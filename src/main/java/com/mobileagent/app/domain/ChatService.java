@@ -2,12 +2,16 @@ package com.mobileagent.app.domain;
 
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.orchestration.tool.MemoryQueryTool;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
+
+import java.util.Map;
 
 /**
  * 闲聊L1 Service - 直接使用大模型与用户聊天
@@ -23,13 +27,16 @@ public class ChatService implements DomainHandler {
 
     private final ChatClient chatChatClient;
     private final MemorySessionStateStoreAdapter globalSessionStore;
+    private final ToolCallback memoryQueryTool;
     private final int chatMaxPairs;
 
     public ChatService(@Qualifier("chatChatClient") ChatClient chatChatClient,
                        MemorySessionStateStoreAdapter globalSessionStore,
+                       MemoryQueryTool memoryQueryTool,
                        @Value("${routing.history.chat-max-pairs:10}") int chatMaxPairs) {
         this.chatChatClient = chatChatClient;
         this.globalSessionStore = globalSessionStore;
+        this.memoryQueryTool = memoryQueryTool;
         this.chatMaxPairs = chatMaxPairs;
     }
 
@@ -43,7 +50,9 @@ public class ChatService implements DomainHandler {
             String chatHistory = globalSessionStore.formatRecentMessages(sessionId, chatMaxPairs);
 
             var promptBuilder = chatChatClient.prompt()
-                    .system(SYSTEM_PROMPT);
+                    .system(SYSTEM_PROMPT)
+                    .toolCallbacks(memoryQueryTool)
+                    .toolContext(Map.of("sessionId", sessionId));
 
             if (!chatHistory.equals("(无历史对话)")) {
                 promptBuilder = promptBuilder.user(

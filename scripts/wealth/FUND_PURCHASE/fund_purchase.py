@@ -32,6 +32,42 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from db_helper import get_db, output, output_error
 
 
+def _normalize_fund_query(query: str) -> list[str]:
+    """
+    从用户输入中提取多个候选查询词，覆盖常见格式：
+    - "华夏现金宝货币基金(001051)" → ["华夏现金宝货币基金(001051)", "001051", "华夏现金宝货币基金", "华夏现金宝"]
+    - "华夏现金宝" → ["华夏现金宝"]
+    - "001051" → ["001051"]
+    """
+    import re
+    candidates = [query]
+
+    # 1. 提取括号内的代码：华夏现金宝货币基金(001051) → code="001051"
+    m = re.search(r'[（(]([0-9]{6})[）)]', query)
+    if m:
+        code = m.group(1)
+        candidates.append(code)
+        # 去掉括号及内容：华夏现金宝货币基金(001051) → 华夏现金宝货币基金
+        name_without_code = re.sub(r'[（(][0-9]{6}[）)]', '', query).strip()
+        if name_without_code and name_without_code != query:
+            candidates.append(name_without_code)
+
+    # 2. 去常见后缀再试（基金子类型 + 基金）
+    suffixes = [
+        "货币基金", "混合基金", "股票基金", "债券基金", "指数基金", "QDII基金",
+        "LOF基金", "ETF基金", "FOF基金",
+        "基金", "理财产品", "理财", "产品", "指数", "LOF", "A", "C",
+    ]
+    for q in list(candidates):  # 对每个已有候选都尝试去后缀
+        for suffix in suffixes:
+            if q.endswith(suffix) and len(q) > len(suffix):
+                stripped = q[:-len(suffix)].strip()
+                if stripped and stripped not in candidates:
+                    candidates.append(stripped)
+
+    return candidates
+
+
 def resolve_fund(args):
     """解析基金产品——名称/代码 → 详情"""
     query = (args.fund_name or "").strip()
@@ -39,29 +75,19 @@ def resolve_fund(args):
         output_error("MISSING_PARAM", "请提供基金名称或代码")
         return
 
-    with get_db() as conn:
-        rows = conn.execute("""
-            SELECT fund_code, fund_name, fund_short_name, fund_type, risk_level,
-                   is_on_sale, min_amount, fee_rate, nav
-            FROM fund_product
-            WHERE fund_code = ? OR fund_name LIKE ? OR fund_short_name LIKE ?
-        """, (query, f"%{query}%", f"%{query}%")).fetchall()
+    candidates = _normalize_fund_query(query)
 
-        # 模糊匹配兜底：去掉常见后缀后重试
-        if not rows:
-            for suffix in ["基金", "理财产品", "理财", "产品", "指数", "LOF", "A", "C"]:
-                stripped = query
-                if stripped.endswith(suffix) and len(stripped) > len(suffix):
-                    stripped = stripped[:-len(suffix)].strip()
-                    if stripped and stripped != query:
-                        rows = conn.execute("""
-                            SELECT fund_code, fund_name, fund_short_name, fund_type, risk_level,
-                                   is_on_sale, min_amount, fee_rate, nav
-                            FROM fund_product
-                            WHERE fund_code = ? OR fund_name LIKE ? OR fund_short_name LIKE ?
-                        """, (stripped, f"%{stripped}%", f"%{stripped}%")).fetchall()
-                        if rows:
-                            break
+    with get_db() as conn:
+        rows = []
+        for q in candidates:
+            rows = conn.execute("""
+                SELECT fund_code, fund_name, fund_short_name, fund_type, risk_level,
+                       is_on_sale, min_amount, fee_rate, nav
+                FROM fund_product
+                WHERE fund_code = ? OR fund_name LIKE ? OR fund_short_name LIKE ?
+            """, (q, f"%{q}%", f"%{q}%")).fetchall()
+            if rows:
+                break
 
     if not rows:
         output({"matches": 0, "candidates": []},

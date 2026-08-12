@@ -363,6 +363,12 @@ public class OrchestrationGraphConfig {
             return "waitUser";
         }
 
+        // 0.5 REPLANNING → replan (CLARIFY 完成后触发 replan)
+        if (OrchestrationStatus.REPLANNING.name().equals(orchStatus)) {
+            log.info("[OrchestrationGraphConfig.routeAfterCondition] REPLANNING → planNode (CLARIFY replan)");
+            return "replan";
+        }
+
         // 1. DONE check — MUST be before AUTO_RESUME, because AUTO_RESUME_STEP_ID
         //    is never cleared and would cause stale routing to nextStep even when
         //    all steps are completed.
@@ -467,6 +473,9 @@ public class OrchestrationGraphConfig {
             // ReactAgent outputKey — 必须注册否则 output 写入丢失
             strategies.put(OrchestrationStateKeys.ORCH_PLAN, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.ORCH_OUTPUT_CONTENT, new ReplaceStrategy());
+
+            // chatAgent outputKey (clarify_result) — 必须注册否则 CLARIFY 步骤输出丢失
+            strategies.put("clarify_result", new ReplaceStrategy());
 
             // 规划失败标记
             strategies.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, new ReplaceStrategy());
