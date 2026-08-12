@@ -12,7 +12,9 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Parses orch_plan (PlannerAgent LLM JSON output) into List&lt;OrchestrationStep&gt;.
@@ -79,10 +81,17 @@ public class PlanParser {
                 return null;
             }
 
+            // Use 0-based list position as index (same pattern as ReplanExecutor).
+            // Planner may output 1-based indices (1,2,3) but all readers expect 0-based (0,1,2).
+            // Build a planner-index → stepId mapping so dependsOnStepIds can be remapped in a second pass.
             List<OrchestrationStep> steps = new ArrayList<>();
+            Map<Integer, String> plannerIndexToStepId = new HashMap<>();
+
             for (JsonNode stepNode : stepsNode) {
                 OrchestrationStep step = new OrchestrationStep();
-                step.setIndex(stepNode.path("index").asInt(0));
+                int plannerIndex = stepNode.path("index").asInt(steps.size());
+                // 0-based list position — the canonical index for all downstream readers
+                step.setIndex(steps.size());
                 step.setDomain(stepNode.path("domain").asText(""));
                 step.setIntent(stepNode.path("intent").asText(""));
                 step.setDescription(stepNode.path("description").asText(""));
@@ -94,35 +103,53 @@ public class PlanParser {
                     ? null : condNode.asText());
                 step.setStatus(StepStatus.PENDING);
 
-                // Phase 2A: Generate stable stepId (s-0, s-1, s-2...)
+                // Phase 2A: Generate stable stepId from 0-based index (s-0, s-1, s-2...)
                 step.setStepId("s-" + step.getIndex());
 
                 // P2: Resolve StepType (L2/SKILL) from intent name
                 step.setStepType(stepTypeResolver.resolve(step.getIntent()));
 
-                // Phase 2A: Parse dependsOnStepIds (Planner may output it)
-                // Normalize numeric indices to stepId format: "0" → "s-0", "1,2" → "s-1,s-2"
-                // Planner outputs numeric indices, but findStepById() expects stepId format ("s-0")
+                // Map planner's index to our stepId for dependsOnStepIds resolution
+                plannerIndexToStepId.put(plannerIndex, step.getStepId());
+
+                // Store raw dependsOnStepIds for second-pass remapping
                 JsonNode dependsNode = stepNode.get("dependsOnStepIds");
-                String dependsOnRaw = (dependsNode == null || dependsNode.isNull() || dependsNode.asText("").isEmpty())
-                    ? null : dependsNode.asText();
-                step.setDependsOnStepIds(normalizeDependsOnStepIds(dependsOnRaw));
+                if (dependsNode != null && !dependsNode.isNull()) {
+                    if (dependsNode.isArray()) {
+                        List<String> items = new ArrayList<>();
+                        for (JsonNode item : dependsNode) {
+                            items.add(item.asText());
+                        }
+                        step.setDependsOnStepIds(String.join(",", items));
+                    } else {
+                        step.setDependsOnStepIds(dependsNode.asText(""));
+                    }
+                }
 
                 steps.add(step);
 
-                log.info("[PlanParser] Parsed step: index={} stepId={} domain={} intent={} condition={} dependsOn={}",
-                    step.getIndex(), step.getStepId(), step.getDomain(), step.getIntent(),
+                log.info("[PlanParser] Parsed step: plannerIndex={} index={} stepId={} domain={} intent={} condition={} dependsOnRaw={}",
+                    plannerIndex, step.getIndex(), step.getStepId(), step.getDomain(), step.getIntent(),
                     step.getCondition(), step.getDependsOnStepIds());
+            }
+
+            // Second pass: remap dependsOnStepIds from planner indices to 0-based stepIds
+            // e.g. planner index 2 → plannerIndexToStepId.get(2) → "s-1" (0-based)
+            for (OrchestrationStep step : steps) {
+                String raw = step.getDependsOnStepIds();
+                if (raw != null && !raw.isEmpty()) {
+                    step.setDependsOnStepIds(remapDependsOnStepIds(raw, plannerIndexToStepId));
+                }
+                log.info("[PlanParser] Remapped step: stepId={} dependsOn={}", step.getStepId(), step.getDependsOnStepIds());
             }
 
             // Print full PlannerAgent plan (debug essential) — rewrittenInput full text, no truncation
             log.info("[PlanParser] ========== PlannerAgent PLAN ({} steps) ==========", steps.size());
             for (OrchestrationStep s : steps) {
-                log.info("[PlanParser]   ── Step s-{} ──", s.getIndex());
-                log.info("[PlanParser]     domain={}  intent={}  condition={}  dependsOn={}",
-                    s.getDomain(), s.getIntent(), s.getCondition(), s.getDependsOnStepIds());
+                log.info("[PlanParser]   ── Step {} ── index={} domain={} intent={} stepType={} condition={} dependsOn={}",
+                    s.getStepId(), s.getIndex(), s.getDomain(), s.getIntent(), s.getStepType(), s.getCondition(), s.getDependsOnStepIds());
                 log.info("[PlanParser]     desc='{}'", s.getDescription());
-                log.debug("[PlanParser]     rewrittenInput='{}'", s.getRewrittenInput());
+                log.info("[PlanParser]     rewrittenInput='{}'", s.getRewrittenInput());
             }
             log.info("[PlanParser] ========== END PLAN ==========");
 
@@ -146,25 +173,29 @@ public class PlanParser {
     }
 
     /**
-     * Normalize dependsOnStepIds from planner output to stepId format.
-     * Planner may output numeric indices ("0", "1") or stepId format ("s-0", "s-1").
-     * Always normalize to stepId format so findStepById() can match.
+     * Remap dependsOnStepIds from planner indices to 0-based stepIds using the mapping.
      *
-     * Examples: "0" → "s-0", "1,2" → "s-1,s-2", "s-0,s-1" → "s-0,s-1" (idempotent)
+     * Planner outputs 1-based indices (1,2,3). plannerIndexToStepId maps those
+     * to 0-based stepIds (s-0,s-1,s-2). Falls back to passthrough for already-stepId
+     * format or unrecognized values.
+     *
+     * Examples (with mapping {1→s-0, 2→s-1, 3→s-2}):
+     *   "2" → "s-1", "1,2" → "s-0,s-1", "s-0" → "s-0" (idempotent)
      */
-    String normalizeDependsOnStepIds(String dependsOn) {
+    String remapDependsOnStepIds(String dependsOn, Map<Integer, String> plannerIndexToStepId) {
         if (dependsOn == null || dependsOn.isEmpty()) return null;
         String[] parts = dependsOn.split("\\s*,\\s*");
-        List<String> normalized = new ArrayList<>();
+        List<String> remapped = new ArrayList<>();
         for (String part : parts) {
             if (part.isEmpty()) continue;
             try {
-                int idx = Integer.parseInt(part);
-                normalized.add("s-" + idx);
+                int plannerIdx = Integer.parseInt(part);
+                String stepId = plannerIndexToStepId.get(plannerIdx);
+                remapped.add(stepId != null ? stepId : "s-" + plannerIdx);
             } catch (NumberFormatException e) {
-                normalized.add(part); // already stepId format or other
+                remapped.add(part); // already stepId format or other
             }
         }
-        return normalized.isEmpty() ? null : String.join(",", normalized);
+        return remapped.isEmpty() ? null : String.join(",", remapped);
     }
 }

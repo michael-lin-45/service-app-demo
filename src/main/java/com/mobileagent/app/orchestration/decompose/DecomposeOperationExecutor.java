@@ -2,6 +2,8 @@ package com.mobileagent.app.orchestration.decompose;
 
 import com.mobileagent.app.data.SubGraphProperties;
 
+import com.mobileagent.app.orchestration.model.OrchestrationProperties;
+
 import com.mobileagent.app.orchestration.model.ConditionalAnswer;
 import com.mobileagent.app.orchestration.model.DecomposeOperation;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
@@ -53,15 +55,25 @@ public class DecomposeOperationExecutor {
     private final SubGraphProperties subGraphProperties;
     private final StepTypeResolver stepTypeResolver;
     private final Map<String, DecomposeOperationStrategy> strategyMap;
+    private final int maxClarifyCycles;
 
     public DecomposeOperationExecutor(SubGraphProperties subGraphProperties,
                                        StepTypeResolver stepTypeResolver,
+                                       OrchestrationProperties orchestrationProperties,
                                        List<DecomposeOperationStrategy> strategies) {
         this.subGraphProperties = subGraphProperties;
         this.stepTypeResolver = stepTypeResolver;
+        this.maxClarifyCycles = orchestrationProperties.getGlobal().getMaxClarifyCycles();
         // Build strategy lookup map from all Strategy beans
         this.strategyMap = strategies.stream()
             .collect(Collectors.toMap(DecomposeOperationStrategy::type, Function.identity()));
+        // ★ B3 fix: CLARIFY 复用 INSERT 策略（设计文档 §8.2）— decompose LLM 输出 type=CLARIFY 时，
+        //   不再被 strategyMap.get("CLARIFY") 返回 null 静默丢弃，而是走 INSERT 逻辑创建 CLARIFY_PENDING 步骤
+        DecomposeOperationStrategy insertStrategy = this.strategyMap.get("INSERT");
+        if (insertStrategy != null && !this.strategyMap.containsKey("CLARIFY")) {
+            this.strategyMap.put("CLARIFY", insertStrategy);
+            log.info("[DecomposeOperationExecutor] CLARIFY→INSERT strategy alias registered");
+        }
         log.info("[DecomposeOperationExecutor] Loaded {} strategies: {}",
             strategyMap.size(), strategyMap.keySet());
     }
@@ -74,6 +86,9 @@ public class DecomposeOperationExecutor {
      * @return the updateData map for orchestrationGraph.updateState()
      */
     public Map<String, Object> execute(DecomposeContext context, List<DecomposeOperation> ops) {
+        // 0. Normalize CLARIFY ops — enforce structural invariant: at most 1 CLARIFY per input
+        normalizeClarifyOps(ops);
+
         // 1. Sort operations by order
         ops.sort(Comparator.comparingInt(o -> o.getOrder() != 0 ? o.getOrder() : Integer.MAX_VALUE));
 
@@ -116,6 +131,60 @@ public class DecomposeOperationExecutor {
         return buildStateUpdate(context, ops);
     }
 
+    // ==================== CLARIFY normalization ====================
+
+    /**
+     * Normalize CLARIFY operations — enforce structural invariant: at most 1 CLARIFY per input.
+     *
+     * <p>Merges multiple CLARIFY ops into one (concatenated content with "；", lowest order).
+     * This is a code-level safety net; the prompt already instructs the LLM to merge,
+     * but LLM compliance is not guaranteed.
+     *
+     * <p>Operates on structured data (type field), not string pattern matching.
+     * Deterministic, zero false positives.
+     *
+     * <p>NOTE: INSERT→CLARIFY conversion is intentionally NOT implemented here.
+     * If the LLM misclassifies a CLARIFY-eligible segment as INSERT(query), the L2-level
+     * CLARIFY (within step execution, when parameters are missing) is the correct safety net.
+     * String-pattern heuristics violate "parse, don't validate" and introduce false positives.
+     */
+    private void normalizeClarifyOps(List<DecomposeOperation> ops) {
+        List<DecomposeOperation> clarifyOps = new ArrayList<>();
+        for (DecomposeOperation op : ops) {
+            if ("CLARIFY".equals(op.getType())) {
+                clarifyOps.add(op);
+            }
+        }
+
+        if (clarifyOps.size() <= 1) return; // nothing to merge
+
+        // Build merged CLARIFY op
+        String mergedContent = clarifyOps.stream()
+            .map(DecomposeOperation::getContent)
+            .filter(c -> c != null && !c.isEmpty())
+            .collect(Collectors.joining("；"));
+
+        int minOrder = clarifyOps.stream()
+            .mapToInt(DecomposeOperation::getOrder)
+            .filter(o -> o > 0)
+            .min()
+            .orElse(clarifyOps.get(0).getOrder());
+
+        // Remove all original CLARIFY ops
+        ops.removeAll(clarifyOps);
+
+        // Add single merged CLARIFY op
+        DecomposeOperation merged = new DecomposeOperation();
+        merged.setType("CLARIFY");
+        merged.setIntent(null); // defaults to CLARIFY_PENDING in createInsertedSteps
+        merged.setContent(mergedContent);
+        merged.setOrder(minOrder);
+        ops.add(merged);
+
+        log.info("[DecomposeOperationExecutor] Normalized {} CLARIFY ops → 1 merged: content='{}'",
+            clarifyOps.size(), mergedContent);
+    }
+
     // ==================== Step creation ====================
 
     /**
@@ -125,6 +194,18 @@ public class DecomposeOperationExecutor {
         List<Object> stepsMutable = context.getStepsMutable();
         List<DecomposeOperation> insertOps = context.getInsertOps();
 
+        // ★ B2 fix: CLARIFY 循环防护 — 检查已有 CLARIFY 步骤数，达上限时不再创建新 CLARIFY 步骤（设计文档 §16.6）
+        long existingClarifyCount = StepFinder.stream(stepsMutable)
+            .filter(s -> "CLARIFY".equals(s.getDomain()) || "CLARIFY_PENDING".equals(s.getIntent()))
+            .count();
+        if (existingClarifyCount >= maxClarifyCycles) {
+            log.warn("[DecomposeOperationExecutor] CLARIFY cycle limit reached ({}/{}), skipping CLARIFY insertions",
+                existingClarifyCount, maxClarifyCycles);
+            insertOps = insertOps.stream()
+                .filter(op -> !"CLARIFY".equals(op.getType()) && !"CLARIFY_PENDING".equals(op.getIntent()))
+                .toList();
+        }
+
         // Sort insertOps by order
         insertOps.sort(Comparator.comparingInt(o -> o.getOrder() != 0 ? o.getOrder() : Integer.MAX_VALUE));
 
@@ -132,14 +213,21 @@ public class DecomposeOperationExecutor {
         int firstInsertIndex = -1;
         String lastInsertedStepIdForAutoResume = null;
         for (DecomposeOperation op : insertOps) {
-            OrchestrationStep newStep = createStepFromIntent(op.getIntent(), op.getContent(), context.getInterruptedStep());
+            // CLARIFY 操作的 intent 为 null（LLM 输出 type=CLARIFY 时不设 intent），
+            // 但创建步骤需要 intent → 强制设为 CLARIFY_PENDING
+            String intentName = op.getIntent();
+            if ("CLARIFY".equals(op.getType()) && (intentName == null || intentName.isEmpty())) {
+                intentName = "CLARIFY_PENDING";
+                log.debug("[DecomposeOperationExecutor] CLARIFY op has null intent, defaulting to CLARIFY_PENDING");
+            }
+            OrchestrationStep newStep = createStepFromIntent(intentName, op.getContent(), context.getInterruptedStep());
             if (newStep == null) {
                 log.warn("[DecomposeOperationExecutor] Cannot create step for intent={}", op.getIntent());
                 continue;
             }
             stepsMutable.add(insertPos, newStep);
             if (firstInsertIndex < 0) firstInsertIndex = insertPos;
-            context.getInsertedIntentToStepId().put(op.getIntent(), newStep.getStepId());
+            context.getInsertedIntentToStepId().put(intentName, newStep.getStepId());
             lastInsertedStepIdForAutoResume = newStep.getStepId();
             insertPos++;
 
@@ -169,36 +257,53 @@ public class DecomposeOperationExecutor {
     }
 
     /**
-     * Set unconditional ConditionalAnswer on INTERRUPTED step for INSERT auto-resume.
+     * Merge INSERT step dependency into existing ConditionalAnswer (from CONDITION operation).
+     *
+     * <p>When the user provides a CONDITION operation (e.g., "如果有余额就买1000元"),
+     * the CONDITION strategy sets a ConditionalAnswer with real condition/answerIfMet.
+     * This method adds the INSERT step's stepId as a dependency so the ConditionalAnswer
+     * only triggers after the INSERT step completes.
+     *
+     * <p><b>DO NOT create new ConditionalAnswer here.</b> When the user inserts a new intent
+     * without answering the pending question (e.g., "还是先帮我解读一下"), the INTERRUPTED
+     * step must NOT auto-resume after the INSERT completes — the user hasn't answered the
+     * question. Instead, the orchestration should return to WAITING_USER and re-ask the
+     * pending question (handled by popTopInterrupted in StepRouter).
+     *
+     * <p>Previously this method created a ConditionalAnswer with
+     * {@code answerIfMet=interruptedStep.getRewrittenInput()} when no existing ConditionalAnswer
+     * was present. This caused the L2 to receive the original plan input (e.g., "买些华夏现金宝货币基金")
+     * as a "fake answer" to the pending question (e.g., "购买多少金额？"), leading the LLM
+     * to skip the question and advance to the next step incorrectly.
      */
     private void setupInsertAutoResume(DecomposeContext context) {
         OrchestrationStep interruptedStep = context.getInterruptedStep();
 
-        if (interruptedStep != null && !context.getInsertOps().isEmpty() && !context.isHasImmediateAnswer()) {
-            ConditionalAnswer existing = interruptedStep.getConditionalAnswer();
-            String lastInsertId = context.getLastInsertedStepIdForAutoResume();
-            if (existing == null) {
-                ConditionalAnswer autoResume = new ConditionalAnswer();
-                autoResume.setCondition(null);
-                autoResume.setAnswerIfMet(interruptedStep.getRewrittenInput());
-                autoResume.setCancelIfNotMet(false);
-                autoResume.setDependsOnStepId(lastInsertId);
-                interruptedStep.setConditionalAnswer(autoResume);
-                log.info("[DecomposeOperationExecutor] Auto-resume ConditionalAnswer set on INTERRUPTED step: stepId={}, dependsOnStepId={}",
-                    interruptedStep.getStepId(), lastInsertId);
-            } else {
-                if (lastInsertId != null && !lastInsertId.isEmpty()) {
-                    String existingDeps = existing.getDependsOnStepId();
-                    if (existingDeps == null || existingDeps.isEmpty()) {
-                        existing.setDependsOnStepId(lastInsertId);
-                    } else if (!existingDeps.contains(lastInsertId)) {
-                        existing.setDependsOnStepId(existingDeps + "," + lastInsertId);
-                    }
-                }
-                log.info("[DecomposeOperationExecutor] Merged auto-resume dependency into existing ConditionalAnswer: stepId={}, dependsOnStepId={}",
-                    interruptedStep.getStepId(), existing.getDependsOnStepId());
+        if (interruptedStep == null || context.getInsertOps().isEmpty()) return;
+
+        ConditionalAnswer existing = interruptedStep.getConditionalAnswer();
+        if (existing == null) {
+            // No ConditionalAnswer from CONDITION operation — do NOT create auto-resume.
+            // After INSERT step completes, popTopInterrupted will find this INTERRUPTED step
+            // and set WAITING_USER to re-ask the pending question.
+            log.info("[DecomposeOperationExecutor] No ConditionalAnswer on INTERRUPTED step (stepId={}), " +
+                "INSERT steps will execute then WAITING_USER will re-ask the pending question",
+                interruptedStep.getStepId());
+            return;
+        }
+
+        // Merge INSERT dependency into existing ConditionalAnswer (from CONDITION operation)
+        String lastInsertId = context.getLastInsertedStepIdForAutoResume();
+        if (lastInsertId != null && !lastInsertId.isEmpty()) {
+            String existingDeps = existing.getDependsOnStepId();
+            if (existingDeps == null || existingDeps.isEmpty()) {
+                existing.setDependsOnStepId(lastInsertId);
+            } else if (!existingDeps.contains(lastInsertId)) {
+                existing.setDependsOnStepId(existingDeps + "," + lastInsertId);
             }
         }
+        log.info("[DecomposeOperationExecutor] Merged INSERT dependency into existing ConditionalAnswer: stepId={}, dependsOnStepId={}",
+            interruptedStep.getStepId(), existing.getDependsOnStepId());
     }
 
     // ==================== Post-Pass-2: resort & check ====================
@@ -215,6 +320,7 @@ public class DecomposeOperationExecutor {
             if (op.getOrder() > 0 && op.getType() != null) {
                 switch (op.getType()) {
                     case "INSERT":
+                    case "CLARIFY":
                         String insertStepId = context.getInsertedIntentToStepId().get(op.getIntent());
                         if (insertStepId != null) {
                             stepOrderMap.put(insertStepId, op.getOrder());
