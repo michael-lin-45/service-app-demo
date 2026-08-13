@@ -69,9 +69,15 @@ public class StepRouter {
             String nextAction = nextStep != null ? nextStep.describe() : "";
             updates.put(OrchestrationStateKeys.NEXT_ACTION, nextAction);
             updates.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.EXECUTING.name());
-            log.info("[StepRouter.advanceToNextStep] Next step: index={} stepId={} domain={}",
+            log.info("[StepRouter.advanceToNextStep] Next step: index={} stepId={} domain={} intent={}",
                 nextIdx, nextStep != null ? nextStep.getStepId() : "none",
-                nextStep != null ? nextStep.getDomain() : "none");
+                nextStep != null ? nextStep.getDomain() : "none",
+                nextStep != null ? nextStep.getIntent() : "none");
+            // Diagnostic: dump all steps after routing decision
+            for (OrchestrationStep s : StepFinder.stream(stepsRaw).toList()) {
+                log.debug("[StepRouter.advanceToNextStep]   step[{}] id={} intent={} status={} insertBefore={}",
+                    s.getIndex(), s.getStepId(), s.getIntent(), s.getStatus(), s.isInsertBefore());
+            }
         } else {
             // 没有 PENDING 步骤 — 检查是否有 INTERRUPTED 步骤需要重新询问
             OrchestrationStep interruptedStep = popTopInterrupted(stepsRaw);
@@ -132,6 +138,12 @@ public class StepRouter {
      * </ul>
      */
     public int findNextPendingStep(List<Object> steps, Map<String, Object> stepResults) {
+        // Two distinct ordering mechanisms (NOT redundant — different invariants):
+        // 1. dependsOnStepIds: "I need your DATA before I can run" — data dependency
+        // 2. interruptedFloor:  "I can't PROCEED past you until you're resolved" — temporal barrier
+        // insertBefore=true exempts from #2 because INSERT BEFORE steps are supposed to
+        // execute before the interrupted step resumes (that's the whole point of "打岔").
+        //
         // Find the lowest index among INTERRUPTED steps — steps after it should not execute
         // until the interrupted step completes (time-ordering: "然后" means after).
         int interruptedFloor = Integer.MAX_VALUE;
@@ -139,6 +151,9 @@ public class StepRouter {
             if (s.getStatus() == StepStatus.INTERRUPTED && s.getIndex() < interruptedFloor) {
                 interruptedFloor = s.getIndex();
             }
+        }
+        if (interruptedFloor != Integer.MAX_VALUE) {
+            log.info("[StepRouter.findNextPendingStep] interruptedFloor={} (lowest INTERRUPTED step index)", interruptedFloor);
         }
 
         for (int i = 0; i < steps.size(); i++) {
@@ -152,8 +167,8 @@ public class StepRouter {
             // BEFORE the INTERRUPTED step resumes, so interruptedFloor doesn't apply.
             if (interruptedFloor != Integer.MAX_VALUE && step.getIndex() > interruptedFloor
                     && !step.isInsertBefore()) {
-                log.info("[StepRouter.findNextPendingStep] Step {} (stepId={}) DEFERRED — INTERRUPTED step at index={} must complete first",
-                    i, step.getStepId(), interruptedFloor);
+	                log.info("[StepRouter.findNextPendingStep] Step {} (stepId={}, intent={}) DEFERRED — insertBefore={}, INTERRUPTED step at index={} must complete first",
+                    i, step.getStepId(), step.getIntent(), step.isInsertBefore(), interruptedFloor);
                 continue;
             }
 

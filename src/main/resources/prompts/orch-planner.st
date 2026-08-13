@@ -27,6 +27,10 @@
 4. 金额数字必须与原始请求完全一致
 5. index 按用户话术中动作出现先后顺序递增，先出现的 index 小。type 固定 EXECUTE，status 固定 PENDING。依赖关系通过 dependsOnStepIds 表达，不改变 index 顺序
 6. 步骤依赖通过 dependsOnStepIds 设置（依赖步骤的 index，多个用逗号分隔）。条件步骤的 dependsOnStepIds 必须包含 condition 数据来源步骤
+7. ⚠️ dependsOnStepIds 严格区分两种语义：
+   - 数据/条件依赖：condition 引用哪步的数据，dependsOnStepIds 就包含哪步。这是必须的，缺失会导致条件评估时看不到所需数据
+   - 执行顺序：仅当步骤 B 必须等步骤 A 完成后才能执行（如 A 的输出是 B 的输入参数），才把 A 加入 B 的 dependsOnStepIds
+   - 共享同一 condition 的多个步骤是并列分支，它们的 dependsOnStepIds 都指向数据源步骤，互不依赖。例如"如果收入>10000就转1000，再买100基金"→转账和买基金都 dependsOn 查询步骤，转账不是买基金的前置
 
 ## CLARIFY_PENDING（最先评估）
 ⚠️ 先扫描整个用户输入，识别所有 CLARIFY-eligible 段落，再规划其余业务步骤。不要逐段从左到右独立分类。

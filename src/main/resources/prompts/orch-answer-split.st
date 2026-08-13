@@ -50,6 +50,9 @@ content 必须是用户原话或精简，严禁推断。
 6. INSERT + condition 时 condition 和 dependsOnIntent 必须同时出现。
 7. 条件必须保留，不能丢弃。金额数字必须与用户输入完全一致。
 8. ANSWER order>1 时必须输出 dependsOnIntent。ANSWER+condition 时 answerIfNotMet 为条件不满足的替代回答。
+9. ⚠️ dependsOnIntent 严格区分数据/条件依赖 vs 执行顺序：
+   - condition 引用哪步的数据 → dependsOnIntent 指向那步
+   - 共享同一 condition 的多个 INSERT 是并列分支，dependsOnIntent 都指向数据源步骤，互不依赖
 
 ## 修饰符
 - condition: 条件表达式，支持复合条件（"且""并且"连接）。语法：字段名+操作符+数值。操作符：>/>=/</<=/==及中文等价。

@@ -19,6 +19,7 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -104,12 +105,6 @@ public class DecomposeOperationExecutor {
 
         // 3. createInsertedSteps — batch-create steps from context.getInsertOps()
         createInsertedSteps(context);
-
-        // 3b. Promote INSERT AFTER → INSERT BEFORE when CONDITION depends on it.
-        // If a CONDITION op has dependsOnIntent pointing to an INSERT AFTER step,
-        // that INSERT must execute before the INTERRUPTED step resumes
-        // (otherwise the condition can't be evaluated → deadlock).
-        promoteConditionDependenciesToInsertBefore(context, ops);
 
         // 4. Pass 2: strategies with pass() == 2 (ANSWER, CONDITION, MERGE)
         //    MUST run before setConditionDependencyOnInsert so that ANSWER/CONDITION can set
@@ -233,6 +228,13 @@ public class DecomposeOperationExecutor {
             stepsMutable.add(insertPos, newStep);
             // Propagate insertBefore from DecomposeOperation to step
             newStep.setInsertBefore(op.isInsertBefore());
+
+            // ★ Enrich rewrittenInput with same-intent COMPLETED step's description.
+            // When user says "再转2000" but doesn't repeat the recipient, the prior
+            // COMPLETED step's description (e.g., "向须珏华转账1000元作为家用")
+            // provides the missing context. Without this, L2 extractParams only
+            // sees "转2000元" and asks "请问您要转给谁？".
+            enrichRewrittenInputFromCompletedSiblingStep(stepsMutable, newStep);
             // firstInsertIndex tracks the first INSERT BEFORE step (for routing + interruptedFloor exemption)
             if (firstInsertIndex < 0 && op.isInsertBefore()) firstInsertIndex = insertPos;
             context.getInsertedIntentToStepId().put(intentName, newStep.getStepId());
@@ -249,8 +251,8 @@ public class DecomposeOperationExecutor {
                     newStep.getStepId(), newStep.getCondition(), depStepId);
             }
 
-            log.info("[DecomposeOperationExecutor] INSERT step: stepId={}, intent={}, content={}",
-                newStep.getStepId(), newStep.getIntent(), newStep.getRewrittenInput());
+            log.info("[DecomposeOperationExecutor] INSERT step: stepId={}, intent={}, content={}, insertBefore={}",
+                newStep.getStepId(), newStep.getIntent(), newStep.getRewrittenInput(), newStep.isInsertBefore());
         }
 
         context.setFirstInsertIndex(firstInsertIndex);
@@ -263,53 +265,43 @@ public class DecomposeOperationExecutor {
     }
 
     /**
-     * Promote INSERT AFTER steps to INSERT BEFORE when a CONDITION operation depends on them.
+     * Enrich an INSERT step's rewrittenInput with context from a COMPLETED step of the same intent.
      *
-     * <p>If a CONDITION op has {@code dependsOnIntent} pointing to an INSERT AFTER step,
-     * that INSERT must execute before the INTERRUPTED step resumes — otherwise the condition
-     * can't be evaluated (the depended-on step's result isn't available) → deadlock.
+     * <p>When the user says "再转2000" without repeating the recipient, the prior COMPLETED
+     * step's description (e.g., "向须珏华转账1000元作为家用") provides the missing context.
+     * The new step's rewrittenInput becomes "转2000元（之前：向须珏华转账1000元作为家用）".
      *
-     * <p>After promotion, recalculate {@code firstInsertIndex} if the promoted step
-     * now has a lower index than the current firstInsertIndex.
+     * <p>This enrichment happens at step creation time, so the enriched rewrittenInput flows
+     * naturally through StepPreparator → ReactAgent → L2GraphTool → L2 extractParams.
      */
-    private void promoteConditionDependenciesToInsertBefore(DecomposeContext context, List<DecomposeOperation> ops) {
-        for (DecomposeOperation op : ops) {
-            if (!"CONDITION".equals(op.getType())) continue;
-            String depIntent = op.getDependsOnIntent();
-            if (depIntent == null || depIntent.isEmpty()) continue;
+    private void enrichRewrittenInputFromCompletedSiblingStep(List<Object> stepsMutable, OrchestrationStep newStep) {
+        if (newStep.getIntent() == null) return;
+        String currentInput = newStep.getRewrittenInput();
+        if (currentInput == null || currentInput.isEmpty()) return;
 
-            // Handle comma-separated dependsOnIntent (e.g., "BILL_QUERY,WEALTH_FILTER")
-            for (String singleIntent : depIntent.split(",")) {
-                String trimmed = singleIntent.trim();
-                if (trimmed.isEmpty()) continue;
-                String depStepId = context.getInsertedIntentToStepId().get(trimmed);
-                if (depStepId == null) continue;
-
-                // Find the step and promote if it's INSERT AFTER
-                for (OrchestrationStep step : StepFinder.stream(context.getStepsMutable()).toList()) {
-                    if (step.getStepId().equals(depStepId) && !step.isInsertBefore()) {
-                        step.setInsertBefore(true);
-                        log.info("[DecomposeOperationExecutor] Promoted INSERT AFTER → INSERT BEFORE for CONDITION dependency: stepId={}, intent={}, dependsOnIntent={}",
-                            step.getStepId(), step.getIntent(), trimmed);
-
-                        // Recalculate firstInsertIndex if promoted step has lower index
-                        int currentFirst = context.getFirstInsertIndex();
-                        if (currentFirst < 0 || step.getIndex() < currentFirst) {
-                            context.setFirstInsertIndex(step.getIndex());
-                        }
-                    }
-                }
-            }
+        for (OrchestrationStep s : StepFinder.stream(stepsMutable).toList()) {
+            if (s.getStepId().equals(newStep.getStepId())) continue;
+            if (!newStep.getIntent().equals(s.getIntent())) continue;
+            if (s.getStatus() != StepStatus.COMPLETED) continue;
+            String priorDesc = s.getDescription();
+            if (priorDesc == null || priorDesc.isEmpty()) continue;
+            // Append prior step's description as context
+            String enriched = currentInput + "（之前：" + priorDesc + "）";
+            newStep.setRewrittenInput(enriched);
+            log.info("[DecomposeOperationExecutor] Enriched rewrittenInput from completed sibling: stepId={}, intent={}, priorStepId={}, priorDesc='{}', newInput='{}'",
+                newStep.getStepId(), newStep.getIntent(), s.getStepId(), priorDesc, enriched);
+            break; // Only use the first (most recent) completed sibling
         }
     }
 
     /**
-     * Merge INSERT step dependency into existing ConditionalAnswer (from CONDITION operation).
+     * Merge ALL INSERT BEFORE step IDs into the ConditionalAnswer's dependsOnStepId.
      *
      * <p>When the user provides a CONDITION operation (e.g., "如果有余额就买1000元"),
      * the CONDITION strategy sets a ConditionalAnswer with real condition/answerIfMet.
-     * This method adds the INSERT step's stepId as a dependency so the ConditionalAnswer
-     * only triggers after the INSERT step completes.
+     * This method adds ALL INSERT BEFORE step IDs as dependencies so the ConditionalAnswer
+     * only triggers after ALL INSERT steps complete. This naturally defers auto-resume
+     * via {@code areDependenciesResolved} — no separate defer mechanism needed.
      *
      * <p><b>DO NOT create new ConditionalAnswer here.</b> When the user inserts a new intent
      * without answering the pending question (e.g., "还是先帮我解读一下"), the INTERRUPTED
@@ -317,11 +309,12 @@ public class DecomposeOperationExecutor {
      * question. Instead, the orchestration should return to WAITING_USER and re-ask the
      * pending question (handled by popTopInterrupted in StepRouter).
      *
-     * <p>Previously this method created a ConditionalAnswer with
-     * {@code answerIfMet=interruptedStep.getRewrittenInput()} when no existing ConditionalAnswer
-     * was present. This caused the L2 to receive the original plan input (e.g., "买些华夏现金宝货币基金")
-     * as a "fake answer" to the pending question (e.g., "购买多少金额？"), leading the LLM
-     * to skip the question and advance to the next step incorrectly.
+     * <p>Previously this method used a "write-once" principle that refused to append
+     * additional INSERT step IDs, which caused the dependsOnStepId to contain only the
+     * first INSERT step. When the first INSERT completed, {@code areDependenciesResolved}
+     * returned true and the condition was evaluated immediately, before other INSERT
+     * steps (e.g., TRANSFER) had executed — violating the user's intent ("超5000就
+     * <b>再转2000</b>，<b>然后</b>买600元").
      */
     private void setConditionDependencyOnInsert(DecomposeContext context) {
         OrchestrationStep interruptedStep = context.getInterruptedStep();
@@ -339,26 +332,30 @@ public class DecomposeOperationExecutor {
             return;
         }
 
-        // dependsOnStepId is set once by ConditionOperation/applyDelayedAnswer (write-once principle).
-        // Only set fallback when null — never append to an already-set dependency.
-        // Appending creates deadlocks: adds steps whose results are irrelevant to condition evaluation,
-        // and those steps may be deferred by interruptedFloor (circular wait).
+        // Collect ALL INSERT BEFORE step IDs for dependency wiring.
+        // areDependenciesResolved will block auto-resume until all complete.
+        List<String> insertStepIds = StepFinder.stream(context.getStepsMutable())
+            .filter(s -> s.isInsertBefore() && s.getStatus() == StepStatus.PENDING)
+            .map(OrchestrationStep::getStepId)
+            .toList();
+
+        if (insertStepIds.isEmpty()) return;
+
+        String allInsertIds = String.join(",", insertStepIds);
         String existingDeps = existing.getDependsOnStepId();
+
         if (existingDeps == null || existingDeps.isEmpty()) {
-            // Fallback: use FIRST INSERT step (not last — under interruptedFloor,
-            // only the first INSERT can execute before the INTERRUPTED step resumes).
-            // Use firstInsertIndex (not findFirst on the map) to avoid duplicate-intent overwrite bug.
-            String firstInsertId = StepFinder.findAtIndex(context.getStepsMutable(), context.getFirstInsertIndex())
-                .map(OrchestrationStep::getStepId).orElse(null);
-            if (firstInsertId != null && !firstInsertId.isEmpty()) {
-                existing.setDependsOnStepId(firstInsertId);
-            }
-            log.info("[DecomposeOperationExecutor] Set null dependsOnStepId to FIRST INSERT: stepId={}, dependsOnStepId={}",
-                interruptedStep.getStepId(), existing.getDependsOnStepId());
+            existing.setDependsOnStepId(allInsertIds);
+            log.info("[DecomposeOperationExecutor] Set dependsOnStepId to ALL INSERT BEFORE steps: stepId={}, dependsOnStepId={}",
+                interruptedStep.getStepId(), allInsertIds);
         } else {
-            // dependsOnStepId already set by ConditionOperation/applyDelayedAnswer — do NOT modify.
-            log.info("[DecomposeOperationExecutor] dependsOnStepId already set (write-once): stepId={}, dependsOnStepId={}",
-                interruptedStep.getStepId(), existingDeps);
+            // Merge: append INSERT IDs that aren't already in the dependency list
+            Set<String> merged = new LinkedHashSet<>(Arrays.asList(existingDeps.split("\\s*,\\s*")));
+            merged.addAll(insertStepIds);
+            String mergedDeps = String.join(",", merged);
+            existing.setDependsOnStepId(mergedDeps);
+            log.info("[DecomposeOperationExecutor] Merged dependsOnStepId with ALL INSERT BEFORE steps: stepId={}, oldDeps={}, newDeps={}",
+                interruptedStep.getStepId(), existingDeps, mergedDeps);
         }
     }
 
@@ -438,7 +435,7 @@ public class DecomposeOperationExecutor {
                 context.setFirstInsertIndex(firstInsertIndex);
             }
 
-            log.info("[DecomposeOperationExecutor] Re-sorted steps by user order: stepOrderMap={}", stepOrderMap);
+            log.debug("[DecomposeOperationExecutor] Re-sorted steps by user order: stepOrderMap={}", stepOrderMap);
         }
     }
 

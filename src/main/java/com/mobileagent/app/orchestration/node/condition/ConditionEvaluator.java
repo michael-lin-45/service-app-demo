@@ -205,6 +205,8 @@ public class ConditionEvaluator {
      */
     public ConditionResult evaluateStepCondition(OrchestrationStep step,
                                             List<Object> allSteps, Map<String, Object> allResults) {
+        log.info("[ConditionEvaluator.evaluateStepCondition] stepId={}, intent={}, condition='{}', dependsOnStepIds='{}'",
+            step.getStepId(), step.getIntent(), step.getCondition(), step.getDependsOnStepIds());
         Map<String, Object> filteredResults = filterResultsByDependency(
             step.getDependsOnStepIds(), allSteps, allResults);
         return evaluateCondition(step.getCondition(), filteredResults);

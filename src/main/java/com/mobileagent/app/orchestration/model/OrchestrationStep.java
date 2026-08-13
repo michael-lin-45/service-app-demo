@@ -39,9 +39,10 @@ public class OrchestrationStep implements Serializable {
 
     // INSERT BEFORE / INSERT AFTER distinction
     // INSERT BEFORE (打岔): execute before INTERRUPTED step resumes → exempt from interruptedFloor
-    // INSERT AFTER (顺便): execute after INTERRUPTED step completes → subject to interruptedFloor
-    // Default: true — all INSERTs default to INSERT BEFORE (backward compatible with current behavior)
-    private boolean insertBefore = true;
+    // INSERT AFTER / original PENDING steps: subject to interruptedFloor
+    // Default: false — original steps from PlanParser are INSERT AFTER (deferred by interruptedFloor).
+    // INSERT steps get insertBefore=true from DecomposeOperation (set in createInsertedSteps).
+    private boolean insertBefore = false;
 
     /**
      * Override Lombok-generated setter to auto-sanitize rewrittenInput.

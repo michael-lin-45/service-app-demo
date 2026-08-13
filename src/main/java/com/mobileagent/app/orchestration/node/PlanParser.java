@@ -143,15 +143,15 @@ public class PlanParser {
                 log.info("[PlanParser] Remapped step: stepId={} dependsOn={}", step.getStepId(), step.getDependsOnStepIds());
             }
 
-            // Print full PlannerAgent plan (debug essential) — rewrittenInput full text, no truncation
-            log.info("[PlanParser] ========== PlannerAgent PLAN ({} steps) ==========", steps.size());
+            // Print full PlannerAgent plan (debug) — rewrittenInput full text, no truncation
+            log.debug("[PlanParser] ========== PlannerAgent PLAN ({} steps) ==========", steps.size());
             for (OrchestrationStep s : steps) {
-                log.info("[PlanParser]   ── Step {} ── index={} domain={} intent={} stepType={} condition={} dependsOn={}",
+                log.debug("[PlanParser]   ── Step {} ── index={} domain={} intent={} stepType={} condition={} dependsOn={}",
                     s.getStepId(), s.getIndex(), s.getDomain(), s.getIntent(), s.getStepType(), s.getCondition(), s.getDependsOnStepIds());
-                log.info("[PlanParser]     desc='{}'", s.getDescription());
-                log.info("[PlanParser]     rewrittenInput='{}'", s.getRewrittenInput());
+                log.debug("[PlanParser]     desc='{}'", s.getDescription());
+                log.debug("[PlanParser]     rewrittenInput='{}'", s.getRewrittenInput());
             }
-            log.info("[PlanParser] ========== END PLAN ==========");
+            log.debug("[PlanParser] ========== END PLAN ==========");
 
             return steps;
         } catch (Exception e) {

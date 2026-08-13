@@ -220,8 +220,8 @@ public class WaitingUserDecomposer {
 
             log.info("[WaitingUserDecomposer.decomposeByIntent] Parsed {} operations", result.getOperations().size());
             for (DecomposeOperation op : result.getOperations()) {
-                log.info("[WaitingUserDecomposer.decomposeByIntent]   op: type={}, intent={}, order={}, content={}",
-                    op.getType(), op.getIntent(), op.getOrder(),
+                log.info("[WaitingUserDecomposer.decomposeByIntent]   op: type={}, intent={}, order={}, insertBefore={}, condition={}, dependsOnIntent={}, content={}",
+                    op.getType(), op.getIntent(), op.getOrder(), op.isInsertBefore(), op.getCondition(), op.getDependsOnIntent(),
                     op.getContent() != null && op.getContent().length() > 80 ? op.getContent().substring(0, 80) + "..." : op.getContent());
             }
             return result;
@@ -271,18 +271,30 @@ public class WaitingUserDecomposer {
         log.info("[WaitingUserDecomposer.applyDecomposeOperations] Updated graph state: steps={}, hasImmediateAnswer={}, firstInsertIndex={}, currentIdx={}",
             stepsMutable.size(), context.isHasImmediateAnswer(), context.getFirstInsertIndex(), currentIdx);
 
-        log.info("[WaitingUserDecomposer.applyDecomposeOperations] ========== DECOMPOSED STEPS ({} steps) ==========", stepsMutable.size());
+        log.info("[WaitingUserDecomposer.applyDecomposeOperations] ══════════ FULL PLAN AFTER DECOMPOSE ({} steps) ══════════", stepsMutable.size());
+        int insertStart = context.getFirstInsertIndex() >= 0 ? context.getFirstInsertIndex() : Integer.MAX_VALUE;
         StepFinder.stream(stepsMutable).forEach(s -> {
-            log.info("[WaitingUserDecomposer.applyDecomposeOperations]   ── Step {} (stepId={}) ──", s.getIndex(), s.getStepId());
-            log.info("[WaitingUserDecomposer.applyDecomposeOperations]     domain={}  intent={}  status={}  condition={}  dependsOn={}",
-                s.getDomain(), s.getIntent(), s.getStatus(), s.getCondition(), s.getDependsOnStepIds());
+            String origin = s.getStepId().startsWith("s-ins-") ? "INSERT" : "ORIGINAL";
+            if (s.getIndex() == currentIdx) origin += " [INTERRUPTED]";
+            log.info("[WaitingUserDecomposer.applyDecomposeOperations]   ── Step {} (stepId={}) ── {} ──", s.getIndex(), s.getStepId(), origin);
+            log.info("[WaitingUserDecomposer.applyDecomposeOperations]     domain={}  intent={}  status={}  stepType={}",
+                s.getDomain(), s.getIntent(), s.getStatus(), s.getStepType());
+            log.info("[WaitingUserDecomposer.applyDecomposeOperations]     condition={}  dependsOn={}  insertBefore={}  cancelReason={}",
+                s.getCondition(), s.getDependsOnStepIds(), s.isInsertBefore(), s.getCancelReason());
             log.info("[WaitingUserDecomposer.applyDecomposeOperations]     rewrittenInput='{}'", s.getRewrittenInput());
+            if (s.getWaitingQuestion() != null && !s.getWaitingQuestion().isEmpty()) {
+                log.info("[WaitingUserDecomposer.applyDecomposeOperations]     waitingQuestion='{}'", s.getWaitingQuestion());
+            }
+            if (s.getL2ThreadId() != null && !s.getL2ThreadId().isEmpty()) {
+                log.info("[WaitingUserDecomposer.applyDecomposeOperations]     l2ThreadId='{}'", s.getL2ThreadId());
+            }
             if (s.getConditionalAnswer() != null) {
-                log.info("[WaitingUserDecomposer.applyDecomposeOperations]     conditionalAnswer: condition='{}' answerIfMet='{}' dependsOnStepId='{}'",
-                    s.getConditionalAnswer().getCondition(), s.getConditionalAnswer().getAnswerIfMet(), s.getConditionalAnswer().getDependsOnStepId());
+                log.info("[WaitingUserDecomposer.applyDecomposeOperations]     conditionalAnswer: condition='{}' answerIfMet='{}' dependsOnStepId='{}' cancelIfNotMet={}",
+                    s.getConditionalAnswer().getCondition(), s.getConditionalAnswer().getAnswerIfMet(),
+                    s.getConditionalAnswer().getDependsOnStepId(), s.getConditionalAnswer().isCancelIfNotMet());
             }
         });
-        log.info("[WaitingUserDecomposer.applyDecomposeOperations] ========== END DECOMPOSED STEPS ==========");
+        log.info("[WaitingUserDecomposer.applyDecomposeOperations] ══════════ END FULL PLAN ══════════");
     }
 
     /**
