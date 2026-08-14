@@ -44,17 +44,17 @@ models:
   orch-planner:
     base-url: ${ORCH_PLANNER_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # 编排规划模型API地址
     api-key: ${ORCH_PLANNER_API_KEY:REDACTED_WP104}                # 编排规划模型API密钥
-    model: ${ORCH_PLANNER_MODEL:qwen-plus}                                               # 编排规划模型名称
+    model: ${ORCH_PLANNER_MODEL:qwen3.8-max}                                               # 编排规划模型名称
   # Orchestration Agent模型 - 域Agent和SummaryAgent使用
   orch:
     base-url: ${ORCH_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # 编排Agent模型API地址
     api-key: ${ORCH_API_KEY:REDACTED_WP104}                # 编排Agent模型API密钥
-    model: ${ORCH_MODEL:qwen-plus}                                               # 编排Agent模型名称
+    model: ${ORCH_MODEL:qwen3.8-max}                                               # 编排Agent模型名称
   # Decompose模型 - WAITING_USER时拆解用户输入为操作列表,需要强理解能力
   decompose:
     base-url: ${DECOMPOSE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}  # 拆解模型API地址
     api-key: ${DECOMPOSE_API_KEY:REDACTED_WP104}                # 拆解模型API密钥
-    model: ${DECOMPOSE_MODEL:qwen3.7-max}                                           # 拆解模型名称
+    model: ${DECOMPOSE_MODEL:qwen3.8-max}                                           # 拆解模型名称
 
 # ==================== 银行客户配置 ====================
 # 当前从 yml 配置读取，后续重构为 sessionId 关联用户身份
