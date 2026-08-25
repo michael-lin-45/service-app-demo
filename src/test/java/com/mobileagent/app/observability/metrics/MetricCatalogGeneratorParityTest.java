@@ -29,7 +29,9 @@ class MetricCatalogGeneratorParityTest {
                     .redirectErrorStream(true)
                     .start();
 
-            boolean finished = process.waitFor(30, TimeUnit.SECONDS);
+            // JVM 冷启动 + Apache POI 解析 Excel + YAML 序列化在 Windows 上需要 30-40s；
+            // 60s 上界足够覆盖慢机器，仍能捕获死锁。
+            boolean finished = process.waitFor(60, TimeUnit.SECONDS);
             String output;
             try (var stream = process.getInputStream()) {
                 output = new String(stream.readAllBytes(), StandardCharsets.UTF_8);

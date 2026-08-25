@@ -55,3 +55,8 @@ tmp_body.json
 /observability/*.jar
 /observability/*.exe
 /observability/prometheus-*/
+
+### Observability frontend generated artifacts ###
+/observability/frontend/node_modules/
+/observability/frontend/dist/
+/observability/frontend/.design/screenshots/
