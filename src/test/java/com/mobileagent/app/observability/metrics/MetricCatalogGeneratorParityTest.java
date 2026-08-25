@@ -1,0 +1,58 @@
+package com.mobileagent.app.observability.metrics;
+
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class MetricCatalogGeneratorParityTest {
+
+    @Test
+    void checkedInYamlMustExactlyMatchTheDeterministicWorkbookGenerator() throws Exception {
+        Path temporaryDirectory = Files.createTempDirectory(
+                Path.of("target"), "metric-catalog-parity-");
+        String executableName = System.getProperty("os.name").toLowerCase().contains("win") ? "java.exe" : "java";
+        Path java = Path.of(System.getProperty("java.home"), "bin", executableName);
+        Path generated = temporaryDirectory.resolve("metric-catalog-v1.yaml");
+
+        try {
+            Process process = new ProcessBuilder(
+                    java.toString(),
+                    "-Dfile.encoding=UTF-8",
+                    "tools/observability/MetricCatalogGenerator.java",
+                    "docs/specs/AI_Agent可观测指标体系_整合_0819+安全-落地修订0825.xlsx",
+                    generated.toString())
+                    .redirectErrorStream(true)
+                    .start();
+
+            boolean finished = process.waitFor(30, TimeUnit.SECONDS);
+            String output;
+            try (var stream = process.getInputStream()) {
+                output = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+            }
+            if (!finished) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
+            assertThat(finished).as(output).isTrue();
+            assertThat(process.exitValue()).as(output).isZero();
+            assertThat(Files.readString(generated, StandardCharsets.UTF_8))
+                    .isEqualTo(Files.readString(
+                            Path.of("src/main/resources/observability/metric-catalog-v1.yaml"),
+                            StandardCharsets.UTF_8));
+        } finally {
+            // The Java source launcher can briefly retain a Windows file handle after exit.
+            // Cleanup is best effort; the ignored target directory is safe to remove later.
+            try {
+                Files.deleteIfExists(generated);
+                Files.deleteIfExists(temporaryDirectory);
+            } catch (Exception ignored) {
+                // Do not turn a successful parity assertion into a platform cleanup failure.
+            }
+        }
+    }
+}

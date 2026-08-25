@@ -1,0 +1,67 @@
+schema_version: "1.0"
+policy_id: workbuddy-bank-telemetry-redaction
+default_attribute_action: DROP
+payload_fields_default: DENY
+
+allowed_span_attributes:
+  - agent.layer
+  - agent.name
+  - ai.span.kind
+  - session.id.token
+  - user.id.token
+  - turn.id
+  - graph.run.id
+  - graph.id
+  - graph.node.id
+  - graph.node.outcome
+  - graph.outcome
+  - graph.thread.id.token
+  - ai.agent.graph.id
+  - ai.agent.node.id
+  - ai.agent.node.type
+  - ai.agent.outcome
+  - business.result.code
+  - error.type
+  - graph.error.type
+  - intent
+  - model.name
+  - routing.mode
+  - llm.first_token_time
+  - ai.token.input
+  - ai.token.output
+  - rag.collection
+  - rag.retriever
+  - rag.reranker
+  - rag.doc.count
+  - rag.hit
+  - rag.rerank.count
+  - rag.topk.relevance
+  - mcp.tool.name
+  - mcp.category
+  - gen_ai.operation.name
+  - gen_ai.provider.name
+  - gen_ai.request.model
+  - gen_ai.response.model
+  - gen_ai.usage.input_tokens
+  - gen_ai.usage.output_tokens
+
+denied_attribute_name_patterns:
+  - "(?i).*prompt.*"
+  - "(?i).*completion.*"
+  - "(?i).*response.*content.*"
+  - "(?i).*rag[._-]?query.*"
+  - "(?i).*graph[._-]?state.*"
+  - "(?i).*(password|secret|api[_-]?key|authorization).*"
+  - "(?i).*(account|card|phone|mobile|identity|id_card).*"
+
+masking:
+  account_or_card: LAST_FOUR
+  phone: FIRST_THREE_LAST_FOUR
+  customer_id: TOKENIZE
+  unknown_complex_object: DROP
+
+controlled_payload:
+  store: PayloadStore
+  encryption_required: true
+  authorization_required: true
+  access_audit_required: true

@@ -1,0 +1,15 @@
+package com.mobileagent.app.observability.session;
+
+public enum SessionEventType {
+    SESSION_STARTED,
+    TURN_STARTED,
+    GRAPH_RUN_STARTED,
+    GRAPH_RUN_WAITING_USER,
+    GRAPH_RUN_COMPLETED,
+    GRAPH_RUN_FAILED,
+    TURN_COMPLETED,
+    TURN_FAILED,
+    USER_FEEDBACK_RECORDED,
+    SESSION_COMPLETED,
+    SESSION_CANCELLED
+}

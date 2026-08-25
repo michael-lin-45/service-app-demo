@@ -1,0 +1,141 @@
+package com.mobileagent.app.observability;
+
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+import com.mobileagent.app.observability.payload.PayloadStore;
+import com.mobileagent.app.observability.payload.SensitivePayload;
+import com.mobileagent.app.observability.session.SafeSessionProjection;
+import com.mobileagent.app.observability.session.SessionEvent;
+import com.mobileagent.app.observability.session.SessionEventPublisher;
+import com.mobileagent.app.observability.session.SessionEventType;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Compatibility facade for existing chat callers.
+ *
+ * <p>The bridge performs only a local, transaction-aware Outbox publish. Network delivery is owned
+ * by {@code SessionOutboxDispatcher}; raw request/response content is not logged and is not placed
+ * into telemetry attributes.</p>
+ */
+@Slf4j
+public class SessionBridge {
+
+    private final SessionEventPublisher publisher;
+    private final PayloadStore payloadStore;
+
+    public SessionBridge(SessionEventPublisher publisher) {
+        this(publisher, null);
+    }
+
+    public SessionBridge(SessionEventPublisher publisher, PayloadStore payloadStore) {
+        this.publisher = publisher;
+        this.payloadStore = payloadStore;
+    }
+
+    public void reportSession(
+            String sessionId,
+            String userInput,
+            String aiResponse,
+            String intent,
+            String agentPath,
+            double confidence,
+            long durationMs,
+            int tokens,
+            String traceId,
+            String status,
+            boolean reRouted,
+            String originalQuery) {
+        String normalizedSessionId = sessionId == null ? null : sessionId.trim();
+        String turnId = newTurnId();
+        String payloadRef = storePayload(
+                normalizedSessionId,
+                turnId,
+                userInput,
+                aiResponse);
+        try {
+            publisher.publish(SessionEvent.create(
+                    "ERROR".equalsIgnoreCase(status)
+                            ? SessionEventType.TURN_FAILED
+                            : SessionEventType.TURN_COMPLETED,
+                    normalizedSessionId,
+                    turnId,
+                    traceId,
+                    null,
+                    null,
+                    graphId(intent),
+                    status,
+                    payloadRef,
+                    safeProjection(
+                            userInput,
+                            aiResponse,
+                            intent,
+                            agentPath,
+                            confidence,
+                            durationMs,
+                            tokens,
+                            reRouted)));
+        } catch (RuntimeException exception) {
+            log.error(
+                    "Session event local publish failed: errorType={}",
+                    exception.getClass().getSimpleName());
+        }
+    }
+
+    private String storePayload(
+            String sessionId,
+            String turnId,
+            String userInput,
+            String aiResponse) {
+        if (payloadStore == null) {
+            return null;
+        }
+        try {
+            return payloadStore.store(new SensitivePayload(
+                    sessionId,
+                    turnId,
+                    userInput,
+                    aiResponse,
+                    "CONFIDENTIAL"));
+        } catch (RuntimeException exception) {
+            log.error(
+                    "Session payload local store failed: errorType={}",
+                    exception.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private Map<String, Object> safeProjection(
+            String userInput,
+            String aiResponse,
+            String intent,
+            String agentPath,
+            double confidence,
+            long durationMs,
+            int tokens,
+            boolean reRouted) {
+        Map<String, Object> projection = new LinkedHashMap<>();
+        projection.put("input_summary", SafeSessionProjection.sanitize(userInput));
+        projection.put("output_summary", SafeSessionProjection.sanitize(aiResponse));
+        projection.put("intent", SafeSessionProjection.sanitize(intent));
+        projection.put("agent_path", SafeSessionProjection.sanitize(agentPath));
+        projection.put("confidence", confidence);
+        projection.put("duration_ms", durationMs);
+        projection.put("tokens", tokens);
+        projection.put("rerouted", reRouted);
+        return projection;
+    }
+
+    private static String graphId(String intent) {
+        if (intent == null || intent.isBlank()) {
+            return "bank.chat";
+        }
+        return "bank." + intent.trim().toLowerCase(Locale.ROOT).replace('_', '.');
+    }
+
+    private static String newTurnId() {
+        return "turn-" + UUID.randomUUID();
+    }
+}

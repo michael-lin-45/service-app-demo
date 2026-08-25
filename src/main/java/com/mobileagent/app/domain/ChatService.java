@@ -2,6 +2,7 @@ package com.mobileagent.app.domain;
 
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.orchestration.tool.MemoryQueryTool;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
@@ -42,7 +43,8 @@ public class ChatService implements DomainHandler {
 
     @Override
     public Flux<StreamChunk> handle(String sessionId, String userInput) {
-        log.info("[ChatService] Handling: sessionId={}, input={}", sessionId, userInput);
+        log.info("[ChatService] Request accepted: inputChars={}",
+                userInput == null ? 0 : userInput.length());
 
         try {
             long startMs = System.currentTimeMillis();
@@ -61,15 +63,22 @@ public class ChatService implements DomainHandler {
                 promptBuilder = promptBuilder.user(userInput);
             }
 
-            String content = promptBuilder.call().content();
+            AgentSpanContext spanContext = AgentSpanContext.set("L1", "ChatService", "CHAT", sessionId, null);
+            String content;
+            try {
+                content = promptBuilder.call().content();
+            } finally {
+                AgentSpanContext.clear();
+            }
             long elapsedMs = System.currentTimeMillis() - startMs;
             log.info("[ChatService] LLM call completed in {}ms", elapsedMs);
 
             return Flux.just(StreamChunk.complete("CHAT", content));
 
         } catch (Exception e) {
-            log.error("[ChatService] Error handling chat", e);
-            return Flux.just(StreamChunk.error("聊天服务暂时不可用: " + e.getMessage()));
+            log.error("[ChatService] Error handling chat: errorType={}",
+                    e.getClass().getSimpleName());
+            return Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试"));
         }
     }
 

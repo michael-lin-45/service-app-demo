@@ -14,6 +14,7 @@ import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.skill.SkillParamDef;
 import com.mobileagent.app.util.JsonParseUtils;
+import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -739,6 +740,7 @@ public abstract class AbstractGraphConfig {
                 .saverConfig(createSaverConfig())
                 .interruptBefore(interruptBeforeNodes)
                 .recursionLimit(50)
+                .withLifecycleListener(GraphTraceLifecycleListener.usingGlobalTelemetry(getGraphName()))
                 .build();
     }
 

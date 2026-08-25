@@ -2,6 +2,7 @@ package com.mobileagent.app.router.subgraph;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.RoutingResult;
+import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
@@ -12,6 +13,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 上下文路由器 - Phase1: 使用LLM判断意图类型 (FOLLOW / SWITCH / CANCEL)
@@ -64,7 +66,7 @@ public class ContextRouter {
                                String lastQuestion) {
         // 无活跃意图 → FOLLOW/CANCEL无意义，直接SWITCH（省一次LLM调用）
         if (!hasActiveAgent) {
-            log.info("[ContextRouter] No active agent → short-circuit SWITCH | sessionId={}", sessionId);
+            log.info("[ContextRouter] No active agent -> short-circuit SWITCH");
             return RoutingResult.builder()
                     .routeType("SWITCH")
                     .reasoning("无活跃意图，必定为新意图")
@@ -82,24 +84,35 @@ public class ContextRouter {
             String systemPrompt = staticRules + "\n\n" + dynamicContext;
 
             long startMs = System.currentTimeMillis();
-            String content = chatClient.prompt()
-                    .system(systemPrompt)
-                    .messages(chatHistoryMessages)
-                    .user(userInput)
-                    .call()
-                    .content();
+            AgentSpanContext spanContext = AgentSpanContext.setWithHeldSpan(
+                    "L1-LLM1", "ContextRouter", currentAgent, sessionId, null);
+            String content;
+            try {
+                content = chatClient.prompt()
+                        .system(systemPrompt)
+                        .messages(chatHistoryMessages)
+                        .user(userInput)
+                        .call()
+                        .content();
+            } catch (Exception exception) {
+                spanContext.commitIntent("SWITCH", Map.of("routing.mode", "llm_error"));
+                throw exception;
+            }
             long elapsedMs = System.currentTimeMillis() - startMs;
-            log.info("[ContextRouter] LLM call completed in {}ms | sessionId={}, template={}, domain={}",
-                    elapsedMs, sessionId, templatePath, domainName);
-            log.debug("[ContextRouter] LLM raw response: {}", content);
+            log.info("[ContextRouter] LLM call completed: durationMs={}, template={}, domain={}, inputChars={}, responseChars={}",
+                    elapsedMs, templatePath, domainName,
+                    userInput == null ? 0 : userInput.length(),
+                    content == null ? 0 : content.length());
 
             RoutingResult result = parseRoutingResponse(content, templatePath);
+            spanContext.commitIntent(result.getRouteType(), Map.of("routing.mode", "llm"));
             log.info("[ContextRouter] LLM result: routeType={}",
                     result.getRouteType());
             return result;
 
         } catch (Exception e) {
-            log.error("[ContextRouter] LLM call failed, defaulting to SWITCH", e);
+            log.error("[ContextRouter] LLM call failed, defaulting to SWITCH: errorType={}",
+                    e.getClass().getSimpleName());
             return RoutingResult.builder()
                     .routeType("SWITCH")
                     .build();
@@ -168,7 +181,8 @@ public class ContextRouter {
                     .routeType(routeType)
                     .build();
         } catch (Exception e) {
-            log.warn("[ContextRouter] Failed to parse routing response: {}", content, e);
+            log.warn("[ContextRouter] Failed to parse routing response: responseChars={}, errorType={}",
+                    content == null ? 0 : content.length(), e.getClass().getSimpleName());
             return RoutingResult.builder()
                     .routeType("SWITCH")
                     .build();

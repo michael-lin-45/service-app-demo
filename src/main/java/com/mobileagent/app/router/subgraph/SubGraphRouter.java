@@ -2,6 +2,7 @@ package com.mobileagent.app.router.subgraph;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.RoutingResult;
+import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
@@ -12,6 +13,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 意图识别+上下文改写服务 - Phase2: 使用LLM同时完成意图识别和上下文改写
@@ -70,24 +72,35 @@ public class SubGraphRouter {
             String systemPrompt = staticRules + "\n\n" + dynamicContext;
 
             long startMs = System.currentTimeMillis();
-            String content = chatClient.prompt()
-                    .system(systemPrompt)
-                    .messages(chatHistoryMessages)
-                    .user(userInput)
-                    .call()
-                    .content();
+            AgentSpanContext spanContext = AgentSpanContext.setWithHeldSpan(
+                    "L1-LLM2", "SubGraphRouter", currentAgent, sessionId, null);
+            String content;
+            try {
+                content = chatClient.prompt()
+                        .system(systemPrompt)
+                        .messages(chatHistoryMessages)
+                        .user(userInput)
+                        .call()
+                        .content();
+            } catch (Exception exception) {
+                spanContext.commitIntent("UNKNOWN", Map.of("routing.mode", "llm_error"));
+                throw exception;
+            }
             long elapsedMs = System.currentTimeMillis() - startMs;
-            log.info("[SubGraphRouter] LLM call completed in {}ms | sessionId={}, userInput={}", elapsedMs, sessionId, userInput);
-            log.debug("[SubGraphRouter] LLM raw response: {}", content);
+            log.info("[SubGraphRouter] LLM call completed: durationMs={}, inputChars={}, responseChars={}",
+                    elapsedMs, userInput == null ? 0 : userInput.length(),
+                    content == null ? 0 : content.length());
 
             RoutingResult result = parseRewriteResponse(content, phase1Result);
+            spanContext.commitIntent(result.getIntentName(), Map.of("routing.mode", "llm"));
             log.info("[SubGraphRouter] Result: intent={}, rewritten={}",
                     result.getIntentName(),
                     result.getRewrittenInput());
             return result;
 
         } catch (Exception e) {
-            log.error("[SubGraphRouter] LLM call failed", e);
+            log.error("[SubGraphRouter] LLM call failed: errorType={}",
+                    e.getClass().getSimpleName());
             return RoutingResult.builder()
                     .routeType(phase1Result.getRouteType())
                     .intentName("UNKNOWN")
@@ -152,7 +165,8 @@ public class SubGraphRouter {
                     .belongsToDomain(!node.has("belongs_to_domain") || node.get("belongs_to_domain").asBoolean(true))
                     .build();
         } catch (Exception e) {
-            log.warn("[SubGraphRouter] Failed to parse rewrite response: {}", content, e);
+            log.warn("[SubGraphRouter] Failed to parse rewrite response: responseChars={}, errorType={}",
+                    content == null ? 0 : content.length(), e.getClass().getSimpleName());
             return RoutingResult.builder()
                     .routeType(phase1Result.getRouteType())
                     .intentName("UNKNOWN")

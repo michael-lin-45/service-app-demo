@@ -5,8 +5,11 @@ import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.infrastructure.SseOutputAdapter;
+import com.mobileagent.app.observability.ObservabilityMetrics;
+import com.mobileagent.app.observability.SessionBridge;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import com.mobileagent.app.router.domain.DomainRouter;
+import io.opentelemetry.api.trace.Span;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
@@ -54,15 +57,21 @@ public class BankController {
     private final DomainServiceRegistry domainServiceRegistry;
     private final MemorySessionStateStoreAdapter globalSessionStore;
     private final SseOutputAdapter sseAdapter;
+    private final ObservabilityMetrics observabilityMetrics;
+    private final SessionBridge sessionBridge;
 
     public BankController(DomainRouter domainRouter,
                           DomainServiceRegistry domainServiceRegistry,
                           MemorySessionStateStoreAdapter globalSessionStore,
-                          SseOutputAdapter sseAdapter) {
+                          SseOutputAdapter sseAdapter,
+                          ObservabilityMetrics observabilityMetrics,
+                          SessionBridge sessionBridge) {
         this.domainRouter = domainRouter;
         this.domainServiceRegistry = domainServiceRegistry;
         this.globalSessionStore = globalSessionStore;
         this.sseAdapter = sseAdapter;
+        this.observabilityMetrics = observabilityMetrics;
+        this.sessionBridge = sessionBridge;
     }
 
     @PostMapping(value = "/chat", produces = {
@@ -74,7 +83,8 @@ public class BankController {
                        @RequestHeader(value = "Accept", defaultValue = MediaType.APPLICATION_JSON_VALUE) String accept,
                        HttpServletResponse response) {
         String userInput = req.get("message");
-        log.info("[BankController] >>> chat: sessionId={}, message={}", sessionId, userInput);
+        log.info("[BankController] Chat request accepted: inputChars={}",
+                userInput == null ? 0 : userInput.length());
 
         if (userInput == null || userInput.isBlank()) {
             StreamChunk error = StreamChunk.error("Message cannot be empty");
@@ -97,11 +107,13 @@ public class BankController {
     // ==================== 管道构建 ====================
 
     private Flux<StreamChunk> buildChatPipeline(String sessionId, String userInput) {
+        long pipelineStartMs = System.currentTimeMillis();
         Set<String> excludedDomains = new HashSet<>();
         AtomicInteger rerouteCount = new AtomicInteger(0);
 
         // explicit 模式: 手动写 user/assistant; advisor 模式: Advisor 自动拦截，无需手动写
         boolean advisorMode = "advisor".equalsIgnoreCase(memoryStrategy);
+        observabilityMetrics.recordSessionCreated();
 
         // 创建Accumulator用于积累Chunk的回复
         AtomicReference<String> currentDomainRef = new AtomicReference<>();
@@ -112,7 +124,32 @@ public class BankController {
         }
 
         return dispatchWithReroute(sessionId, userInput, excludedDomains, rerouteCount, currentDomainRef)
-                .doOnNext(accumulator::onChunk);
+                .doOnNext(accumulator::onChunk)
+                .doOnTerminate(() -> {
+                    String reply = accumulator.getFullReply();
+                    boolean completed = reply != null && !reply.isBlank();
+                    String intent = currentDomainRef.get() == null ? "CHAT" : currentDomainRef.get();
+                    sessionBridge.reportSession(
+                            sessionId,
+                            userInput,
+                            reply,
+                            intent,
+                            "L0→L1→L2(" + intent + ")",
+                            0.0,
+                            System.currentTimeMillis() - pipelineStartMs,
+                            0,
+                            getCurrentTraceId(),
+                            completed ? "COMPLETED" : "ERROR",
+                            rerouteCount.get() > 0,
+                            userInput);
+                    if (completed) {
+                        observabilityMetrics.recordSessionCompleted(intent, "completed");
+                        observabilityMetrics.recordBusinessSuccess();
+                    } else {
+                        observabilityMetrics.recordSessionAbandoned();
+                        observabilityMetrics.recordBusinessFail();
+                    }
+                });
     }
 
     private Flux<StreamChunk> dispatchWithReroute(String sessionId, String userInput,
@@ -129,6 +166,7 @@ public class BankController {
 
         if (excludedDomains.contains(currentDomain)) {
             rerouteCount.incrementAndGet();
+            observabilityMetrics.recordReroute(currentDomain);
             log.warn("[BankController] L0 routed to excluded domain={}, counting as failed attempt ({}/{})",
                     currentDomain, rerouteCount.get(), maxRerouteAttempts);
             if (rerouteCount.get() >= maxRerouteAttempts) {
@@ -145,6 +183,7 @@ public class BankController {
             }
             excludedDomains.add(currentDomain);
             rerouteCount.incrementAndGet();
+            observabilityMetrics.recordReroute(currentDomain);
             log.info("[BankController] REROUTE #{}: domain={} excluded, rerouteIntent={}, rerouteHint={}, excluded={}",
                     rerouteCount.get(), currentDomain, chunk.getRerouteIntent(), chunk.getRerouteHint(), excludedDomains);
             if (rerouteCount.get() >= maxRerouteAttempts) {
@@ -176,6 +215,12 @@ public class BankController {
         }
 
         return Flux.just(StreamChunk.complete(null, "功能暂不支持"));
+    }
+
+    /** Get the current trace id without exposing prompt/response content. */
+    private String getCurrentTraceId() {
+        Span span = Span.current();
+        return span.getSpanContext().isValid() ? span.getSpanContext().getTraceId() : "";
     }
 
     // ==================== 会话管理 ====================
@@ -221,6 +266,7 @@ public class BankController {
         private final AtomicReference<String> domainRef;
         private final boolean advisorMode;
         private final StringBuilder accumulator = new StringBuilder();
+        private String lastTerminalReply;
 
         public AssistantAccumulator(String sessionId, MemorySessionStateStoreAdapter sessionStore,
                                      AtomicReference<String> domainRef, boolean advisorMode) {
@@ -238,10 +284,22 @@ public class BankController {
                 String fullReply = accumulator.length() > 0
                         ? accumulator.toString()
                         : chunk.getReplyContent();
-                if (fullReply != null && !fullReply.isEmpty() && !advisorMode) {
-                    sessionStore.addAssistantMessage(sessionId, fullReply);
+                if (fullReply != null && !fullReply.isEmpty()) {
+                    if (!advisorMode) {
+                        sessionStore.addAssistantMessage(sessionId, fullReply);
+                    }
+                    if (accumulator.length() == 0) {
+                        lastTerminalReply = fullReply;
+                    }
                 }
             }
+        }
+
+        public String getFullReply() {
+            if (accumulator.length() > 0) {
+                return accumulator.toString();
+            }
+            return lastTerminalReply == null ? "" : lastTerminalReply;
         }
     }
 }

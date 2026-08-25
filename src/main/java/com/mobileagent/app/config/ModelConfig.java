@@ -1,6 +1,8 @@
 package com.mobileagent.app.config;
 
 import com.mobilebank.memory.advisor.MemoryAutoSaveAdvisor;
+import com.mobileagent.app.observability.ObsChatModel;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
@@ -42,6 +44,10 @@ public class ModelConfig {
     @Autowired(required = false)
     private MemoryAutoSaveAdvisor memoryAutoSaveAdvisor;
 
+    /** Optional in unit tests; present in the application through Actuator/Micrometer. */
+    @Autowired(required = false)
+    private MeterRegistry meterRegistry;
+
     // ==================== domain: L0 领域路由 ====================
 
     @Bean("domainChatModel")
@@ -54,13 +60,14 @@ public class ModelConfig {
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
                 .build();
-        return OpenAiChatModel.builder()
+        ChatModel delegate = OpenAiChatModel.builder()
                 .openAiApi(api)
                 .defaultOptions(OpenAiChatOptions.builder()
                         .model(model)
                         .extraBody(Map.of("enable_thinking", false))
                         .build())
                 .build();
+        return observe(delegate, model);
     }
 
     @Bean("domainChatClient")
@@ -204,13 +211,21 @@ public class ModelConfig {
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
                 .build();
-        return OpenAiChatModel.builder()
+        ChatModel delegate = OpenAiChatModel.builder()
                 .openAiApi(api)
                 .defaultOptions(OpenAiChatOptions.builder()
                         .model(model)
                         .extraBody(Map.of("enable_thinking", false))
                         .build())
                 .build();
+        return observe(delegate, model);
+    }
+
+    private ChatModel observe(ChatModel delegate, String modelName) {
+        if (meterRegistry == null) {
+            return delegate;
+        }
+        return new ObsChatModel(delegate, meterRegistry, modelName, "LLM", modelName);
     }
 
     /** 构建 ChatClient — advisor 模式时注册 MemoryAutoSaveAdvisor */

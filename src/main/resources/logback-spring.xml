@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <filter class="com.mobileagent.app.observability.security.RedactingLogFilter"/>
+        <encoder>
+            <pattern>${CONSOLE_LOG_PATTERN}</pattern>
+            <charset>${CONSOLE_LOG_CHARSET}</charset>
+        </encoder>
+    </appender>
+    <!-- Governed OTLP log export. OpenTelemetryAppender emits through the process-global
+         OpenTelemetry SDK/Java agent; its OTLP endpoint is configured with the SDK/agent
+         (for example OTEL_EXPORTER_OTLP_LOGS_ENDPOINT), not as an appender XML property. -->
+    <appender name="OTLP" class="io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender">
+        <filter class="com.mobileagent.app.observability.security.RedactingLogFilter"/>
+        <captureMdcAttributes>traceId,spanId,agent.layer,intent</captureMdcAttributes>
+    </appender>
+    <springProfile name="otel">
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+            <appender-ref ref="OTLP"/>
+        </root>
+    </springProfile>
+    <springProfile name="!otel">
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
+</configuration>

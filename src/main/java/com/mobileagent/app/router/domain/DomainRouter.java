@@ -4,8 +4,16 @@ import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.observability.AgentSpanContext;
+import com.mobileagent.app.observability.ObservabilityMetrics;
+import com.mobileagent.app.observability.security.DataClassificationPolicy;
+import com.mobileagent.app.observability.security.RedactingObservationHandler;
+import com.mobileagent.app.observability.security.RedactionService;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.Message;
@@ -33,9 +41,13 @@ public class DomainRouter {
 
     private static final String UNSUPPORTED_DOMAIN = "UNSUPPORTED";
     private static final String ORCHESTRATION_DOMAIN = "ORCHESTRATION";
+    private static final RedactingObservationHandler SAFE_ATTRIBUTES =
+            new RedactingObservationHandler(
+                    new RedactionService(DataClassificationPolicy.bankDefaults()));
 
     private final ChatClient domainChatClient;
     private final MemorySessionStateStoreAdapter globalSessionStore;
+    private final ObservabilityMetrics observabilityMetrics;
     private final ObjectMapper objectMapper;
     private final int l0MaxPairs;
     private final long lastDomainExpireMinutes;
@@ -43,6 +55,7 @@ public class DomainRouter {
 
     public DomainRouter(@Qualifier("domainChatClient") ChatClient domainChatClient,
                         MemorySessionStateStoreAdapter globalSessionStore,
+                        ObservabilityMetrics observabilityMetrics,
                         SubGraphProperties routingProperties,
                         ObjectMapper objectMapper,
                         @org.springframework.beans.factory.annotation.Value("${routing.history.l0-max-pairs:10}") int l0MaxPairs,
@@ -50,6 +63,7 @@ public class DomainRouter {
                         CompiledGraph orchestrationGraph) {
         this.domainChatClient = domainChatClient;
         this.globalSessionStore = globalSessionStore;
+        this.observabilityMetrics = observabilityMetrics;
         this.objectMapper = objectMapper;
         this.l0MaxPairs = l0MaxPairs;
         this.lastDomainExpireMinutes = lastDomainExpireMinutes;
@@ -77,7 +91,9 @@ public class DomainRouter {
         // Orchestration-aware routing: if orchestration is active (WAITING_USER), force route to ORCHESTRATION
         String orchStatus = globalSessionStore.readOrchStatus(sessionId, orchestrationGraph);
         if ("WAITING_USER".equals(orchStatus)) {
-            log.info("[DomainRouter] Orchestration active (WAITING_USER), forcing route to ORCHESTRATION for session={}", sessionId);
+            log.info("[DomainRouter] Orchestration active (WAITING_USER), forcing route to ORCHESTRATION");
+            observabilityMetrics.recordIntentRecognized(ORCHESTRATION_DOMAIN, 1.0);
+            observabilityMetrics.recordRouterDecision("L0", "orch_active", ORCHESTRATION_DOMAIN);
             return new DomainResult("ORCHESTRATION", null, "ORCHESTRATION:active");
         }
 
@@ -87,14 +103,24 @@ public class DomainRouter {
             // UNSUPPORTED → 直接返回
             if (UNSUPPORTED_DOMAIN.equals(deterministic.domain())
                     && !excludedDomains.contains(deterministic.domain())) {
+                recordDeterministicSpan(sessionId, deterministic.domain());
                 updateLastDomain(sessionId, deterministic.domain());
-                log.info("[DomainRouter] Deterministic (UNSUPPORTED): domain={} for input='{}'", deterministic.domain(), userInput);
+                log.info("[DomainRouter] Deterministic route: domain={}, inputChars={}",
+                        deterministic.domain(), userInput == null ? 0 : userInput.length());
+                observabilityMetrics.recordRouterHit();
+                observabilityMetrics.recordIntentRecognized(deterministic.domain(), 1.0);
+                observabilityMetrics.recordRouterDecision("L0", "hit", deterministic.domain());
                 return deterministic;
             }
             // Multi-domain keywords hit → ORCHESTRATION (deterministic, no LLM needed)
             if (ORCHESTRATION_DOMAIN.equals(deterministic.domain())) {
+                recordDeterministicSpan(sessionId, deterministic.domain());
                 updateLastDomain(sessionId, deterministic.domain());
-                log.info("[DomainRouter] Deterministic (multi-domain): domain=ORCHESTRATION for input='{}'", userInput);
+                log.info("[DomainRouter] Deterministic route: domain=ORCHESTRATION, inputChars={}",
+                        userInput == null ? 0 : userInput.length());
+                observabilityMetrics.recordRouterHit();
+                observabilityMetrics.recordIntentRecognized(deterministic.domain(), 1.0);
+                observabilityMetrics.recordRouterDecision("L0", "hit", deterministic.domain());
                 return deterministic;
             }
         }
@@ -109,18 +135,32 @@ public class DomainRouter {
 
             long startMs = System.currentTimeMillis();
 
-            String content = domainChatClient.prompt()
-                    .system(systemPrompt)
-                    .messages(chatHistoryMessages)
-                    .user(userInput)
-                    .call()
-                    .content();
+            AgentSpanContext spanContext = AgentSpanContext.setWithHeldSpan(
+                    "L0", "DomainRouter", null, sessionId, null);
+            String content;
+            try {
+                content = domainChatClient.prompt()
+                        .system(systemPrompt)
+                        .messages(chatHistoryMessages)
+                        .user(userInput)
+                        .call()
+                        .content();
+            } catch (Exception exception) {
+                spanContext.commitIntent("CHAT", Map.of("routing.mode", "llm_error"));
+                throw exception;
+            }
             long elapsedMs = System.currentTimeMillis() - startMs;
-            log.info("[DomainRouter] LLM call completed in {}ms | input='{}'", elapsedMs, userInput);
-            log.info("[DomainRouter] LLM raw response: {}", content);
+            log.info("[DomainRouter] LLM call completed: durationMs={}, inputChars={}, responseChars={}",
+                    elapsedMs, userInput == null ? 0 : userInput.length(),
+                    content == null ? 0 : content.length());
 
             DomainResult result = parseDomainResponse(content);
-            log.info("[DomainRouter] Model resolved: domain={} (feature={}) for input='{}'", result.domain(), result.unsupportedFeature(), userInput);
+            log.info("[DomainRouter] Model resolved: domain={}, featurePresent={}",
+                    result.domain(), result.unsupportedFeature() != null);
+            spanContext.commitIntent(result.domain(), Map.of("routing.mode", "llm_fallback"));
+            observabilityMetrics.recordRouterLlmFallback();
+            observabilityMetrics.recordIntentRecognized(result.domain(), 0.5);
+            observabilityMetrics.recordRouterDecision("L0", "llm_fallback", result.domain());
 
             if (!"CHAT".equals(result.domain()) && !result.isUnsupported()) {
                 updateLastDomain(sessionId, result.domain());
@@ -129,7 +169,10 @@ public class DomainRouter {
 
         } catch (Exception e) {
             String lastDomain = globalSessionStore.getLastDomain(sessionId);
-            log.warn("[DomainRouter] LLM parse failed, falling back to lastDomain={} (input='{}')", lastDomain, userInput);
+            log.warn("[DomainRouter] LLM route failed, falling back to lastDomain={}, inputChars={}",
+                    lastDomain, userInput == null ? 0 : userInput.length());
+            observabilityMetrics.recordRouterFail();
+            observabilityMetrics.recordRouterDecision("L0", "fail", "CHAT");
             return new DomainResult(lastDomain != null ? lastDomain : "CHAT", null, null);
         }
     }
@@ -163,7 +206,7 @@ public class DomainRouter {
         }
 
         if (hitDomains.size() > 1) {
-            log.info("[DomainRouter] Multi-domain keywords hit {}, routing to ORCHESTRATION for input='{}'", hitDomains, input);
+            log.info("[DomainRouter] Multi-domain route selected: domains={}", hitDomains);
             return ORCHESTRATION_DOMAIN;
         }
 
@@ -213,7 +256,7 @@ public class DomainRouter {
     private void updateLastDomain(String sessionId, String domain) {
         long expireAt = System.currentTimeMillis() + lastDomainExpireMinutes * 60 * 1000;
         globalSessionStore.setLastDomain(sessionId, domain, expireAt);
-        log.debug("[DomainRouter] Updated lastDomain: session={}, domain={}", sessionId, domain);
+        log.debug("[DomainRouter] Updated last domain: domain={}", domain);
     }
 
     private String formatLastDomainContext(String sessionId) {
@@ -263,8 +306,24 @@ public class DomainRouter {
             return new DomainResult(domain, unsupportedFeature, content);
 
         } catch (Exception e) {
-            log.warn("[DomainRouter] Failed to parse domain response, raw='{}'", content, e);
+            log.warn("[DomainRouter] Failed to parse domain response: responseChars={}, errorType={}",
+                    content == null ? 0 : content.length(), e.getClass().getSimpleName());
             return new DomainResult("CHAT", null, content);
+        }
+    }
+
+    private void recordDeterministicSpan(String sessionId, String domain) {
+        Span span = GlobalOpenTelemetry.getTracer("mobile-ai-bank").spanBuilder("agent.router L0")
+                .setSpanKind(SpanKind.INTERNAL)
+                .startSpan();
+        try {
+            SAFE_ATTRIBUTES.setAttribute(span, "agent.layer", "L0");
+            SAFE_ATTRIBUTES.setAttribute(span, "agent.name", "DomainRouter");
+            SAFE_ATTRIBUTES.setAttribute(span, "intent", domain);
+            SAFE_ATTRIBUTES.setAttribute(span, "routing.mode", "deterministic");
+            SAFE_ATTRIBUTES.setAttribute(span, "session.id.token", SAFE_ATTRIBUTES.token("session", sessionId));
+        } finally {
+            span.end();
         }
     }
 
