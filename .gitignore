@@ -40,3 +40,18 @@ build/
 *.ps1
 tmp_body.json
 .omo/
+
+### Local analysis and Codex working artifacts ###
+# Reproducible source/spec files remain versioned; these directories contain
+# dependency trees, generated reports, browser captures and scratch scripts.
+/.codex-work/
+/.planning/
+/work/
+/output/
+
+### Downloaded observability runtime binaries ###
+# Keep the observability source/config directories trackable, but do not add
+# the large local Java Agent, Collector or Prometheus distribution binaries.
+/observability/*.jar
+/observability/*.exe
+/observability/prometheus-*/
