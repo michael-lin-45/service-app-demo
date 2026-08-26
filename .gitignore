@@ -60,3 +60,59 @@ tmp_body.json
 /observability/frontend/node_modules/
 /observability/frontend/dist/
 /observability/frontend/.design/screenshots/
+
+############################################################
+# 运行时数据库 / 本地存储运行时产物（dev-obs 节点核心痛点）
+# 由 SQLite / H2 / RocksDB 在本地运行代码时生成的数据文件、
+# WAL、锁、查询缓存与分片索引，属于运行过程临时状态，不入库。
+############################################################
+data/
+observability/data/
+observability/**/data/
+*.trace.db
+*.h2.db
+
+############################################################
+# 测试运行时临时产物（Playwright / E2E 临时目录）
+# 每次跑 e2e 生成的浏览器上下文、截图、report 等纯本地缓存。
+############################################################
+.pw-run-*/
+.pw-test-results/
+playwright-report/
+test-results/
+.playwright/
+/observability/frontend/playwright-report/
+/observability/frontend/.pw-test-results/
+
+############################################################
+# 依赖目录（顶层 + 任意层级）
+# 顶层 node_modules 此前缺失，会导致整目录被扫入待提交列表。
+############################################################
+node_modules/
+
+############################################################
+# 临时诊断脚本 / 散落编译产物（dev-obs 调试遗留）
+# TraceDiag 是临时 javac 诊断脚本，不属于正式源码树。
+############################################################
+observability/backend/TraceDiag.java
+observability/backend/TraceDiag.class
+
+############################################################
+# WorkBuddy 本地运行记忆（每日工作日志运行时产物）
+############################################################
+.workbuddy/memory/
+
+############################################################
+# Excel 临时锁文件（编辑 .xlsx 时生成的 ~$ 前缀文件）
+############################################################
+~$*
+
+############################################################
+# 以下为「保留」清单（不忽略，需提交）：
+#   package.json / package-lock.json          —— 依赖声明
+#   observability/frontend/playwright.config.js —— 测试配置源码
+#   observability/frontend/src/**             —— 前端源码
+#   observability/backend/src/**              —— 后端源码（含 src/test 测试）
+#   test/observability/*.spec.mjs             —— E2E 测试源码
+#   docs/specs/** / docs/design/**            —— 需求/设计文档
+############################################################
