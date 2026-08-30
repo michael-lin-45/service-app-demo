@@ -103,6 +103,26 @@ class MetricCatalogContractTest {
         assertThat(derived.get("derived_formula").toString()).contains("GOV-004");
     }
 
+    @Test
+    void governedLegacyNamesMustNotCollideWithAnotherCurrentMetricName() throws Exception {
+        List<Map<String, Object>> metrics = metricRows(loadRawCatalog());
+        Map<String, String> currentOwners = metrics.stream().collect(Collectors.toMap(
+                row -> row.get("canonical_name").toString(),
+                row -> row.get("id").toString(),
+                (left, right) -> left));
+
+        for (Map<String, Object> metric : metrics) {
+            String id = metric.get("id").toString();
+            @SuppressWarnings("unchecked")
+            List<String> legacyNames = (List<String>) metric.get("legacy_canonical_names");
+            for (String legacyName : legacyNames) {
+                assertThat(currentOwners.get(legacyName))
+                        .as("legacy name %s for %s", legacyName, id)
+                        .isIn(null, id);
+            }
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> loadRawCatalog() throws Exception {
         LoaderOptions options = new LoaderOptions();

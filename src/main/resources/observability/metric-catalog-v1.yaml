@@ -3518,7 +3518,7 @@ metrics:
     derived_source_ids: []
     derived_formula: "(业务无有效检索结果查询轮次) / (业务检索查询轮次)"
     minimum_sample_count: null
-    legacy_canonical_names: ["ai.agent.rag.retrieval.empty.result.rate"]
+    legacy_canonical_names: []
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "BUS-020"
     canonical_metric_id: "BUS-020"
