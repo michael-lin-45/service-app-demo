@@ -44,6 +44,18 @@ public final class MetricCatalog {
                         "Unknown canonical_metric_id " + metric.canonicalMetricId() + " for " + metric.id());
             }
         }
+        Map<String, Set<String>> currentNameOwners = metrics.stream().collect(java.util.stream.Collectors.groupingBy(
+                MetricDefinition::canonicalName,
+                java.util.stream.Collectors.mapping(MetricDefinition::id, java.util.stream.Collectors.toSet())));
+        for (MetricDefinition metric : metrics) {
+            for (String legacyName : metric.legacyCanonicalNames()) {
+                Set<String> owners = currentNameOwners.getOrDefault(legacyName, Set.of());
+                if (!owners.isEmpty() && !owners.equals(Set.of(metric.id()))) {
+                    throw new IllegalArgumentException(
+                            "Legacy canonical name collision for " + metric.id() + ": " + legacyName);
+                }
+            }
+        }
     }
 
     public String schemaVersion() {
@@ -82,6 +94,18 @@ public final class MetricCatalog {
         return metric;
     }
 
+    public Set<String> physicalCanonicalNames(String metricId) {
+        MetricDefinition requested = require(metricId);
+        MetricDefinition canonical = require(requested.canonicalMetricId());
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        names.add(canonical.canonicalName());
+        names.addAll(canonical.legacyCanonicalNames());
+        if (requested != canonical) {
+            names.addAll(requested.legacyCanonicalNames());
+        }
+        return java.util.Collections.unmodifiableSet(names);
+    }
+
     private static String requireText(String value, String field) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(field + " must not be blank");
@@ -96,6 +120,7 @@ public final class MetricCatalog {
             String canonicalName,
             String dimension,
             String subDimension,
+            String sourceSheet,
             SemanticType semanticType,
             InstrumentType instrument,
             String unit,
@@ -116,6 +141,23 @@ public final class MetricCatalog {
             String collection,
             String nativeSupport,
             String securityLevel,
+            MetricClassification classification,
+            GovernanceTier governanceTier,
+            DisplayTier displayTier,
+            String target,
+            TargetStatus targetStatus,
+            ThresholdOperator thresholdOperator,
+            String warningThreshold,
+            String riskThreshold,
+            String direction,
+            String evidenceMode,
+            String freshnessSla,
+            String labelCoverageRequirement,
+            String responsibilityDomain,
+            List<String> derivedSourceIds,
+            String derivedFormula,
+            Integer minimumSampleCount,
+            List<String> legacyCanonicalNames,
             String semanticMappingVersion) {
 
         public MetricDefinition {
@@ -124,6 +166,7 @@ public final class MetricCatalog {
             displayName = requireText(displayName, "displayName");
             canonicalName = requireText(canonicalName, "canonicalName");
             dimension = requireText(dimension, "dimension");
+            sourceSheet = requireText(sourceSheet, "sourceSheet");
             semanticType = java.util.Objects.requireNonNull(semanticType, "semanticType");
             instrument = java.util.Objects.requireNonNull(instrument, "instrument");
             unit = requireText(unit, "unit");
@@ -134,6 +177,17 @@ public final class MetricCatalog {
             status = java.util.Objects.requireNonNull(status, "status");
             implementationPriority = java.util.Objects.requireNonNull(implementationPriority, "implementationPriority");
             businessPriority = java.util.Objects.requireNonNull(businessPriority, "businessPriority");
+            dataPlane = requireText(dataPlane, "dataPlane");
+            classification = java.util.Objects.requireNonNull(classification, "classification");
+            governanceTier = java.util.Objects.requireNonNull(governanceTier, "governanceTier");
+            displayTier = java.util.Objects.requireNonNull(displayTier, "displayTier");
+            targetStatus = java.util.Objects.requireNonNull(targetStatus, "targetStatus");
+            thresholdOperator = java.util.Objects.requireNonNull(thresholdOperator, "thresholdOperator");
+            derivedSourceIds = List.copyOf(derivedSourceIds);
+            legacyCanonicalNames = List.copyOf(legacyCanonicalNames);
+            if (legacyCanonicalNames.stream().anyMatch(value -> value == null || value.isBlank())) {
+                throw new IllegalArgumentException("Legacy canonical names must not be blank for " + id);
+            }
             semanticMappingVersion = requireText(semanticMappingVersion, "semanticMappingVersion");
             if (!allowedTags.containsAll(fixedTags.keySet())) {
                 throw new IllegalArgumentException("Fixed tags must also be allowed for metric " + id);
@@ -166,6 +220,44 @@ public final class MetricCatalog {
         ALIAS,
         WAITING_EVALUATION,
         WAITING_EXTERNAL
+    }
+
+    public enum MetricClassification {
+        NONE,
+        GENERAL_GUARDRAIL,
+        SHARED_SECURITY_GOVERNANCE,
+        BUSINESS_COMPLIANCE_JUDGE,
+        RUNTIME_AUTHORIZATION_CONTROL
+    }
+
+    public enum GovernanceTier {
+        NONE,
+        CORE,
+        DIAG,
+        DERIVED
+    }
+
+    public enum DisplayTier {
+        NONE,
+        TOP_KPI,
+        RISK_CHILD,
+        GOVERNANCE_DRAWER,
+        DERIVED_HIDDEN
+    }
+
+    public enum TargetStatus {
+        ACTIVE,
+        WAITING_SOURCE,
+        DIRECTIONAL,
+        UNSET
+    }
+
+    public enum ThresholdOperator {
+        NONE,
+        GTE,
+        LTE,
+        GT,
+        LT
     }
 
     public enum ImplementationPriority {

@@ -57,6 +57,7 @@ public final class MetricCatalogLoader {
                         text(row, "canonical_name"),
                         text(row, "dimension"),
                         optionalText(row, "sub_dimension"),
+                        text(row, "source_sheet"),
                         enumValue(MetricCatalog.SemanticType.class, text(row, "semantic_type")),
                         enumValue(MetricCatalog.InstrumentType.class, text(row, "instrument")),
                         text(row, "unit"),
@@ -77,6 +78,32 @@ public final class MetricCatalogLoader {
                         optionalText(row, "collection"),
                         optionalText(row, "native_support"),
                         optionalText(row, "security_level"),
+                        metricClassification(presentText(row, "classification")),
+                        optionalEnumValue(
+                                MetricCatalog.GovernanceTier.class,
+                                presentText(row, "governance_tier"),
+                                MetricCatalog.GovernanceTier.NONE),
+                        optionalEnumValue(
+                                MetricCatalog.DisplayTier.class,
+                                presentText(row, "display_tier"),
+                                MetricCatalog.DisplayTier.NONE),
+                        optionalText(row, "target"),
+                        enumValue(MetricCatalog.TargetStatus.class, text(row, "target_status")),
+                        optionalEnumValue(
+                                MetricCatalog.ThresholdOperator.class,
+                                presentText(row, "threshold_operator"),
+                                MetricCatalog.ThresholdOperator.NONE),
+                        optionalText(row, "warning_threshold"),
+                        optionalText(row, "risk_threshold"),
+                        optionalText(row, "direction"),
+                        optionalText(row, "evidence_mode"),
+                        optionalText(row, "freshness_sla"),
+                        optionalText(row, "label_coverage_requirement"),
+                        optionalText(row, "responsibility_domain"),
+                        optionalStringList(row, "derived_source_ids"),
+                        optionalText(row, "derived_formula"),
+                        optionalInteger(row, "minimum_sample_count"),
+                        optionalStringList(row, "legacy_canonical_names"),
                         text(row, "semantic_mapping_version")));
             }
 
@@ -113,6 +140,23 @@ public final class MetricCatalogLoader {
         }
     }
 
+    private static <E extends Enum<E>> E optionalEnumValue(Class<E> type, String value, E fallback) {
+        return value.isBlank() ? fallback : enumValue(type, value.toUpperCase(Locale.ROOT));
+    }
+
+    private static MetricCatalog.MetricClassification metricClassification(String value) {
+        if (value.isBlank()) {
+            return MetricCatalog.MetricClassification.NONE;
+        }
+        return switch (value) {
+            case "通用安全围栏" -> MetricCatalog.MetricClassification.GENERAL_GUARDRAIL;
+            case "共享安全治理" -> MetricCatalog.MetricClassification.SHARED_SECURITY_GOVERNANCE;
+            case "业务合规判定器" -> MetricCatalog.MetricClassification.BUSINESS_COMPLIANCE_JUDGE;
+            case "运行时授权控制" -> MetricCatalog.MetricClassification.RUNTIME_AUTHORIZATION_CONTROL;
+            default -> throw new IllegalArgumentException("Invalid MetricClassification: " + value);
+        };
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> asMap(Object value, String field) {
         if (!(value instanceof Map<?, ?> map)) {
@@ -143,12 +187,27 @@ public final class MetricCatalogLoader {
         return value == null ? "" : String.valueOf(value).trim();
     }
 
+    private static String presentText(Map<String, Object> values, String key) {
+        if (!values.containsKey(key)) {
+            throw new IllegalArgumentException("Missing required catalog field: " + key);
+        }
+        return optionalText(values, key);
+    }
+
     private static int integerValue(Map<String, Object> values, String key) {
         Object value = values.get(key);
         if (value instanceof Number number) {
             return number.intValue();
         }
         return Integer.parseInt(text(values, key));
+    }
+
+    private static Integer optionalInteger(Map<String, Object> values, String key) {
+        Object value = values.get(key);
+        if (value == null || String.valueOf(value).isBlank()) {
+            return null;
+        }
+        return value instanceof Number number ? number.intValue() : Integer.valueOf(String.valueOf(value));
     }
 
     private static boolean booleanValue(Map<String, Object> values, String key) {
@@ -158,6 +217,11 @@ public final class MetricCatalogLoader {
 
     private static List<String> stringList(Map<String, Object> values, String key) {
         return asList(values.get(key), key).stream().map(String::valueOf).toList();
+    }
+
+    private static List<String> optionalStringList(Map<String, Object> values, String key) {
+        Object value = values.get(key);
+        return value == null ? List.of() : asList(value, key).stream().map(String::valueOf).toList();
     }
 
     private static List<Double> doubleList(Map<String, Object> values, String key) {

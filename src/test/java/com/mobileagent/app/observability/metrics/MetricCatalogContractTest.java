@@ -123,6 +123,25 @@ class MetricCatalogContractTest {
         }
     }
 
+    @Test
+    void schema2GovernanceFieldsMustBeTypedAndPhysicalNamesQueryable() {
+        MetricCatalog.MetricDefinition security = catalog.require("GOV-016");
+        assertThat(security.sourceSheet()).isEqualTo("D7_安全观测治理");
+        assertThat(security.classification())
+                .isEqualTo(MetricCatalog.MetricClassification.RUNTIME_AUTHORIZATION_CONTROL);
+        assertThat(security.governanceTier()).isEqualTo(MetricCatalog.GovernanceTier.CORE);
+        assertThat(security.displayTier()).isEqualTo(MetricCatalog.DisplayTier.TOP_KPI);
+        assertThat(security.targetStatus()).isEqualTo(MetricCatalog.TargetStatus.WAITING_SOURCE);
+        assertThat(security.dataPlane()).isNotBlank();
+
+        assertThat(catalog.physicalCanonicalNames("GOV-001"))
+                .containsExactlyInAnyOrder(
+                        "ai.agent.security.policy.trigger.count",
+                        "ai.agent.security.intercept.count");
+        assertThat(catalog.physicalCanonicalNames("BUS-019"))
+                .containsExactly("ai.agent.business.retrieval.empty.result.rate");
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> loadRawCatalog() throws Exception {
         LoaderOptions options = new LoaderOptions();
