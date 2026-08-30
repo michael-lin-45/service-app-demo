@@ -1,0 +1,108 @@
+package com.mobileagent.app.observability;
+
+import java.util.List;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class ObsChatModelGovernedContentTest {
+
+    private static final String CANARY = "GOVERNED_CONTENT_CANARY_NEVER_EXPORT_BY_DEFAULT";
+
+    private InMemorySpanExporter exporter;
+    private SdkTracerProvider tracerProvider;
+    private OpenTelemetrySdk sdk;
+    private SimpleMeterRegistry meterRegistry;
+
+    @BeforeEach
+    void setUp() {
+        GlobalOpenTelemetry.resetForTest();
+        exporter = InMemorySpanExporter.create();
+        tracerProvider = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(exporter))
+                .build();
+        sdk = OpenTelemetrySdk.builder()
+                .setTracerProvider(tracerProvider)
+                .buildAndRegisterGlobal();
+        meterRegistry = new SimpleMeterRegistry();
+    }
+
+    @AfterEach
+    void tearDown() {
+        meterRegistry.close();
+        sdk.close();
+        exporter.close();
+        GlobalOpenTelemetry.resetForTest();
+    }
+
+    @Test
+    void defaultConstructorExportsNeitherPromptNorCompletionContent() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse response = mock(ChatResponse.class);
+        Generation generation = mock(Generation.class);
+        AssistantMessage output = mock(AssistantMessage.class);
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        when(response.getResult()).thenReturn(generation);
+        when(generation.getOutput()).thenReturn(output);
+        when(output.getText()).thenReturn(CANARY);
+
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "test-model", "L1", "test-agent");
+        model.call(new Prompt(new UserMessage(CANARY)));
+
+        SpanData span = onlyFinishedSpan();
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("ai.io.prompt"))).isNull();
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("ai.io.response"))).isNull();
+        assertThat(span.getAttributes().asMap().values())
+                .noneMatch(value -> String.valueOf(value).contains(CANARY));
+        assertThat(meterRegistry.find("llm.token.output").counter()).isNotNull();
+        assertThat(meterRegistry.find("llm.token.output").counter().count()).isPositive();
+        assertThat(meterRegistry.find("llm.token.estimated").counter()).isNotNull();
+        assertThat(meterRegistry.find("llm.token.estimated").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void exceptionMessageIsNotExportedAsSpanContent() {
+        ChatModel delegate = mock(ChatModel.class);
+        when(delegate.call(any(Prompt.class)))
+                .thenThrow(new IllegalStateException("provider echoed " + CANARY));
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "test-model", "L1", "test-agent");
+
+        assertThatThrownBy(() -> model.call(new Prompt(new UserMessage("safe input"))))
+                .isInstanceOf(IllegalStateException.class);
+
+        SpanData span = onlyFinishedSpan();
+        assertThat(span.getAttributes().asMap().values())
+                .noneMatch(value -> String.valueOf(value).contains(CANARY));
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("error.type")))
+                .isEqualTo("IllegalStateException");
+    }
+
+    private SpanData onlyFinishedSpan() {
+        List<SpanData> spans = exporter.getFinishedSpanItems();
+        assertThat(spans).hasSize(1);
+        return spans.get(0);
+    }
+}

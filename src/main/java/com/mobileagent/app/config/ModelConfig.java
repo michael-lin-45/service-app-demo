@@ -62,7 +62,7 @@ public class ModelConfig {
         log.info("[ModelConfig] domainChatModel: baseUrl={}, model={}", baseUrl, model);
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(baseUrl)
-                .apiKey(apiKey)
+                .apiKey(requireCredential("models.domain.api-key", apiKey))
                 .build();
         ChatModel delegate = OpenAiChatModel.builder()
                 .openAiApi(api)
@@ -87,7 +87,8 @@ public class ModelConfig {
             @Value("${models.context.api-key}") String apiKey,
             @Value("${models.context.model}") String model) {
         log.info("[ModelConfig] contextChatModel: baseUrl={}, model={}", baseUrl, model);
-        return buildChatModel(baseUrl, apiKey, model);
+        return buildChatModel(baseUrl,
+                requireCredential("models.context.api-key", apiKey), model);
     }
 
     @Bean("contextChatClient")
@@ -103,7 +104,8 @@ public class ModelConfig {
             @Value("${models.intent.api-key}") String apiKey,
             @Value("${models.intent.model}") String model) {
         log.info("[ModelConfig] intentChatModel: baseUrl={}, model={}", baseUrl, model);
-        return buildChatModel(baseUrl, apiKey, model);
+        return buildChatModel(baseUrl,
+                requireCredential("models.intent.api-key", apiKey), model);
     }
 
     @Bean("intentChatClient")
@@ -119,7 +121,8 @@ public class ModelConfig {
             @Value("${models.param-extract.api-key}") String apiKey,
             @Value("${models.param-extract.model}") String model) {
         log.info("[ModelConfig] paramExtractChatModel: baseUrl={}, model={}", baseUrl, model);
-        return buildChatModel(baseUrl, apiKey, model);
+        return buildChatModel(baseUrl,
+                requireCredential("models.param-extract.api-key", apiKey), model);
     }
 
     @Bean("paramExtractChatClient")
@@ -135,7 +138,8 @@ public class ModelConfig {
             @Value("${models.wealth-interpret.api-key}") String apiKey,
             @Value("${models.wealth-interpret.model}") String model) {
         log.info("[ModelConfig] wealthInterpretChatModel: baseUrl={}, model={}", baseUrl, model);
-        return buildChatModel(baseUrl, apiKey, model);
+        return buildChatModel(baseUrl,
+                requireCredential("models.wealth-interpret.api-key", apiKey), model);
     }
 
     @Bean("wealthInterpretChatClient")
@@ -151,7 +155,8 @@ public class ModelConfig {
             @Value("${models.wealth-purchase.api-key}") String apiKey,
             @Value("${models.wealth-purchase.model}") String model) {
         log.info("[ModelConfig] wealthPurchaseChatModel: baseUrl={}, model={}", baseUrl, model);
-        return buildChatModel(baseUrl, apiKey, model);
+        return buildChatModel(baseUrl,
+                requireCredential("models.wealth-purchase.api-key", apiKey), model);
     }
 
     // ==================== chat: L1 闲聊 ====================
@@ -162,7 +167,8 @@ public class ModelConfig {
             @Value("${models.chat.api-key}") String apiKey,
             @Value("${models.chat.model}") String model) {
         log.info("[ModelConfig] chatChatModel: baseUrl={}, model={}", baseUrl, model);
-        return buildChatModel(baseUrl, apiKey, model);
+        return buildChatModel(baseUrl,
+                requireCredential("models.chat.api-key", apiKey), model);
     }
 
     @Bean("chatChatClient")
@@ -178,7 +184,8 @@ public class ModelConfig {
             @Value("${models.orch-planner.api-key}") String apiKey,
             @Value("${models.orch-planner.model}") String model) {
         log.info("[ModelConfig] orchPlannerModel: baseUrl={}, model={}", baseUrl, model);
-        return buildChatModel(baseUrl, apiKey, model);
+        return buildChatModel(baseUrl,
+                requireCredential("models.orch-planner.api-key", apiKey), model);
     }
 
     // ==================== orch: 编排Agent模型 ====================
@@ -189,7 +196,8 @@ public class ModelConfig {
             @Value("${models.orch.api-key}") String apiKey,
             @Value("${models.orch.model}") String model) {
         log.info("[ModelConfig] orchModel: baseUrl={}, model={}", baseUrl, model);
-        return buildChatModel(baseUrl, apiKey, model);
+        return buildChatModel(baseUrl,
+                requireCredential("models.orch.api-key", apiKey), model);
     }
 
     // ==================== decompose: 拆解模型 ====================
@@ -200,7 +208,8 @@ public class ModelConfig {
             @Value("${models.decompose.api-key}") String apiKey,
             @Value("${models.decompose.model}") String model) {
         log.info("[ModelConfig] decomposeChatModel: baseUrl={}, model={}", baseUrl, model);
-        return buildChatModel(baseUrl, apiKey, model);
+        return buildChatModel(baseUrl,
+                requireCredential("models.decompose.api-key", apiKey), model);
     }
 
     @Bean("decomposeChatClient")
@@ -209,6 +218,13 @@ public class ModelConfig {
     }
 
     // ==================== 工具方法 ====================
+
+    static String requireCredential(String logicalName, String value) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalStateException("Missing model credential: " + logicalName);
+        }
+        return value;
+    }
 
     /**
      * LLM HTTP 客户端超时配置。

@@ -1,11 +1,22 @@
 package com.mobileagent.app.observability.security;
 
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.IThrowableProxy;
 import ch.qos.logback.core.filter.Filter;
 import ch.qos.logback.core.spi.FilterReply;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+import java.util.regex.Pattern;
+
 /** Last-line leak guard shared by the console and OTLP appenders. */
 public final class RedactingLogFilter extends Filter<ILoggingEvent> {
+
+    private static final int MAX_THROWABLE_DEPTH = 64;
+    private static final Pattern THROWABLE_CONTENT_HINT = Pattern.compile(
+            "(?i)(prompt|completion|response|input|output|question|message|content|payload|"
+                    + "rag[._ -]?query|graph[._ -]?state)");
 
     private final RedactionService redactionService =
             new RedactionService(DataClassificationPolicy.bankDefaults());
@@ -15,27 +26,51 @@ public final class RedactingLogFilter extends Filter<ILoggingEvent> {
         if (event == null) {
             return FilterReply.NEUTRAL;
         }
-        // 20260828 修正: 原实现对"任何带 Throwable 的日志一律 DENY"（fail closed），
-        // 导致调度器/outbox 等框架异常被静默吞掉——outbox 投递异常 therefore 完全不可见，
-        // 排障被误导近一整天（事件卡 SENDING 且零日志）。
-        // 新策略: 异常"消息文本"仍过 redaction 检查（不安全则 DENY），
-        // 消息安全则放行——堆栈类名/框架信息不含业务敏感负载，可见性优先。
-        // A Logback filter cannot rewrite ThrowableProxy contents, so the stack
-        // itself is emitted as-is; prompt/response bodies are never placed into
-        // exception messages by our own logging code (grep-verified).
         String rendered = event.getFormattedMessage();
         if (rendered == null) {
             rendered = event.getMessage();
         }
-        if (event.getThrowableProxy() != null) {
-            String className = event.getThrowableProxy().getClassName();
-            String combined = rendered + "|" + (className == null ? "" : className);
-            return redactionService.containsUnsafeLogPayload(combined)
-                    ? FilterReply.DENY
-                    : FilterReply.NEUTRAL;
+        if (redactionService.containsUnsafeLogPayload(rendered)) {
+            return FilterReply.DENY;
         }
-        return redactionService.containsUnsafeLogPayload(rendered)
+        IThrowableProxy throwable = event.getThrowableProxy();
+        if (throwable == null) {
+            return FilterReply.NEUTRAL;
+        }
+
+        // ThrowableProxy cannot be rewritten safely. Inspect every message in the cause and
+        // suppressed chains; deny the whole event if any node looks content-bearing. Class names
+        // and operational messages such as "request timed out" remain available for diagnosis.
+        Set<IThrowableProxy> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        return containsUnsafeThrowable(throwable, visited, 0)
                 ? FilterReply.DENY
                 : FilterReply.NEUTRAL;
+    }
+
+    private boolean containsUnsafeThrowable(
+            IThrowableProxy throwable, Set<IThrowableProxy> visited, int depth) {
+        if (throwable == null) {
+            return false;
+        }
+        if (depth > MAX_THROWABLE_DEPTH || !visited.add(throwable)) {
+            return true;
+        }
+        String message = throwable.getMessage();
+        if (redactionService.containsUnsafeLogPayload(message)
+                || (message != null && THROWABLE_CONTENT_HINT.matcher(message).find())) {
+            return true;
+        }
+        if (containsUnsafeThrowable(throwable.getCause(), visited, depth + 1)) {
+            return true;
+        }
+        IThrowableProxy[] suppressed = throwable.getSuppressed();
+        if (suppressed != null) {
+            for (IThrowableProxy candidate : suppressed) {
+                if (containsUnsafeThrowable(candidate, visited, depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

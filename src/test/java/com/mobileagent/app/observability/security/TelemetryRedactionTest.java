@@ -74,9 +74,22 @@ class TelemetryRedactionTest {
         unsafeThrowable.setMessage("Model call failed");
         unsafeThrowable.setThrowableProxy(new ThrowableProxy(
                 new IllegalStateException("provider echoed " + PROMPT_CANARY)));
+        LoggingEvent unsafeNestedThrowable = new LoggingEvent();
+        unsafeNestedThrowable.setLevel(Level.ERROR);
+        unsafeNestedThrowable.setMessage("Model call failed safely");
+        unsafeNestedThrowable.setThrowableProxy(new ThrowableProxy(
+                new IllegalStateException("outer safe message",
+                        new IllegalArgumentException("nested provider echoed " + PROMPT_CANARY))));
+        LoggingEvent safeThrowable = new LoggingEvent();
+        safeThrowable.setLevel(Level.ERROR);
+        safeThrowable.setMessage("Provider call failed: type=timeout");
+        safeThrowable.setThrowableProxy(new ThrowableProxy(
+                new IllegalStateException("request timed out")));
 
         assertThat(filter.decide(unsafe)).isEqualTo(FilterReply.DENY);
         assertThat(filter.decide(unsafeThrowable)).isEqualTo(FilterReply.DENY);
+        assertThat(filter.decide(unsafeNestedThrowable)).isEqualTo(FilterReply.DENY);
         assertThat(filter.decide(safe)).isEqualTo(FilterReply.NEUTRAL);
+        assertThat(filter.decide(safeThrowable)).isEqualTo(FilterReply.NEUTRAL);
     }
 }

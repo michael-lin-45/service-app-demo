@@ -329,23 +329,19 @@ public class ObsChatModel implements ChatModel {
             long tpotMs = outputTokens > 0 ? (totalMs - ttftMs) / outputTokens : 0;
 
             if (inputTokens > 0) {
-                Counter.builder("llm.token.input")
+                Counter.Builder builder = Counter.builder("llm.token.input")
                         .description("LLM input token count")
-                        .tag("model", modelName)
-                        .tag("agent.level", agentLevel)
-                        .tag("agent.name", agentName)
-                        .tag("intent", intent)
+                        .tag("model", modelName);
+                addBusinessTags(builder, agentLevel, agentName, intent)
                         .register(meterRegistry)
                         .increment(Math.toIntExact(Math.min(inputTokens, Integer.MAX_VALUE)));
             }
 
             if (outputTokens > 0) {
-                Counter.builder("llm.token.output")
+                Counter.Builder builder = Counter.builder("llm.token.output")
                         .description("LLM output token count")
-                        .tag("model", modelName)
-                        .tag("agent.level", agentLevel)
-                        .tag("agent.name", agentName)
-                        .tag("intent", intent)
+                        .tag("model", modelName);
+                addBusinessTags(builder, agentLevel, agentName, intent)
                         .register(meterRegistry)
                         .increment(Math.toIntExact(Math.min(outputTokens, Integer.MAX_VALUE)));
             }
@@ -371,20 +367,16 @@ public class ObsChatModel implements ChatModel {
                                       String agentLevel, String agentName, String intent) {
         safeRecord(() -> {
             if (inputTokens > 0) {
-                Counter.builder("llm.token.input")
-                        .tag("model", modelName)
-                        .tag("agent.level", agentLevel)
-                        .tag("agent.name", agentName)
-                        .tag("intent", intent)
+                Counter.Builder builder = Counter.builder("llm.token.input")
+                        .tag("model", modelName);
+                addBusinessTags(builder, agentLevel, agentName, intent)
                         .register(meterRegistry)
                         .increment(Math.toIntExact(Math.min(inputTokens, Integer.MAX_VALUE)));
             }
             if (outputTokens > 0) {
-                Counter.builder("llm.token.output")
-                        .tag("model", modelName)
-                        .tag("agent.level", agentLevel)
-                        .tag("agent.name", agentName)
-                        .tag("intent", intent)
+                Counter.Builder builder = Counter.builder("llm.token.output")
+                        .tag("model", modelName);
+                addBusinessTags(builder, agentLevel, agentName, intent)
                         .register(meterRegistry)
                         .increment(Math.toIntExact(Math.min(outputTokens, Integer.MAX_VALUE)));
             }
@@ -401,20 +393,16 @@ public class ObsChatModel implements ChatModel {
                                          String agentLevel, String agentName, String intent) {
         safeRecord(() -> {
             if (inputTokens > 0) {
-                Counter.builder("llm.token.input")
-                        .tag("model", modelName)
-                        .tag("agent.level", agentLevel)
-                        .tag("agent.name", agentName)
-                        .tag("intent", intent)
+                Counter.Builder builder = Counter.builder("llm.token.input")
+                        .tag("model", modelName);
+                addBusinessTags(builder, agentLevel, agentName, intent)
                         .register(meterRegistry)
                         .increment(Math.toIntExact(Math.min(inputTokens, Integer.MAX_VALUE)));
             }
             if (outputTokens > 0) {
-                Counter.builder("llm.token.output")
-                        .tag("model", modelName)
-                        .tag("agent.level", agentLevel)
-                        .tag("agent.name", agentName)
-                        .tag("intent", intent)
+                Counter.Builder builder = Counter.builder("llm.token.output")
+                        .tag("model", modelName);
+                addBusinessTags(builder, agentLevel, agentName, intent)
                         .register(meterRegistry)
                         .increment(Math.toIntExact(Math.min(outputTokens, Integer.MAX_VALUE)));
             }
@@ -450,6 +438,14 @@ public class ObsChatModel implements ChatModel {
         tb.publishPercentileHistogram(true)
                 .register(meterRegistry)
                 .record(valueMs, TimeUnit.MILLISECONDS);
+    }
+
+    private Counter.Builder addBusinessTags(
+            Counter.Builder builder, String agentLevel, String agentName, String intent) {
+        if (agentLevel != null && !agentLevel.isBlank()) builder.tag("agent.level", agentLevel);
+        if (agentName != null && !agentName.isBlank()) builder.tag("agent.name", agentName);
+        if (intent != null && !intent.isBlank()) builder.tag("intent", intent);
+        return builder;
     }
 
     /**

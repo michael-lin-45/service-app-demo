@@ -4,14 +4,30 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.env.MutablePropertySources;
+import org.springframework.core.env.PropertySourcesPropertyResolver;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ObservabilityConfigurationTest {
+
+    private static final List<String> MODEL_CREDENTIAL_KEYS = List.of(
+            "models.domain.api-key",
+            "models.context.api-key",
+            "models.intent.api-key",
+            "models.param-extract.api-key",
+            "models.wealth-interpret.api-key",
+            "models.wealth-purchase.api-key",
+            "models.chat.api-key",
+            "models.orch-planner.api-key",
+            "models.orch.api-key",
+            "models.decompose.api-key");
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withUserConfiguration(ObservabilityConfiguration.class);
@@ -46,10 +62,17 @@ class ObservabilityConfigurationTest {
 
     @Test
     void applicationConfigurationDoesNotContainFallbackModelCredentials() throws IOException {
-        String yaml = new ClassPathResource("application.yml")
-                .getContentAsString(StandardCharsets.UTF_8);
+        PropertySourcesPropertyResolver resolver = applicationPropertyResolver();
+        List<String> keysWithFallbackValues = MODEL_CREDENTIAL_KEYS.stream()
+                .filter(key -> !resolver.getProperty(key, "").isBlank())
+                .toList();
 
-        assertThat(yaml).doesNotContainPattern("api-key:\\s*\\$\\{[A-Z0-9_]+:[^}\\s]+}");
+        // Only report logical property names on failure; credential values must never reach test output.
+        assertThat(keysWithFallbackValues).isEmpty();
+        assertThat(resolver.getProperty(
+                "observability.trace.include-prompt", Boolean.class, false)).isFalse();
+        assertThat(resolver.getProperty(
+                "observability.trace.include-completion", Boolean.class, false)).isFalse();
     }
 
     @Test
@@ -103,11 +126,7 @@ class ObservabilityConfigurationTest {
     }
 
     @Test
-    void manualInstrumentationGatesGovernedContentAndNeverRecordsExceptionMessages() throws IOException {
-        String chatModel = Files.readString(
-                Path.of("src", "main", "java", "com", "mobileagent", "app", "observability",
-                        "ObsChatModel.java"),
-                StandardCharsets.UTF_8);
+    void manualInstrumentationNeverRecordsExceptionMessages() throws IOException {
         String retriever = Files.readString(
                 Path.of("src", "main", "java", "com", "mobileagent", "app", "observability",
                         "rag", "ObsDocumentRetriever.java"),
@@ -117,17 +136,15 @@ class ObservabilityConfigurationTest {
                         "trace", "GraphTraceLifecycleListener.java"),
                 StandardCharsets.UTF_8);
 
-        // v1.3 D1（0827）：ai.io.prompt / ai.io.response 允许存在，但必须由治理开关
-        // （includePromptContent / includeCompletionContent，默认 off）守卫——
-        // 治理通道是显式产品决策，关闭时零携带（B1/B8）。
-        assertThat(chatModel).contains("includePromptContent");
-        assertThat(chatModel).contains("includeCompletionContent");
-        // 两次 prompt 写入（call/stream）都必须走 includePromptContent 守卫
-        assertThat(chatModel.split("includePromptContent", -1)).hasSize(4);
-        assertThat(chatModel.split("includeCompletionContent", -1)).hasSize(5);
-        // 异常明文永不入 span（fail-closed 不变）
-        assertThat(chatModel).doesNotContain(".recordException(");
         assertThat(retriever).doesNotContain("\"rag.query\"", ".recordException(");
         assertThat(graphListener).doesNotContain(".recordException(");
+    }
+
+    private PropertySourcesPropertyResolver applicationPropertyResolver() throws IOException {
+        MutablePropertySources sources = new MutablePropertySources();
+        YamlPropertySourceLoader loader = new YamlPropertySourceLoader();
+        loader.load("application.yml", new ClassPathResource("application.yml"))
+                .forEach(sources::addLast);
+        return new PropertySourcesPropertyResolver(sources);
     }
 }
