@@ -24,7 +24,7 @@ class MetricCatalogGeneratorParityTest {
                     java.toString(),
                     "-Dfile.encoding=UTF-8",
                     "tools/observability/MetricCatalogGenerator.java",
-                    "docs/specs/AI_Agent可观测指标体系_整合_0819+安全-落地修订0825.xlsx",
+                    "docs/specs/AI_Agent可观测指标体系_整合_0830V10_整改版.xlsx",
                     generated.toString())
                     .redirectErrorStream(true)
                     .start();

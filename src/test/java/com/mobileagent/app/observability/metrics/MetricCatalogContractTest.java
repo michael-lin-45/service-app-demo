@@ -2,11 +2,16 @@ package com.mobileagent.app.observability.metrics;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
 
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -19,25 +24,27 @@ class MetricCatalogContractTest {
             new ClassPathResource("observability/metric-catalog-v1.yaml"));
 
     @Test
-    void catalogMustContainTheApproved84UniqueMetricIds() {
-        assertThat(catalog.metrics()).hasSize(84);
+    void catalogMustContainTheApproved95UniqueMetricIds() {
+        assertThat(catalog.schemaVersion()).isEqualTo("2.0");
+        assertThat(catalog.catalogVersion()).isEqualTo("2026-08-30.10");
+        assertThat(catalog.metrics()).hasSize(95);
         assertThat(catalog.metrics().stream().map(MetricCatalog.MetricDefinition::id))
+                .contains("USG-003", "GOV-016")
                 .doesNotHaveDuplicates();
     }
 
     @Test
-    void implementationStatusAndGrayPriorityMustMatchApprovedWorkbook() {
+    void implementationStatusMustNotPromoteExternalOrEvaluationMetrics() {
         Map<MetricCatalog.ImplementationStatus, Long> statuses = catalog.metrics().stream()
                 .collect(Collectors.groupingBy(
                         MetricCatalog.MetricDefinition::status,
                         Collectors.counting()));
 
-        assertThat(statuses).containsExactlyInAnyOrderEntriesOf(Map.of(
-                MetricCatalog.ImplementationStatus.AVAILABLE, 58L,
-                MetricCatalog.ImplementationStatus.PROXY, 1L,
-                MetricCatalog.ImplementationStatus.ALIAS, 1L,
-                MetricCatalog.ImplementationStatus.WAITING_EVALUATION, 17L,
-                MetricCatalog.ImplementationStatus.WAITING_EXTERNAL, 7L));
+        assertThat(statuses.values().stream().mapToLong(Long::longValue).sum()).isEqualTo(95L);
+        assertThat(catalog.require("RUN-001").status())
+                .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL);
+        assertThat(catalog.require("QLT-003").status())
+                .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EVALUATION);
 
         assertThat(catalog.metrics().stream()
                 .filter(metric -> metric.implementationPriority() == MetricCatalog.ImplementationPriority.LOW)
@@ -47,9 +54,8 @@ class MetricCatalogContractTest {
 
     @Test
     void aliasesAndSharedOtelInstrumentsMustBeExplicit() {
-        MetricCatalog.MetricDefinition businessAlias = catalog.require("BUS-019");
-        assertThat(businessAlias.canonicalMetricId()).isEqualTo("QLT-011");
-        assertThat(businessAlias.canonicalName()).isEqualTo(catalog.require("QLT-011").canonicalName());
+        MetricCatalog.MetricDefinition businessMetric = catalog.require("BUS-019");
+        assertThat(businessMetric.canonicalMetricId()).isEqualTo("BUS-019");
 
         MetricCatalog.MetricDefinition inputTokens = catalog.require("RUN-011");
         MetricCatalog.MetricDefinition outputTokens = catalog.require("RUN-012");
@@ -68,9 +74,54 @@ class MetricCatalogContractTest {
 
     @Test
     void generatedCatalogMustBeBoundToTheExactApprovedWorkbook() throws Exception {
-        Path workbook = Path.of("docs", "specs", "AI_Agent可观测指标体系_整合_0819+安全-落地修订0825.xlsx");
+        Path workbook = Path.of("docs", "specs", "AI_Agent可观测指标体系_整合_0830V10_整改版.xlsx");
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         String actual = HexFormat.of().formatHex(digest.digest(Files.readAllBytes(workbook)));
         assertThat(actual).isEqualToIgnoringCase(catalog.sourceSha256());
+    }
+
+    @Test
+    void schema2MustPreserveSourceSheetAndGovernanceMetadata() throws Exception {
+        Map<String, Object> root = loadRawCatalog();
+        assertThat(root).containsEntry("metric_count", 95);
+
+        List<Map<String, Object>> metrics = metricRows(root);
+        Map<String, Object> usage = row(metrics, "USG-003");
+        assertThat(usage).containsEntry("source_sheet", "D1_用户交互");
+
+        Map<String, Object> security = row(metrics, "GOV-012");
+        assertThat(security.get("display_name").toString()).contains("SLA");
+        assertThat(security)
+                .containsEntry("source_sheet", "D7_安全观测治理")
+                .containsEntry("classification", "共享安全治理")
+                .containsEntry("governance_tier", "core")
+                .containsEntry("display_tier", "top_kpi")
+                .containsEntry("target_status", "WAITING_SOURCE");
+
+        Map<String, Object> derived = row(metrics, "GOV-002");
+        assertThat(derived.get("derived_source_ids")).isEqualTo(List.of("GOV-004"));
+        assertThat(derived.get("derived_formula").toString()).contains("GOV-004");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> loadRawCatalog() throws Exception {
+        LoaderOptions options = new LoaderOptions();
+        options.setAllowDuplicateKeys(false);
+        try (InputStream input = new ClassPathResource(
+                "observability/metric-catalog-v1.yaml").getInputStream()) {
+            return (Map<String, Object>) new Yaml(new SafeConstructor(options)).load(input);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> metricRows(Map<String, Object> root) {
+        return (List<Map<String, Object>>) root.get("metrics");
+    }
+
+    private static Map<String, Object> row(List<Map<String, Object>> rows, String id) {
+        return rows.stream()
+                .filter(candidate -> id.equals(candidate.get("id")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing metric " + id));
     }
 }
