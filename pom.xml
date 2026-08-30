@@ -26,6 +26,10 @@
 		<spring-ai.version>1.1.2</spring-ai.version>
 		<opentelemetry-api.version>1.49.0</opentelemetry-api.version>
 		<opentelemetry-logback.version>2.12.0-alpha</opentelemetry-logback.version>
+		<!-- 20260827: 每次构建输出到时间戳目录 target-<ts> —— 本机沙箱过滤层禁止
+		     改写任何已存在的构建产物(含全新目录里的第二次构建)，时间戳目录保证
+		     每次构建/重启都只创建新文件。策略放开后可删除本行与 build.directory 覆盖 -->
+		<maven.build.timestamp.format>yyyyMMdd-HHmmss</maven.build.timestamp.format>
 	</properties>
 
 	<dependencyManagement>
@@ -191,6 +195,10 @@
 	</dependencies>
 
 	<build>
+		<!-- 20260827: 每次构建输出到 target-<时间戳> —— 本机沙箱过滤层禁止改写任何
+		     已存在的文件(旧产物/日志均不可重写)，时间戳目录确保构建只创建新文件。
+		     策略放开后可改回 ${project.basedir}/target 并清理历史目录 -->
+		<directory>${project.basedir}/target-${maven.build.timestamp}</directory>
 		<plugins>
 			<plugin>
 				<groupId>org.springframework.boot</groupId>

@@ -81,6 +81,13 @@ public class ObsChatModel implements ChatModel {
     private final String defaultAgentLayer;
     private final String defaultAgentName;
 
+    /** 治理开关（v1.3 D1）：include-prompt/include-completion 开启时把原文写入 span 属性。 */
+    private final boolean includePromptContent;
+    private final boolean includeCompletionContent;
+
+    /** 原文截断上限（与观测后端日志截断口径一致）。 */
+    private static final int GOVERNED_CONTENT_MAX_CHARS = 8192;
+
     /**
      * @param delegate          被装饰的原始 ChatModel (如 OpenAiChatModel)
      * @param meterRegistry     Micrometer MeterRegistry (OTel 导出)
@@ -90,11 +97,23 @@ public class ObsChatModel implements ChatModel {
      */
     public ObsChatModel(ChatModel delegate, MeterRegistry meterRegistry, String modelName,
                         String defaultAgentLayer, String defaultAgentName) {
+        this(delegate, meterRegistry, modelName, defaultAgentLayer, defaultAgentName, false, false);
+    }
+
+    /**
+     * v1.3 D1：治理通道构造器——开启 prompt/completion 原文写入（对应
+     * observability.trace.include-prompt / include-completion 配置）。
+     */
+    public ObsChatModel(ChatModel delegate, MeterRegistry meterRegistry, String modelName,
+                        String defaultAgentLayer, String defaultAgentName,
+                        boolean includePromptContent, boolean includeCompletionContent) {
         this.delegate = delegate;
         this.meterRegistry = meterRegistry;
         this.modelName = modelName != null ? modelName : "unknown";
         this.defaultAgentLayer = defaultAgentLayer != null && !defaultAgentLayer.isBlank() ? defaultAgentLayer : "UNKNOWN";
         this.defaultAgentName = defaultAgentName != null && !defaultAgentName.isBlank() ? defaultAgentName : "unknown";
+        this.includePromptContent = includePromptContent;
+        this.includeCompletionContent = includeCompletionContent;
     }
 
     // ==================== 非流式 call() ====================
@@ -119,6 +138,10 @@ public class ObsChatModel implements ChatModel {
         Scope scope = openScope(span, rc);
         boolean ended = false;
         try {
+            // v1.3 D1：治理通道——开启时把完整 prompt 原文（系统提示词/上下文/用户输入）写入 span
+            if (span != null && includePromptContent) {
+                setGovernedContent(span, "ai.io.prompt", promptToText(prompt));
+            }
             ChatResponse response = delegate.call(prompt);
             long totalNs = System.nanoTime() - start;
             long ttftMs = TimeUnit.NANOSECONDS.toMillis(totalNs);
@@ -131,6 +154,12 @@ public class ObsChatModel implements ChatModel {
                 if (usage0 != null) {
                     setSpanAttribute(span, "ai.token.input", String.valueOf(usage0.getPromptTokens() != null ? usage0.getPromptTokens() : 0));
                     setSpanAttribute(span, "ai.token.output", String.valueOf(usage0.getCompletionTokens() != null ? usage0.getCompletionTokens() : 0));
+                }
+                // v1.3 D1：治理通道——完整 completion 原文
+                if (includeCompletionContent && response.getResult() != null
+                        && response.getResult().getOutput() != null) {
+                    setGovernedContent(span, "ai.io.response",
+                            nullToEmpty(response.getResult().getOutput().getText()));
                 }
             }
 
@@ -186,7 +215,12 @@ public class ObsChatModel implements ChatModel {
         // 装配线程打开的 Scope 无法在 reactor 线程 close，会残留在被线程池复用的装配线程上 →
         // 下一个请求 startBusinessSpan 误继承该残留上下文为 parent → traceId 跨请求合并、duration 虚高、intent 串标。
         // 业务 span 已在上一行用装配线程"当前(干净)上下文"创建，自带正确 parent 与独立 traceId；
-        // 后续仅通过 span 引用直接写属性/结束(setSpanAttribute/span.end())，不依赖 ThreadLocal 当前上下文，故无需 openScope。
+            // 后续仅通过 span 引用直接写属性/结束(setSpanAttribute/span.end())，不依赖 ThreadLocal 当前上下文，故无需 openScope。
+
+            // v1.3 D1：治理通道——完整 prompt 原文（装配线程写入，与 span 创建同线程）
+            if (span != null && includePromptContent) {
+                setGovernedContent(span, "ai.io.prompt", promptToText(prompt));
+            }
         AtomicLong ttftNs = new AtomicLong(0);
         AtomicBoolean firstChunk = new AtomicBoolean(true);
         StringBuilder contentAccumulator = new StringBuilder();
@@ -232,6 +266,10 @@ public class ObsChatModel implements ChatModel {
                     if (usageCollected.get()) {
                         setSpanAttribute(span, "ai.token.input", String.valueOf(usageInputTokens.get()));
                         setSpanAttribute(span, "ai.token.output", String.valueOf(usageOutputTokens.get()));
+                    }
+                    // v1.3 D1：治理通道——流式聚合后的完整 completion 原文
+                    if (includeCompletionContent) {
+                        setGovernedContent(span, "ai.io.response", contentAccumulator.toString());
                     }
                     // 不在此 scope.close()：本回调在 reactor 线程执行，与装配线程不同；
                     // 已不再打开装配线程 scope，直接结束 span 即可。
@@ -542,6 +580,44 @@ public class ObsChatModel implements ChatModel {
             log.debug("[ObsChatModel] Failed to set span attribute: key={}, errorType={}",
                     key, e.getClass().getSimpleName());
         }
+    }
+
+    /**
+     * v1.3 D1 治理通道：仅在 include-prompt/include-completion 开启时直写原文属性。
+     *
+     * 与 setSpanAttribute 的区别：ai.io.prompt / ai.io.response 键命中 DataClassificationPolicy
+     * 的 fail-closed 拒绝（prompt|response 模式），此处是显式的产品决策通道——开关由配置治理
+     * （DEMO 开启、生产默认关闭且受 CFG-002 审批约束），超长截断与日志口径一致。
+     */
+    private void setGovernedContent(io.opentelemetry.api.trace.Span span, String key, String value) {
+        try {
+            String text = value == null ? "" : value;
+            if (text.length() > GOVERNED_CONTENT_MAX_CHARS) {
+                text = text.substring(0, GOVERNED_CONTENT_MAX_CHARS) + "…[truncated]";
+            }
+            span.setAttribute(key, text);
+        } catch (Exception e) {
+            log.debug("[ObsChatModel] Failed to set governed content: key={}, errorType={}",
+                    key, e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * v1.3 D1：Prompt 序列化为可读原文——每条消息一行 `[role] text`，
+     * 系统提示词/上下文/用户输入全部可见，供提示词定位与优化。
+     */
+    private String promptToText(Prompt prompt) {
+        if (prompt == null || prompt.getInstructions() == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (org.springframework.ai.chat.messages.Message message : prompt.getInstructions()) {
+            if (message == null) continue;
+            String role = message.getMessageType() != null
+                    ? message.getMessageType().name() : "UNKNOWN";
+            sb.append('[').append(role).append("] ").append(nullToEmpty(message.getText())).append('\n');
+        }
+        return sb.toString();
     }
 
     private static String nullToEmpty(String value) {

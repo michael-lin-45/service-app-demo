@@ -173,13 +173,48 @@ public class JdbcOutboxEventRepository implements OutboxEventRepository {
                 resultSet.getString("payload_json"),
                 OutboxStatus.valueOf(resultSet.getString("status")),
                 resultSet.getInt("attempt_count"),
-                instant(resultSet.getTimestamp("next_attempt_at")),
+                textToInstant(resultSet.getString("next_attempt_at")),
                 resultSet.getString("locked_by"),
-                instant(resultSet.getTimestamp("locked_at")),
+                textToInstant(resultSet.getString("locked_at")),
                 resultSet.getString("last_error_code"),
                 resultSet.getString("last_error_summary"),
-                instant(resultSet.getTimestamp("created_at")),
-                instant(resultSet.getTimestamp("sent_at")));
+                textToInstant(resultSet.getString("created_at")),
+                textToInstant(resultSet.getString("sent_at")));
+    }
+
+    /**
+     * 20260828 根因修复: outbox 时间列声明为 TEXT，历史数据存在多种格式
+     * （epoch-millis 数字串 / 'yyyy-MM-dd HH:mm:ss[.SSS]' / ISO-8601）。
+     * 原实现 rs.getTimestamp() 对个别格式抛 "Error parsing time stamp"，
+     * 导致 claimBatch 在 mapRow 处炸掉、事件永久卡 SENDING（且异常日志
+     * 曾被 RedactingLogFilter 吞掉而不可见）。此方法容错解析全部历史格式。
+     */
+    private static Instant textToInstant(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String v = raw.trim();
+        // 纯数字 -> epoch millis（由 setTimestamp 写入的存储形态）
+        if (v.chars().allMatch(Character::isDigit)) {
+            try {
+                return Instant.ofEpochMilli(Long.parseLong(v));
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        // ISO-8601 (含 T)
+        try {
+            return Instant.parse(v);
+        } catch (Exception ignored) {
+            // fall through
+        }
+        // 'yyyy-MM-dd HH:mm:ss[.SSS]' (sqlite TEXT 常见形态, 按 UTC)
+        try {
+            String iso = v.replace(' ', 'T') + (v.length() <= 19 ? "Z" : (v.endsWith("Z") ? "" : "Z"));
+            return Instant.parse(iso);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static void requireOwnedUpdate(int updateCount) {

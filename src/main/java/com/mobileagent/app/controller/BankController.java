@@ -6,6 +6,7 @@ import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.infrastructure.SseOutputAdapter;
 import com.mobileagent.app.observability.ObservabilityMetrics;
+import com.mobileagent.app.observability.MetricsRegistry;
 import com.mobileagent.app.observability.SessionBridge;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import com.mobileagent.app.router.domain.DomainRouter;
@@ -59,20 +60,26 @@ public class BankController {
     private final SseOutputAdapter sseAdapter;
     private final ObservabilityMetrics observabilityMetrics;
     private final SessionBridge sessionBridge;
+    private final MetricsRegistry metricsRegistry;
 
     public BankController(DomainRouter domainRouter,
                           DomainServiceRegistry domainServiceRegistry,
                           MemorySessionStateStoreAdapter globalSessionStore,
                           SseOutputAdapter sseAdapter,
                           ObservabilityMetrics observabilityMetrics,
-                          SessionBridge sessionBridge) {
+                          SessionBridge sessionBridge,
+                          MetricsRegistry metricsRegistry) {
         this.domainRouter = domainRouter;
         this.domainServiceRegistry = domainServiceRegistry;
         this.globalSessionStore = globalSessionStore;
         this.sseAdapter = sseAdapter;
         this.observabilityMetrics = observabilityMetrics;
         this.sessionBridge = sessionBridge;
+        this.metricsRegistry = metricsRegistry;
     }
+
+    /** 治理指标埋点(20260828): 活跃轮次计数（RUN-017 并发 gauge 的状态源） */
+    private final java.util.concurrent.atomic.AtomicLong activeTurns = new java.util.concurrent.atomic.AtomicLong();
 
     @PostMapping(value = "/chat", produces = {
             MediaType.TEXT_EVENT_STREAM_VALUE,
@@ -95,14 +102,66 @@ public class BankController {
         }
 
         // 意图识别调用入口
+        // 治理指标埋点(20260828): 每次接受的用户轮次计入 AGT-001/REL-016
+        metricsRegistry.recordCatalogCounter("AGT-001", 1);
+        metricsRegistry.recordCatalogCounter("REL-016", 1);
+        long catalogTurnStartMs = System.currentTimeMillis();
+
         Flux<StreamChunk> pipeline = buildChatPipeline(sessionId, userInput);
+        // 治理指标埋点: RUN-003 首个可见内容块的服务端耗时（首个 chunk 一次性记录）
+        java.util.concurrent.atomic.AtomicBoolean firstChunkSeen = new java.util.concurrent.atomic.AtomicBoolean(false);
+        pipeline = pipeline.doOnNext(chunk -> {
+            if (firstChunkSeen.compareAndSet(false, true)) {
+                metricsRegistry.recordCatalogDuration("RUN-003",
+                        System.currentTimeMillis() - catalogTurnStartMs);
+            }
+        });
 
         if (accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE)) {
             return sseAdapter.toSse(pipeline, response);
         }
 
-        return sseAdapter.toJson(pipeline);
+        // JSON 模式：必须显式预设响应类型。否则内容协商在 produces 首位命中
+        // text/event-stream，WorkflowOutput 无对应 HttpMessageConverter → 500
+        // (HttpMessageNotWritableException "No converter ... preset Content-Type 'null'")
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.setCharacterEncoding("UTF-8");
+        // 治理指标埋点: RUN-017 并发轮次 gauge
+        activeTurns.incrementAndGet();
+        metricsRegistry.setCatalogGauge("RUN-017", activeTurns.get());
+        long catalogTurnElapsed;
+        Object output;
+        try {
+            output = sseAdapter.toJson(pipeline);
+        } finally {
+            long current = activeTurns.decrementAndGet();
+            metricsRegistry.setCatalogGauge("RUN-017", current);
+            // 治理指标埋点: 轮次服务端/客户端耗时（JSON 分支阻塞结束后可测）
+            catalogTurnElapsed = System.currentTimeMillis() - catalogTurnStartMs;
+            metricsRegistry.recordCatalogDuration("RUN-002", catalogTurnElapsed);
+            metricsRegistry.recordCatalogDuration("RUN-001", catalogTurnElapsed);
+            // RUN-025: 文本轮耗时（当前无多模态流量，文本轮 == 全量轮）
+            metricsRegistry.recordCatalogDuration("RUN-025", catalogTurnElapsed);
+        }
+        // BUS-002: 纯闲聊/兜底会话计数（未进入业务域的 CHAT 轮次）
+        if (output instanceof com.mobileagent.app.data.WorkflowOutput wo
+                && "CHAT".equalsIgnoreCase(wo.getIntent())) {
+            metricsRegistry.recordCatalogCounter("BUS-002", 1);
+        }
+        // AGT-016/017: SKILL 类意图的执行计数与耗时（skill 直答型轮次）
+        if (output instanceof com.mobileagent.app.data.WorkflowOutput wo2
+                && wo2.getIntent() != null
+                && SKILL_INTENTS.contains(wo2.getIntent().toUpperCase())) {
+            metricsRegistry.recordCatalogCounter("AGT-016", 1);
+            metricsRegistry.recordCatalogDuration("AGT-017", catalogTurnElapsed);
+        }
+        return output;
     }
+
+    /** SKILL 型意图集合（skill 直答轮次，AGT-016/017 的判定口径） */
+    private static final java.util.Set<String> SKILL_INTENTS = java.util.Set.of(
+            "WEALTH_MARKET_INSIGHT", "WEALTH_PLANNING_REPORT",
+            "ACCOUNT_ASSET_ANALYSIS", "CLARIFY_PENDING");
 
     // ==================== 管道构建 ====================
 

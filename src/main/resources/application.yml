@@ -2,6 +2,16 @@ spring:
   application:
     name: mobile-ai-demo    # 应用名称
 
+  # Spring AI 内置重试调优（默认10次/退避最长3min，配合端点黑洞会拖长单个请求）
+  # 配合 ModelConfig 的 LLM 读超时(60s)，最坏情况：2次尝试×60s+退避 ≈ 2.5min内出结果
+  ai:
+    retry:
+      max-attempts: 2
+      backoff:
+        initial-interval: 2000
+        multiplier: 2
+        max-interval: 15000
+
 server:
   error:
     include-stacktrace: never
@@ -12,54 +22,54 @@ server:
 models:
   # L0 领域路由
   domain:
-    base-url: ${DOMAIN_BASE_URL:https://token.sensenova.cn}    # L0 领域路由模型API地址
-    api-key: ${DOMAIN_API_KEY:}                  # L0 领域路由模型API密钥
-    model: ${DOMAIN_MODEL:sensenova-6.8-flash-lite}                                                 # L0 领域路由模型名称
+    base-url: ${DOMAIN_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}    # L0 领域路由模型API地址
+    api-key: ${DOMAIN_API_KEY:REDACTED_WP104}                  # L0 领域路由模型API密钥
+    model: ${DOMAIN_MODEL:qwen3.5-flash-2026-02-23}                                                 # L0 领域路由模型名称
   # L1 上下文路由 (FOLLOW/SWITCH/RESUME)
   context:
-    base-url: ${CONTEXT_BASE_URL:https://token.sensenova.cn}    # L1 上下文路由模型API地址
-    api-key: ${CONTEXT_API_KEY:}                  # L1 上下文路由模型API密钥
-    model: ${CONTEXT_MODEL:sensenova-6.8-flash-lite}                                                 # L1 上下文路由模型名称
+    base-url: ${CONTEXT_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}    # L1 上下文路由模型API地址
+    api-key: ${CONTEXT_API_KEY:REDACTED_WP104}                  # L1 上下文路由模型API密钥
+    model: ${CONTEXT_MODEL:qwen3.5-flash-2026-02-23}                                                 # L1 上下文路由模型名称
   # L1 意图路由+改写 (理财L1)
   intent:
-    base-url: ${INTENT_BASE_URL:https://token.sensenova.cn}     # L1 意图路由模型API地址
-    api-key: ${INTENT_API_KEY:}                   # L1 意图路由模型API密钥
-    model: ${INTENT_MODEL:sensenova-6.8-flash-lite}                                                  # L1 意图路由模型名称
+    base-url: ${INTENT_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}     # L1 意图路由模型API地址
+    api-key: ${INTENT_API_KEY:REDACTED_WP104}                   # L1 意图路由模型API密钥
+    model: ${INTENT_MODEL:qwen3.5-flash-2026-02-23}                                                  # L1 意图路由模型名称
   # L2 子Graph提参
   param-extract:
-    base-url: ${PARAM_EXTRACT_BASE_URL:https://token.sensenova.cn}  # L2 参数提取模型API地址
-    api-key: ${PARAM_EXTRACT_API_KEY:}                # L2 参数提取模型API密钥
-    model: ${PARAM_EXTRACT_MODEL:sensenova-6.8-flash-lite}                                               # L2 参数提取模型名称
+    base-url: ${PARAM_EXTRACT_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # L2 参数提取模型API地址
+    api-key: ${PARAM_EXTRACT_API_KEY:REDACTED_WP104}                # L2 参数提取模型API密钥
+    model: ${PARAM_EXTRACT_MODEL:qwen3.5-flash-2026-02-23}                                               # L2 参数提取模型名称
   # L1 闲聊 - 默认复用context配置(可改为32B+模型)
   chat:
-    base-url: ${CHAT_BASE_URL:https://token.sensenova.cn}       # 闲聊模型API地址
-    api-key: ${CHAT_API_KEY:}                     # 闲聊模型API密钥
-    model: ${CHAT_MODEL:sensenova-6.8-flash-lite}                                                   # 闲聊模型名称(可用更快的turbo)
+    base-url: ${CHAT_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}       # 闲聊模型API地址
+    api-key: ${CHAT_API_KEY:REDACTED_WP104}                     # 闲聊模型API密钥
+    model: ${CHAT_MODEL:qwen3.5-flash-2026-02-23}                                                   # 闲聊模型名称(可用更快的turbo)
   # L2 理财产品解读 - 流式输出，需要较好的模型生成高质量解读内容
   wealth-interpret:
-    base-url: ${WEALTH_INTERPRET_BASE_URL:https://token.sensenova.cn}  # 理财解读模型API地址
-    api-key: ${WEALTH_INTERPRET_API_KEY:}                # 理财解读模型API密钥
-    model: ${WEALTH_INTERPRET_MODEL:sensenova-6.8-flash-lite}                                               # 理财解读模型名称
+    base-url: ${WEALTH_INTERPRET_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 理财解读模型API地址
+    api-key: ${WEALTH_INTERPRET_API_KEY:REDACTED_WP104}                # 理财解读模型API密钥
+    model: ${WEALTH_INTERPRET_MODEL:qwen3.5-flash-2026-02-23}                                               # 理财解读模型名称
   # L2 理财产品购买 - ReactAgent Skill 节点使用，需要强指令遵循能力（多步工具调用 + l2_ask_user）
   wealth-purchase:
-    base-url: ${WEALTH_INTERPRET_BASE_URL:https://token.sensenova.cn}  # 理财购买模型API地址
-    api-key: ${WEALTH_PURCHASE_API_KEY:}                # 理财购买模型API密钥
-    model: ${WEALTH_PURCHASE_MODEL:sensenova-6.8-flash-lite}                                             # 理财购买模型名称
+    base-url: ${WEALTH_PURCHASE_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 理财购买模型API地址
+    api-key: ${WEALTH_PURCHASE_API_KEY:REDACTED_WP104}                # 理财购买模型API密钥
+    model: ${WEALTH_PURCHASE_MODEL:qwen3.5-flash-2026-02-23}                                             # 理财购买模型名称
   # Orchestration Planner模型 - 多意图规划需要较强的推理能力
   orch-planner:
-    base-url: ${ORCH_PLANNER_BASE_URL:https://token.sensenova.cn}  # 编排规划模型API地址
-    api-key: ${ORCH_PLANNER_API_KEY:}                # 编排规划模型API密钥
-    model: ${ORCH_PLANNER_MODEL:sensenova-6.8-flash-lite}                                               # 编排规划模型名称
+    base-url: ${ORCH_PLANNER_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 编排规划模型API地址
+    api-key: ${ORCH_PLANNER_API_KEY:REDACTED_WP104}                # 编排规划模型API密钥
+    model: ${ORCH_PLANNER_MODEL:qwen3.5-flash-2026-02-23}                                               # 编排规划模型名称
   # Orchestration Agent模型 - 域Agent和SummaryAgent使用
   orch:
-    base-url: ${ORCH_BASE_URL:https://token.sensenova.cn}  # 编排Agent模型API地址
-    api-key: ${ORCH_API_KEY:}                # 编排Agent模型API密钥
-    model: ${ORCH_MODEL:sensenova-6.8-flash-lite}                                               # 编排Agent模型名称
+    base-url: ${ORCH_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 编排Agent模型API地址
+    api-key: ${ORCH_API_KEY:REDACTED_WP104}                # 编排Agent模型API密钥
+    model: ${ORCH_MODEL:qwen3.5-flash-2026-02-23}                                               # 编排Agent模型名称
   # Decompose模型 - WAITING_USER时拆解用户输入为操作列表,需要强理解能力
   decompose:
-    base-url: ${WEALTH_INTERPRET_BASE_URL:https://token.sensenova.cn}  # 拆解模型API地址
-    api-key: ${DECOMPOSE_API_KEY:}                # 拆解模型API密钥
-    model: ${DECOMPOSE_MODEL:sensenova-6.8-flash-lite}                                       # 拆解模型名称
+    base-url: ${DECOMPOSE_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 拆解模型API地址
+    api-key: ${DECOMPOSE_API_KEY:REDACTED_WP104}                # 拆解模型API密钥
+    model: ${DECOMPOSE_MODEL:qwen3.5-flash-2026-02-23}                                       # 拆解模型名称
 
 # ==================== 银行客户配置 ====================
 # 当前从 yml 配置读取，后续重构为 sessionId 关联用户身份
@@ -279,7 +289,9 @@ memory:
   strategy:
     active: explicit
   sqlite:
-    url: jdbc:sqlite:data/memory.db  # SQLite 数据库文件路径，文件不存在时自动创建
+    # 20260827: 原 data/memory.db 被本机安全过滤层锁定为只读(旧库保留可查)，
+    # 切换到新库文件；启动时自动建表，历史会话回放如需旧数据可切回
+    url: jdbc:sqlite:data/memory-20260827.db
 
 # ==================== 日志配置 ====================
 logging:
@@ -400,6 +412,15 @@ orchestration:
     timeout-seconds: 300
     orch-max-messages: 10
     max-clarify-cycles: 6
+
+# ==================== 可观测配置 ====================
+observability:
+  trace:
+    enabled: true
+    # v1.3 D1 治理通道：开启时 ObsChatModel 在 GEN_AI span 写入 ai.io.prompt/ai.io.response
+    # （完整提示词与上下文原文，>8192 字符截断）。生产环境需审批后开启（CFG-002）。
+    include-prompt: true
+    include-completion: true
 
 # ==================== 转账HTTP API配置 ====================
 # 转账L2子图改造为HTTP代理模式，通过此配置指定后端API地址和请求参数

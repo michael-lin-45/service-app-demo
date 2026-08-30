@@ -125,6 +125,9 @@ public final class MicrometerMetricRecorder implements MetricRecorder {
     private Timer timer(MetricCatalog.MetricDefinition definition, MeterKey key) {
         Timer.Builder builder = Timer.builder(key.name())
                 .description(definition.definition())
+                // 20260828 Timer 单位 1000x 修复最终方案: 在 backend legacyUnitScale
+                // 对 ai.agent.* 豁免秒→ms 兜底换算（Agent 端 Micrometer Timer 已按
+                // 毫秒数值导出；Timer.Builder 无 baseUnit 方法，此处不加）。
                 .tags(toTags(key.tags()))
                 .publishPercentileHistogram();
         if (!definition.percentiles().isEmpty()) {

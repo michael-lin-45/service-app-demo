@@ -48,6 +48,10 @@ public class ModelConfig {
     @Autowired(required = false)
     private MeterRegistry meterRegistry;
 
+    /** v1.3 D1：观测治理配置（include-prompt / include-completion），非 Web 切片测试下可为 null。 */
+    @Autowired(required = false)
+    private com.mobileagent.app.observability.config.ObservabilityProperties observabilityProperties;
+
     // ==================== domain: L0 领域路由 ====================
 
     @Bean("domainChatModel")
@@ -206,10 +210,44 @@ public class ModelConfig {
 
     // ==================== 工具方法 ====================
 
+    /**
+     * LLM HTTP 客户端超时配置。
+     * 背景：SenseNova 端点偶发"黑洞"（连接建立、请求送达、响应永不来）。
+     * 无读超时时，失败连接要等 OS 层 TCP 放弃(~20min)才触发重试，
+     * 导致单个用户请求拖到十几分钟以上（jstack 实测 RetryTemplate 退避循环）。
+     * 读超时让失败在 60s 内快速暴露，交由 Spring AI 重试机制快速换新连接。
+     */
+    private static final java.time.Duration LLM_CONNECT_TIMEOUT = java.time.Duration.ofSeconds(10);
+    private static final java.time.Duration LLM_READ_TIMEOUT = java.time.Duration.ofSeconds(60);
+    private static final java.time.Duration LLM_STREAM_RESPONSE_TIMEOUT = java.time.Duration.ofSeconds(180);
+
+    /** 阻塞调用路径(RestClient)的读/连接超时 */
+    private org.springframework.web.client.RestClient.Builder llmRestClientBuilder() {
+        var settings = org.springframework.boot.http.client.ClientHttpRequestFactorySettings
+                .defaults()
+                .withConnectTimeout(LLM_CONNECT_TIMEOUT)
+                .withReadTimeout(LLM_READ_TIMEOUT);
+        var factory = org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder.jdk()
+                .build(settings);
+        return org.springframework.web.client.RestClient.builder().requestFactory(factory);
+    }
+
+    /** 流式调用路径(WebClient/reactor-netty)的响应超时（理财解读/推荐等 streamable 意图） */
+    private org.springframework.web.reactive.function.client.WebClient.Builder llmWebClientBuilder() {
+        reactor.netty.http.client.HttpClient httpClient = reactor.netty.http.client.HttpClient.create()
+                .option(io.netty.channel.ChannelOption.CONNECT_TIMEOUT_MILLIS,
+                        (int) LLM_CONNECT_TIMEOUT.toMillis())
+                .responseTimeout(LLM_STREAM_RESPONSE_TIMEOUT);
+        return org.springframework.web.reactive.function.client.WebClient.builder()
+                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(httpClient));
+    }
+
     private ChatModel buildChatModel(String baseUrl, String apiKey, String model) {
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
+                .restClientBuilder(llmRestClientBuilder())
+                .webClientBuilder(llmWebClientBuilder())
                 .build();
         ChatModel delegate = OpenAiChatModel.builder()
                 .openAiApi(api)
@@ -225,7 +263,17 @@ public class ModelConfig {
         if (meterRegistry == null) {
             return delegate;
         }
-        return new ObsChatModel(delegate, meterRegistry, modelName, "LLM", modelName);
+        // v1.3 D1：接线 observability.trace.include-prompt / include-completion 治理开关
+        boolean includePrompt = observabilityProperties != null
+                && observabilityProperties.getTrace().isIncludePrompt();
+        boolean includeCompletion = observabilityProperties != null
+                && observabilityProperties.getTrace().isIncludeCompletion();
+        if (includePrompt || includeCompletion) {
+            log.info("[ModelConfig] governed span content enabled: includePrompt={}, includeCompletion={}",
+                    includePrompt, includeCompletion);
+        }
+        return new ObsChatModel(delegate, meterRegistry, modelName, "LLM", modelName,
+                includePrompt, includeCompletion);
     }
 
     /** 构建 ChatClient — advisor 模式时注册 MemoryAutoSaveAdvisor */

@@ -73,10 +73,22 @@ class ObservabilityConfigurationTest {
         assertThat(yaml).contains("sending_queue:");
         assertThat(yaml).contains("retry_on_failure:");
         assertThat(yaml).contains(
-                "delete_key(span.attributes, \"ai.io.prompt\")",
-                "delete_key(span.attributes, \"ai.io.response\")",
                 "delete_key(span.attributes, \"rag.query\")",
-                "delete_key(span.attributes, \"exception.message\")");
+                "delete_key(span.attributes, \"exception.message\")",
+                "delete_key(span.attributes, \"gen_ai.prompt\")",
+                "delete_key(span.attributes, \"gen_ai.input.messages\")");
+
+        // v1.3 D1（0827）治理通道：DEMO collector 对治理键 ai.io.* 放行
+        // （上游 include-prompt/include-completion 开关控制写入，DEMO 显式 on）；
+        // 日志通道仍全量删除，trace 通道仅治理键例外。
+        String traceSection = yaml.substring(
+                yaml.indexOf("trace_statements:"),
+                yaml.indexOf("log_statements:"));
+        assertThat(traceSection).doesNotContain("delete_key(span.attributes, \"ai.io.prompt\")");
+        assertThat(traceSection).doesNotContain("delete_key(span.attributes, \"ai.io.response\")");
+        assertThat(yaml).contains(
+                "delete_key(log.attributes, \"ai.io.prompt\")",
+                "delete_key(log.attributes, \"ai.io.response\")");
     }
 
     @Test
@@ -91,7 +103,7 @@ class ObservabilityConfigurationTest {
     }
 
     @Test
-    void manualInstrumentationDoesNotAttachContentOrExceptionMessages() throws IOException {
+    void manualInstrumentationGatesGovernedContentAndNeverRecordsExceptionMessages() throws IOException {
         String chatModel = Files.readString(
                 Path.of("src", "main", "java", "com", "mobileagent", "app", "observability",
                         "ObsChatModel.java"),
@@ -105,8 +117,16 @@ class ObservabilityConfigurationTest {
                         "trace", "GraphTraceLifecycleListener.java"),
                 StandardCharsets.UTF_8);
 
-        assertThat(chatModel)
-                .doesNotContain("\"ai.io.prompt\"", "\"ai.io.response\"", ".recordException(");
+        // v1.3 D1（0827）：ai.io.prompt / ai.io.response 允许存在，但必须由治理开关
+        // （includePromptContent / includeCompletionContent，默认 off）守卫——
+        // 治理通道是显式产品决策，关闭时零携带（B1/B8）。
+        assertThat(chatModel).contains("includePromptContent");
+        assertThat(chatModel).contains("includeCompletionContent");
+        // 两次 prompt 写入（call/stream）都必须走 includePromptContent 守卫
+        assertThat(chatModel.split("includePromptContent", -1)).hasSize(4);
+        assertThat(chatModel.split("includeCompletionContent", -1)).hasSize(5);
+        // 异常明文永不入 span（fail-closed 不变）
+        assertThat(chatModel).doesNotContain(".recordException(");
         assertThat(retriever).doesNotContain("\"rag.query\"", ".recordException(");
         assertThat(graphListener).doesNotContain(".recordException(");
     }
