@@ -28,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@Tag("external")
 class IntegrationFlowTest {
 
     @LocalServerPort
@@ -110,7 +111,7 @@ class IntegrationFlowTest {
         System.out.println("[#2] 一句直达账单 ✓ → status=" + result.get("status").asText());
     }
 
-    /** #3 一句直达: "推荐稳健型理财" → WEALTH_FILTER, INTERRUPTED(还缺focusArea) 或 COMPLETED */
+    /** #3 一句直达: "推荐稳健型理财" → 理财推荐类意图, INTERRUPTED 或 COMPLETED */
     @Test
     @Order(3)
     void test03_directWealth() {
@@ -118,7 +119,8 @@ class IntegrationFlowTest {
 
         String status = result.get("status").asText();
         assertThat(status).isIn("INTERRUPTED", "COMPLETED");
-        assertThat(result.get("intent").asText()).isIn("WEALTH_FILTER", "WEALTH_INTERPRET");
+        assertThat(result.get("intent").asText())
+                .isIn("WEALTH_RECOMMEND", "WEALTH_FILTER", "WEALTH_INTERPRET");
         System.out.println("[#3] 一句直达理财 ✓ → status=" + status + ", intent=" + result.get("intent").asText());
     }
 

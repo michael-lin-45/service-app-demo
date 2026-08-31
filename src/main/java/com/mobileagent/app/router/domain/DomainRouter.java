@@ -20,6 +20,8 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import java.util.*;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * L0领域路由器 - 确定性优先 + 模型兜底
@@ -38,6 +40,7 @@ import java.util.*;
 public class DomainRouter {
 
     private final Map<String, Set<String>> domainKeywords;
+    private final Pattern shortAnswerPattern;
 
     private static final String UNSUPPORTED_DOMAIN = "UNSUPPORTED";
     private static final String ORCHESTRATION_DOMAIN = "ORCHESTRATION";
@@ -74,6 +77,7 @@ public class DomainRouter {
             keywords.put(entry.getKey(), new HashSet<>(entry.getValue().getKeywords()));
         }
         this.domainKeywords = Collections.unmodifiableMap(keywords);
+        this.shortAnswerPattern = compileShortAnswerPattern(routingProperties);
         log.info("[DomainRouter] Loaded domain keywords from config: {}", domainKeywords.keySet());
     }
 
@@ -88,6 +92,7 @@ public class DomainRouter {
     // ==================== 主入口 ====================
 
     public DomainResult route(String sessionId, String userInput, Set<String> excludedDomains) {
+        Set<String> safeExcludedDomains = excludedDomains == null ? Set.of() : excludedDomains;
         // Orchestration-aware routing: if orchestration is active (WAITING_USER), force route to ORCHESTRATION
         String orchStatus = globalSessionStore.readOrchStatus(sessionId, orchestrationGraph);
         if ("WAITING_USER".equals(orchStatus)) {
@@ -97,38 +102,21 @@ public class DomainRouter {
             return new DomainResult("ORCHESTRATION", null, "ORCHESTRATION:active");
         }
 
+        DomainResult shortAnswer = routeShortAnswer(sessionId, userInput, safeExcludedDomains);
+        if (shortAnswer != null) {
+            return completeDeterministicRoute(sessionId, userInput, shortAnswer);
+        }
+
         // 1. 确定性路由: 关键词匹配
         DomainResult deterministic = routeDeterministic(userInput);
-        if (deterministic != null) {
-            // UNSUPPORTED → 直接返回
-            if (UNSUPPORTED_DOMAIN.equals(deterministic.domain())
-                    && !excludedDomains.contains(deterministic.domain())) {
-                recordDeterministicSpan(sessionId, deterministic.domain());
-                updateLastDomain(sessionId, deterministic.domain());
-                log.info("[DomainRouter] Deterministic route: domain={}, inputChars={}",
-                        deterministic.domain(), userInput == null ? 0 : userInput.length());
-                observabilityMetrics.recordRouterHit();
-                observabilityMetrics.recordIntentRecognized(deterministic.domain(), 1.0);
-                observabilityMetrics.recordRouterDecision("L0", "hit", deterministic.domain());
-                return deterministic;
-            }
-            // Multi-domain keywords hit → ORCHESTRATION (deterministic, no LLM needed)
-            if (ORCHESTRATION_DOMAIN.equals(deterministic.domain())) {
-                recordDeterministicSpan(sessionId, deterministic.domain());
-                updateLastDomain(sessionId, deterministic.domain());
-                log.info("[DomainRouter] Deterministic route: domain=ORCHESTRATION, inputChars={}",
-                        userInput == null ? 0 : userInput.length());
-                observabilityMetrics.recordRouterHit();
-                observabilityMetrics.recordIntentRecognized(deterministic.domain(), 1.0);
-                observabilityMetrics.recordRouterDecision("L0", "hit", deterministic.domain());
-                return deterministic;
-            }
+        if (deterministic != null && !safeExcludedDomains.contains(deterministic.domain())) {
+            return completeDeterministicRoute(sessionId, userInput, deterministic);
         }
 
         // 2. 模型路由: system(静态规则+动态上下文) + messages(对话历史) + user(当前输入)
         try {
             String staticRules = loadTemplate("prompts/l0-domain-rules.st");
-            String dynamicContext = buildDynamicContext(sessionId, excludedDomains);
+            String dynamicContext = buildDynamicContext(sessionId, safeExcludedDomains);
             String systemPrompt = staticRules + "\n\n" + dynamicContext;
 
             List<Message> chatHistoryMessages = globalSessionStore.formatChatHistoryAsMessages(sessionId, l0MaxPairs);
@@ -191,6 +179,42 @@ public class DomainRouter {
         }
 
         return null;
+    }
+
+    private DomainResult routeShortAnswer(
+            String sessionId,
+            String userInput,
+            Set<String> excludedDomains) {
+        if (shortAnswerPattern == null || userInput == null
+                || !shortAnswerPattern.matcher(userInput.trim()).matches()) {
+            return null;
+        }
+        String lastDomain = globalSessionStore.getLastDomain(sessionId);
+        if (lastDomain == null) {
+            return null;
+        }
+        String normalized = lastDomain.toUpperCase(Locale.ROOT);
+        if (UNSUPPORTED_DOMAIN.equals(normalized)
+                || !domainKeywords.containsKey(normalized)
+                || excludedDomains.contains(normalized)) {
+            return null;
+        }
+        return new DomainResult(normalized, null, "DETERMINISTIC:short_answer");
+    }
+
+    private static Pattern compileShortAnswerPattern(SubGraphProperties properties) {
+        String configured = properties.getDeterministic() == null
+                ? null : properties.getDeterministic().getShortAnswerPattern();
+        if (configured == null || configured.isBlank()) {
+            return null;
+        }
+        try {
+            return Pattern.compile(configured);
+        } catch (PatternSyntaxException exception) {
+            log.warn("[DomainRouter] Invalid short-answer pattern: errorType={}",
+                    exception.getClass().getSimpleName());
+            return null;
+        }
     }
 
     private String matchDomainKeywords(String input) {
@@ -325,6 +349,20 @@ public class DomainRouter {
         } finally {
             span.end();
         }
+    }
+
+    private DomainResult completeDeterministicRoute(
+            String sessionId,
+            String userInput,
+            DomainResult result) {
+        recordDeterministicSpan(sessionId, result.domain());
+        updateLastDomain(sessionId, result.domain());
+        log.info("[DomainRouter] Deterministic route: domain={}, inputChars={}",
+                result.domain(), userInput == null ? 0 : userInput.length());
+        observabilityMetrics.recordRouterHit();
+        observabilityMetrics.recordIntentRecognized(result.domain(), 1.0);
+        observabilityMetrics.recordRouterDecision("L0", "hit", result.domain());
+        return result;
     }
 
     private String normalizeDomain(String domain) {

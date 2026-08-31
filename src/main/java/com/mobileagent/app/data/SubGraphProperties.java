@@ -33,6 +33,15 @@ public class SubGraphProperties {
     /** 领域关键词映射: domain名 → 关键词列表 */
     private Map<String, DomainProps> domains = new LinkedHashMap<>();
 
+    /** L0 deterministic routing rules. */
+    private DeterministicProps deterministic = new DeterministicProps();
+
+    @Data
+    public static class DeterministicProps {
+        private List<String> cancelKeywords = new ArrayList<>();
+        private String shortAnswerPattern;
+    }
+
     @Data
     public static class SubGraphConfigProps {
         private String name;
