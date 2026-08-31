@@ -2,7 +2,7 @@
 schema_version: "2.0"
 catalog_version: "2026-08-30.10"
 source_workbook: "AI_Agent可观测指标体系_整合_0830V10_整改版.xlsx"
-source_sha256: "ca686ac9b47b62ba2d17e45a98c085239ae1851c8f97308cfb051088652e6557"
+source_sha256: "c9a24b6ac6a722b11e6c086d973e52bd27c85abdf86e99d98e227581b88c4ca8"
 semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
 generation_status: "READY"
 fail_if_loaded: false
