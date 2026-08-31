@@ -9,7 +9,11 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.reactivestreams.Subscription;
+import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
+
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * SSE输出适配器 — 唯一知道SSE格式的组件
@@ -51,34 +55,73 @@ public class SseOutputAdapter {
      *   data: [DONE]
      */
     public SseEmitter toSse(Flux<StreamChunk> pipeline, HttpServletResponse response) {
-        SseEmitter emitter = new SseEmitter(DEFAULT_TIMEOUT);
+        SseEmitter emitter = createEmitter();
+        AtomicBoolean terminal = new AtomicBoolean();
 
         // 设置SSE响应头（防止Nginx等反向代理缓冲）
         response.addHeader("X-Accel-Buffering", "no");
         response.addHeader(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_EVENT_STREAM_VALUE);
 
-        pipeline
-            .doOnNext(chunk -> {
+        BaseSubscriber<StreamChunk> subscriber = new BaseSubscriber<>() {
+            @Override
+            protected void hookOnSubscribe(Subscription subscription) {
+                requestUnbounded();
+            }
+
+            @Override
+            protected void hookOnNext(StreamChunk chunk) {
+                if (terminal.get()) {
+                    return;
+                }
                 try {
                     emitter.send(serialize(chunk), MediaType.TEXT_EVENT_STREAM);
                 } catch (Exception e) {
-                    log.warn("[SseAdapter] Failed to send chunk: {}", e.getMessage());
-                    emitter.completeWithError(e);
+                    if (terminal.compareAndSet(false, true)) {
+                        log.warn("[SseAdapter] Failed to send chunk: errorType={}",
+                                e.getClass().getSimpleName());
+                        emitter.completeWithError(e);
+                    }
+                    cancel();
                 }
-            })
-            .doOnComplete(() -> {
+            }
+
+            @Override
+            protected void hookOnComplete() {
+                if (!terminal.compareAndSet(false, true)) {
+                    return;
+                }
                 try {
                     emitter.send("[DONE]", MediaType.TEXT_EVENT_STREAM);
                     emitter.complete();
                 } catch (Exception e) {
-                    log.warn("[SseAdapter] Failed to send [DONE]: {}", e.getMessage());
+                    log.warn("[SseAdapter] Failed to send [DONE]: errorType={}",
+                            e.getClass().getSimpleName());
                     emitter.completeWithError(e);
                 }
-            })
-            .doOnError(emitter::completeWithError)
-            .subscribe();
+            }
+
+            @Override
+            protected void hookOnError(Throwable error) {
+                if (terminal.compareAndSet(false, true)) {
+                    log.warn("[SseAdapter] Upstream failed: errorType={}",
+                            error.getClass().getSimpleName());
+                    emitter.completeWithError(error);
+                }
+            }
+        };
+
+        // A browser disconnect, MVC timeout, or container error must cancel the
+        // upstream Flux so lifecycle gauges and durations close symmetrically.
+        emitter.onCompletion(subscriber::dispose);
+        emitter.onTimeout(subscriber::dispose);
+        emitter.onError(ignored -> subscriber.dispose());
+        pipeline.subscribe(subscriber);
 
         return emitter;
+    }
+
+    protected SseEmitter createEmitter() {
+        return new SseEmitter(DEFAULT_TIMEOUT);
     }
 
     /**
@@ -88,7 +131,9 @@ public class SseOutputAdapter {
      */
     public Object toJson(Flux<StreamChunk> pipeline) {
         return pipeline
-                .filter(StreamChunk::isTerminal)
+                .filter(chunk -> chunk.isTerminal()
+                        && chunk.getType() != com.mobileagent.app.data.ChunkType.THINK
+                        && chunk.getType() != com.mobileagent.app.data.ChunkType.REROUTE)
                 .last()
                 .map(StreamChunk::toWorkflowOutput)
                 .block();

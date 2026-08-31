@@ -1,0 +1,114 @@
+package com.mobileagent.app.controller;
+
+import com.mobileagent.app.data.StreamChunk;
+import com.mobileagent.app.domain.DomainHandler;
+import com.mobileagent.app.infrastructure.SseOutputAdapter;
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.observability.MetricsRegistry;
+import com.mobileagent.app.observability.ObservabilityMetrics;
+import com.mobileagent.app.observability.SessionBridge;
+import com.mobileagent.app.observability.TurnLifecycleMetrics;
+import com.mobileagent.app.router.domain.DomainRouter;
+import com.mobileagent.app.router.registry.DomainServiceRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import reactor.core.publisher.Flux;
+
+import java.util.Map;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class BankControllerObservabilityTest {
+
+    private DomainRouter domainRouter;
+    private DomainServiceRegistry domainServiceRegistry;
+    private MemorySessionStateStoreAdapter sessionStore;
+    private SseOutputAdapter sseAdapter;
+    private MetricsRegistry metricsRegistry;
+    private TurnLifecycleMetrics turnLifecycleMetrics;
+    private BankController controller;
+
+    @BeforeEach
+    void setUp() {
+        domainRouter = mock(DomainRouter.class);
+        domainServiceRegistry = mock(DomainServiceRegistry.class);
+        sessionStore = mock(MemorySessionStateStoreAdapter.class);
+        sseAdapter = mock(SseOutputAdapter.class);
+        metricsRegistry = mock(MetricsRegistry.class);
+        turnLifecycleMetrics = mock(TurnLifecycleMetrics.class);
+
+        controller = new BankController(
+                domainRouter,
+                domainServiceRegistry,
+                sessionStore,
+                sseAdapter,
+                mock(ObservabilityMetrics.class),
+                mock(SessionBridge.class),
+                metricsRegistry,
+                turnLifecycleMetrics);
+
+        DomainHandler handler = mock(DomainHandler.class);
+        when(domainRouter.route(eq("session-1"), eq("hello"), any(Set.class)))
+                .thenReturn(new DomainRouter.DomainResult("CHAT", null, "test"));
+        when(domainServiceRegistry.getHandler("CHAT")).thenReturn(handler);
+        when(handler.handle("session-1", "hello"))
+                .thenReturn(Flux.just(StreamChunk.complete("CHAT", "world")));
+        when(turnLifecycleMetrics.instrument(eq("session-1"), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+    }
+
+    @Test
+    void jsonUsesSharedLifecycleWithoutServerClientOrFabricatedBusinessMetrics() {
+        when(sseAdapter.toJson(any())).thenAnswer(invocation -> {
+            Flux<StreamChunk> pipeline = invocation.getArgument(0);
+            return pipeline.filter(StreamChunk::isTerminal)
+                    .last()
+                    .map(StreamChunk::toWorkflowOutput)
+                    .block();
+        });
+
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        Object output = controller.chat(
+                "session-1",
+                Map.of("message", "hello"),
+                MediaType.APPLICATION_JSON_VALUE,
+                response);
+
+        assertThat(output).isNotNull();
+        assertThat(response.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
+        verify(turnLifecycleMetrics).instrument(eq("session-1"), any());
+        verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-001"), anyLong());
+        verify(metricsRegistry, never()).recordCatalogCounter(eq("BUS-002"), anyDouble());
+        verify(metricsRegistry, never()).recordCatalogCounter(eq("AGT-016"), anyDouble());
+        verify(metricsRegistry, never()).recordCatalogDuration(eq("AGT-017"), anyLong());
+    }
+
+    @Test
+    void sseUsesTheSameLifecycleWrapper() {
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        SseEmitter emitter = new SseEmitter();
+        when(sseAdapter.toSse(any(), eq(response))).thenReturn(emitter);
+
+        Object output = controller.chat(
+                "session-1",
+                Map.of("message", "hello"),
+                MediaType.TEXT_EVENT_STREAM_VALUE,
+                response);
+
+        assertThat(output).isSameAs(emitter);
+        verify(turnLifecycleMetrics).instrument(eq("session-1"), any());
+        verify(sseAdapter).toSse(any(), eq(response));
+    }
+}

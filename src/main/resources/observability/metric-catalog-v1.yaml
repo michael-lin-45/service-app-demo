@@ -608,7 +608,7 @@ metrics:
     percentiles: [0.5, 0.9, 0.95, 0.99]
     allowed_tags: ["agent_id", "modality", "model", "endpoint", "app_version", "result"]
     fixed_tags: {}
-    status: "WAITING_EXTERNAL"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "用户点击发送到最终答案完成渲染的客户端耗时，包含网络、服务、模型、检索和前端渲染。"

@@ -1,0 +1,144 @@
+package com.mobileagent.app.infrastructure;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mobileagent.app.data.StreamChunk;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import reactor.core.publisher.Flux;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class SseOutputAdapterTest {
+
+    @Test
+    void sendsDoneAndCompletesExactlyOnce() {
+        TestEmitter emitter = new TestEmitter();
+        SseOutputAdapter adapter = adapter(emitter);
+
+        adapter.toSse(
+                Flux.just(StreamChunk.complete("CHAT", "hello")),
+                new MockHttpServletResponse());
+
+        assertThat(emitter.sent).hasSize(2);
+        assertThat(emitter.sent.get(1)).isEqualTo("[DONE]");
+        assertThat(emitter.completeCount).isEqualTo(1);
+        assertThat(emitter.errorCount).isZero();
+    }
+
+    @Test
+    void completionTimeoutAndContainerErrorDisposeTheUpstream() {
+        assertContainerCallbackCancels(TestEmitter::fireCompletion);
+        assertContainerCallbackCancels(TestEmitter::fireTimeout);
+        assertContainerCallbackCancels(emitter -> emitter.fireError(new IOException("disconnect")));
+    }
+
+    @Test
+    void sendFailureCompletesWithErrorAndCancelsWithoutDone() {
+        TestEmitter emitter = new TestEmitter();
+        emitter.failNextSend = true;
+        SseOutputAdapter adapter = adapter(emitter);
+        AtomicBoolean cancelled = new AtomicBoolean();
+
+        adapter.toSse(
+                Flux.concat(
+                                Flux.just(StreamChunk.chunk("CHAT", "hello")),
+                                Flux.never())
+                        .doOnCancel(() -> cancelled.set(true)),
+                new MockHttpServletResponse());
+
+        assertThat(cancelled).isTrue();
+        assertThat(emitter.errorCount).isEqualTo(1);
+        assertThat(emitter.sent).doesNotContain("[DONE]");
+        assertThat(emitter.completeCount).isZero();
+    }
+
+    private static void assertContainerCallbackCancels(Consumer<TestEmitter> callback) {
+        TestEmitter emitter = new TestEmitter();
+        SseOutputAdapter adapter = adapter(emitter);
+        AtomicBoolean cancelled = new AtomicBoolean();
+
+        adapter.toSse(
+                Flux.<StreamChunk>never().doOnCancel(() -> cancelled.set(true)),
+                new MockHttpServletResponse());
+        callback.accept(emitter);
+
+        assertThat(cancelled).isTrue();
+    }
+
+    private static SseOutputAdapter adapter(TestEmitter emitter) {
+        return new SseOutputAdapter(new ObjectMapper()) {
+            @Override
+            protected SseEmitter createEmitter() {
+                return emitter;
+            }
+        };
+    }
+
+    private static final class TestEmitter extends SseEmitter {
+        private final List<Object> sent = new ArrayList<>();
+        private Runnable completionCallback;
+        private Runnable timeoutCallback;
+        private Consumer<Throwable> errorCallback;
+        private boolean failNextSend;
+        private int completeCount;
+        private int errorCount;
+
+        private TestEmitter() {
+            super(0L);
+        }
+
+        @Override
+        public synchronized void send(Object object, MediaType mediaType) throws IOException {
+            if (failNextSend) {
+                failNextSend = false;
+                throw new IOException("unsafe send detail");
+            }
+            sent.add(object);
+        }
+
+        @Override
+        public synchronized void complete() {
+            completeCount++;
+        }
+
+        @Override
+        public synchronized void completeWithError(Throwable ex) {
+            errorCount++;
+        }
+
+        @Override
+        public synchronized void onCompletion(Runnable callback) {
+            completionCallback = callback;
+        }
+
+        @Override
+        public synchronized void onTimeout(Runnable callback) {
+            timeoutCallback = callback;
+        }
+
+        @Override
+        public synchronized void onError(Consumer<Throwable> callback) {
+            errorCallback = callback;
+        }
+
+        private void fireCompletion() {
+            completionCallback.run();
+        }
+
+        private void fireTimeout() {
+            timeoutCallback.run();
+        }
+
+        private void fireError(Throwable error) {
+            errorCallback.accept(error);
+        }
+    }
+}

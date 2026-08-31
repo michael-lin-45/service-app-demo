@@ -1,0 +1,122 @@
+package com.mobileagent.app.observability;
+
+import com.mobileagent.app.data.StreamChunk;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
+import reactor.core.publisher.Flux;
+import reactor.test.StepVerifier;
+
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongSupplier;
+
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+
+class TurnLifecycleMetricsTest {
+
+    private MetricsRegistry metricsRegistry;
+
+    @BeforeEach
+    void setUp() {
+        metricsRegistry = mock(MetricsRegistry.class);
+    }
+
+    @Test
+    void recordsFirstVisibleAndClosesCompletedTurnExactlyOnce() {
+        TurnLifecycleMetrics lifecycle = new TurnLifecycleMetrics(
+                metricsRegistry,
+                clock(100, 140, 250));
+
+        Flux<StreamChunk> instrumented = lifecycle.instrument("session-1", Flux.just(
+                StreamChunk.think("WEALTH", "正在分析"),
+                StreamChunk.chunk("WEALTH", "可见答案"),
+                StreamChunk.streamingDone("WEALTH")));
+
+        StepVerifier.create(instrumented)
+                .expectNextCount(3)
+                .verifyComplete();
+
+        InOrder gaugeOrder = inOrder(metricsRegistry);
+        gaugeOrder.verify(metricsRegistry).setCatalogGauge("RUN-017", 1);
+        gaugeOrder.verify(metricsRegistry).setCatalogGauge("RUN-017", 0);
+        verify(metricsRegistry).recordCatalogDuration("RUN-003", 40);
+        verify(metricsRegistry).recordCatalogDuration(
+                "RUN-002", 150, "result", "completed");
+        verify(metricsRegistry).recordCatalogDuration("RUN-025", 150);
+        verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-001"), anyLong());
+        verify(metricsRegistry, never()).recordCatalogCounter(eq("BUS-002"), anyDouble());
+        verify(metricsRegistry, never()).recordCatalogCounter(eq("AGT-016"), anyDouble());
+        verify(metricsRegistry, never()).recordCatalogDuration(eq("AGT-017"), anyLong());
+    }
+
+    @Test
+    void closesErroredTurnAndRestoresGauge() {
+        TurnLifecycleMetrics lifecycle = new TurnLifecycleMetrics(
+                metricsRegistry,
+                clock(1_000, 1_030, 1_100));
+
+        Flux<StreamChunk> source = Flux.concat(
+                Flux.just(StreamChunk.chunk("CHAT", "部分内容")),
+                Flux.error(new IllegalStateException("unsafe detail")));
+
+        StepVerifier.create(lifecycle.instrument("session-2", source))
+                .expectNextCount(1)
+                .expectError(IllegalStateException.class)
+                .verify();
+
+        verify(metricsRegistry).setCatalogGauge("RUN-017", 1);
+        verify(metricsRegistry).setCatalogGauge("RUN-017", 0);
+        verify(metricsRegistry).recordCatalogDuration("RUN-003", 30);
+        verify(metricsRegistry).recordCatalogDuration(
+                "RUN-002", 100, "result", "error");
+        verify(metricsRegistry).recordCatalogDuration("RUN-025", 100);
+    }
+
+    @Test
+    void closesCancelledTurnAndRestoresGauge() {
+        TurnLifecycleMetrics lifecycle = new TurnLifecycleMetrics(
+                metricsRegistry,
+                clock(2_000, 2_075));
+
+        StepVerifier.create(lifecycle.instrument("session-3", Flux.never()))
+                .thenCancel()
+                .verify();
+
+        verify(metricsRegistry).setCatalogGauge("RUN-017", 1);
+        verify(metricsRegistry).setCatalogGauge("RUN-017", 0);
+        verify(metricsRegistry).recordCatalogDuration(
+                "RUN-002", 75, "result", "cancelled");
+        verify(metricsRegistry).recordCatalogDuration("RUN-025", 75);
+        verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-003"), anyLong());
+    }
+
+    @Test
+    void ignoresThinkingAndRerouteSignalsForFirstVisibleTiming() {
+        TurnLifecycleMetrics lifecycle = new TurnLifecycleMetrics(
+                metricsRegistry,
+                clock(10, 80));
+
+        StepVerifier.create(lifecycle.instrument("session-4", Flux.just(
+                        StreamChunk.think("CHAT", "内部思考"),
+                        StreamChunk.thinkingDone("CHAT"),
+                        StreamChunk.reroute("WEALTH", "内部信号"))))
+                .expectNextCount(3)
+                .verifyComplete();
+
+        verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-003"), anyLong());
+        verify(metricsRegistry, times(1)).recordCatalogDuration(
+                "RUN-002", 70, "result", "completed");
+    }
+
+    private static LongSupplier clock(long... readings) {
+        AtomicInteger index = new AtomicInteger();
+        return () -> readings[Math.min(index.getAndIncrement(), readings.length - 1)];
+    }
+}

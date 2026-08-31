@@ -34,7 +34,7 @@ class MetricCatalogContractTest {
     }
 
     @Test
-    void implementationStatusMustNotPromoteExternalOrEvaluationMetrics() {
+    void implementationStatusMustTrackRealClientAndEvaluationEvidence() {
         Map<MetricCatalog.ImplementationStatus, Long> statuses = catalog.metrics().stream()
                 .collect(Collectors.groupingBy(
                         MetricCatalog.MetricDefinition::status,
@@ -42,7 +42,7 @@ class MetricCatalogContractTest {
 
         assertThat(statuses.values().stream().mapToLong(Long::longValue).sum()).isEqualTo(95L);
         assertThat(catalog.require("RUN-001").status())
-                .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL);
+                .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("QLT-003").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EVALUATION);
 
