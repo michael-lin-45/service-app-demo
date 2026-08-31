@@ -104,11 +104,13 @@ public class RedisSubGraphCheckpointSaver implements BaseCheckpointSaver {
 
     private Checkpoint deserializeCheckpoint(String json) throws JsonProcessingException {
         Map<String, Object> map = objectMapper.readValue(json, new TypeReference<>() {});
+        Map<String, Object> state = objectMapper.convertValue(
+                map.get("state"), new TypeReference<Map<String, Object>>() {});
         return Checkpoint.builder()
                 .id((String) map.get("id"))
                 .nodeId((String) map.get("nodeId"))
                 .nextNodeId((String) map.get("nextNodeId"))
-                .state((Map<String, Object>) map.get("state"))
+                .state(state)
                 .build();
     }
 }

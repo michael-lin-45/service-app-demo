@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.mockito.ArgumentMatchers;
 import reactor.core.publisher.Flux;
 
 import java.util.Map;
@@ -60,7 +61,8 @@ class BankControllerObservabilityTest {
                 turnLifecycleMetrics);
 
         DomainHandler handler = mock(DomainHandler.class);
-        when(domainRouter.route(eq("session-1"), eq("hello"), any(Set.class)))
+        when(domainRouter.route(
+                eq("session-1"), eq("hello"), ArgumentMatchers.<Set<String>>any()))
                 .thenReturn(new DomainRouter.DomainResult("CHAT", null, "test"));
         when(domainServiceRegistry.getHandler("CHAT")).thenReturn(handler);
         when(handler.handle("session-1", "hello"))

@@ -15,6 +15,7 @@ import com.mobileagent.app.router.domain.DomainRouter;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
@@ -23,7 +24,6 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -34,7 +34,8 @@ class BankControllerRerouteContractTest {
     @Test
     void internalRerouteIsHiddenAndSecondDomainCompletes() {
         DomainRouter router = mock(DomainRouter.class);
-        when(router.route(anyString(), anyString(), any(Set.class))).thenAnswer(invocation -> {
+        when(router.route(
+                anyString(), anyString(), ArgumentMatchers.<Set<String>>any())).thenAnswer(invocation -> {
             Set<String> excluded = invocation.getArgument(2);
             return excluded.contains("WEALTH")
                     ? new DomainRouter.DomainResult("TRANSFER", null, "test-transfer")
@@ -53,7 +54,8 @@ class BankControllerRerouteContractTest {
         when(registry.getHandler("TRANSFER")).thenReturn(transfer);
 
         TurnLifecycleMetrics lifecycle = mock(TurnLifecycleMetrics.class);
-        when(lifecycle.instrument(anyString(), any(Flux.class)))
+        when(lifecycle.instrument(
+                anyString(), ArgumentMatchers.<Flux<StreamChunk>>any()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
 
         BankController controller = new BankController(

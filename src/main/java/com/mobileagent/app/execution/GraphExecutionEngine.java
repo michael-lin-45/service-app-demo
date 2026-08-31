@@ -10,6 +10,7 @@ import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Service;
@@ -304,7 +305,7 @@ public class GraphExecutionEngine {
             OutputType outputType = streaming.getOutputType();
             if (outputType == OutputType.AGENT_MODEL_STREAMING
                     || outputType == OutputType.GRAPH_NODE_STREAMING) {
-                String chunk = streaming.chunk();
+                String chunk = streamingChunk(streaming);
                 if (chunk != null && !chunk.isEmpty()) {
                     return StreamChunk.chunk(intent, chunk);
                 }
@@ -312,6 +313,25 @@ public class GraphExecutionEngine {
             // FINISHED / TOOL / HOOK → 过滤
         }
         return null; // 普通NodeOutput（中间节点）→ 过滤
+    }
+
+    static String streamingChunk(StreamingOutput<?> streaming) {
+        if (streaming.message() instanceof AssistantMessage assistantMessage
+                && !assistantMessage.hasToolCalls()) {
+            return assistantMessage.getText();
+        }
+        return legacyStreamingChunk(streaming);
+    }
+
+    /**
+     * Spring AI Alibaba 1.1.2.0 deprecates {@code chunk()} in favor of message-based output,
+     * but graph-node streaming can still use the explicit-string constructors where
+     * {@code message()} and {@code originData} are both null. Keep the compatibility fallback
+     * isolated until the dependency removes those constructors or adds a non-deprecated accessor.
+     */
+    @SuppressWarnings("deprecation")
+    private static String legacyStreamingChunk(StreamingOutput<?> streaming) {
+        return streaming.chunk();
     }
 
     /**
