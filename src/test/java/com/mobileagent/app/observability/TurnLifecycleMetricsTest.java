@@ -4,6 +4,9 @@ import com.mobileagent.app.data.StreamChunk;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import reactor.core.publisher.Flux;
 import reactor.test.StepVerifier;
 
@@ -80,6 +83,24 @@ class TurnLifecycleMetricsTest {
     }
 
     @Test
+    void terminalErrorChunkIsClassifiedAsAnErroredTurn() {
+        TurnLifecycleMetrics lifecycle = new TurnLifecycleMetrics(
+                metricsRegistry,
+                clock(5_000, 5_040, 5_100));
+
+        StepVerifier.create(lifecycle.instrument(
+                        "session-logical-error",
+                        Flux.just(StreamChunk.error("safe user-facing error"))))
+                .expectNextCount(1)
+                .verifyComplete();
+
+        verify(metricsRegistry).recordCatalogDuration("RUN-003", 40);
+        verify(metricsRegistry).recordCatalogDuration(
+                "RUN-002", 100, "result", "error");
+        verify(metricsRegistry).recordCatalogDuration("RUN-025", 100);
+    }
+
+    @Test
     void closesCancelledTurnAndRestoresGauge() {
         TurnLifecycleMetrics lifecycle = new TurnLifecycleMetrics(
                 metricsRegistry,
@@ -113,6 +134,20 @@ class TurnLifecycleMetricsTest {
         verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-003"), anyLong());
         verify(metricsRegistry, times(1)).recordCatalogDuration(
                 "RUN-002", 70, "result", "completed");
+    }
+
+    @Test
+    void springCanConstructTheRuntimeComponent() {
+        new ApplicationContextRunner()
+                .withUserConfiguration(TurnLifecycleConfiguration.class)
+                .withBean(MetricsRegistry.class, () -> metricsRegistry)
+                .run(context -> org.assertj.core.api.Assertions.assertThat(context)
+                        .hasSingleBean(TurnLifecycleMetrics.class));
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @Import(TurnLifecycleMetrics.class)
+    static class TurnLifecycleConfiguration {
     }
 
     private static LongSupplier clock(long... readings) {

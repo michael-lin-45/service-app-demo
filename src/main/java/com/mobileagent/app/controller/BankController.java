@@ -109,7 +109,8 @@ public class BankController {
 
         Flux<StreamChunk> pipeline = turnLifecycleMetrics.instrument(
                 sessionId,
-                buildChatPipeline(sessionId, userInput));
+                Flux.defer(() -> buildChatPipeline(sessionId, userInput))
+                        .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()));
 
         if (accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE)) {
             return sseAdapter.toSse(pipeline, response);

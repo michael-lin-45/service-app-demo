@@ -13,6 +13,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.retry.support.RetryTemplate;
 
 import java.util.Map;
 
@@ -52,6 +53,10 @@ public class ModelConfig {
     @Autowired(required = false)
     private com.mobileagent.app.observability.config.ObservabilityProperties observabilityProperties;
 
+    /** Spring AI auto-configured retry policy derived from spring.ai.retry.*. */
+    @Autowired
+    private RetryTemplate retryTemplate;
+
     // ==================== domain: L0 领域路由 ====================
 
     @Bean("domainChatModel")
@@ -60,18 +65,8 @@ public class ModelConfig {
             @Value("${models.domain.api-key}") String apiKey,
             @Value("${models.domain.model}") String model) {
         log.info("[ModelConfig] domainChatModel: baseUrl={}, model={}", baseUrl, model);
-        OpenAiApi api = OpenAiApi.builder()
-                .baseUrl(baseUrl)
-                .apiKey(requireCredential("models.domain.api-key", apiKey))
-                .build();
-        ChatModel delegate = OpenAiChatModel.builder()
-                .openAiApi(api)
-                .defaultOptions(OpenAiChatOptions.builder()
-                        .model(model)
-                        .extraBody(Map.of("enable_thinking", false))
-                        .build())
-                .build();
-        return observe(delegate, model);
+        return buildChatModel(baseUrl,
+                requireCredential("models.domain.api-key", apiKey), model);
     }
 
     @Bean("domainChatClient")
@@ -267,6 +262,7 @@ public class ModelConfig {
                 .build();
         ChatModel delegate = OpenAiChatModel.builder()
                 .openAiApi(api)
+                .retryTemplate(retryTemplate)
                 .defaultOptions(OpenAiChatOptions.builder()
                         .model(model)
                         .extraBody(Map.of("enable_thinking", false))

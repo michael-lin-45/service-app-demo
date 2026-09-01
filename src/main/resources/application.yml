@@ -2,6 +2,13 @@ spring:
   application:
     name: mobile-ai-demo    # 应用名称
 
+  data:
+    redis:
+      # RedisTemplate remains available for the optional hot-memory backend; this
+      # application defines no Spring Data Redis repository interfaces.
+      repositories:
+        enabled: false
+
   # Spring AI 内置重试调优（默认10次/退避最长3min，配合端点黑洞会拖长单个请求）
   # 配合 ModelConfig 的 LLM 读超时(60s)，最坏情况：2次尝试×60s+退避 ≈ 2.5min内出结果
   ai:
@@ -16,6 +23,14 @@ server:
   error:
     include-stacktrace: never
     include-message: never
+
+management:
+  otlp:
+    metrics:
+      export:
+        # Step histograms contain only samples observed in the current interval.
+        # This prevents unchanged cumulative Timer snapshots from refreshing data freshness.
+        aggregation-temporality: delta
 
 # ==================== 模型配置 ====================
 # 每个模型可独立配置 base-url / api-key / model, 支持环境变量覆盖

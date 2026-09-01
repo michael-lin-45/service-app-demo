@@ -86,6 +86,18 @@ class ObservabilityConfigurationTest {
     }
 
     @Test
+    void applicationUsesDeltaOtlpMetricsWithoutRedisRepositoryScanning() throws IOException {
+        PropertySourcesPropertyResolver resolver = applicationPropertyResolver();
+
+        assertThat(resolver.getProperty(
+                "management.otlp.metrics.export.aggregation-temporality"))
+                .isEqualTo("delta");
+        assertThat(resolver.getProperty(
+                "spring.data.redis.repositories.enabled", Boolean.class, true))
+                .isFalse();
+    }
+
+    @Test
     void collectorDemoConfigurationUsesTheSafeAuthoritativePipeline() throws IOException {
         String yaml = Files.readString(
                 Path.of("observability", "otel-collector", "config-demo.yaml"),

@@ -12,14 +12,19 @@ import com.mobileagent.app.router.domain.DomainRouter;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
-import org.mockito.ArgumentMatchers;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -29,6 +34,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class BankControllerObservabilityTest {
@@ -112,5 +118,53 @@ class BankControllerObservabilityTest {
         assertThat(output).isSameAs(emitter);
         verify(turnLifecycleMetrics).instrument(eq("session-1"), any());
         verify(sseAdapter).toSse(any(), eq(response));
+    }
+
+    @Test
+    void expensivePipelineConstructionWaitsForLifecycleSubscription() {
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        when(sseAdapter.toSse(any(), eq(response))).thenReturn(new SseEmitter());
+
+        controller.chat(
+                "session-1",
+                Map.of("message", "hello"),
+                MediaType.TEXT_EVENT_STREAM_VALUE,
+                response);
+
+        verify(turnLifecycleMetrics).instrument(eq("session-1"), any());
+        verifyNoInteractions(domainRouter);
+    }
+
+    @Test
+    void subscriptionDoesNotBlockTheSseRequestThreadDuringSynchronousRouting() throws Exception {
+        CountDownLatch routeEntered = new CountDownLatch(1);
+        CountDownLatch releaseRoute = new CountDownLatch(1);
+        when(domainRouter.route(
+                eq("session-1"), eq("hello"), ArgumentMatchers.<Set<String>>any()))
+                .thenAnswer(invocation -> {
+                    routeEntered.countDown();
+                    releaseRoute.await(2, TimeUnit.SECONDS);
+                    return new DomainRouter.DomainResult("CHAT", null, "test");
+                });
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        when(sseAdapter.toSse(any(), eq(response))).thenReturn(new SseEmitter());
+        controller.chat(
+                "session-1",
+                Map.of("message", "hello"),
+                MediaType.TEXT_EVENT_STREAM_VALUE,
+                response);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Flux<StreamChunk>> sourceCaptor = ArgumentCaptor.forClass(Flux.class);
+        verify(turnLifecycleMetrics).instrument(eq("session-1"), sourceCaptor.capture());
+
+        CompletableFuture<Void> subscribeCall = CompletableFuture.runAsync(
+                () -> sourceCaptor.getValue().subscribe());
+        try {
+            assertThat(routeEntered.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(subscribeCall).succeedsWithin(Duration.ofMillis(500));
+        } finally {
+            releaseRoute.countDown();
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.mobileagent.app.observability;
 
 import com.mobileagent.app.data.StreamChunk;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.SignalType;
@@ -25,6 +26,7 @@ public class TurnLifecycleMetrics {
     private final LongSupplier currentTimeMillis;
     private final AtomicLong activeTurns = new AtomicLong();
 
+    @Autowired
     public TurnLifecycleMetrics(MetricsRegistry metricsRegistry) {
         this(metricsRegistry, System::currentTimeMillis);
     }
@@ -39,14 +41,21 @@ public class TurnLifecycleMetrics {
         return Flux.defer(() -> {
             long startedAt = currentTimeMillis.getAsLong();
             AtomicBoolean firstVisibleRecorded = new AtomicBoolean();
+            AtomicBoolean logicalErrorObserved = new AtomicBoolean();
             AtomicBoolean closed = new AtomicBoolean();
 
             long active = activeTurns.incrementAndGet();
             metricsRegistry.setCatalogGauge("RUN-017", active);
 
             return source
-                    .doOnNext(chunk -> recordFirstVisible(startedAt, firstVisibleRecorded, chunk))
-                    .doFinally(signal -> closeTurn(startedAt, closed, signal));
+                    .doOnNext(chunk -> {
+                        if (chunk != null && chunk.getType() == com.mobileagent.app.data.ChunkType.ERROR) {
+                            logicalErrorObserved.set(true);
+                        }
+                        recordFirstVisible(startedAt, firstVisibleRecorded, chunk);
+                    })
+                    .doFinally(signal -> closeTurn(
+                            startedAt, closed, logicalErrorObserved.get(), signal));
         });
     }
 
@@ -60,7 +69,10 @@ public class TurnLifecycleMetrics {
                 "RUN-003", elapsedSince(startedAt));
     }
 
-    private void closeTurn(long startedAt, AtomicBoolean closed, SignalType signal) {
+    private void closeTurn(long startedAt,
+                           AtomicBoolean closed,
+                           boolean logicalErrorObserved,
+                           SignalType signal) {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
@@ -70,7 +82,7 @@ public class TurnLifecycleMetrics {
 
         long elapsed = elapsedSince(startedAt);
         metricsRegistry.recordCatalogDuration(
-                "RUN-002", elapsed, "result", result(signal));
+                "RUN-002", elapsed, "result", result(logicalErrorObserved, signal));
         metricsRegistry.recordCatalogDuration("RUN-025", elapsed);
     }
 
@@ -94,7 +106,10 @@ public class TurnLifecycleMetrics {
         return value != null && !value.isBlank();
     }
 
-    private static String result(SignalType signal) {
+    private static String result(boolean logicalErrorObserved, SignalType signal) {
+        if (logicalErrorObserved) {
+            return "error";
+        }
         if (signal == SignalType.ON_COMPLETE) {
             return "completed";
         }

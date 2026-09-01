@@ -11,6 +11,8 @@ import reactor.core.publisher.Flux;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -41,6 +43,17 @@ class SseOutputAdapterTest {
     }
 
     @Test
+    void opensASilentSseStreamWithAnImmediateHeartbeat() {
+        TestEmitter emitter = new TestEmitter();
+        SseOutputAdapter adapter = adapter(emitter);
+
+        adapter.toSse(Flux.never(), new MockHttpServletResponse());
+
+        assertThat(emitter.sent).containsExactly("heartbeat");
+        emitter.fireCompletion();
+    }
+
+    @Test
     void sendFailureCompletesWithErrorAndCancelsWithoutDone() {
         TestEmitter emitter = new TestEmitter();
         emitter.failNextSend = true;
@@ -58,6 +71,22 @@ class SseOutputAdapterTest {
         assertThat(emitter.errorCount).isEqualTo(1);
         assertThat(emitter.sent).doesNotContain("[DONE]");
         assertThat(emitter.completeCount).isZero();
+    }
+
+    @Test
+    void heartbeatSendFailureCancelsAnOtherwiseSilentUpstream() throws Exception {
+        TestEmitter emitter = new TestEmitter();
+        emitter.failNextSend = true;
+        SseOutputAdapter adapter = adapter(emitter);
+        CountDownLatch cancelled = new CountDownLatch(1);
+
+        adapter.toSse(
+                Flux.<StreamChunk>never().doOnCancel(cancelled::countDown),
+                new MockHttpServletResponse());
+
+        assertThat(cancelled.await(4, TimeUnit.SECONDS)).isTrue();
+        assertThat(emitter.errorCount).isEqualTo(1);
+        assertThat(emitter.sent).doesNotContain("[DONE]");
     }
 
     private static void assertContainerCallbackCancels(Consumer<TestEmitter> callback) {
@@ -102,6 +131,15 @@ class SseOutputAdapterTest {
                 throw new IOException("unsafe send detail");
             }
             sent.add(object);
+        }
+
+        @Override
+        public synchronized void send(SseEmitter.SseEventBuilder builder) throws IOException {
+            if (failNextSend) {
+                failNextSend = false;
+                throw new IOException("unsafe heartbeat detail");
+            }
+            sent.add("heartbeat");
         }
 
         @Override
