@@ -8,14 +8,13 @@
             <charset>${CONSOLE_LOG_CHARSET}</charset>
         </encoder>
     </appender>
-    <!-- Governed OTLP log export. OpenTelemetryAppender emits through the process-global
-         OpenTelemetry SDK/Java agent; its OTLP endpoint is configured with the SDK/agent
-         (for example OTEL_EXPORTER_OTLP_LOGS_ENDPOINT), not as an appender XML property. -->
-    <appender name="OTLP" class="io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender">
-        <filter class="com.mobileagent.app.observability.security.RedactingLogFilter"/>
-        <captureMdcAttributes>traceId,spanId,agent.layer,intent</captureMdcAttributes>
-    </appender>
     <springProfile name="otel">
+        <!-- Governed OTLP log export. Keeping the declaration profile-scoped avoids
+             constructing an unreferenced appender during normal local startup. -->
+        <appender name="OTLP" class="io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender">
+            <filter class="com.mobileagent.app.observability.security.RedactingLogFilter"/>
+            <captureMdcAttributes>traceId,spanId,agent.layer,intent</captureMdcAttributes>
+        </appender>
         <root level="INFO">
             <appender-ref ref="CONSOLE"/>
             <appender-ref ref="OTLP"/>

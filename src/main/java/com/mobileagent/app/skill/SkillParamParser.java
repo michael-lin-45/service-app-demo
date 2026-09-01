@@ -14,7 +14,7 @@ import java.util.*;
  * <p>SKILL.md 格式:
  * <pre>
  * ---
- * name: WEALTH_RECOMMEND
+ * name: wealth-recommend
  * description: ...
  * parameters:
  *   - name: riskLevel

@@ -1,5 +1,5 @@
 ---
-name: WEALTH_MARKET_INSIGHT
+name: wealth-market-insight
 description: 获取当前市场行情摘要，辅助用户投资决策。通过调用外部脚本获取实时市场数据，结合用户持仓给出简明洞察。
 parameters: []
 ---

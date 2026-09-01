@@ -216,6 +216,12 @@ public class ModelConfig {
 
     static String requireCredential(String logicalName, String value) {
         if (value == null || value.isBlank()) {
+            String configId = logicalName != null && logicalName.endsWith(".api-key")
+                    ? logicalName.substring(0, logicalName.length() - ".api-key".length())
+                    : "model";
+            // Do not log the credential property name or value: the throwable is intentionally
+            // filtered by the telemetry leak guard, so emit a separate safe diagnostic first.
+            log.error("Model credential missing: config={}", configId);
             throw new IllegalStateException("Missing model credential: " + logicalName);
         }
         return value;

@@ -1,5 +1,5 @@
 ---
-name: WEALTH_RECOMMEND
+name: wealth-recommend
 description: 当用户需要个性化理财推荐、投资配置建议时使用此技能。根据用户风险偏好、投资期限和流动性需求，制定资产配置方案并推荐具体产品。
 parameters:
   - name: riskLevel

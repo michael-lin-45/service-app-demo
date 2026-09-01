@@ -366,7 +366,7 @@ public class StepInputEnricher {
 
     // ==================== Internal Helpers ====================
 
-    /** 获取 SKILL 意图对应的 skill 名（如 WEALTH_PLANNING_REPORT → WEALTH_PLANNING_REPORT）*/
+    /** 获取 SKILL 意图对应的规范 skill 名（如 WEALTH_PLANNING_REPORT → wealth-planning-report）*/
     String getSkillName(String intent) {
         return intentSkillNameCache.get(intent);
     }

@@ -53,7 +53,7 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 public class WealthRecommendGraphConfig extends AbstractGraphConfig {
 
     private static final String PARAM_PREFIX = "wealthRecommend";
-    private static final String SKILL_PATH = "skills/wealth/WEALTH_RECOMMEND/SKILL.md";
+    private static final String SKILL_PATH = "skills/wealth/domain/wealth-recommend/SKILL.md";
 
     private final MockBankingService mockBankingService;
     private final SubGraphRegistry subGraphRegistry;

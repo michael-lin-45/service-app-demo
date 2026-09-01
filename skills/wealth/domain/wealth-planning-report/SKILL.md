@@ -1,5 +1,5 @@
 ---
-name: WEALTH_PLANNING_REPORT
+name: wealth-planning-report
 description: 当需要将前序分析综合为连贯理财规划报告时使用此技能。适用于理财规划的最后一步，综合风险评估、产品扫描、组合推荐的所有结果。
 ---
 

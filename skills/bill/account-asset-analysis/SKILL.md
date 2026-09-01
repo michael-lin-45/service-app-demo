@@ -1,5 +1,5 @@
 ---
-name: ACCOUNT_ASSET_ANALYSIS
+name: account-asset-analysis
 description: 综合分析用户账户资产配置、收支模式、储蓄能力与风险承受力。适用于"资产分析"、"财务分析"、"收支分析"等场景，为理财规划和投资决策提供全面财务依据。默认依赖BILL_ACCOUNT_QUERY提供数据，仅在用户指定具体时间段时额外需要BILL_QUERY。
 ---
 

@@ -14,7 +14,7 @@ import java.util.Map;
  * <p>SKILL.md 示例:
  * <pre>
  * ---
- * name: WEALTH_RECOMMEND
+ * name: wealth-recommend
  * parameters:
  *   - name: riskLevel
  *     required: true

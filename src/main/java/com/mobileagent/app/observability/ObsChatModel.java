@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.publisher.Flux;
 
@@ -114,6 +115,15 @@ public class ObsChatModel implements ChatModel {
         this.defaultAgentName = defaultAgentName != null && !defaultAgentName.isBlank() ? defaultAgentName : "unknown";
         this.includePromptContent = includePromptContent;
         this.includeCompletionContent = includeCompletionContent;
+    }
+
+    /**
+     * Preserve provider-specific options (including ToolCallingChatOptions) through this
+     * observability decorator. ReactAgent inspects this contract while it is built.
+     */
+    @Override
+    public ChatOptions getDefaultOptions() {
+        return delegate.getDefaultOptions();
     }
 
     // ==================== 非流式 call() ====================
