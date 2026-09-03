@@ -55,6 +55,9 @@ public class BankController {
     @org.springframework.beans.factory.annotation.Value("${memory.strategy.active:explicit}")
     private String memoryStrategy;
 
+    @org.springframework.beans.factory.annotation.Value("${observability.e2e.force-error-token:}")
+    private String forceErrorToken = "";
+
     private final DomainRouter domainRouter;
     private final DomainServiceRegistry domainServiceRegistry;
     private final MemorySessionStateStoreAdapter globalSessionStore;
@@ -109,10 +112,11 @@ public class BankController {
         metricsRegistry.recordCatalogCounter("AGT-001", 1);
         metricsRegistry.recordCatalogCounter("REL-016", 1);
 
-        Flux<StreamChunk> pipeline = turnLifecycleMetrics.instrument(
-                sessionId,
-                Flux.defer(() -> buildChatPipeline(sessionId, userInput))
-                        .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()));
+        Flux<StreamChunk> source = isForceErrorTurn(userInput)
+                ? Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试"))
+                : Flux.defer(() -> buildChatPipeline(sessionId, userInput))
+                        .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
+        Flux<StreamChunk> pipeline = turnLifecycleMetrics.instrument(sessionId, source);
 
         if (accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE)) {
             return sseAdapter.toSse(pipeline, response);
@@ -124,6 +128,12 @@ public class BankController {
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
         return sseAdapter.toJson(pipeline);
+    }
+
+    private boolean isForceErrorTurn(String userInput) {
+        return forceErrorToken != null
+                && !forceErrorToken.isBlank()
+                && forceErrorToken.equals(userInput);
     }
 
     // ==================== 管道构建 ====================

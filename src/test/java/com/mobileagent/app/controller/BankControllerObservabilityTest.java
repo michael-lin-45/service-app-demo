@@ -196,4 +196,32 @@ class BankControllerObservabilityTest {
         verify(sseAdapter).toSse(any(), eq(sseResponse));
         verifyNoInteractions(turnLifecycleMetrics);
     }
+
+    @Test
+    void forceErrorTokenOpensTurnLifecycleAsErrorWithoutCallingDomainRouter() {
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                controller, "forceErrorToken", "__e2e006_provider_error__");
+        when(sseAdapter.toJson(any())).thenAnswer(invocation -> {
+            Flux<StreamChunk> pipeline = invocation.getArgument(0);
+            return pipeline.filter(StreamChunk::isTerminal)
+                    .last()
+                    .map(StreamChunk::toWorkflowOutput)
+                    .block();
+        });
+
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        Object json = controller.chat(
+                "session-1",
+                Map.of("message", "__e2e006_provider_error__"),
+                MediaType.APPLICATION_JSON_VALUE,
+                response);
+
+        assertThat(json).isNotNull();
+        assertThat(json.toString()).contains("聊天服务暂时不可用");
+        assertThat(response.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
+        verify(turnLifecycleMetrics).instrument(eq("session-1"), any());
+        verify(metricsRegistry).recordCatalogCounter("AGT-001", 1);
+        verify(metricsRegistry).recordCatalogCounter("REL-016", 1);
+        verifyNoInteractions(domainRouter);
+    }
 }
