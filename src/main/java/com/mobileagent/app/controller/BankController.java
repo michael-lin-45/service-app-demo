@@ -99,6 +99,8 @@ public class BankController {
             if (accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE)) {
                 return sseAdapter.toSse(Flux.just(error), response);
             }
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            response.setCharacterEncoding("UTF-8");
             return error.toWorkflowOutput();
         }
 

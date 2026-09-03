@@ -169,4 +169,31 @@ class BankControllerObservabilityTest {
             releaseRoute.countDown();
         }
     }
+
+    @Test
+    void blankMessageDoesNotOpenTurnLifecycleOrCountAcceptedTurns() {
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        Object json = controller.chat(
+                "session-1",
+                Map.of("message", "   "),
+                MediaType.APPLICATION_JSON_VALUE,
+                response);
+        assertThat(json).isNotNull();
+        assertThat(response.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
+        verifyNoInteractions(turnLifecycleMetrics);
+        verify(metricsRegistry, never()).recordCatalogCounter("AGT-001", 1);
+        verify(metricsRegistry, never()).recordCatalogCounter("REL-016", 1);
+
+        MockHttpServletResponse sseResponse = new MockHttpServletResponse();
+        SseEmitter emitter = new SseEmitter();
+        when(sseAdapter.toSse(any(), eq(sseResponse))).thenReturn(emitter);
+        Object sse = controller.chat(
+                "session-1",
+                Map.of(),
+                MediaType.TEXT_EVENT_STREAM_VALUE,
+                sseResponse);
+        assertThat(sse).isSameAs(emitter);
+        verify(sseAdapter).toSse(any(), eq(sseResponse));
+        verifyNoInteractions(turnLifecycleMetrics);
+    }
 }
