@@ -45,11 +45,42 @@ class MetricCatalogContractTest {
                 .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("QLT-003").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EVALUATION);
+        assertThat(catalog.require("RUN-024").status().name()).isEqualTo("WAITING_SOURCE");
+        assertThat(catalog.require("REL-006").status().name()).isEqualTo("WAITING_SOURCE");
+        assertThat(catalog.require("BUS-002").status())
+                .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL);
+        assertThat(catalog.require("BUS-003").status())
+                .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL);
 
         assertThat(catalog.metrics().stream()
                 .filter(metric -> metric.implementationPriority() == MetricCatalog.ImplementationPriority.LOW)
                 .map(MetricCatalog.MetricDefinition::id))
                 .containsExactlyInAnyOrder("USG-014", "USG-015", "RUN-015", "RUN-016", "QLT-013", "QLT-016");
+    }
+
+    @Test
+    void waitingSourceMetricsMustNotHavePrematureRecordingRules() throws Exception {
+        String rules = Files.readString(
+                Path.of("observability", "prometheus", "recording-rules.yml"));
+
+        assertThat(rules)
+                .doesNotContain("\"metric_id\", \"RUN-024\"")
+                .doesNotContain("metric_id: RUN-024")
+                .doesNotContain("\"metric_id\", \"REL-006\"")
+                .doesNotContain("metric_id: REL-006");
+    }
+
+    @Test
+    void externalHandoffMetricsMustNotHavePrematureRecordingRules() throws Exception {
+        String rules = Files.readString(
+                Path.of("observability", "prometheus", "recording-rules.yml"));
+
+        assertThat(rules)
+                .doesNotContain("\"metric_id\", \"BUS-002\"")
+                .doesNotContain("metric_id: BUS-002")
+                .doesNotContain("\"metric_id\", \"BUS-003\"")
+                .doesNotContain("metric_id: BUS-003")
+                .doesNotContain("workbuddy_ai_agent_fallback_or_chitchat_count_total");
     }
 
     @Test

@@ -52,6 +52,9 @@ public class RagMetrics {
             metricsRegistry.recordSummary(RagConstants.METRIC_RETRIEVAL_DOCUMENTS, docCount, tags);
             metricsRegistry.recordSummary(RagConstants.METRIC_RETRIEVAL_HIT_RATE, hitRate, tags);
         });
+        String vectorStore = tagValue(tags, RagConstants.TAG_COLLECTION);
+        safeRecord(() -> metricsRegistry.recordCatalogDuration(
+                "RUN-006", latencyMs, "vector_store", vectorStore));
     }
 
     /**
@@ -66,6 +69,9 @@ public class RagMetrics {
             metricsRegistry.recordTimer(RagConstants.METRIC_RERANK_LATENCY, latencyMs, tags);
             metricsRegistry.recordSummary(RagConstants.METRIC_TOPK_RELEVANCE, topKRelevance, tags);
         });
+        String rerankModel = tagValue(tags, RagConstants.TAG_RERANKER);
+        safeRecord(() -> metricsRegistry.recordCatalogDuration(
+                "RUN-007", latencyMs, "rerank_model", rerankModel));
     }
 
     /**
@@ -100,5 +106,17 @@ public class RagMetrics {
             log.warn("[RagMetrics] Failed to record RAG metric: errorType={}",
                     e.getClass().getSimpleName());
         }
+    }
+
+    private static String tagValue(String[] tags, String key) {
+        if (tags == null) {
+            return "unknown";
+        }
+        for (int index = 0; index + 1 < tags.length; index += 2) {
+            if (key.equals(tags[index]) && tags[index + 1] != null && !tags[index + 1].isBlank()) {
+                return tags[index + 1];
+            }
+        }
+        return "unknown";
     }
 }

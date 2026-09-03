@@ -152,7 +152,8 @@ public final class MicrometerMetricRecorder implements MetricRecorder {
             reject("unknown_metric_id", "Unknown metric ID: " + metricId);
             return null;
         }
-        if (definition.status() == MetricCatalog.ImplementationStatus.WAITING_EVALUATION
+        if (definition.status() == MetricCatalog.ImplementationStatus.WAITING_SOURCE
+                || definition.status() == MetricCatalog.ImplementationStatus.WAITING_EVALUATION
                 || definition.status() == MetricCatalog.ImplementationStatus.WAITING_EXTERNAL) {
             reject("metric_waiting_source", "Metric is waiting for an authoritative source: " + metricId);
             return null;

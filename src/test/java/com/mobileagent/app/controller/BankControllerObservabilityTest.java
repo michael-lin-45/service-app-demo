@@ -97,6 +97,8 @@ class BankControllerObservabilityTest {
         assertThat(output).isNotNull();
         assertThat(response.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
         verify(turnLifecycleMetrics).instrument(eq("session-1"), any());
+        verify(metricsRegistry).recordCatalogCounter("AGT-001", 1);
+        verify(metricsRegistry).recordCatalogCounter("REL-016", 1);
         verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-001"), anyLong());
         verify(metricsRegistry, never()).recordCatalogCounter(eq("BUS-002"), anyDouble());
         verify(metricsRegistry, never()).recordCatalogCounter(eq("AGT-016"), anyDouble());

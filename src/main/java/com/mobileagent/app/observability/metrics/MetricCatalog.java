@@ -218,6 +218,7 @@ public final class MetricCatalog {
         AVAILABLE,
         PROXY,
         ALIAS,
+        WAITING_SOURCE,
         WAITING_EVALUATION,
         WAITING_EXTERNAL
     }

@@ -38,6 +38,10 @@ build/
 *.txt
 !docs/**/*.txt
 *.ps1
+!tools/verify-observability.ps1
+!tools/verify-observability.tests.ps1
+!tools/observability/*.ps1
+!observability/scripts/*.ps1
 tmp_body.json
 .omo/
 
@@ -60,6 +64,12 @@ tmp_body.json
 /observability/frontend/node_modules/
 /observability/frontend/dist/
 /observability/frontend/.design/screenshots/
+
+############################################################
+# 本地联调凭据（真实模型 API key，仅本机使用，绝不入库；
+# 由 application.yml 的 spring.config.import 可选加载）
+############################################################
+config/application-local.yml
 
 ############################################################
 # 运行时数据库 / 本地存储运行时产物（dev-obs 节点核心痛点）
@@ -168,6 +178,19 @@ docs/specs/指标分析意见-codex*.md
 docs/specs/指标字典V*-V*比对*.md
 docs/specs/指标字典安全指标审核-双AI意见汇总-0829.md
 docs/specs/指标字典安全指标审核-双AI意见汇总-0829V2.md
+docs/specs/指标讨论过程稿/
+
+############################################################
+# 本机/非本任务交付物（整改提交不纳入）
+############################################################
+.cursor/
+/outputs/
+src/main/resources/application--讯飞.yml
+docs/AI手机银行Agent集成交付清单.xlsx
+docs/.AI手机银行Agent集成交付清单.ref/
+docs/delivery/
+scripts/build_delivery_checklist_xlsx.py
+docs/superpowers/specs/09-02最新整改进展.md
 
 ############################################################
 # 种子数据库（运行时会被程序改写，不纳入版本控制）

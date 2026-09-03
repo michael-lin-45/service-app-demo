@@ -83,7 +83,6 @@ public class TurnLifecycleMetrics {
         long elapsed = elapsedSince(startedAt);
         metricsRegistry.recordCatalogDuration(
                 "RUN-002", elapsed, "result", result(logicalErrorObserved, signal));
-        metricsRegistry.recordCatalogDuration("RUN-025", elapsed);
     }
 
     private long elapsedSince(long startedAt) {

@@ -52,7 +52,7 @@ class TurnLifecycleMetricsTest {
         verify(metricsRegistry).recordCatalogDuration("RUN-003", 40);
         verify(metricsRegistry).recordCatalogDuration(
                 "RUN-002", 150, "result", "completed");
-        verify(metricsRegistry).recordCatalogDuration("RUN-025", 150);
+        verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-025"), anyLong());
         verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-001"), anyLong());
         verify(metricsRegistry, never()).recordCatalogCounter(eq("BUS-002"), anyDouble());
         verify(metricsRegistry, never()).recordCatalogCounter(eq("AGT-016"), anyDouble());
@@ -79,7 +79,7 @@ class TurnLifecycleMetricsTest {
         verify(metricsRegistry).recordCatalogDuration("RUN-003", 30);
         verify(metricsRegistry).recordCatalogDuration(
                 "RUN-002", 100, "result", "error");
-        verify(metricsRegistry).recordCatalogDuration("RUN-025", 100);
+        verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-025"), anyLong());
     }
 
     @Test
@@ -97,7 +97,7 @@ class TurnLifecycleMetricsTest {
         verify(metricsRegistry).recordCatalogDuration("RUN-003", 40);
         verify(metricsRegistry).recordCatalogDuration(
                 "RUN-002", 100, "result", "error");
-        verify(metricsRegistry).recordCatalogDuration("RUN-025", 100);
+        verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-025"), anyLong());
     }
 
     @Test
@@ -114,7 +114,7 @@ class TurnLifecycleMetricsTest {
         verify(metricsRegistry).setCatalogGauge("RUN-017", 0);
         verify(metricsRegistry).recordCatalogDuration(
                 "RUN-002", 75, "result", "cancelled");
-        verify(metricsRegistry).recordCatalogDuration("RUN-025", 75);
+        verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-025"), anyLong());
         verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-003"), anyLong());
     }
 

@@ -23,7 +23,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "channel", "platform", "app_version", "cohort"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "统计周期内访问指定智能体的去重客户数，剔除测试、白名单和明显刷量流量。"
@@ -158,7 +158,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "channel", "campaign", "cohort"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "历史窗口内从未访问指定智能体、且本周期首次访问的去重客户数。"
@@ -203,7 +203,7 @@ metrics:
     percentiles: []
     allowed_tags: ["channel", "campaign", "agent_id", "cohort"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "LOW"
     definition: "按首次触点、末次触点或会话触点归因的渠道用户数，同一报表只能采用一种归因规则。"
@@ -248,7 +248,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "channel", "first_intent", "cohort"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "首次访问 cohort 中第 7 天再次访问的用户数除以首次访问用户数；明确当天还是 1-7 天内。"
@@ -293,7 +293,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "channel", "first_intent", "cohort"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "首次访问 cohort 在第 30 天或次月再次访问的用户数除以首次访问用户数。"
@@ -338,7 +338,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "channel", "platform", "cohort"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "统计周期内页面访问次数除以访问用户数。"
@@ -383,7 +383,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "modality", "intent", "channel", "cohort"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "统计周期内有效提问轮次除以产生有效提问的用户数。"
@@ -428,7 +428,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "channel", "platform", "cohort"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "产生有效提问的访问用户数除以访问用户数，访问和提问必须属于同一 cohort。"
@@ -518,7 +518,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "modality", "intent", "result", "channel"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "LOW"
     business_priority: "HIGH"
     definition: "有最终答案展示、用户明确完成或业务流程完成信号的会话数除以已开始有效会话数。"
@@ -563,7 +563,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "modality", "app_version", "interruption_reason"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "LOW"
     business_priority: "HIGH"
     definition: "在最终答案或业务完成前由客户端断开、用户放弃或流式异常结束的会话数除以有效会话数。"
@@ -1105,7 +1105,7 @@ metrics:
     percentiles: []
     allowed_tags: ["modality", "model", "prompt_type", "knowledge_base", "agent_id"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "多模态有效提问产生的输入与输出 Token 总量除以多模态有效提问轮次，按输入/输出拆分。"
@@ -1150,7 +1150,7 @@ metrics:
     percentiles: []
     allowed_tags: ["task_type", "model", "agent_id", "channel", "modality"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "成功任务归属的输入与输出 Token 总量除以成功任务数，衡量单次成功任务的平均算力投入（与 RUN-020 成功任务归因窗口配对，提供任务效率双视角）。"
@@ -1240,7 +1240,7 @@ metrics:
     percentiles: [0.5, 0.9, 0.95, 0.99]
     allowed_tags: ["provider", "model", "model_version", "modality", "output_length"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "含图像/语音/视频等多模态输入时，从请求发出到获得可用响应的平均耗时，反映多模态链路的端到端性能（与 RUN-021 多模态 Token 消耗配对，提供“耗时×Token”双视角）。"
@@ -1285,7 +1285,7 @@ metrics:
     percentiles: []
     allowed_tags: ["model", "context_strategy", "session_length", "modality"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "LOW"
     business_priority: "MEDIUM"
     definition: "发生应用侧或模型侧上下文截断的轮次除以进入模型推理的轮次。"
@@ -1330,7 +1330,7 @@ metrics:
     percentiles: []
     allowed_tags: ["model", "context_window", "session_length"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "LOW"
     business_priority: "HIGH"
     definition: "因上下文窗口超限而失败的轮次除以进入模型推理的轮次。"
@@ -1510,7 +1510,7 @@ metrics:
     percentiles: []
     allowed_tags: ["skill_name", "skill_version", "agent_id", "workflow_id", "result"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "Skill 开始事件数量，以 skill_run_id 去重；按 Skill 名称和版本统计。"
@@ -1555,7 +1555,7 @@ metrics:
     percentiles: [0.5, 0.9, 0.95, 0.99]
     allowed_tags: ["skill_name", "skill_version", "result", "error_type", "agent_id"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "Skill 开始到成功、失败或超时结束的耗时，输出 P50/P90/P95/P99。"
@@ -1600,7 +1600,7 @@ metrics:
     percentiles: []
     allowed_tags: ["skill_name", "skill_version", "result", "error_type", "agent_id"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "正常结束且结果通过 Skill 基础校验的 Skill 执行数除以已开始 Skill 执行数。"
@@ -1645,7 +1645,7 @@ metrics:
     percentiles: []
     allowed_tags: ["skill_name", "skill_version", "error_type", "environment"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "Skill 配置、脚本或元数据加载/解析失败的次数除以 Skill 加载/执行尝试总数。"
@@ -1780,7 +1780,7 @@ metrics:
     percentiles: []
     allowed_tags: ["intent", "result", "modality", "agent_id", "endpoint"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "业务错误码为成功且满足业务完成条件的轮次除以具备完成条件的有效轮次。"
@@ -1870,7 +1870,7 @@ metrics:
     percentiles: []
     allowed_tags: ["service", "endpoint", "region", "environment"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "可用请求数 ÷ 有效请求总数。“可用”指请求同时满足以下全部5项：①结果成功（最终业务返回码成功，HTTP 2xx 或 gRPC OK，排除5xx/4xx）；②时效达标（端到端耗时 ≤ 延迟SLO，如 P99≤2s，超时不计入可用）；③内容完整（响应体完整、未被截断、符合接口契约，无序列化/解析错误）；④真实结果（返回最终结论或工具执行结果，非中间态、非兜底降级占位）；⑤安全通过（通过鉴权与风控校验）。不计入可用的情况：服务异常（5xx/未捕获异常/依赖故障→REL-005服务异常报错率）、客户端错误（4xx参数/鉴权失败/越权→客户端错误率）、超时/无响应（超延迟SLO/网关超时→超时率）、业务拒答/安全偏转（能力边界或安全策略拒绝→拒答率）、降级/部分成功（兜底/降级占位/截断→降级率）。分母统一为有效请求总数时，可用率+异常报错率+客户端错误率+超时率+拒答率+降级率=1（完备结局分类）。"
@@ -2050,7 +2050,7 @@ metrics:
     percentiles: [0.5, 0.9, 0.95, 0.99]
     allowed_tags: ["dependency", "operation", "provider", "result"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "依赖调用开始到结束的耗时，按模型、ASR、TTS、向量库和业务 API 拆分。"
@@ -2095,7 +2095,7 @@ metrics:
     percentiles: []
     allowed_tags: ["service", "region", "environment"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_EXTERNAL"
     implementation_priority: "STANDARD"
     business_priority: "LOW"
     definition: "正常服务时长除以统计周期总时长，排除约定维护窗口。"
@@ -2140,7 +2140,7 @@ metrics:
     percentiles: []
     allowed_tags: ["modality", "parser", "file_type", "failure_class"]
     fixed_tags: {}
-    status: "PROXY"
+    status: "WAITING_EVALUATION"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "图片、音频或文件完成结构化解析并通过基础校验的次数除以解析总次数。"
@@ -2185,7 +2185,7 @@ metrics:
     percentiles: []
     allowed_tags: ["intent", "modality", "model", "channel"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "获得点赞的回答数除以产生有效评价的回答数。"
@@ -2230,7 +2230,7 @@ metrics:
     percentiles: []
     allowed_tags: ["intent", "modality", "model", "channel", "negative_reason"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "获得点踩的回答数除以产生有效评价的回答数。"
@@ -2275,7 +2275,7 @@ metrics:
     percentiles: []
     allowed_tags: ["channel", "prompt_type", "modality", "app_version"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "LOW"
     definition: "产生点赞、点踩或满意度评价的回答数除以回答总数。"
@@ -2410,7 +2410,7 @@ metrics:
     percentiles: []
     allowed_tags: ["intent", "modality", "model", "confidence_bucket", "channel"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "模型意图预测置信度低于业务阈值的轮次除以有置信度输出的意图预测轮次。"
@@ -2545,7 +2545,7 @@ metrics:
     percentiles: []
     allowed_tags: ["scope_flag", "intent", "modality", "channel"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "用户问题无匹配知识库、超出业务范畴，触发兜底拒答话术交互次数÷总提问次数。"
@@ -3040,7 +3040,7 @@ metrics:
     percentiles: []
     allowed_tags: ["handoff_type", "intent", "modality", "channel"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_EXTERNAL"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "主动或系统转人工的合格会话数除以具备自助解决资格的有效会话数。"
@@ -3085,7 +3085,7 @@ metrics:
     percentiles: []
     allowed_tags: ["handoff_reason", "error_class", "intent", "agent_id"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_EXTERNAL"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "用户主动转人工、系统判定无法解答自动流转人工客服的会话总量"
@@ -3220,7 +3220,7 @@ metrics:
     percentiles: []
     allowed_tags: ["business_type", "card_type", "position", "intent", "channel"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "业务按钮点击次数除以业务按钮曝光次数。"
@@ -3265,7 +3265,7 @@ metrics:
     percentiles: []
     allowed_tags: ["business_type", "intent", "channel", "attribution_window"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "由 Agent 引导并进入业务办理流程的去重用户数。"
@@ -3310,7 +3310,7 @@ metrics:
     percentiles: []
     allowed_tags: ["business_type", "intent", "channel", "modality"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "发生业务跳转的提问用户数除以具备跳转资格的提问用户数。"
@@ -3355,7 +3355,7 @@ metrics:
     percentiles: [0.5, 0.9, 0.95, 0.99]
     allowed_tags: ["intent", "modality", "channel", "agent_id", "task_type"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "会话结束后用户满意度评价均分或满意率，只在有效评价样本上计算。"
@@ -3400,7 +3400,7 @@ metrics:
     percentiles: []
     allowed_tags: ["business_type", "card_type", "position", "intent", "channel", "exposure_source"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "搜索结果卡片被点击的次数除以实际进入用户可见区域的搜索结果卡片曝光次数，通过 exposure_id 关联并去重。"
@@ -3490,7 +3490,7 @@ metrics:
     percentiles: []
     allowed_tags: ["business_type", "intent", "channel", "modality", "source_type"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "业务交互中 Agent 未能获得可支撑回答的有效检索结果（含 RAG 知识库无匹配、业务数据源无匹配或候选全部低于阈值）的查询轮次，除以业务检索查询轮次。"
@@ -3580,7 +3580,7 @@ metrics:
     percentiles: []
     allowed_tags: ["policy_category", "severity", "policy_version", "agent_id"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "安全策略、敏感内容、越权或合规规则被触发的事件数量。"
@@ -3805,7 +3805,7 @@ metrics:
     percentiles: []
     allowed_tags: ["redaction_type", "source", "redaction_version"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "通过脱敏校验且未暴露原始敏感内容的事件数除以需脱敏事件总数。"
@@ -3895,7 +3895,7 @@ metrics:
     percentiles: [0.5, 0.9, 0.95, 0.99]
     allowed_tags: ["policy_category", "detection_type", "model"]
     fixed_tags: {}
-    status: "AVAILABLE"
+    status: "WAITING_SOURCE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "安全围栏对单次请求安全检测的端到端耗时分布，取P95和P99分位数。从请求进入围栏到返回判定结果的耗时"
