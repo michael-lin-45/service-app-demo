@@ -49,6 +49,9 @@ public class ModelConfig {
     @Autowired(required = false)
     private MeterRegistry meterRegistry;
 
+    @Autowired(required = false)
+    private com.mobileagent.app.observability.MetricsRegistry metricsRegistry;
+
     /** v1.3 D1：观测治理配置（include-prompt / include-completion），非 Web 切片测试下可为 null。 */
     @Autowired(required = false)
     private com.mobileagent.app.observability.config.ObservabilityProperties observabilityProperties;
@@ -291,7 +294,7 @@ public class ModelConfig {
                     includePrompt, includeCompletion);
         }
         return new ObsChatModel(delegate, meterRegistry, modelName, "LLM", modelName,
-                includePrompt, includeCompletion);
+                includePrompt, includeCompletion, metricsRegistry);
     }
 
     /** 构建 ChatClient — advisor 模式时注册 MemoryAutoSaveAdvisor */

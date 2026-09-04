@@ -35,7 +35,7 @@ public final class MicrometerMetricRecorder implements MetricRecorder {
     private final Map<MeterKey, Counter> counters = new ConcurrentHashMap<>();
     private final Map<MeterKey, Timer> timers = new ConcurrentHashMap<>();
     private final Map<MeterKey, DistributionSummary> summaries = new ConcurrentHashMap<>();
-    private final Map<MeterKey, AtomicReference<Double>> gauges = new ConcurrentHashMap<>();
+    private final Map<MeterKey, PeakHoldingGauge> gauges = new ConcurrentHashMap<>();
 
     public MicrometerMetricRecorder(MeterRegistry registry, MetricCatalog catalog, boolean strict) {
         this.registry = java.util.Objects.requireNonNull(registry, "registry");
@@ -72,9 +72,9 @@ public final class MicrometerMetricRecorder implements MetricRecorder {
             return;
         }
         MeterKey key = new MeterKey(resolved.definition().canonicalName(), resolved.tags());
-        AtomicReference<Double> state = gauges.computeIfAbsent(key, ignored -> {
-            AtomicReference<Double> created = new AtomicReference<>(0d);
-            Gauge.builder(key.name(), created, AtomicReference::get)
+        PeakHoldingGauge state = gauges.computeIfAbsent(key, ignored -> {
+            PeakHoldingGauge created = new PeakHoldingGauge();
+            Gauge.builder(key.name(), created, PeakHoldingGauge::sample)
                     .description(resolved.definition().definition())
                     .tags(toTags(key.tags()))
                     .register(registry);
@@ -227,5 +227,26 @@ public final class MicrometerMetricRecorder implements MetricRecorder {
     }
 
     private record MeterKey(String name, Map<String, String> tags) {
+    }
+
+    /**
+     * Gauge scrape samples the high-watermark since the previous collection.
+     * Short-lived in-flight values (RUN-017) are otherwise missed by 15s OTLP export.
+     */
+    private static final class PeakHoldingGauge {
+        private final AtomicReference<Double> current = new AtomicReference<>(0d);
+        private final AtomicReference<Double> peak = new AtomicReference<>(0d);
+
+        private void set(double value) {
+            current.set(value);
+            peak.updateAndGet(previous -> Math.max(previous, value));
+        }
+
+        private double sample() {
+            Double live = current.get();
+            double baseline = live == null ? 0d : live;
+            Double reported = peak.getAndSet(baseline);
+            return reported == null ? baseline : reported;
+        }
     }
 }

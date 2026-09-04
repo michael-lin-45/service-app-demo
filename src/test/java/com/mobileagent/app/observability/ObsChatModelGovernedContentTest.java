@@ -21,6 +21,11 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.openai.OpenAiChatOptions;
+import com.mobileagent.app.observability.metrics.MetricCatalog;
+import com.mobileagent.app.observability.metrics.MetricCatalogLoader;
+import com.mobileagent.app.observability.metrics.MetricRecorder;
+import com.mobileagent.app.observability.metrics.MicrometerMetricRecorder;
+import org.springframework.core.io.ClassPathResource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -82,6 +87,32 @@ class ObsChatModelGovernedContentTest {
         assertThat(meterRegistry.find("llm.token.output").counter().count()).isPositive();
         assertThat(meterRegistry.find("llm.token.estimated").counter()).isNotNull();
         assertThat(meterRegistry.find("llm.token.estimated").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void recordsCatalogTtftInsteadOfLegacyFirstTokenTimer() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse response = mock(ChatResponse.class);
+        Generation generation = mock(Generation.class);
+        AssistantMessage output = mock(AssistantMessage.class);
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        when(response.getResult()).thenReturn(generation);
+        when(generation.getOutput()).thenReturn(output);
+        when(output.getText()).thenReturn("ok");
+
+        MetricCatalog catalog = new MetricCatalogLoader().load(
+                new ClassPathResource("observability/metric-catalog-v1.yaml"));
+        MetricRecorder recorder = new MicrometerMetricRecorder(meterRegistry, catalog, true);
+        MetricsRegistry metricsRegistry = new MetricsRegistry(meterRegistry, recorder);
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "test-model", "L1", "test-agent",
+                false, false, metricsRegistry);
+        model.call(new Prompt(new UserMessage("hello")));
+
+        assertThat(meterRegistry.get("gen_ai.client.operation.time_to_first_chunk")
+                .tag("model", "test-model")
+                .timer().count()).isEqualTo(1);
+        assertThat(meterRegistry.find("llm.first_token.latency").timer()).isNull();
     }
 
     @Test

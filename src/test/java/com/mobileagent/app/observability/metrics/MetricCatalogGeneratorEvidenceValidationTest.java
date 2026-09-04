@@ -65,7 +65,7 @@ class MetricCatalogGeneratorEvidenceValidationTest {
                             return lines;
                         }),
                 new Scenario("waiting metric without owner", "lacks dependency_owner", lines -> {
-                    replaceColumn(lines, "USG-001", 7, "");
+                    replaceColumn(lines, "USG-009", 7, "");
                     return lines;
                 }));
     }

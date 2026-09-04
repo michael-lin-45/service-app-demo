@@ -100,6 +100,7 @@ class BankControllerObservabilityTest {
         verify(metricsRegistry).recordCatalogCounter("AGT-001", 1);
         verify(metricsRegistry).recordCatalogCounter("REL-016", 1);
         verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-001"), anyLong());
+        verify(metricsRegistry, never()).recordCatalogCounter(eq("BUS-001"), anyDouble(), any(), any(), any(), any());
         verify(metricsRegistry, never()).recordCatalogCounter(eq("BUS-002"), anyDouble());
         verify(metricsRegistry, never()).recordCatalogCounter(eq("AGT-016"), anyDouble());
         verify(metricsRegistry, never()).recordCatalogDuration(eq("AGT-017"), anyLong());
@@ -223,5 +224,41 @@ class BankControllerObservabilityTest {
         verify(metricsRegistry).recordCatalogCounter("AGT-001", 1);
         verify(metricsRegistry).recordCatalogCounter("REL-016", 1);
         verifyNoInteractions(domainRouter);
+    }
+
+    @Test
+    void keywordHandoffRecordsBus001OncePerSession() {
+        when(sseAdapter.toJson(any())).thenAnswer(invocation -> {
+            Flux<StreamChunk> pipeline = invocation.getArgument(0);
+            return pipeline.filter(StreamChunk::isTerminal)
+                    .last()
+                    .map(StreamChunk::toWorkflowOutput)
+                    .block();
+        });
+        DomainHandler handler = mock(DomainHandler.class);
+        when(domainRouter.route(eq("session-handoff"), eq("我要转人工"), ArgumentMatchers.<Set<String>>any()))
+                .thenReturn(new DomainRouter.DomainResult("CHAT", null, "test"));
+        when(domainRouter.route(eq("session-handoff"), eq("请再转人工一次"), ArgumentMatchers.<Set<String>>any()))
+                .thenReturn(new DomainRouter.DomainResult("CHAT", null, "test"));
+        when(domainServiceRegistry.getHandler("CHAT")).thenReturn(handler);
+        when(handler.handle(eq("session-handoff"), any()))
+                .thenReturn(Flux.just(StreamChunk.complete("CHAT", "ok")));
+        when(turnLifecycleMetrics.instrument(eq("session-handoff"), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        controller.chat(
+                "session-handoff",
+                Map.of("message", "我要转人工"),
+                MediaType.APPLICATION_JSON_VALUE,
+                response);
+        controller.chat(
+                "session-handoff",
+                Map.of("message", "请再转人工一次"),
+                MediaType.APPLICATION_JSON_VALUE,
+                response);
+
+        verify(metricsRegistry).recordCatalogCounter(
+                eq("BUS-001"), eq(1.0), eq("handoff_reason"), eq("keyword"), eq("channel"), eq("app"));
     }
 }

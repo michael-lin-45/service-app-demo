@@ -2,7 +2,7 @@
 schema_version: "2.0"
 catalog_version: "2026-08-30.10"
 source_workbook: "AI_Agent可观测指标体系_整合_0830V10_整改版.xlsx"
-source_sha256: "c9a24b6ac6a722b11e6c086d973e52bd27c85abdf86e99d98e227581b88c4ca8"
+source_sha256: "333e3166702824cd96a87896f71363af9ec515000b4728a2b9a4de0d4320aa58"
 semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
 generation_status: "READY"
 fail_if_loaded: false
@@ -23,7 +23,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "channel", "platform", "app_version", "cohort"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "统计周期内访问指定智能体的去重客户数，剔除测试、白名单和明显刷量流量。"
@@ -158,7 +158,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "channel", "campaign", "cohort"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "历史窗口内从未访问指定智能体、且本周期首次访问的去重客户数。"
@@ -203,7 +203,7 @@ metrics:
     percentiles: []
     allowed_tags: ["channel", "campaign", "agent_id", "cohort"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "LOW"
     definition: "按首次触点、末次触点或会话触点归因的渠道用户数，同一报表只能采用一种归因规则。"
@@ -338,7 +338,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "channel", "platform", "cohort"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "统计周期内页面访问次数除以访问用户数。"
@@ -383,7 +383,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "modality", "intent", "channel", "cohort"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "统计周期内有效提问轮次除以产生有效提问的用户数。"
@@ -428,7 +428,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "channel", "platform", "cohort"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "产生有效提问的访问用户数除以访问用户数，访问和提问必须属于同一 cohort。"
@@ -518,7 +518,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "modality", "intent", "result", "channel"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "LOW"
     business_priority: "HIGH"
     definition: "有最终答案展示、用户明确完成或业务流程完成信号的会话数除以已开始有效会话数。"
@@ -563,7 +563,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "modality", "app_version", "interruption_reason"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "LOW"
     business_priority: "HIGH"
     definition: "在最终答案或业务完成前由客户端断开、用户放弃或流式异常结束的会话数除以有效会话数。"
@@ -2185,7 +2185,7 @@ metrics:
     percentiles: []
     allowed_tags: ["intent", "modality", "model", "channel"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "获得点赞的回答数除以产生有效评价的回答数。"
@@ -2230,7 +2230,7 @@ metrics:
     percentiles: []
     allowed_tags: ["intent", "modality", "model", "channel", "negative_reason"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "获得点踩的回答数除以产生有效评价的回答数。"
@@ -3130,7 +3130,7 @@ metrics:
     percentiles: []
     allowed_tags: ["agent_id", "intent", "channel", "handoff_reason"]
     fixed_tags: {}
-    status: "WAITING_EXTERNAL"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "用户主动发起转人工且形成有效客服接入的会话数量。"

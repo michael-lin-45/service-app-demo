@@ -5,6 +5,8 @@ import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.infrastructure.SseOutputAdapter;
+import com.mobileagent.app.observability.AgentSpanContext;
+import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.observability.MetricsRegistry;
 import com.mobileagent.app.observability.SessionBridge;
@@ -21,6 +23,7 @@ import reactor.core.publisher.Flux;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -66,6 +69,7 @@ public class BankController {
     private final SessionBridge sessionBridge;
     private final MetricsRegistry metricsRegistry;
     private final TurnLifecycleMetrics turnLifecycleMetrics;
+    private final Set<String> keywordHandoffSessions = ConcurrentHashMap.newKeySet();
 
     public BankController(DomainRouter domainRouter,
                           DomainServiceRegistry domainServiceRegistry,
@@ -94,6 +98,8 @@ public class BankController {
                        @RequestHeader(value = "Accept", defaultValue = MediaType.APPLICATION_JSON_VALUE) String accept,
                        HttpServletResponse response) {
         String userInput = req.get("message");
+        String userId = firstNonBlank(req.get("userId"), req.get("user_id"));
+        bindSpanIdentity(sessionId, userId);
         log.info("[BankController] Chat request accepted: inputChars={}",
                 userInput == null ? 0 : userInput.length());
 
@@ -111,10 +117,14 @@ public class BankController {
         // 治理指标埋点(20260828): 每次接受的用户轮次计入 AGT-001/REL-016
         metricsRegistry.recordCatalogCounter("AGT-001", 1);
         metricsRegistry.recordCatalogCounter("REL-016", 1);
+        recordKeywordHandoff(sessionId, userInput);
 
         Flux<StreamChunk> source = isForceErrorTurn(userInput)
                 ? Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试"))
-                : Flux.defer(() -> buildChatPipeline(sessionId, userInput))
+                : Flux.defer(() -> {
+                    AgentSpanContext.set("L0", "BankController", null, sessionId, userId);
+                    return buildChatPipeline(sessionId, userInput, userId);
+                })
                         .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
         Flux<StreamChunk> pipeline = turnLifecycleMetrics.instrument(sessionId, source);
 
@@ -136,9 +146,20 @@ public class BankController {
                 && forceErrorToken.equals(userInput);
     }
 
+    private void recordKeywordHandoff(String sessionId, String userInput) {
+        if (!HandoffKeyword.matches(userInput) || sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        if (!keywordHandoffSessions.add(sessionId.trim())) {
+            return;
+        }
+        metricsRegistry.recordCatalogCounter(
+                "BUS-001", 1, "handoff_reason", "keyword", "channel", "app");
+    }
+
     // ==================== 管道构建 ====================
 
-    private Flux<StreamChunk> buildChatPipeline(String sessionId, String userInput) {
+    private Flux<StreamChunk> buildChatPipeline(String sessionId, String userInput, String userId) {
         long pipelineStartMs = System.currentTimeMillis();
         Set<String> excludedDomains = new HashSet<>();
         AtomicInteger rerouteCount = new AtomicInteger(0);
@@ -173,7 +194,8 @@ public class BankController {
                             getCurrentTraceId(),
                             completed ? "COMPLETED" : "ERROR",
                             rerouteCount.get() > 0,
-                            userInput);
+                            userInput,
+                            userId);
                     if (completed) {
                         observabilityMetrics.recordSessionCompleted(intent, "completed");
                         observabilityMetrics.recordBusinessSuccess();
@@ -247,6 +269,26 @@ public class BankController {
         }
 
         return Flux.just(StreamChunk.complete(null, "功能暂不支持"));
+    }
+
+    private void bindSpanIdentity(String sessionId, String userId) {
+        Span span = Span.current();
+        if (sessionId != null && !sessionId.isBlank()) {
+            span.setAttribute("session.id", sessionId.trim());
+        }
+        if (userId != null && !userId.isBlank()) {
+            span.setAttribute("user.id", userId.trim());
+        }
+    }
+
+    private static String firstNonBlank(String left, String right) {
+        if (left != null && !left.isBlank()) {
+            return left.trim();
+        }
+        if (right != null && !right.isBlank()) {
+            return right.trim();
+        }
+        return null;
     }
 
     /** Get the current trace id without exposing prompt/response content. */

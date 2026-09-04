@@ -85,6 +85,7 @@ public class ObsChatModel implements ChatModel {
     /** 治理开关（v1.3 D1）：include-prompt/include-completion 开启时把原文写入 span 属性。 */
     private final boolean includePromptContent;
     private final boolean includeCompletionContent;
+    private final MetricsRegistry metricsRegistry;
 
     /** 原文截断上限（与观测后端日志截断口径一致）。 */
     private static final int GOVERNED_CONTENT_MAX_CHARS = 8192;
@@ -108,6 +109,14 @@ public class ObsChatModel implements ChatModel {
     public ObsChatModel(ChatModel delegate, MeterRegistry meterRegistry, String modelName,
                         String defaultAgentLayer, String defaultAgentName,
                         boolean includePromptContent, boolean includeCompletionContent) {
+        this(delegate, meterRegistry, modelName, defaultAgentLayer, defaultAgentName,
+                includePromptContent, includeCompletionContent, null);
+    }
+
+    public ObsChatModel(ChatModel delegate, MeterRegistry meterRegistry, String modelName,
+                        String defaultAgentLayer, String defaultAgentName,
+                        boolean includePromptContent, boolean includeCompletionContent,
+                        MetricsRegistry metricsRegistry) {
         this.delegate = delegate;
         this.meterRegistry = meterRegistry;
         this.modelName = modelName != null ? modelName : "unknown";
@@ -115,6 +124,7 @@ public class ObsChatModel implements ChatModel {
         this.defaultAgentName = defaultAgentName != null && !defaultAgentName.isBlank() ? defaultAgentName : "unknown";
         this.includePromptContent = includePromptContent;
         this.includeCompletionContent = includeCompletionContent;
+        this.metricsRegistry = metricsRegistry;
     }
 
     /**
@@ -356,7 +366,7 @@ public class ObsChatModel implements ChatModel {
                         .increment(Math.toIntExact(Math.min(outputTokens, Integer.MAX_VALUE)));
             }
 
-            buildTimer("llm.first_token.latency", "Time to first token", ttftMs, agentLevel, agentName, intent);
+            recordTtft(ttftMs, agentLevel, agentName, intent);
             buildTimer("llm.operation.duration", "Total LLM operation duration", totalMs, agentLevel, agentName, intent);
 
             if (estimated) {
@@ -390,7 +400,7 @@ public class ObsChatModel implements ChatModel {
                         .register(meterRegistry)
                         .increment(Math.toIntExact(Math.min(outputTokens, Integer.MAX_VALUE)));
             }
-            buildTimer("llm.first_token.latency", "Time to first token", ttftMs, agentLevel, agentName, intent);
+            recordTtft(ttftMs, agentLevel, agentName, intent);
             buildTimer("llm.operation.duration", "Total LLM operation duration", totalMs, agentLevel, agentName, intent);
         });
     }
@@ -416,7 +426,7 @@ public class ObsChatModel implements ChatModel {
                         .register(meterRegistry)
                         .increment(Math.toIntExact(Math.min(outputTokens, Integer.MAX_VALUE)));
             }
-            buildTimer("llm.first_token.latency", "Time to first token", ttftMs, agentLevel, agentName, intent);
+            recordTtft(ttftMs, agentLevel, agentName, intent);
             buildTimer("llm.operation.duration", "Total LLM operation duration", totalMs, agentLevel, agentName, intent);
 
             Counter.builder("llm.token.estimated")
@@ -431,6 +441,17 @@ public class ObsChatModel implements ChatModel {
                         .record(tpotMs, TimeUnit.MILLISECONDS);
             }
         });
+    }
+
+    private void recordTtft(long ttftMs, String agentLevel, String agentName, String intent) {
+        if (metricsRegistry != null) {
+            metricsRegistry.recordCatalogDuration(
+                    "RUN-004", ttftMs,
+                    "model", modelName,
+                    "modality", "text");
+            return;
+        }
+        buildTimer("llm.first_token.latency", "Time to first token", ttftMs, agentLevel, agentName, intent);
     }
 
     /**
@@ -502,6 +523,8 @@ public class ObsChatModel implements ChatModel {
             // Set business attributes (null 由 setSpanAttribute 内部兜底跳过)
             setSpanAttribute(span, "agent.layer", rc.layer);
             setSpanAttribute(span, "intent", rc.intent);
+            setSpanAttribute(span, "session.id", rc.sessionId);
+            setSpanAttribute(span, "user.id", rc.userId);
             setSpanAttribute(span, "session.id.token", SAFE_ATTRIBUTES.token("session", rc.sessionId));
             setSpanAttribute(span, "user.id.token", SAFE_ATTRIBUTES.token("user", rc.userId));
 

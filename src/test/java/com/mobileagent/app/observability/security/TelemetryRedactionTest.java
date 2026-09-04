@@ -27,6 +27,8 @@ class TelemetryRedactionTest {
         assertThat(service.sanitizeSpanAttribute("ai.io.response", PROMPT_CANARY)).isEmpty();
         assertThat(service.sanitizeSpanAttribute("rag.query", PROMPT_CANARY)).isEmpty();
         assertThat(service.sanitizeSpanAttribute("agent.layer", "L2")).contains("L2");
+        assertThat(service.sanitizeSpanAttribute("session.id", "session-demo-1")).contains("session-demo-1");
+        assertThat(service.sanitizeSpanAttribute("user.id", "ui-user-1")).contains("ui-user-1");
         assertThat(service.redactFreeText(
                 "卡号6222021234567890，手机13812345678，身份证110101199001011234"))
                 .doesNotContain("6222021234567890", "13812345678", "110101199001011234")

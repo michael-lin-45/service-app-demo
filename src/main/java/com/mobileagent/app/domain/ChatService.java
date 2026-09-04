@@ -3,6 +3,7 @@ package com.mobileagent.app.domain;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.observability.AgentSpanContext;
+import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.orchestration.tool.MemoryQueryTool;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
@@ -45,6 +46,10 @@ public class ChatService implements DomainHandler {
     public Flux<StreamChunk> handle(String sessionId, String userInput) {
         log.info("[ChatService] Request accepted: inputChars={}",
                 userInput == null ? 0 : userInput.length());
+
+        if (HandoffKeyword.matches(userInput)) {
+            return Flux.just(StreamChunk.complete("CHAT", HandoffKeyword.HANDSHAKE_REPLY));
+        }
 
         try {
             long startMs = System.currentTimeMillis();

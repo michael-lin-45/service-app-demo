@@ -50,12 +50,13 @@ public class AgentSpanContext {
 
     public static AgentSpanContext set(String agentLayer, String agentName,
                                         String intent, String sessionId, String userId) {
+        AgentSpanContext previous = HOLDER.get();
         AgentSpanContext ctx = new AgentSpanContext();
         ctx.agentLayer = agentLayer;
         ctx.agentName = agentName;
         ctx.intent = intent;
-        ctx.sessionId = sessionId;
-        ctx.userId = userId;
+        ctx.sessionId = firstNonBlank(sessionId, previous == null ? null : previous.sessionId);
+        ctx.userId = firstNonBlank(userId, previous == null ? null : previous.userId);
         HOLDER.set(ctx);
         return ctx;
     }
@@ -124,4 +125,14 @@ public class AgentSpanContext {
     public String getIntent() { return intent; }
     public String getSessionId() { return sessionId; }
     public String getUserId() { return userId; }
+
+    private static String firstNonBlank(String preferred, String fallback) {
+        if (preferred != null && !preferred.isBlank()) {
+            return preferred;
+        }
+        if (fallback != null && !fallback.isBlank()) {
+            return fallback;
+        }
+        return preferred != null ? preferred : fallback;
+    }
 }

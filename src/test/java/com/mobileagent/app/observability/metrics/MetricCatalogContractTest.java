@@ -43,6 +43,10 @@ class MetricCatalogContractTest {
         assertThat(statuses.values().stream().mapToLong(Long::longValue).sum()).isEqualTo(95L);
         assertThat(catalog.require("RUN-001").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("USG-001").status())
+                .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("USG-008").status())
+                .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("QLT-003").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EVALUATION);
         assertThat(catalog.require("RUN-024").status().name()).isEqualTo("WAITING_SOURCE");

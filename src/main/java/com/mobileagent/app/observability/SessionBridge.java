@@ -48,6 +48,25 @@ public class SessionBridge {
             String status,
             boolean reRouted,
             String originalQuery) {
+        reportSession(
+                sessionId, userInput, aiResponse, intent, agentPath, confidence,
+                durationMs, tokens, traceId, status, reRouted, originalQuery, null);
+    }
+
+    public void reportSession(
+            String sessionId,
+            String userInput,
+            String aiResponse,
+            String intent,
+            String agentPath,
+            double confidence,
+            long durationMs,
+            int tokens,
+            String traceId,
+            String status,
+            boolean reRouted,
+            String originalQuery,
+            String userId) {
         String normalizedSessionId = sessionId == null ? null : sessionId.trim();
         String turnId = newTurnId();
         String payloadRef = storePayload(
@@ -76,7 +95,8 @@ public class SessionBridge {
                             confidence,
                             durationMs,
                             tokens,
-                            reRouted)));
+                            reRouted,
+                            userId)));
         } catch (RuntimeException exception) {
             log.error(
                     "Session event local publish failed: errorType={}",
@@ -115,7 +135,8 @@ public class SessionBridge {
             double confidence,
             long durationMs,
             int tokens,
-            boolean reRouted) {
+            boolean reRouted,
+            String userId) {
         Map<String, Object> projection = new LinkedHashMap<>();
         projection.put("input_summary", SafeSessionProjection.sanitize(userInput));
         projection.put("output_summary", SafeSessionProjection.sanitize(aiResponse));
@@ -125,6 +146,10 @@ public class SessionBridge {
         projection.put("duration_ms", durationMs);
         projection.put("tokens", tokens);
         projection.put("rerouted", reRouted);
+        projection.put("channel", "app");
+        if (userId != null && !userId.isBlank()) {
+            projection.put("user_id_token", userId.trim());
+        }
         return projection;
     }
 
