@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
+import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
@@ -101,6 +102,8 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         // ask节点条件路由
         addAskConditionalEdges(graph, "askReceiver");
         addAskConditionalEdges(graph, "askAmount");
+
+        GraphDefinitionRegistry.register(getGraphName(), graph); // 0906 P1-1：图定义快照（B-3 解法）
 
         CompiledGraph compiled = graph.compile(createInterruptCompileConfig());
         subGraphRegistry.bindGraph("TRANSFER", compiled);

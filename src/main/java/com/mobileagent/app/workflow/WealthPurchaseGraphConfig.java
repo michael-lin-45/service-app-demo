@@ -8,6 +8,7 @@ import com.alibaba.cloud.ai.graph.skills.registry.filesystem.FileSystemSkillRegi
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.config.BankingCustomerProperties;
+import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
@@ -355,6 +356,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 Map.of("OK", "getOrderStatusNode", "FAILED", "fail_node"));
 
         // --- 编译 ---
+        GraphDefinitionRegistry.register(getGraphName(), graph); // 0906 P1-1：图定义快照（B-3 解法）
         CompiledGraph compiled = graph.compile(createInterruptCompileConfig());
         subGraphRegistry.bindGraph("WEALTH_PURCHASE", compiled);
         log.info("[WealthPurchaseGraph] Compiled: deterministic pipeline + confirmationSkill ReactAgent");

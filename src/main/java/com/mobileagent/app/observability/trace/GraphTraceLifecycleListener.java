@@ -155,6 +155,12 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
                 .setAttribute("graph.run.id", executionId)
                 .setAttribute("graph.start.node", startNode == null ? START : startNode)
                 .startSpan();
+        // 0906 P1-1：图定义快照随 Run 存档（B-3 解法）。governed 通道（8192 预算，同 ai.io.*），
+        // 结构化技术数据、不含用户内容；注册表缺失（未注册/导出失败）时不写，前端降级执行链。
+        String definition = GraphDefinitionRegistry.definitionJsonOf(graphId);
+        if (definition != null) {
+            span.setAttribute("graph.definition", definition);
+        }
         config.threadId().ifPresent(threadId -> SAFE_ATTRIBUTES.setAttribute(
                 span,
                 "graph.thread.id.token",

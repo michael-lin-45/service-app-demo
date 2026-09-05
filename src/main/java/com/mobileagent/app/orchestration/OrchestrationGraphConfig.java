@@ -12,6 +12,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.mobileagent.app.orchestration.listener.OrchestrationLifecycleListener;
+import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
@@ -247,6 +248,8 @@ public class OrchestrationGraphConfig {
         // ===== 6. 编译图 =====
         int recursionLimit = props != null && props.getGlobal() != null
             ? props.getGlobal().getRecursionLimit() : 50;
+
+        GraphDefinitionRegistry.register(graph.getName(), graph); // 0906 P1-1：图定义快照（B-3 解法）
 
         CompiledGraph compiled = graph.compile(CompileConfig.builder()
             .saverConfig(SaverConfig.builder().register(checkpointSaver).build())

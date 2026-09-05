@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
+import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
@@ -109,6 +110,8 @@ public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
         addAskConditionalEdges(graph, "askIncomeStability");
         addAskConditionalEdges(graph, "askInvestmentExperience");
         addAskConditionalEdges(graph, "askLossTolerance");
+
+        GraphDefinitionRegistry.register(getGraphName(), graph); // 0906 P1-1：图定义快照（B-3 解法）
 
         CompiledGraph compiled = graph.compile(createInterruptCompileConfig());
         subGraphRegistry.bindGraph("WEALTH_RISK_ASSESSMENT", compiled);

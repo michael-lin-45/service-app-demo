@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
+import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
@@ -68,6 +69,8 @@ public class AccountBalanceGraphConfig extends AbstractGraphConfig {
                 .addNode("executeBalanceQuery", node_async(this::executeBalanceQueryNode))
                 .addEdge(START, "executeBalanceQuery")
                 .addEdge("executeBalanceQuery", END);
+
+        GraphDefinitionRegistry.register(getGraphName(), graph); // 0906 P1-1：图定义快照（B-3 解法）
 
         CompiledGraph compiled = graph.compile(createCompileConfig());
         subGraphRegistry.bindGraph("BILL_ACCOUNT_QUERY", compiled);
