@@ -36,6 +36,20 @@ class TelemetryRedactionTest {
     }
 
     @Test
+    void timestampAttributesKeepRawEpochForRun003AndRun004Computation() {
+        RedactionService service = new RedactionService(DataClassificationPolicy.bankDefaults());
+
+        // llm.first_token_time（epoch ms）是 RUN-003/RUN-004 时延计算的数据源，
+        // 属技术时间戳，不适用长标识符打码
+        assertThat(service.sanitizeSpanAttribute("llm.first_token_time", "1788508446081"))
+                .contains("1788508446081");
+
+        // 非时间戳 key 的长数字（卡号等）仍被打码
+        assertThat(service.sanitizeSpanAttribute("session.id", "6222021234567890"))
+                .hasValueSatisfying(v -> assertThat(v).doesNotContain("6222021234567890"));
+    }
+
+    @Test
     void exportedSpanReceivesOnlyTheAllowlistedProjection() {
         InMemorySpanExporter exporter = InMemorySpanExporter.create();
         try (SdkTracerProvider provider = SdkTracerProvider.builder()

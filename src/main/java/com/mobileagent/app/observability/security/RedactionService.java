@@ -15,6 +15,11 @@ public final class RedactionService {
     private static final Pattern LONG_IDENTIFIER = Pattern.compile("(?<!\\d)\\d{8,26}(\\d{4})(?!\\d)");
     private static final Pattern SECRET = Pattern.compile(
             "(?i)(password|secret|api[-_ ]?key|authorization)\\s*[:=]\\s*[^\\s,;]+" );
+    /** 技术时间戳属性 key（epoch ms 数值）：非个人标识符，豁免长数字打码（0905：RUN-003/RUN-004 依赖原始值）。 */
+    private static final Pattern TIMESTAMP_ATTRIBUTE_KEY = Pattern.compile(
+            "(?i)(^|[.( _-])(first[_ ]?token[_ ]?time|time[_ ]?to[_ ]?first|start[_ ]?time|end[_ ]?time"
+                    + "|timestamp|epoch)([_ ]?ms)?($|[.)])" );
+    private static final Pattern PURE_DIGITS = Pattern.compile("\\d{10,20}");
     private static final Pattern CONTENT_LABEL = Pattern.compile(
             "(?i)(^|[\\s\\[])"
                     + "(prompt|completion|response|input|output|question|waitingquestion|"
@@ -44,7 +49,12 @@ public final class RedactionService {
                 && !(value instanceof Enum<?>)) {
             return Optional.empty();
         }
-        String sanitized = redactFreeText(String.valueOf(value).trim());
+        String text = String.valueOf(value).trim();
+        // 技术时间戳豁免：纯数字 epoch 供 RUN-003/RUN-004 时延计算使用，不适用长标识符打码
+        if (TIMESTAMP_ATTRIBUTE_KEY.matcher(key).find() && PURE_DIGITS.matcher(text).matches()) {
+            return Optional.of(text);
+        }
+        String sanitized = redactFreeText(text);
         if (sanitized.isBlank()) {
             return Optional.empty();
         }
