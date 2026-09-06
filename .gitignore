@@ -208,3 +208,14 @@ scripts/wealth/db/*.db
 #   scripts/generate-trace-*.mjs              —— 演示数据生成脚本
 #   docs/specs/** / docs/design/**            —— 需求/设计文档（仅终版）
 ############################################################
+
+# ── 0906 仓库整理增补（见 docs/仓库整理与文件迁移清单-0906.md）──
+/backup/
+__pycache__/
+*.pyc
+docs/codemap/
+.workbuddy/
+~$*
+/ui_server.log
+/run_main.log
+/test-failures.csv
