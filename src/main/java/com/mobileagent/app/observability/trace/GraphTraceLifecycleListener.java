@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.security.DataClassificationPolicy;
 import com.mobileagent.app.observability.security.RedactingObservationHandler;
 import com.mobileagent.app.observability.security.RedactionService;
@@ -23,14 +24,17 @@ import io.opentelemetry.context.Scope;
 /**
  * Safe Graph lifecycle tracing for one compiled graph.
  *
- * <p>Only governed identifiers and outcomes are written. The supplied Graph state is used solely
- * to read Spring AI Alibaba's execution id; Prompt, response and business state are never copied
- * into span attributes.</p>
+ * <p>Identifiers and outcomes are always written. Compact business state
+ * ({@code transfer.*}, {@code _latestUserInput}, …) is projected into governed
+ * {@code ai.io.prompt}/{@code ai.io.response} (and {@code graph.node.input/output})
+ * so Inspector can show node I/O. Full graph state dump remains gated by
+ * {@code include-graph-state} (not used here).</p>
  */
 public final class GraphTraceLifecycleListener implements GraphLifecycleListener {
 
     private static final String START = "__START__";
     private static final String END = "__END__";
+    private static final int GOVERNED_CONTENT_MAX_CHARS = 8192;
     private static final RedactingObservationHandler SAFE_ATTRIBUTES =
             new RedactingObservationHandler(
                     new RedactionService(DataClassificationPolicy.bankDefaults()));
@@ -90,8 +94,10 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
                 .setAttribute("graph.node.id", nodeId)
                 .startSpan();
         Scope scope = Context.root().with(nodeSpan).makeCurrent();
+        AgentSpanContext.set("L2", nodeId, null, null, null);
+        writeGovernedIo(nodeSpan, "ai.io.prompt", "graph.node.input", compactStateJson(state));
         run.nodes.computeIfAbsent(nodeId, ignored -> new ConcurrentLinkedDeque<>())
-                .addLast(new NodeTrace(nodeSpan, scope));
+                .addLast(new NodeTrace(nodeSpan, scope, true));
     }
 
     @Override
@@ -109,6 +115,7 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
             return;
         }
         node.span.setAttribute("graph.node.outcome", "OK");
+        writeGovernedIo(node.span, "ai.io.response", "graph.node.output", compactStateJson(state));
         closeAndEnd(node);
     }
 
@@ -149,7 +156,7 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
     private RunTrace startRun(String executionId, String startNode, RunnableConfig config) {
         Span span = tracer.spanBuilder("agent.graph.run " + graphId)
                 .setSpanKind(SpanKind.INTERNAL)
-                .setParent(Context.current())
+                .setParent(parentContext())
                 .setAttribute("ai.span.kind", "GRAPH_RUN")
                 .setAttribute("graph.id", graphId)
                 .setAttribute("graph.run.id", executionId)
@@ -168,6 +175,14 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
         return new RunTrace(span);
     }
 
+    private static Context parentContext() {
+        Span envelope = AgentSpanContext.envelopeSpan();
+        if (envelope != null && envelope.getSpanContext().isValid()) {
+            return Context.current().with(envelope);
+        }
+        return Context.current();
+    }
+
     private void finish(Map<String, Object> state, String outcome, Throwable error) {
         String executionId = executionId(state);
         if (executionId == null) {
@@ -184,6 +199,7 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
                     markError(node.span, error);
                 } else {
                     node.span.setAttribute("graph.node.outcome", normalizedOutcome(outcome));
+                    writeGovernedIo(node.span, "ai.io.response", "graph.node.output", compactStateJson(state));
                 }
                 closeAndEnd(node);
             }
@@ -215,10 +231,88 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
         span.setAttribute("graph.error.type", error == null ? "UNKNOWN" : error.getClass().getSimpleName());
     }
 
+    private static void writeGovernedIo(Span span, String ioKey, String aliasKey, String json) {
+        if (span == null || json == null || json.isBlank() || "{}".equals(json)) {
+            return;
+        }
+        String text = json;
+        if (text.length() > GOVERNED_CONTENT_MAX_CHARS) {
+            text = text.substring(0, GOVERNED_CONTENT_MAX_CHARS) + "…[truncated]";
+        }
+        span.setAttribute(ioKey, text);
+        span.setAttribute(aliasKey, text);
+    }
+
+    static String compactStateJson(Map<String, Object> state) {
+        if (state == null || state.isEmpty()) {
+            return "{}";
+        }
+        StringBuilder sb = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<String, Object> entry : state.entrySet()) {
+            if (!includeStateKey(entry.getKey())) {
+                continue;
+            }
+            String rendered = renderCompactValue(entry.getValue());
+            if (rendered == null) {
+                continue;
+            }
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append('"').append(escapeJson(entry.getKey())).append("\":").append(rendered);
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private static boolean includeStateKey(String key) {
+        if (key == null || key.isBlank()) {
+            return false;
+        }
+        if (key.equals(GraphLifecycleListener.EXECUTION_ID_KEY) || key.startsWith("__")) {
+            return false;
+        }
+        if ("_latestUserInput".equals(key)
+                || "receiver".equals(key)
+                || "amount".equals(key)
+                || "purpose".equals(key)) {
+            return true;
+        }
+        return key.startsWith("transfer.")
+                || key.startsWith("bill.")
+                || key.startsWith("wealth.");
+    }
+
+    private static String renderCompactValue(Object value) {
+        if (value == null) {
+            return "null";
+        }
+        if (value instanceof Number || value instanceof Boolean) {
+            return String.valueOf(value);
+        }
+        String text = String.valueOf(value);
+        if (text.length() > 500) {
+            text = text.substring(0, 500) + "…";
+        }
+        return "\"" + escapeJson(text) + "\"";
+    }
+
+    private static String escapeJson(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
     private static void closeAndEnd(NodeTrace node) {
         try {
             node.scope.close();
         } finally {
+            if (node.pushedCtx) {
+                AgentSpanContext.pop();
+            }
             node.span.end();
         }
     }
@@ -259,6 +353,9 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
         }
     }
 
-    private record NodeTrace(Span span, Scope scope) {
+    private record NodeTrace(Span span, Scope scope, boolean pushedCtx) {
+        NodeTrace(Span span, Scope scope) {
+            this(span, scope, false);
+        }
     }
 }

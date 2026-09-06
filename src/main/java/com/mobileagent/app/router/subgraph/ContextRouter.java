@@ -84,14 +84,13 @@ public class ContextRouter {
             String systemPrompt = staticRules + "\n\n" + dynamicContext;
 
             long startMs = System.currentTimeMillis();
-            AgentSpanContext spanContext = AgentSpanContext.setWithHeldSpan(
-                    "L1-LLM1", "ContextRouter", currentAgent, sessionId, null);
+            AgentSpanContext spanContext = AgentSpanContext.openRouterSpan(
+                    "L1-LLM1", "ContextRouter", sessionId, null, userInput);
             String content;
             try {
                 content = chatClient.prompt()
-                        .system(systemPrompt)
-                        .messages(chatHistoryMessages)
-                        .user(userInput)
+                        .messages(com.mobileagent.app.util.ChatPromptComposer.compose(
+                                systemPrompt, chatHistoryMessages, userInput))
                         .call()
                         .content();
             } catch (Exception exception) {

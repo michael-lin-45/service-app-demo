@@ -1,5 +1,6 @@
 package com.mobileagent.app.observability;
 
+import com.mobileagent.app.data.StreamChunk;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -18,9 +19,11 @@ class AgentSpanScopeTest {
     @Test
     void clearsThreadLocalAfterSequenceCompletes() {
         AtomicBoolean seenInside = new AtomicBoolean();
-        Flux.just("ok")
-                .transform(inner -> AgentSpanScope.wrapL0("s1", "u1", () -> inner.doOnNext(v -> {
+        Flux.just(StreamChunk.complete("CHAT", "ok"))
+                .transform(inner -> AgentSpanScope.wrapL0("s1", "u1", "hello", () -> inner.doOnNext(v -> {
                     seenInside.set(AgentSpanContext.get() != null);
+                    assertThat(AgentSpanContext.get().getAgentName()).isEqualTo("DomainRouter");
+                    assertThat(AgentSpanContext.get().getAgentLayer()).isEqualTo("L0");
                 })))
                 .blockLast();
         assertThat(seenInside.get()).isTrue();

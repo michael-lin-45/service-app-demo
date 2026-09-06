@@ -14,6 +14,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -134,6 +135,56 @@ class ObsChatModelGovernedContentTest {
     }
 
     @Test
+    void spanNameUsesCallerNameNotResidualLayer() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse response = mock(ChatResponse.class);
+        Generation generation = mock(Generation.class);
+        AssistantMessage output = mock(AssistantMessage.class);
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        when(response.getResult()).thenReturn(generation);
+        when(generation.getOutput()).thenReturn(output);
+        when(output.getText()).thenReturn("ok");
+
+        AgentSpanContext.set("L0", "extractParams", "TRANSFER", "sess-1", null);
+        try {
+            ObsChatModel model = new ObsChatModel(
+                    delegate, meterRegistry, "qwen3-30b-a3b", "L0", "DomainRouter",
+                    true, false);
+            model.call(new Prompt(new UserMessage("hi")));
+        } finally {
+            AgentSpanContext.clear();
+        }
+
+        SpanData span = onlyFinishedSpan();
+        assertThat(span.getName()).isEqualTo("extractParams-LLM:qwen3-30b-a3b");
+        assertThat(span.getName()).doesNotContain("L0:");
+    }
+
+    @Test
+    void promptToTextWritesSystemAndUserRoles() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse response = mock(ChatResponse.class);
+        Generation generation = mock(Generation.class);
+        AssistantMessage output = mock(AssistantMessage.class);
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        when(response.getResult()).thenReturn(generation);
+        when(generation.getOutput()).thenReturn(output);
+        when(output.getText()).thenReturn("ok");
+
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "test-model", "L0", "DomainRouter",
+                true, false);
+        model.call(new Prompt(List.of(
+                new org.springframework.ai.chat.messages.SystemMessage("你是银行助手"),
+                new UserMessage("今天天气不错"))));
+
+        SpanData span = onlyFinishedSpan();
+        String prompt = span.getAttributes().get(AttributeKey.stringKey("ai.io.prompt"));
+        assertThat(prompt).contains("[SYSTEM]").contains("你是银行助手");
+        assertThat(prompt).contains("[USER]").contains("今天天气不错");
+    }
+
+    @Test
     void preservesDelegateDefaultOptionsForToolCallingAgents() {
         ChatModel delegate = mock(ChatModel.class);
         ChatOptions options = OpenAiChatOptions.builder()
@@ -144,6 +195,56 @@ class ObsChatModelGovernedContentTest {
                 delegate, meterRegistry, "qwen3-30b-a3b", "L2", "wealth-agent");
 
         assertThat(model.getDefaultOptions()).isSameAs(options);
+    }
+
+    @Test
+    void promptToTextWritesSystemAndUserRolesWhenIncludePromptEnabled() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse response = mock(ChatResponse.class);
+        Generation generation = mock(Generation.class);
+        AssistantMessage output = mock(AssistantMessage.class);
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        when(response.getResult()).thenReturn(generation);
+        when(generation.getOutput()).thenReturn(output);
+        when(output.getText()).thenReturn("ok");
+
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "qwen3-30b-a3b", "L0", "DomainRouter",
+                true, false);
+        model.call(new Prompt(List.of(
+                new SystemMessage("你是一个专业的手机银行助手。"),
+                new UserMessage("今天天气不错"))));
+
+        SpanData span = onlyFinishedSpan();
+        String prompt = span.getAttributes().get(AttributeKey.stringKey("ai.io.prompt"));
+        assertThat(prompt).contains("[SYSTEM]").contains("手机银行助手");
+        assertThat(prompt).contains("[USER]").contains("今天天气不错");
+    }
+
+    @Test
+    void spanNameUsesCallerNotResidualLayer() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse response = mock(ChatResponse.class);
+        Generation generation = mock(Generation.class);
+        AssistantMessage output = mock(AssistantMessage.class);
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        when(response.getResult()).thenReturn(generation);
+        when(generation.getOutput()).thenReturn(output);
+        when(output.getText()).thenReturn("ok");
+
+        AgentSpanContext.set("L0", "extractParams", "TRANSFER", "sess-1", null);
+        try {
+            ObsChatModel model = new ObsChatModel(
+                    delegate, meterRegistry, "qwen3-30b-a3b", "L0", "DomainRouter",
+                    false, false);
+            model.call(new Prompt(new UserMessage("转100给张三")));
+        } finally {
+            AgentSpanContext.pop();
+        }
+
+        SpanData span = onlyFinishedSpan();
+        assertThat(span.getName()).isEqualTo("extractParams-LLM:qwen3-30b-a3b");
+        assertThat(span.getName()).doesNotContain("L0:");
     }
 
     private SpanData onlyFinishedSpan() {

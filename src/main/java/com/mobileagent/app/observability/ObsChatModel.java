@@ -509,7 +509,8 @@ public class ObsChatModel implements ChatModel {
     private io.opentelemetry.api.trace.Span startBusinessSpan(ResolvedCtx rc) {
         try {
             io.opentelemetry.api.trace.Tracer otelTracer = GlobalOpenTelemetry.getTracer("obs-chat-model");
-            String spanName = rc.layer + ":" + modelName;
+            String caller = rc.name != null && !rc.name.isBlank() ? rc.name.trim() : "LLM";
+            String spanName = caller + "-LLM:" + modelName;
 
             io.opentelemetry.api.trace.SpanBuilder builder = otelTracer.spanBuilder(spanName)
                     .setSpanKind(SpanKind.INTERNAL);
@@ -636,14 +637,28 @@ public class ObsChatModel implements ChatModel {
      * 系统提示词/上下文/用户输入全部可见，供提示词定位与优化。
      */
     private String promptToText(Prompt prompt) {
-        if (prompt == null || prompt.getInstructions() == null) {
+        if (prompt == null) {
             return "";
         }
         StringBuilder sb = new StringBuilder();
+        boolean wroteSystem = false;
+        try {
+            var sys = prompt.getSystemMessage();
+            if (sys != null && sys.getText() != null && !sys.getText().isBlank()) {
+                sb.append("[SYSTEM] ").append(sys.getText()).append('\n');
+                wroteSystem = true;
+            }
+        } catch (Exception ignored) {
+            // 部分版本 getSystemMessage 可能抛错，回退 instructions
+        }
+        if (prompt.getInstructions() == null) {
+            return sb.toString();
+        }
         for (org.springframework.ai.chat.messages.Message message : prompt.getInstructions()) {
             if (message == null) continue;
             String role = message.getMessageType() != null
                     ? message.getMessageType().name() : "UNKNOWN";
+            if (wroteSystem && "SYSTEM".equalsIgnoreCase(role)) continue;
             sb.append('[').append(role).append("] ").append(nullToEmpty(message.getText())).append('\n');
         }
         return sb.toString();

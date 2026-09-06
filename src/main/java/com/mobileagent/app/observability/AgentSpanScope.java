@@ -1,19 +1,50 @@
 package com.mobileagent.app.observability;
 
+import com.mobileagent.app.data.ChunkType;
+import com.mobileagent.app.data.StreamChunk;
 import reactor.core.publisher.Flux;
 
 import java.util.function.Supplier;
 
-/** Ensures AgentSpanContext is cleared on the same worker that set it. */
+/**
+ * Opens the L0-DomainRouter envelope on the subscribe worker and closes it on the same thread.
+ */
 public final class AgentSpanScope {
 
     private AgentSpanScope() {
     }
 
-    public static <T> Flux<T> wrapL0(String sessionId, String userId, Supplier<Flux<T>> inner) {
+    public static Flux<StreamChunk> wrapL0(String sessionId, String userId, String userInput,
+                                           Supplier<Flux<StreamChunk>> inner) {
         return Flux.defer(() -> {
-            AgentSpanContext.set("L0", "BankController", null, sessionId, userId);
-            return inner.get().doFinally(signal -> AgentSpanContext.clear());
+            AgentSpanContext.openRouterSpan("L0", "DomainRouter", sessionId, userId, userInput);
+            StringBuilder reply = new StringBuilder();
+            return inner.get()
+                    .doOnNext(chunk -> appendVisible(reply, chunk))
+                    .doFinally(signal -> AgentSpanContext.finishEnvelope(reply.toString()));
         });
+    }
+
+    private static void appendVisible(StringBuilder reply, StreamChunk chunk) {
+        if (chunk == null || chunk.getType() == null) {
+            return;
+        }
+        String text = switch (chunk.getType()) {
+            case CHUNK, COMPLETE -> chunk.getContent();
+            case INTERRUPTED, DISAMBIGUATION -> chunk.getQuestion();
+            case ERROR -> chunk.getErrorMessage();
+            case THINK, REROUTE -> null;
+        };
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        if (chunk.getType() == ChunkType.COMPLETE || chunk.getType() == ChunkType.ERROR
+                || chunk.getType() == ChunkType.INTERRUPTED || chunk.getType() == ChunkType.DISAMBIGUATION) {
+            if (reply.isEmpty()) {
+                reply.append(text);
+            }
+            return;
+        }
+        reply.append(text);
     }
 }

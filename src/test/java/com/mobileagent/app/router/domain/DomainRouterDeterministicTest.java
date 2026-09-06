@@ -41,9 +41,7 @@ class DomainRouterDeterministicTest {
         when(sessionStore.readOrchStatus(anyString(), any(CompiledGraph.class))).thenReturn(null);
         when(sessionStore.formatChatHistoryAsMessages(anyString(), anyInt())).thenReturn(List.of());
         when(chatClient.prompt()
-                .system(anyString())
                 .messages(anyList())
-                .user(anyString())
                 .call()
                 .content()).thenReturn("{\"domain\":\"CHAT\"}");
         clearInvocations(chatClient);

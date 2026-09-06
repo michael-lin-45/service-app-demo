@@ -3,61 +3,60 @@ package com.mobileagent.app.observability;
 import com.mobileagent.app.observability.security.DataClassificationPolicy;
 import com.mobileagent.app.observability.security.RedactingObservationHandler;
 import com.mobileagent.app.observability.security.RedactionService;
+import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.context.Scope;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Map;
 
 /**
- * ThreadLocal holder for passing agent business context to ObsChatModel.
+ * Nested ThreadLocal stack for agent business context.
  *
- * Usage: AgentSpanContext.set(layer, agentName, intent, sessionId, userId)
- *        before calling ChatModel.call()/stream().
- *        ObsChatModel reads it to create OTel Span with business attributes.
- *        AgentSpanContext.clear() after the call.
- *
- * ─────────────────────────────────────────────────────────────
- * Held-span 模式（延迟回填 intent，用于 L0/L1-LLM1/L1-LLM2）：
- * ─────────────────────────────────────────────────────────────
- * 业务识别结果（domain / routeType / intentName）是在 LLM 调用 *返回后* 才解析出来的，
- * 而 ObsChatModel 在 call() 的 finally 里会立即 span.end()，导致这些结果来不及写入 span。
- *
- * 解决方案：调用方改用 setWithHeldSpan(...) 告知 ObsChatModel「本 span 由调用方托管」：
- *   1. ObsChatModel 创建 span 后把引用 attach 到本上下文，且 finally 中 *不* 自动 end；
- *   2. 调用方在 LLM 返回、解析出真实识别结果后，调用 commitIntent(realValue)
- *      把结果写入 span.intent 并 end span（结束托管）；
- *   3. 异常路径下 ObsChatModel 仍会自行 end（避免泄漏），commitIntent 检测到 span 已
- *      结束(isRecording()==false)则为安全 no-op，仅清理 ThreadLocal。
+ * <p>{@link #openRouterSpan} pushes a router span and makeCurrent.
+ * L1 {@link #commitIntent} ends only the current router span, closes its Scope,
+ * and pops back to the L0 envelope — it must never {@code remove()} the envelope.
+ * {@link #clear()} drains the stack (wrapL0 {@code doFinally}).
+ * {@link #pop()} drops a non-span frame (e.g. ChatService) without ending L0.</p>
  */
 public class AgentSpanContext {
 
-    private static final ThreadLocal<AgentSpanContext> HOLDER = new ThreadLocal<>();
+    private static final ThreadLocal<Deque<AgentSpanContext>> STACK = new ThreadLocal<>();
     private static final RedactingObservationHandler SAFE_ATTRIBUTES =
             new RedactingObservationHandler(
                     new RedactionService(DataClassificationPolicy.bankDefaults()));
 
-    private String agentLayer;   // L0 / L1-LLM1 / L1-LLM2 / L2
-    private String agentName;    // DomainRouter / ContextRouter / SubGraphRouter / TransferService etc.
-    private String intent;       // TRANSFER / BILL_QUERY / WEALTH_CONSULT / CHAT etc.
+    private String agentLayer;
+    private String agentName;
+    private String intent;
     private String sessionId;
     private String userId;
 
     /** 托管模式：true 时 ObsChatModel 不自动 end span，交由调用方 commitIntent 结束 */
     private boolean holdSpan = false;
-    /** 托管模式下 ObsChatModel 创建的业务 span 引用（解析出识别结果后回填 intent） */
+    /** 托管模式下 ObsChatModel 创建的业务 span 引用，或 openRouterSpan 打开的 router span */
     private Span liveSpan;
+    /** openRouterSpan 打开的 Scope，必须在 commit/pop/clear 时关闭 */
+    private Scope scope;
+    private boolean e2eVisibleWritten;
+
+    private static final int GOVERNED_CONTENT_MAX_CHARS = 8192;
 
     private AgentSpanContext() {}
 
     public static AgentSpanContext set(String agentLayer, String agentName,
                                         String intent, String sessionId, String userId) {
-        AgentSpanContext previous = HOLDER.get();
+        Deque<AgentSpanContext> stack = stack();
+        AgentSpanContext previous = stack.peekLast();
         AgentSpanContext ctx = new AgentSpanContext();
         ctx.agentLayer = agentLayer;
         ctx.agentName = agentName;
         ctx.intent = intent;
         ctx.sessionId = firstNonBlank(sessionId, previous == null ? null : previous.sessionId);
         ctx.userId = firstNonBlank(userId, previous == null ? null : previous.userId);
-        HOLDER.set(ctx);
+        stack.addLast(ctx);
         return ctx;
     }
 
@@ -72,17 +71,145 @@ public class AgentSpanContext {
         return ctx;
     }
 
+    /**
+     * 父 router span：{@code {shortLayer}-{agentName}}（如 {@code L0-DomainRouter}）。
+     * makeCurrent 后由 ObsChatModel 创建子 LLM span。
+     */
+    public static AgentSpanContext openRouterSpan(String agentLayer, String agentName,
+                                                 String sessionId, String userId, String userInput) {
+        AgentSpanContext ctx = set(agentLayer, agentName, null, sessionId, userId);
+        try {
+            String spanName = routerSpanName(agentLayer, agentName);
+            Span span = GlobalOpenTelemetry.getTracer("mobile-ai-bank")
+                    .spanBuilder(spanName)
+                    .setSpanKind(SpanKind.INTERNAL)
+                    .startSpan();
+            SAFE_ATTRIBUTES.setAttribute(span, "agent.layer", agentLayer);
+            SAFE_ATTRIBUTES.setAttribute(span, "agent.name", agentName);
+            SAFE_ATTRIBUTES.setAttribute(span, "session.id.token", SAFE_ATTRIBUTES.token("session", sessionId));
+            if (userInput != null && !userInput.isBlank()) {
+                setGovernedContent(span, "ai.io.prompt", "[USER] " + userInput);
+            }
+            ctx.liveSpan = span;
+            ctx.scope = span.makeCurrent();
+        } catch (Exception ignored) {
+            // Tracer 不可用时不阻断主业务
+        }
+        return ctx;
+    }
+
+    static String routerSpanName(String agentLayer, String agentName) {
+        String layer = shortLayer(agentLayer);
+        String name = (agentName == null || agentName.isBlank()) ? "Router" : agentName.trim();
+        return layer + "-" + name;
+    }
+
+    static String shortLayer(String agentLayer) {
+        if (agentLayer == null || agentLayer.isBlank()) {
+            return "L0";
+        }
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("^L(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(agentLayer.trim());
+        return matcher.find() ? "L" + matcher.group(1) : agentLayer.trim();
+    }
+
+    private static void setGovernedContent(Span span, String key, String value) {
+        if (span == null) {
+            return;
+        }
+        String text = value == null ? "" : value;
+        if (text.length() > GOVERNED_CONTENT_MAX_CHARS) {
+            text = text.substring(0, GOVERNED_CONTENT_MAX_CHARS) + "…[truncated]";
+        }
+        span.setAttribute(key, text);
+    }
+
     public static AgentSpanContext get() {
-        return HOLDER.get();
+        Deque<AgentSpanContext> stack = STACK.get();
+        return stack == null || stack.isEmpty() ? null : stack.peekLast();
+    }
+
+    /** Bottom-most recording router span (the L0 envelope when wrapL0 opened it). */
+    public static Span envelopeSpan() {
+        AgentSpanContext env = envelopeContext();
+        return env == null ? null : env.liveSpan;
+    }
+
+    private static AgentSpanContext envelopeContext() {
+        Deque<AgentSpanContext> stack = STACK.get();
+        if (stack == null) {
+            return null;
+        }
+        for (AgentSpanContext ctx : stack) {
+            if (ctx.liveSpan != null && ctx.liveSpan.isRecording()) {
+                return ctx;
+            }
+        }
+        return null;
+    }
+
+    public static void recordE2eFirstVisible(long epochMs) {
+        AgentSpanContext env = envelopeContext();
+        Span span = env == null ? null : env.liveSpan;
+        if (span == null || !span.isRecording() || env.e2eVisibleWritten) {
+            return;
+        }
+        env.e2eVisibleWritten = true;
+        SAFE_ATTRIBUTES.setAttribute(span, "e2e.first_visible_time", String.valueOf(epochMs));
+    }
+
+    public static void annotateEnvelope(String key, String value) {
+        Span span = envelopeSpan();
+        if (span == null || !span.isRecording()) {
+            return;
+        }
+        SAFE_ATTRIBUTES.setAttribute(span, key, value);
+    }
+
+    /** Write final user reply onto the envelope and drain the stack (wrapL0 doFinally). */
+    public static void finishEnvelope(String finalReply) {
+        AgentSpanContext env = envelopeContext();
+        Span span = env == null ? null : env.liveSpan;
+        if (span != null && span.isRecording()) {
+            if (finalReply != null && !finalReply.isBlank()) {
+                setGovernedContent(span, "ai.io.response", finalReply);
+            }
+            if (!env.e2eVisibleWritten) {
+                recordE2eFirstVisible(System.currentTimeMillis());
+            }
+        }
+        clear();
+    }
+
+    /**
+     * Drop the current frame without ending a live router span.
+     * ChatService uses this instead of {@link #clear()} so the L0 envelope survives.
+     */
+    public static void pop() {
+        Deque<AgentSpanContext> stack = STACK.get();
+        if (stack == null || stack.isEmpty()) {
+            STACK.remove();
+            return;
+        }
+        AgentSpanContext ctx = stack.removeLast();
+        closeScope(ctx);
+        if (stack.isEmpty()) {
+            STACK.remove();
+        }
     }
 
     public static void clear() {
-        AgentSpanContext ctx = HOLDER.get();
-        if (ctx != null && ctx.liveSpan != null && ctx.liveSpan.isRecording()) {
-            // 兜底：托管模式调用方忘记 commit 时，仍结束 span 防止泄漏
-            ctx.liveSpan.end();
+        Deque<AgentSpanContext> stack = STACK.get();
+        if (stack != null) {
+            while (!stack.isEmpty()) {
+                AgentSpanContext ctx = stack.removeLast();
+                closeScope(ctx);
+                if (ctx.liveSpan != null && ctx.liveSpan.isRecording()) {
+                    ctx.liveSpan.end();
+                }
+            }
         }
-        HOLDER.remove();
+        STACK.remove();
     }
 
     /** 托管模式：ObsChatModel 在创建 span 后回调，把引用交回上下文 */
@@ -93,29 +220,88 @@ public class AgentSpanContext {
     }
 
     /**
-     * 托管模式：调用方解析出真实业务识别结果后调用，回填 intent 并结束 span。
-     * 若 span 已被 ObsChatModel 在异常路径中结束（isRecording()==false），则仅清理 ThreadLocal。
-     *
-     * @param intent 真实业务识别结果（L0=domain / L1-LLM1=routeType / L1-LLM2=intentName）
-     * @param extra  额外需要写入 span 的属性（可为空 Map）
+     * 回填 intent / routing 到当前（或信封）span，不 end、不 pop。
+     * DomainRouter 在 keep-open 信封上只 annotate。
+     */
+    public void annotateIntent(String intent, Map<String, String> extra) {
+        this.intent = intent;
+        Span span = this.liveSpan != null ? this.liveSpan : envelopeSpan();
+        if (span == null || !span.isRecording()) {
+            return;
+        }
+        try {
+            SAFE_ATTRIBUTES.setAttribute(span, "intent", intent);
+            if (extra != null) {
+                extra.forEach((key, value) -> SAFE_ATTRIBUTES.setAttribute(span, key, value));
+            }
+        } catch (Exception ignored) {
+            // 属性写入失败不影响主业务
+        }
+        if (intent != null && !intent.isBlank()) {
+            String mode = extra != null ? extra.getOrDefault("routing.mode", "") : "";
+            String json = "{\"intent\":\"" + escapeJson(intent) + "\""
+                    + (mode == null || mode.isBlank() ? "" : ",\"routing.mode\":\"" + escapeJson(mode) + "\"")
+                    + "}";
+            setGovernedContent(span, "ai.io.response", json);
+        }
+    }
+
+    /**
+     * 结束当前 router/held span 并 pop 回下层（L0 信封仍 recording）。
+     * 禁止 remove 整栈。
      */
     public void commitIntent(String intent, Map<String, String> extra) {
-        this.intent = intent;
+        annotateIntent(intent, extra);
         boolean recording = this.liveSpan != null && this.liveSpan.isRecording();
         if (recording) {
-            try {
-                SAFE_ATTRIBUTES.setAttribute(this.liveSpan, "intent", intent);
-                if (extra != null) {
-                    extra.forEach((key, value) ->
-                            SAFE_ATTRIBUTES.setAttribute(this.liveSpan, key, value));
-                }
-            } catch (Exception ignored) {
-                // 属性写入失败不影响主业务
-            } finally {
-                this.liveSpan.end();
-            }
+            this.liveSpan.end();
         }
-        HOLDER.remove();
+        closeScope(this);
+        popThis();
+    }
+
+    private void popThis() {
+        Deque<AgentSpanContext> stack = STACK.get();
+        if (stack == null || stack.isEmpty()) {
+            STACK.remove();
+            return;
+        }
+        if (stack.peekLast() == this) {
+            stack.removeLast();
+        } else {
+            stack.remove(this);
+        }
+        if (stack.isEmpty()) {
+            STACK.remove();
+        }
+    }
+
+    private static Deque<AgentSpanContext> stack() {
+        Deque<AgentSpanContext> stack = STACK.get();
+        if (stack == null) {
+            stack = new ArrayDeque<>();
+            STACK.set(stack);
+        }
+        return stack;
+    }
+
+    private static void closeScope(AgentSpanContext ctx) {
+        if (ctx == null || ctx.scope == null) {
+            return;
+        }
+        try {
+            ctx.scope.close();
+        } catch (Exception ignored) {
+            // Scope 关闭失败不阻断主业务
+        }
+        ctx.scope = null;
+    }
+
+    private static String escapeJson(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     public boolean isHoldSpan() { return holdSpan; }

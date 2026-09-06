@@ -17,7 +17,7 @@ public final class RedactionService {
             "(?i)(password|secret|api[-_ ]?key|authorization)\\s*[:=]\\s*[^\\s,;]+" );
     /** 技术时间戳属性 key（epoch ms 数值）：非个人标识符，豁免长数字打码（0905：RUN-003/RUN-004 依赖原始值）。 */
     private static final Pattern TIMESTAMP_ATTRIBUTE_KEY = Pattern.compile(
-            "(?i)(^|[.( _-])(first[_ ]?token[_ ]?time|time[_ ]?to[_ ]?first|start[_ ]?time|end[_ ]?time"
+            "(?i)(^|[.( _-])(first[_ ]?token[_ ]?time|first[_ ]?visible[_ ]?time|time[_ ]?to[_ ]?first|start[_ ]?time|end[_ ]?time"
                     + "|timestamp|epoch)([_ ]?ms)?($|[.)])" );
     private static final Pattern PURE_DIGITS = Pattern.compile("\\d{10,20}");
     private static final Pattern CONTENT_LABEL = Pattern.compile(

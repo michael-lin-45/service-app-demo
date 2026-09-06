@@ -16,6 +16,8 @@ import com.mobileagent.app.skill.SkillParamDef;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -193,16 +195,51 @@ public abstract class AbstractGraphConfig {
         }
     }
 
-    /** 调用LLM提取参数: buildExtractPrompt → LLM call → parseExtractResult */
+    /** 调用LLM提取参数: buildExtractPrompt → SYSTEM+USER → LLM call → parseExtractResult */
     protected Map<String, Object> callExtractModel(String userInput) {
-        String prompt = buildExtractPrompt(userInput);
+        Prompt prompt = toExtractPrompt(buildExtractPrompt(userInput), userInput);
         long startMs = System.currentTimeMillis();
-        ChatResponse response = chatModel.call(new Prompt(prompt));
+        ChatResponse response = chatModel.call(prompt);
         long elapsedMs = System.currentTimeMillis() - startMs;
         String content = response.getResult().getOutput().getText();
         log.info("[{}.callExtractModel] LLM call completed in {}ms | input={}", getGraphName(), elapsedMs, userInput);
         log.debug("[{}.callExtractModel] LLM raw response: {}", getGraphName(), content);
         return parseExtractResult(content);
+    }
+
+    /** 把「用户输入: …」从提取规则里剥出，拆成 SystemMessage + UserMessage。 */
+    static Prompt toExtractPrompt(String full, String userInput) {
+        String system = stripEmbeddedUserInput(full, userInput);
+        if (system == null || system.isBlank()) {
+            system = full == null ? "" : full;
+        }
+        String user = userInput == null ? "" : userInput;
+        return new Prompt(List.of(new SystemMessage(system), new UserMessage(user)));
+    }
+
+    static String stripEmbeddedUserInput(String full, String userInput) {
+        if (full == null) {
+            return "";
+        }
+        if (userInput == null || userInput.isBlank()) {
+            return full;
+        }
+        String[] markers = {"用户输入: " + userInput, "用户输入:" + userInput};
+        for (String marker : markers) {
+            int idx = full.indexOf(marker);
+            if (idx >= 0) {
+                String before = full.substring(0, idx).trim();
+                String after = full.substring(idx + marker.length()).trim();
+                if (before.isEmpty()) {
+                    return after;
+                }
+                if (after.isEmpty()) {
+                    return before;
+                }
+                return before + "\n\n" + after;
+            }
+        }
+        return full;
     }
 
     /** 从LLM返回内容中提取JSON */

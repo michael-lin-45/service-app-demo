@@ -70,9 +70,9 @@ class ObservabilityConfigurationTest {
         // Only report logical property names on failure; credential values must never reach test output.
         assertThat(keysWithFallbackValues).isEmpty();
         assertThat(resolver.getProperty(
-                "observability.trace.include-prompt", Boolean.class, false)).isFalse();
+                "observability.trace.include-prompt", Boolean.class, false)).isTrue();
         assertThat(resolver.getProperty(
-                "observability.trace.include-completion", Boolean.class, false)).isFalse();
+                "observability.trace.include-completion", Boolean.class, false)).isTrue();
     }
 
     @Test

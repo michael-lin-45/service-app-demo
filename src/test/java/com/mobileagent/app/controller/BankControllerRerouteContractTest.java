@@ -55,7 +55,7 @@ class BankControllerRerouteContractTest {
 
         TurnLifecycleMetrics lifecycle = mock(TurnLifecycleMetrics.class);
         when(lifecycle.instrument(
-                anyString(), ArgumentMatchers.<Flux<StreamChunk>>any()))
+                anyString(), ArgumentMatchers.<Flux<StreamChunk>>any(), ArgumentMatchers.any()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
 
         BankController controller = new BankController(

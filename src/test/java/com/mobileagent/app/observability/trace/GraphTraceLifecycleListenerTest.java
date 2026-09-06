@@ -5,6 +5,7 @@ import java.util.Map;
 
 import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.mobileagent.app.observability.AgentSpanContext;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.Tracer;
@@ -39,12 +40,13 @@ class GraphTraceLifecycleListenerTest {
 
     @AfterEach
     void tearDown() {
+        AgentSpanContext.clear();
         tracerProvider.close();
         exporter.close();
     }
 
     @Test
-    void emitsRunActualNodesAndAtomicCallAsAThreeLevelTreeWithoutGraphState() {
+    void emitsRunActualNodesAndAtomicCallAsAThreeLevelTreeWithCompactNodeIo() {
         GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "bank.transfer");
         Map<String, Object> state = Map.of(
                 GraphLifecycleListener.EXECUTION_ID_KEY, "graph-run-1",
@@ -77,9 +79,32 @@ class GraphTraceLifecycleListenerTest {
                 .isEqualTo("WAITING_USER");
         assertThat(spans).extracting(SpanData::getName)
                 .doesNotContain("agent.graph.node askReceiver", "agent.graph.node executeTransfer");
-        assertThat(spans)
-                .flatExtracting(span -> span.getAttributes().asMap().values())
-                .noneMatch(value -> String.valueOf(value).contains(CANARY));
+        assertThat(extract.getAttributes().get(AttributeKey.stringKey("ai.io.prompt")))
+                .contains("transfer.receiver")
+                .contains(CANARY);
+        assertThat(extract.getAttributes().get(AttributeKey.stringKey("graph.node.input")))
+                .contains(CANARY);
+        assertThat(extract.getAttributes().get(AttributeKey.stringKey("ai.io.prompt")))
+                .doesNotContain("graph-run-1");
+        assertThat(router.getAttributes().get(AttributeKey.stringKey("ai.io.response")))
+                .isNotBlank();
+    }
+
+    @Test
+    void nodeBeforePushesCallerContextAndAfterPopsWithoutClearingEnvelope() {
+        AgentSpanContext envelope = AgentSpanContext.set("L0", "DomainRouter", "TRANSFER", "sess-1", null);
+        GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "bank.transfer");
+        Map<String, Object> state = Map.of(GraphLifecycleListener.EXECUTION_ID_KEY, "graph-run-ctx");
+
+        listener.onStart("__START__", state, runnableConfig);
+        listener.before("extractParams", state, runnableConfig, 1L);
+        assertThat(AgentSpanContext.get().getAgentName()).isEqualTo("extractParams");
+        assertThat(AgentSpanContext.get().getAgentLayer()).isEqualTo("L2");
+        listener.after("extractParams", state, runnableConfig, 2L);
+        listener.finish(state, "COMPLETED");
+
+        assertThat(AgentSpanContext.get()).isSameAs(envelope);
+        assertThat(AgentSpanContext.get().getAgentName()).isEqualTo("DomainRouter");
     }
 
     @Test

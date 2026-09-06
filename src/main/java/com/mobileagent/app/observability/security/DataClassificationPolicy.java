@@ -47,6 +47,8 @@ public record DataClassificationPolicy(
                         "rag.retriever",
                         "rag.topk.relevance",
                         "routing.mode",
+                        "routing.reroute_count",
+                        "e2e.first_visible_time",
                         "session.id.token",
                         "session.id",
                         "user.id.token",

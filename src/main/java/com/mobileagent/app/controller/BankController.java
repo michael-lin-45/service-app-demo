@@ -5,6 +5,7 @@ import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.infrastructure.SseOutputAdapter;
+import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.AgentSpanScope;
 import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.observability.ObservabilityMetrics;
@@ -119,12 +120,24 @@ public class BankController {
         metricsRegistry.recordCatalogCounter("REL-016", 1);
         recordKeywordHandoff(sessionId, userInput);
 
-        Flux<StreamChunk> source = isForceErrorTurn(userInput)
-                ? Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试"))
-                : AgentSpanScope.wrapL0(sessionId, userId,
-                        () -> buildChatPipeline(sessionId, userInput, userId))
-                        .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
-        Flux<StreamChunk> pipeline = turnLifecycleMetrics.instrument(sessionId, source);
+        boolean sse = accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE);
+        TurnLifecycleMetrics.Transport transport = sse
+                ? TurnLifecycleMetrics.Transport.SSE
+                : TurnLifecycleMetrics.Transport.JSON;
+        Flux<StreamChunk> pipeline;
+        if (isForceErrorTurn(userInput)) {
+            pipeline = turnLifecycleMetrics.instrument(
+                    sessionId,
+                    Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试")),
+                    transport);
+        } else {
+            pipeline = AgentSpanScope.wrapL0(sessionId, userId, userInput,
+                    () -> turnLifecycleMetrics.instrument(
+                            sessionId,
+                            buildChatPipeline(sessionId, userInput, userId),
+                            transport))
+                    .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
+        }
 
         if (accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE)) {
             return sseAdapter.toSse(pipeline, response);
@@ -218,6 +231,7 @@ public class BankController {
 
         if (excludedDomains.contains(currentDomain)) {
             rerouteCount.incrementAndGet();
+            AgentSpanContext.annotateEnvelope("routing.reroute_count", String.valueOf(rerouteCount.get()));
             observabilityMetrics.recordReroute(currentDomain);
             log.warn("[BankController] L0 routed to excluded domain={}, counting as failed attempt ({}/{})",
                     currentDomain, rerouteCount.get(), maxRerouteAttempts);
@@ -235,6 +249,7 @@ public class BankController {
             }
             excludedDomains.add(currentDomain);
             rerouteCount.incrementAndGet();
+            AgentSpanContext.annotateEnvelope("routing.reroute_count", String.valueOf(rerouteCount.get()));
             observabilityMetrics.recordReroute(currentDomain);
             log.info("[BankController] REROUTE #{}: domain={} excluded, rerouteIntent={}, rerouteHint={}, excluded={}",
                     rerouteCount.get(), currentDomain, chunk.getRerouteIntent(), chunk.getRerouteHint(), excludedDomains);

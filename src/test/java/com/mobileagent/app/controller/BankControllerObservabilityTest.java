@@ -73,7 +73,7 @@ class BankControllerObservabilityTest {
         when(domainServiceRegistry.getHandler("CHAT")).thenReturn(handler);
         when(handler.handle("session-1", "hello"))
                 .thenReturn(Flux.just(StreamChunk.complete("CHAT", "world")));
-        when(turnLifecycleMetrics.instrument(eq("session-1"), any()))
+        when(turnLifecycleMetrics.instrument(any(), any(), any()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
     }
 
@@ -96,7 +96,7 @@ class BankControllerObservabilityTest {
 
         assertThat(output).isNotNull();
         assertThat(response.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
-        verify(turnLifecycleMetrics).instrument(eq("session-1"), any());
+        verify(turnLifecycleMetrics).instrument(eq("session-1"), any(), any());
         verify(metricsRegistry).recordCatalogCounter("AGT-001", 1);
         verify(metricsRegistry).recordCatalogCounter("REL-016", 1);
         verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-001"), anyLong());
@@ -119,7 +119,6 @@ class BankControllerObservabilityTest {
                 response);
 
         assertThat(output).isSameAs(emitter);
-        verify(turnLifecycleMetrics).instrument(eq("session-1"), any());
         verify(sseAdapter).toSse(any(), eq(response));
     }
 
@@ -134,7 +133,7 @@ class BankControllerObservabilityTest {
                 MediaType.TEXT_EVENT_STREAM_VALUE,
                 response);
 
-        verify(turnLifecycleMetrics).instrument(eq("session-1"), any());
+        verifyNoInteractions(turnLifecycleMetrics);
         verifyNoInteractions(domainRouter);
     }
 
@@ -159,7 +158,7 @@ class BankControllerObservabilityTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Flux<StreamChunk>> sourceCaptor = ArgumentCaptor.forClass(Flux.class);
-        verify(turnLifecycleMetrics).instrument(eq("session-1"), sourceCaptor.capture());
+        verify(sseAdapter).toSse(sourceCaptor.capture(), eq(response));
 
         CompletableFuture<Void> subscribeCall = CompletableFuture.runAsync(
                 () -> sourceCaptor.getValue().subscribe());
@@ -220,7 +219,7 @@ class BankControllerObservabilityTest {
         assertThat(json).isNotNull();
         assertThat(json.toString()).contains("聊天服务暂时不可用");
         assertThat(response.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
-        verify(turnLifecycleMetrics).instrument(eq("session-1"), any());
+        verify(turnLifecycleMetrics).instrument(eq("session-1"), any(), any());
         verify(metricsRegistry).recordCatalogCounter("AGT-001", 1);
         verify(metricsRegistry).recordCatalogCounter("REL-016", 1);
         verifyNoInteractions(domainRouter);
@@ -243,7 +242,7 @@ class BankControllerObservabilityTest {
         when(domainServiceRegistry.getHandler("CHAT")).thenReturn(handler);
         when(handler.handle(eq("session-handoff"), any()))
                 .thenReturn(Flux.just(StreamChunk.complete("CHAT", "ok")));
-        when(turnLifecycleMetrics.instrument(eq("session-handoff"), any()))
+        when(turnLifecycleMetrics.instrument(eq("session-handoff"), any(), any()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
 
         MockHttpServletResponse response = new MockHttpServletResponse();

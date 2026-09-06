@@ -43,6 +43,8 @@ class TelemetryRedactionTest {
         // 属技术时间戳，不适用长标识符打码
         assertThat(service.sanitizeSpanAttribute("llm.first_token_time", "1788508446081"))
                 .contains("1788508446081");
+        assertThat(service.sanitizeSpanAttribute("e2e.first_visible_time", "1788508446081"))
+                .contains("1788508446081");
 
         // 非时间戳 key 的长数字（卡号等）仍被打码
         assertThat(service.sanitizeSpanAttribute("session.id", "6222021234567890"))

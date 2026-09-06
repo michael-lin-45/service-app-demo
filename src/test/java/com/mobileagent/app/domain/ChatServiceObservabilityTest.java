@@ -1,0 +1,94 @@
+package com.mobileagent.app.domain;
+
+import java.util.List;
+
+import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.observability.AgentSpanContext;
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.UserMessage;
+import com.mobileagent.app.orchestration.tool.MemoryQueryTool;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class ChatServiceObservabilityTest {
+
+    private InMemorySpanExporter exporter;
+    private OpenTelemetrySdk sdk;
+    private ChatClient chatClient;
+    private MemorySessionStateStoreAdapter sessionStore;
+    private ChatService chatService;
+
+    @BeforeEach
+    void setUp() {
+        GlobalOpenTelemetry.resetForTest();
+        exporter = InMemorySpanExporter.create();
+        SdkTracerProvider tracerProvider = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(exporter))
+                .build();
+        sdk = OpenTelemetrySdk.builder().setTracerProvider(tracerProvider).buildAndRegisterGlobal();
+        chatClient = mock(ChatClient.class, Answers.RETURNS_DEEP_STUBS);
+        sessionStore = mock(MemorySessionStateStoreAdapter.class);
+        when(sessionStore.formatChatHistoryAsMessages(anyString(), anyInt()))
+                .thenReturn(List.of(new UserMessage("昨天聊过")));
+        when(chatClient.prompt()
+                .messages(anyList())
+                .toolCallbacks(any(MemoryQueryTool.class))
+                .toolContext(anyMap())
+                .call()
+                .content()).thenReturn("嗯，确实不错");
+        chatService = new ChatService(chatClient, sessionStore, mock(MemoryQueryTool.class), 10);
+    }
+
+    @AfterEach
+    void tearDown() {
+        AgentSpanContext.clear();
+        sdk.close();
+        exporter.close();
+        GlobalOpenTelemetry.resetForTest();
+    }
+
+    @Test
+    void handleOpensL1ChatServiceAndPassesHistoryAsMessages() {
+        AgentSpanContext.openRouterSpan("L0", "DomainRouter", "sess-1", null, "今天天气不错");
+        chatService.handle("sess-1", "今天天气不错").blockFirst();
+        AgentSpanContext.finishEnvelope("嗯，确实不错");
+
+        List<SpanData> spans = exporter.getFinishedSpanItems();
+        assertThat(spans).extracting(SpanData::getName).contains("L1-ChatService");
+        verify(sessionStore).formatChatHistoryAsMessages("sess-1", 10);
+        verify(chatClient, org.mockito.Mockito.atLeastOnce()).prompt();
+    }
+
+    @Test
+    void handlePassesSystemInMessagesList() {
+        AgentSpanContext.openRouterSpan("L0", "DomainRouter", "sess-1", null, "今天天气不错");
+        chatService.handle("sess-1", "今天天气不错").blockFirst();
+
+        org.mockito.ArgumentCaptor<List> captor = org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(chatClient.prompt(), org.mockito.Mockito.atLeastOnce()).messages(captor.capture());
+        @SuppressWarnings("unchecked")
+        List<org.springframework.ai.chat.messages.Message> sent =
+                captor.getAllValues().get(captor.getAllValues().size() - 1);
+        assertThat(sent.get(0).getMessageType().name()).isEqualTo("SYSTEM");
+        assertThat(sent.get(0).getText()).contains("手机银行助手");
+        assertThat(sent.get(sent.size() - 1).getText()).isEqualTo("今天天气不错");
+    }
+}

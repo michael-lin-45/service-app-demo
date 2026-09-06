@@ -72,14 +72,13 @@ public class SubGraphRouter {
             String systemPrompt = staticRules + "\n\n" + dynamicContext;
 
             long startMs = System.currentTimeMillis();
-            AgentSpanContext spanContext = AgentSpanContext.setWithHeldSpan(
-                    "L1-LLM2", "SubGraphRouter", currentAgent, sessionId, null);
+            AgentSpanContext spanContext = AgentSpanContext.openRouterSpan(
+                    "L1-LLM2", "SubGraphRouter", sessionId, null, userInput);
             String content;
             try {
                 content = chatClient.prompt()
-                        .system(systemPrompt)
-                        .messages(chatHistoryMessages)
-                        .user(userInput)
+                        .messages(com.mobileagent.app.util.ChatPromptComposer.compose(
+                                systemPrompt, chatHistoryMessages, userInput))
                         .call()
                         .content();
             } catch (Exception exception) {

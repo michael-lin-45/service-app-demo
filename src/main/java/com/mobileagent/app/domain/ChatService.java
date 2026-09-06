@@ -5,14 +5,17 @@ import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.orchestration.tool.MemoryQueryTool;
+import com.mobileagent.app.util.ChatPromptComposer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -54,26 +57,23 @@ public class ChatService implements DomainHandler {
         try {
             long startMs = System.currentTimeMillis();
 
-            String chatHistory = globalSessionStore.formatRecentMessages(sessionId, chatMaxPairs);
+            List<Message> history = globalSessionStore.formatChatHistoryAsMessages(sessionId, chatMaxPairs);
+            List<Message> promptMessages = ChatPromptComposer.compose(SYSTEM_PROMPT, history, userInput);
 
-            var promptBuilder = chatChatClient.prompt()
-                    .system(SYSTEM_PROMPT)
-                    .toolCallbacks(memoryQueryTool)
-                    .toolContext(Map.of("sessionId", sessionId));
-
-            if (!chatHistory.equals("(无历史对话)")) {
-                promptBuilder = promptBuilder.user(
-                        "===对话历史(参考)===\n" + chatHistory + "\n===历史结束===\n\n用户当前消息: " + userInput);
-            } else {
-                promptBuilder = promptBuilder.user(userInput);
-            }
-
-            AgentSpanContext spanContext = AgentSpanContext.set("L1", "ChatService", "CHAT", sessionId, null);
+            AgentSpanContext spanContext = AgentSpanContext.openRouterSpan(
+                    "L1", "ChatService", sessionId, null, userInput);
             String content;
             try {
-                content = promptBuilder.call().content();
-            } finally {
-                AgentSpanContext.clear();
+                content = chatChatClient.prompt()
+                        .messages(promptMessages)
+                        .toolCallbacks(memoryQueryTool)
+                        .toolContext(Map.of("sessionId", sessionId))
+                        .call()
+                        .content();
+                spanContext.commitIntent("CHAT", Map.of("routing.mode", "llm"));
+            } catch (Exception e) {
+                spanContext.commitIntent("CHAT", Map.of("routing.mode", "llm_error"));
+                throw e;
             }
             long elapsedMs = System.currentTimeMillis() - startMs;
             log.info("[ChatService] LLM call completed in {}ms", elapsedMs);

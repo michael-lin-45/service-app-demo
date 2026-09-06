@@ -40,7 +40,7 @@ class TurnLifecycleMetricsTest {
         Flux<StreamChunk> instrumented = lifecycle.instrument("session-1", Flux.just(
                 StreamChunk.think("WEALTH", "正在分析"),
                 StreamChunk.chunk("WEALTH", "可见答案"),
-                StreamChunk.streamingDone("WEALTH")));
+                StreamChunk.streamingDone("WEALTH")), TurnLifecycleMetrics.Transport.SSE);
 
         StepVerifier.create(instrumented)
                 .expectNextCount(3)
@@ -90,7 +90,8 @@ class TurnLifecycleMetricsTest {
 
         StepVerifier.create(lifecycle.instrument(
                         "session-logical-error",
-                        Flux.just(StreamChunk.error("safe user-facing error"))))
+                        Flux.just(StreamChunk.error("safe user-facing error")),
+                        TurnLifecycleMetrics.Transport.SSE))
                 .expectNextCount(1)
                 .verifyComplete();
 
@@ -106,7 +107,7 @@ class TurnLifecycleMetricsTest {
                 metricsRegistry,
                 clock(2_000, 2_075));
 
-        StepVerifier.create(lifecycle.instrument("session-3", Flux.never()))
+        StepVerifier.create(lifecycle.instrument("session-3", Flux.never(), TurnLifecycleMetrics.Transport.SSE))
                 .thenCancel()
                 .verify();
 
@@ -127,13 +128,32 @@ class TurnLifecycleMetricsTest {
         StepVerifier.create(lifecycle.instrument("session-4", Flux.just(
                         StreamChunk.think("CHAT", "内部思考"),
                         StreamChunk.thinkingDone("CHAT"),
-                        StreamChunk.reroute("WEALTH", "内部信号"))))
+                        StreamChunk.reroute("WEALTH", "内部信号")), TurnLifecycleMetrics.Transport.SSE))
                 .expectNextCount(3)
                 .verifyComplete();
 
         verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-003"), anyLong());
         verify(metricsRegistry, times(1)).recordCatalogDuration(
                 "RUN-002", 70, "result", "completed");
+    }
+
+    @Test
+    void jsonRecordsRun003AtFluxCompleteNotFirstChunk() {
+        TurnLifecycleMetrics lifecycle = new TurnLifecycleMetrics(
+                metricsRegistry,
+                clock(100, 250));
+
+        StepVerifier.create(lifecycle.instrument("session-json", Flux.just(
+                        StreamChunk.chunk("CHAT", "可见答案"),
+                        StreamChunk.complete("CHAT", "全文")),
+                TurnLifecycleMetrics.Transport.JSON))
+                .expectNextCount(2)
+                .verifyComplete();
+
+        verify(metricsRegistry).recordCatalogDuration("RUN-003", 150);
+        verify(metricsRegistry).recordCatalogDuration(
+                "RUN-002", 150, "result", "completed");
+        verify(metricsRegistry, never()).recordCatalogDuration("RUN-003", 40);
     }
 
     @Test

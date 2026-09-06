@@ -14,13 +14,17 @@ import java.util.function.LongSupplier;
 /**
  * Records one server-side turn lifecycle for both JSON and SSE consumers.
  *
- * <p>The wrapper is deliberately transport-neutral: each subscription opens one
- * active turn and closes it exactly once on completion, error, or cancellation.
- * Client E2E timing (RUN-001) and authoritative business/Skill facts do not
- * belong here.</p>
+ * <p>RUN-003 (E2E first visible) is transport-aware: SSE records at the first
+ * user-visible chunk; JSON records when the flux completes (full response).
+ * The timestamp is written onto the L0 envelope span, not the current LLM span.</p>
  */
 @Component
 public class TurnLifecycleMetrics {
+
+    public enum Transport {
+        SSE,
+        JSON
+    }
 
     private final MetricsRegistry metricsRegistry;
     private final LongSupplier currentTimeMillis;
@@ -37,7 +41,12 @@ public class TurnLifecycleMetrics {
     }
 
     public Flux<StreamChunk> instrument(String sessionId, Flux<StreamChunk> source) {
+        return instrument(sessionId, source, Transport.SSE);
+    }
+
+    public Flux<StreamChunk> instrument(String sessionId, Flux<StreamChunk> source, Transport transport) {
         Objects.requireNonNull(source, "source");
+        Transport mode = transport == null ? Transport.SSE : transport;
         return Flux.defer(() -> {
             long startedAt = currentTimeMillis.getAsLong();
             AtomicBoolean firstVisibleRecorded = new AtomicBoolean();
@@ -52,10 +61,12 @@ public class TurnLifecycleMetrics {
                         if (chunk != null && chunk.getType() == com.mobileagent.app.data.ChunkType.ERROR) {
                             logicalErrorObserved.set(true);
                         }
-                        recordFirstVisible(startedAt, firstVisibleRecorded, chunk);
+                        if (mode == Transport.SSE) {
+                            recordFirstVisible(startedAt, firstVisibleRecorded, chunk);
+                        }
                     })
                     .doFinally(signal -> closeTurn(
-                            startedAt, closed, logicalErrorObserved.get(), signal));
+                            startedAt, closed, firstVisibleRecorded, logicalErrorObserved.get(), signal, mode));
         });
     }
 
@@ -65,14 +76,17 @@ public class TurnLifecycleMetrics {
         if (!isUserVisible(chunk) || !recorded.compareAndSet(false, true)) {
             return;
         }
-        metricsRegistry.recordCatalogDuration(
-                "RUN-003", elapsedSince(startedAt));
+        long now = currentTimeMillis.getAsLong();
+        metricsRegistry.recordCatalogDuration("RUN-003", Math.max(0, now - startedAt));
+        AgentSpanContext.recordE2eFirstVisible(now);
     }
 
     private void closeTurn(long startedAt,
                            AtomicBoolean closed,
+                           AtomicBoolean firstVisibleRecorded,
                            boolean logicalErrorObserved,
-                           SignalType signal) {
+                           SignalType signal,
+                           Transport mode) {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
@@ -81,6 +95,12 @@ public class TurnLifecycleMetrics {
         metricsRegistry.setCatalogGauge("RUN-017", active);
 
         long elapsed = elapsedSince(startedAt);
+        if (mode == Transport.JSON
+                && signal != SignalType.CANCEL
+                && firstVisibleRecorded.compareAndSet(false, true)) {
+            metricsRegistry.recordCatalogDuration("RUN-003", elapsed);
+            AgentSpanContext.recordE2eFirstVisible(startedAt + elapsed);
+        }
         metricsRegistry.recordCatalogDuration(
                 "RUN-002", elapsed, "result", result(logicalErrorObserved, signal));
     }

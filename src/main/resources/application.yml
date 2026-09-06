@@ -435,10 +435,10 @@ orchestration:
 observability:
   trace:
     enabled: true
-    # v1.3 D1 治理通道：开启时 ObsChatModel 在 GEN_AI span 写入 ai.io.prompt/ai.io.response
-    # （完整提示词与上下文原文，>8192 字符截断）。生产环境需审批后开启（CFG-002）。
-    include-prompt: false
-    include-completion: false
+    # v1.3 D1 治理通道：ObsChatModel 在 GEN_AI span 写入 ai.io.prompt/ai.io.response。
+    # Demo 采集始终开（与脱敏开关解耦）。Java 无绑定默认仍 false。
+    include-prompt: true
+    include-completion: true
 
 # ==================== 转账HTTP API配置 ====================
 # 转账L2子图改造为HTTP代理模式，通过此配置指定后端API地址和请求参数
