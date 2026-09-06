@@ -3,11 +3,11 @@ package com.mobileagent.app.workflow;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
+import com.mobileagent.app.tools.ScriptProcessSupport;
+
+import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 脚本执行工具——确定性节点调用 Python 脚本的统一入口。
@@ -35,38 +35,27 @@ public class ScriptExecutor {
     public ScriptResult execute(String scriptPath, String... args) {
         long startTime = System.currentTimeMillis();
         String action = extractAction(args);
-        // 构建命令
-        ProcessBuilder pb = new ProcessBuilder("cmd", "/c", "python", scriptPath);
-        for (String arg : args) {
-            pb.command().add(arg);
+        List<String> argv;
+        try {
+            argv = ScriptProcessSupport.pythonArgv(scriptPath, args, Path.of(projectRoot));
+        } catch (ScriptProcessSupport.RejectedException e) {
+            return ScriptResult.error("REJECTED", e.getMessage());
         }
+        ProcessBuilder pb = new ProcessBuilder(argv);
         pb.directory(new java.io.File(projectRoot));
-        pb.redirectErrorStream(true);
         pb.environment().put("PYTHONIOENCODING", "utf-8");
         pb.environment().put("PYTHONUTF8", "1");
 
         try {
-            log.info("[ScriptExecutor] Running: python {} {} (action={})", scriptPath, String.join(" ", args), action);
-            Process process = pb.start();
-
-            StringBuilder output = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    output.append(line).append("\n");
-                }
-            }
-
-            boolean finished = process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            if (!finished) {
-                process.destroyForcibly();
+            log.info("[ScriptExecutor] Running: {} (action={})", String.join(" ", argv), action);
+            ScriptProcessSupport.Execution execution = ScriptProcessSupport.execute(pb, TIMEOUT_SECONDS);
+            if (execution.timedOut()) {
                 log.error("[ScriptExecutor] Timeout after {}s: {}", TIMEOUT_SECONDS, scriptPath);
                 return ScriptResult.error("TIMEOUT", "脚本执行超时");
             }
 
-            int exitCode = process.exitValue();
-            String rawOutput = output.toString().trim();
+            int exitCode = execution.exitCode();
+            String rawOutput = execution.output();
             if (exitCode != 0) {
                 log.warn("[ScriptExecutor] Exit code {}: {}", exitCode, rawOutput);
                 return ScriptResult.error("SCRIPT_ERROR", "脚本退出码 " + exitCode + ": " + rawOutput);

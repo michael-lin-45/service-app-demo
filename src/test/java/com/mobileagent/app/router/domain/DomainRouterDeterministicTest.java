@@ -85,6 +85,12 @@ class DomainRouterDeterministicTest {
     }
 
     @Test
+    void loanKeywordRoutesToUnsupportedWithoutCallingTheModel() {
+        assertThat(router.route("s1", "我想贷款", Set.of()).domain()).isEqualTo("UNSUPPORTED");
+        verify(chatClient, never()).prompt();
+    }
+
+    @Test
     void shortAnswerUsesLastDomainWithoutCallingTheModel() {
         when(sessionStore.getLastDomain("s1")).thenReturn("TRANSFER");
 

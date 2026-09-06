@@ -5,7 +5,7 @@ import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.infrastructure.SseOutputAdapter;
-import com.mobileagent.app.observability.AgentSpanContext;
+import com.mobileagent.app.observability.AgentSpanScope;
 import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.observability.MetricsRegistry;
@@ -121,10 +121,8 @@ public class BankController {
 
         Flux<StreamChunk> source = isForceErrorTurn(userInput)
                 ? Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试"))
-                : Flux.defer(() -> {
-                    AgentSpanContext.set("L0", "BankController", null, sessionId, userId);
-                    return buildChatPipeline(sessionId, userInput, userId);
-                })
+                : AgentSpanScope.wrapL0(sessionId, userId,
+                        () -> buildChatPipeline(sessionId, userInput, userId))
                         .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
         Flux<StreamChunk> pipeline = turnLifecycleMetrics.instrument(sessionId, source);
 

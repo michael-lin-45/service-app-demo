@@ -5,10 +5,8 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
 import org.springframework.ai.tool.definition.ToolDefinition;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
-import java.util.concurrent.TimeUnit;
+import java.nio.file.Path;
+import java.util.List;
 
 /**
  * 通用脚本执行工具 — 供 SKILL 步骤的 ReactAgent 调用，执行外部脚本获取数据。
@@ -71,53 +69,25 @@ public class ExecuteScriptTool implements ToolCallback {
             return "错误：未提供要执行的命令";
         }
 
-        // 安全检查：只允许 python 命令
-        String trimmed = command.trim();
-        if (!trimmed.startsWith("python ") && !trimmed.startsWith("python3 ")) {
-            return "错误：只允许执行 python 命令，收到: " + trimmed;
-        }
-
-        // 提取脚本路径，检查必须在 scripts/ 下
-        String[] parts = trimmed.split("\\s+", 3);
-        String scriptPath = parts.length > 1 ? parts[1] : "";
-        if (!scriptPath.replace('\\', '/').contains("scripts/")) {
-            return "错误：脚本路径必须在 scripts/ 目录下，收到: " + scriptPath;
-        }
-
         try {
-            ProcessBuilder pb = new ProcessBuilder("cmd", "/c", trimmed);
+            List<String> argv = ScriptProcessSupport.parsePythonCommand(command, Path.of(projectRoot));
+            ProcessBuilder pb = new ProcessBuilder(argv);
             pb.directory(new java.io.File(projectRoot));
-            pb.redirectErrorStream(true);
             pb.environment().put("PYTHONIOENCODING", "utf-8");
-
-            Process process = pb.start();
-
-            StringBuilder output = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    output.append(line).append("\n");
-                }
-            }
-
-            boolean finished = process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            if (!finished) {
-                process.destroyForcibly();
+            ScriptProcessSupport.Execution execution = ScriptProcessSupport.execute(pb, TIMEOUT_SECONDS);
+            if (execution.timedOut()) {
                 return "错误：脚本执行超时（" + TIMEOUT_SECONDS + "秒），已终止";
             }
-
-            int exitCode = process.exitValue();
-            if (exitCode != 0) {
-                log.warn("[ExecuteScriptTool] Script exited with code {}: {}", exitCode, trimmed);
-                return "脚本执行失败（退出码 " + exitCode + "）: " + output.toString().trim();
+            if (execution.exitCode() != 0) {
+                log.warn("[ExecuteScriptTool] Script exited with code {}: {}", execution.exitCode(), argv);
+                return "脚本执行失败（退出码 " + execution.exitCode() + "）: " + execution.output();
             }
-
-            String result = output.toString().trim();
+            String result = execution.output();
             log.info("[ExecuteScriptTool] Script output ({} chars): {}", result.length(),
                 result.length() > 200 ? result.substring(0, 200) + "..." : result);
             return result;
-
+        } catch (ScriptProcessSupport.RejectedException e) {
+            return "错误：" + e.getMessage();
         } catch (Exception e) {
             log.error("[ExecuteScriptTool] Execution failed", e);
             return "脚本执行异常: " + e.getMessage();
