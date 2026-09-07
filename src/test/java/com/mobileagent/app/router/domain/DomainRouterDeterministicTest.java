@@ -9,6 +9,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -97,6 +99,13 @@ class DomainRouterDeterministicTest {
     }
 
     @Test
+    void balanceThenWealthPurchaseRoutesToOrchestration() {
+        assertThat(router.route("s1", "先查询余额，然后再买1万的汇添富理财产品。", Set.of()).domain())
+                .isEqualTo("ORCHESTRATION");
+        verify(chatClient, never()).prompt();
+    }
+
+    @Test
     void wealthPlanningRoutesToOrchestration() {
         assertThat(router.route("s1", "帮我做一个理财规划", Set.of()).domain())
                 .isEqualTo("ORCHESTRATION");
@@ -112,11 +121,41 @@ class DomainRouterDeterministicTest {
         verify(chatClient, never()).prompt();
     }
 
+    @Test
+    void slotFillAfterAssistantQuestionStaysOnLastDomainWithoutCallingTheModel() {
+        when(sessionStore.getLastDomain("s1")).thenReturn("TRANSFER");
+        when(sessionStore.formatChatHistoryAsMessages(eq("s1"), anyInt())).thenReturn(List.of(
+                new UserMessage("我要转账"),
+                new AssistantMessage("请问您要转给谁？")));
+
+        DomainRouter.DomainResult result = router.route("s1", "奥特曼", Set.of());
+
+        assertThat(result.domain()).isEqualTo("TRANSFER");
+        assertThat(result.rawResponse()).isEqualTo("DETERMINISTIC:slot_fill");
+        verify(chatClient, never()).prompt();
+    }
+
+    @Test
+    void llmOrchestrationOnSlotLikeInputIsCoercedToLastDomain() {
+        when(sessionStore.getLastDomain("s1")).thenReturn("TRANSFER");
+        when(sessionStore.formatChatHistoryAsMessages(eq("s1"), anyInt())).thenReturn(List.of(
+                new UserMessage("我要转账")));
+        when(chatClient.prompt()
+                .messages(anyList())
+                .call()
+                .content()).thenReturn("{\"domain\":\"ORCHESTRATION\"}");
+
+        DomainRouter.DomainResult result = router.route("s1", "奥特曼", Set.of());
+
+        assertThat(result.domain()).isEqualTo("TRANSFER");
+        assertThat(result.rawResponse()).isEqualTo("LLM:coerced_from_orchestration");
+    }
+
     private static SubGraphProperties routingProperties() {
         SubGraphProperties properties = new SubGraphProperties();
         Map<String, SubGraphProperties.DomainProps> domains = new LinkedHashMap<>();
         domains.put("TRANSFER", domain("转账", "转给"));
-        domains.put("BILL", domain("账单", "支出"));
+        domains.put("BILL", domain("账单", "支出", "余额"));
         domains.put("WEALTH", domain("理财", "基金"));
         domains.put("UNSUPPORTED", domain("贷款"));
         properties.setDomains(domains);

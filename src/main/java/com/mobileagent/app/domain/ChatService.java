@@ -51,6 +51,9 @@ public class ChatService implements DomainHandler {
                 userInput == null ? 0 : userInput.length());
 
         if (HandoffKeyword.matches(userInput)) {
+            AgentSpanContext spanContext = AgentSpanContext.openRouterSpan(
+                    "L1", "ChatService", sessionId, null, userInput);
+            spanContext.commitIntent("CHAT", Map.of("routing.mode", "keyword_handoff"));
             return Flux.just(StreamChunk.complete("CHAT", HandoffKeyword.HANDSHAKE_REPLY));
         }
 

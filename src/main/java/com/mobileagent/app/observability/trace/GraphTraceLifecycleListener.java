@@ -1,8 +1,10 @@
 package com.mobileagent.app.observability.trace;
 
+import java.util.Collection;
 import java.util.Deque;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 
@@ -26,16 +28,16 @@ import io.opentelemetry.context.Scope;
  * Safe Graph lifecycle tracing for one compiled graph.
  *
  * <p>Identifiers and outcomes are always written. Compact business state
- * ({@code transfer.*}, {@code _latestUserInput}, …) is projected into governed
- * {@code ai.io.prompt}/{@code ai.io.response} (and {@code graph.node.input/output})
- * so Inspector can show node I/O. Full graph state dump remains gated by
- * {@code include-graph-state} (not used here).</p>
+ * is projected via {@link GraphNodeIoProjection} into governed
+ * {@code ai.io.prompt}/{@code ai.io.response} (and {@code graph.node.input/output}).
+ * Covers every L2 graph: protocol IO ({@code _latestUserInput}/{@code _outputContent}/
+ * {@code _summaryContent}/…) plus each graph's {@code registerCustomKeys}.
+ * Full graph state dump remains gated by {@code include-graph-state} (not used here).</p>
  */
 public final class GraphTraceLifecycleListener implements GraphLifecycleListener {
 
     private static final String START = "__START__";
     private static final String END = "__END__";
-    private static final int GOVERNED_CONTENT_MAX_CHARS = 8192;
     private static final RedactingObservationHandler SAFE_ATTRIBUTES =
             new RedactingObservationHandler(
                     new RedactionService(DataClassificationPolicy.bankDefaults()));
@@ -64,17 +66,30 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
         return new GraphTraceLifecycleListener(resolved, graphId);
     }
 
+    /** L2 图编译时把 KeyStrategy 业务键并入节点 IO 白名单。 */
+    public static void registerGraphIoKeys(Collection<String> keys) {
+        GraphNodeIoProjection.registerGraphKeys(keys);
+    }
+
     public static void finishInstalledListeners(
             CompiledGraph graph,
             Map<String, Object> state,
             String outcome) {
+        finishInstalledListeners(graph, state, outcome, null);
+    }
+
+    public static void finishInstalledListeners(
+            CompiledGraph graph,
+            Map<String, Object> state,
+            String outcome,
+            String nextNode) {
         if (graph == null || state == null) {
             return;
         }
         graph.compileConfig.lifecycleListeners().stream()
                 .filter(GraphTraceLifecycleListener.class::isInstance)
                 .map(GraphTraceLifecycleListener.class::cast)
-                .forEach(listener -> listener.finish(state, outcome));
+                .forEach(listener -> listener.finish(state, outcome, nextNode));
     }
 
     @Override
@@ -108,6 +123,7 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
         writeGovernedIo(nodeSpan, "ai.io.prompt", "graph.node.input", compactStateJson(state));
         run.nodes.computeIfAbsent(nodeId, ignored -> new ConcurrentLinkedDeque<>())
                 .addLast(new NodeTrace(nodeSpan, scope, true));
+        run.seenNodes.add(nodeId);
     }
 
     @Override
@@ -144,7 +160,7 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
                 closeAndEnd(node);
             }
         }
-        finish(state, "FAILED", error);
+        finish(state, "FAILED", error, null);
     }
 
     @Override
@@ -156,7 +172,11 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
 
     /** Ends a run after normal completion, interruption or a failed terminal check. Idempotent. */
     public void finish(Map<String, Object> state, String outcome) {
-        finish(state, outcome, null);
+        finish(state, outcome, null, null);
+    }
+
+    public void finish(Map<String, Object> state, String outcome, String nextNode) {
+        finish(state, outcome, null, nextNode);
     }
 
     public String graphId() {
@@ -172,7 +192,7 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
                 .setAttribute("graph.run.id", executionId)
                 .setAttribute("graph.start.node", startNode == null ? START : startNode)
                 .startSpan();
-        // 0906 P1-1：图定义快照随 Run 存档（B-3 解法）。governed 通道（8192 预算，同 ai.io.*），
+        // 0906 P1-1：图定义快照随 Run 存档（B-3 解法）。governed 通道（graph.definition 仍 8192），
         // 结构化技术数据、不含用户内容；注册表缺失（未注册/导出失败）时不写，前端降级执行链。
         String definition = GraphDefinitionRegistry.definitionJsonOf(graphId);
         if (definition != null) {
@@ -193,7 +213,8 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
         return Context.current();
     }
 
-    private void finish(Map<String, Object> state, String outcome, Throwable error) {
+    private void finish(Map<String, Object> state, String outcome, Throwable error, String nextNode) {
+        // nextNode = interruptBefore 暂停点；节点体未执行，故意不补 GRAPH_NODE span。
         String executionId = executionId(state);
         if (executionId == null) {
             return;
@@ -249,8 +270,8 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
             return;
         }
         String text = json;
-        if (text.length() > GOVERNED_CONTENT_MAX_CHARS) {
-            text = text.substring(0, GOVERNED_CONTENT_MAX_CHARS) + "…[truncated]";
+        if (text.length() > AgentSpanContext.GOVERNED_CONTENT_MAX_CHARS) {
+            text = text.substring(0, AgentSpanContext.GOVERNED_CONTENT_MAX_CHARS) + "…[truncated]";
         }
         span.setAttribute(ioKey, text);
         span.setAttribute(aliasKey, text);
@@ -281,21 +302,10 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
     }
 
     private static boolean includeStateKey(String key) {
-        if (key == null || key.isBlank()) {
+        if (key != null && key.equals(GraphLifecycleListener.EXECUTION_ID_KEY)) {
             return false;
         }
-        if (key.equals(GraphLifecycleListener.EXECUTION_ID_KEY) || key.startsWith("__")) {
-            return false;
-        }
-        if ("_latestUserInput".equals(key)
-                || "receiver".equals(key)
-                || "amount".equals(key)
-                || "purpose".equals(key)) {
-            return true;
-        }
-        return key.startsWith("transfer.")
-                || key.startsWith("bill.")
-                || key.startsWith("wealth.");
+        return GraphNodeIoProjection.include(key);
     }
 
     private static String renderCompactValue(Object value) {
@@ -305,11 +315,33 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
         if (value instanceof Number || value instanceof Boolean) {
             return String.valueOf(value);
         }
+        if (value instanceof Map<?, ?> map) {
+            return renderNestedMap(map);
+        }
         String text = String.valueOf(value);
         if (text.length() > 500) {
             text = text.substring(0, 500) + "…";
         }
         return "\"" + escapeJson(text) + "\"";
+    }
+
+    /** 嵌套 Map（如 _extractResult）原样序列化，不再按图节点白名单过滤内部字段。 */
+    private static String renderNestedMap(Map<?, ?> map) {
+        StringBuilder sb = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (entry.getKey() == null) {
+                continue;
+            }
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append('"').append(escapeJson(String.valueOf(entry.getKey()))).append("\":")
+                    .append(renderCompactValue(entry.getValue()));
+        }
+        sb.append('}');
+        return sb.toString();
     }
 
     private static String escapeJson(String value) {
@@ -360,6 +392,7 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
 
         private final Span span;
         private final Map<String, Deque<NodeTrace>> nodes = new ConcurrentHashMap<>();
+        private final Set<String> seenNodes = ConcurrentHashMap.newKeySet();
 
         private RunTrace(Span span) {
             this.span = span;

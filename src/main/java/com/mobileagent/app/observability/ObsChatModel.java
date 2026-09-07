@@ -87,8 +87,6 @@ public class ObsChatModel implements ChatModel {
     private final boolean includeCompletionContent;
     private final MetricsRegistry metricsRegistry;
 
-    /** 原文截断上限（与观测后端日志截断口径一致）。 */
-    private static final int GOVERNED_CONTENT_MAX_CHARS = 8192;
     private static volatile io.opentelemetry.api.trace.Tracer tracer;
 
     public static void installTracer(io.opentelemetry.api.trace.Tracer installed) {
@@ -629,15 +627,12 @@ public class ObsChatModel implements ChatModel {
      *
      * 与 setSpanAttribute 的区别：ai.io.prompt / ai.io.response 键命中 DataClassificationPolicy
      * 的 fail-closed 拒绝（prompt|response 模式），此处是显式的产品决策通道——开关由配置治理
-     * （DEMO 开启、生产默认关闭且受 CFG-002 审批约束），超长截断与日志口径一致。
+     * （DEMO 开启、生产默认关闭且受 CFG-002 审批约束），超长截断见
+     * {@link AgentSpanContext#GOVERNED_CONTENT_MAX_CHARS}（产品口径，非 Spring AI）。
      */
     private void setGovernedContent(io.opentelemetry.api.trace.Span span, String key, String value) {
         try {
-            String text = value == null ? "" : value;
-            if (text.length() > GOVERNED_CONTENT_MAX_CHARS) {
-                text = text.substring(0, GOVERNED_CONTENT_MAX_CHARS) + "…[truncated]";
-            }
-            span.setAttribute(key, text);
+            span.setAttribute(key, AgentSpanContext.clipGovernedContent(value));
         } catch (Exception e) {
             log.debug("[ObsChatModel] Failed to set governed content: key={}, errorType={}",
                     key, e.getClass().getSimpleName());
@@ -647,10 +642,11 @@ public class ObsChatModel implements ChatModel {
     /**
      * v1.3 D1：Prompt 序列化为可读原文——每条消息一行 `[role] text`，
      * 系统提示词/上下文/用户输入全部可见，供提示词定位与优化。
+     * 报文角色只有 SYSTEM / USER / ASSISTANT / TOOL；前端把中间历史标成「历史对话」。
      */
     private String promptToText(Prompt prompt) {
         if (prompt == null) {
-            return "";
+            return appendUserFallback("");
         }
         StringBuilder sb = new StringBuilder();
         boolean wroteSystem = false;
@@ -663,17 +659,43 @@ public class ObsChatModel implements ChatModel {
         } catch (Exception ignored) {
             // 部分版本 getSystemMessage 可能抛错，回退 instructions
         }
-        if (prompt.getInstructions() == null) {
-            return sb.toString();
+        if (prompt.getInstructions() != null) {
+            for (org.springframework.ai.chat.messages.Message message : prompt.getInstructions()) {
+                if (message == null) continue;
+                String role = message.getMessageType() != null
+                        ? message.getMessageType().name() : "UNKNOWN";
+                if (wroteSystem && "SYSTEM".equalsIgnoreCase(role)) continue;
+                String body = nullToEmpty(message.getText());
+                if (body.isBlank() && !"USER".equalsIgnoreCase(role)) continue;
+                sb.append('[').append(role).append("] ").append(body).append('\n');
+            }
         }
-        for (org.springframework.ai.chat.messages.Message message : prompt.getInstructions()) {
-            if (message == null) continue;
-            String role = message.getMessageType() != null
-                    ? message.getMessageType().name() : "UNKNOWN";
-            if (wroteSystem && "SYSTEM".equalsIgnoreCase(role)) continue;
-            sb.append('[').append(role).append("] ").append(nullToEmpty(message.getText())).append('\n');
+        return appendUserFallback(sb.toString());
+    }
+
+    private static String appendUserFallback(String serialized) {
+        String text = serialized == null ? "" : serialized;
+        String fallback = AgentSpanContext.currentUserInput();
+        if (fallback == null || fallback.isBlank()) {
+            return text;
         }
-        return sb.toString();
+        if (lastUserBlockEquals(text, fallback)) {
+            return text;
+        }
+        return text + "[USER] " + fallback + '\n';
+    }
+
+    static boolean lastUserBlockEquals(String text, String user) {
+        if (text == null || user == null) {
+            return false;
+        }
+        int idx = text.lastIndexOf("[USER] ");
+        if (idx < 0) {
+            return false;
+        }
+        String block = text.substring(idx + 7).strip();
+        String want = user.strip();
+        return block.equals(want) || block.startsWith(want + "\n");
     }
 
     private static String nullToEmpty(String value) {

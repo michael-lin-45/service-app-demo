@@ -18,6 +18,7 @@ import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepThreadMapHelper;
 import com.mobileagent.app.util.JsonParseUtils;
 import com.mobileagent.app.util.TemplateUtils;
+import com.mobileagent.app.util.ChatPromptComposer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -176,7 +177,7 @@ public class WaitingUserDecomposer {
 
             long startMs = System.currentTimeMillis();
             String content = decomposeChatClient.prompt()
-                .user(prompt)
+                .messages(ChatPromptComposer.fromTemplateWithUser(prompt, userInput).getInstructions())
                 .call()
                 .content();
             long elapsedMs = System.currentTimeMillis() - startMs;

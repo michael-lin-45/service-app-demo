@@ -10,6 +10,8 @@ import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
+import com.mobileagent.app.observability.AgentSpanContext;
+import com.mobileagent.app.util.ChatPromptComposer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
@@ -202,9 +204,10 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
         result.put("_isFinal", true);
 
         try {
-            String prompt = buildWealthInterpretPrompt(productName);
+            String system = buildWealthInterpretSystemPrompt(productName);
+            String userTurn = resolveInterpretUserTurn(state, productName);
             Flux<ChatResponse> responseFlux = wealthInterpretChatClient.prompt()
-                    .user(prompt)
+                    .messages(ChatPromptComposer.compose(system, userTurn))
                     .stream()
                     .chatResponse();
 
@@ -224,9 +227,9 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
     }
 
     /**
-     * 构建理财产品解读prompt — 引导LLM生成详细的、结构化的产品解读
+     * 解读规则走 SYSTEM；用户原话走 USER。禁止整段塞进 {@code .user()}。
      */
-    private String buildWealthInterpretPrompt(String productName) {
+    static String buildWealthInterpretSystemPrompt(String productName) {
         return """
             你是一位专业的银行理财产品分析师，请为用户详细解读以下理财产品。
 
@@ -246,6 +249,21 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
             如果不确定具体数据，请基于产品名称给出合理的分析框架和参考范围。
             字数控制在200个以内
             """.formatted(productName);
+    }
+
+    String resolveInterpretUserTurn(OverAllState state, String productName) {
+        String latest = getLatestInput(state);
+        if (latest != null && !latest.isBlank()) {
+            return latest;
+        }
+        String ctx = AgentSpanContext.currentUserInput();
+        if (ctx != null && !ctx.isBlank()) {
+            return ctx;
+        }
+        if (productName != null && !productName.isBlank()) {
+            return "请解读理财产品：" + productName;
+        }
+        return "请解读该理财产品";
     }
 
     // ==================== SubAgent数据快照 ====================

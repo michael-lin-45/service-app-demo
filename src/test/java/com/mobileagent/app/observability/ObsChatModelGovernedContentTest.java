@@ -1,6 +1,7 @@
 package com.mobileagent.app.observability;
 
 import java.util.List;
+import java.util.Map;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.opentelemetry.api.GlobalOpenTelemetry;
@@ -58,6 +59,7 @@ class ObsChatModelGovernedContentTest {
 
     @AfterEach
     void tearDown() {
+        AgentSpanContext.clear();
         meterRegistry.close();
         sdk.close();
         exporter.close();
@@ -245,6 +247,94 @@ class ObsChatModelGovernedContentTest {
         SpanData span = onlyFinishedSpan();
         assertThat(span.getName()).isEqualTo("extractParams-LLM:qwen3-30b-a3b");
         assertThat(span.getName()).doesNotContain("L0:");
+    }
+
+    @Test
+    void promptToTextKeepsUserWhenSystemExceedsGovernedBudget() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse response = mock(ChatResponse.class);
+        Generation generation = mock(Generation.class);
+        AssistantMessage output = mock(AssistantMessage.class);
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        when(response.getResult()).thenReturn(generation);
+        when(generation.getOutput()).thenReturn(output);
+        when(output.getText()).thenReturn("ok");
+
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "test-model", "L0", "DomainRouter",
+                true, false);
+        String hugeSystem = "规则".repeat(20000);
+        model.call(new Prompt(List.of(
+                new SystemMessage(hugeSystem),
+                new UserMessage("我想转账"))));
+
+        SpanData span = onlyFinishedSpan();
+        String prompt = span.getAttributes().get(AttributeKey.stringKey("ai.io.prompt"));
+        assertThat(prompt).contains("[USER]").contains("我想转账");
+        assertThat(prompt).contains("truncated");
+    }
+
+    @Test
+    void promptToTextFillsUserFromRouterContextWhenPromptLacksUser() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse response = mock(ChatResponse.class);
+        Generation generation = mock(Generation.class);
+        AssistantMessage output = mock(AssistantMessage.class);
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        when(response.getResult()).thenReturn(generation);
+        when(generation.getOutput()).thenReturn(output);
+        when(output.getText()).thenReturn("ok");
+
+        AgentSpanContext ctx = AgentSpanContext.openRouterSpan(
+                "L0", "DomainRouter", "sess-1", null, "我想转账");
+        try {
+            ObsChatModel model = new ObsChatModel(
+                    delegate, meterRegistry, "test-model", "L0", "DomainRouter",
+                    true, false);
+            model.call(new Prompt(List.of(new SystemMessage("你是银行助手"))));
+        } finally {
+            ctx.commitIntent("TRANSFER", Map.of());
+        }
+
+        SpanData llm = exporter.getFinishedSpanItems().stream()
+                .filter(s -> s.getName().contains("LLM"))
+                .findFirst()
+                .orElseThrow();
+        String prompt = llm.getAttributes().get(AttributeKey.stringKey("ai.io.prompt"));
+        assertThat(prompt).contains("[SYSTEM]").contains("银行助手");
+        assertThat(prompt).contains("[USER]").contains("我想转账");
+    }
+
+    @Test
+    void promptToTextStillFillsUserWhenInstructionsWereDumpedIntoUser() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse response = mock(ChatResponse.class);
+        Generation generation = mock(Generation.class);
+        AssistantMessage output = mock(AssistantMessage.class);
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        when(response.getResult()).thenReturn(generation);
+        when(generation.getOutput()).thenReturn(output);
+        when(output.getText()).thenReturn("ok");
+
+        AgentSpanContext ctx = AgentSpanContext.openRouterSpan(
+                "L2", "WealthInterpret", "sess-1", null, "对比一下稳利宝");
+        try {
+            ObsChatModel model = new ObsChatModel(
+                    delegate, meterRegistry, "test-model", "L2", "WealthInterpret",
+                    true, false);
+            model.call(new Prompt(List.of(new UserMessage(
+                    "你是一位专业的银行理财产品分析师，请为用户详细解读以下理财产品。"))));
+        } finally {
+            ctx.commitIntent("WEALTH", Map.of());
+        }
+
+        SpanData llm = exporter.getFinishedSpanItems().stream()
+                .filter(s -> s.getName().contains("LLM"))
+                .findFirst()
+                .orElseThrow();
+        String prompt = llm.getAttributes().get(AttributeKey.stringKey("ai.io.prompt"));
+        assertThat(prompt).contains("银行理财产品分析师");
+        assertThat(prompt).contains("[USER] 对比一下稳利宝");
     }
 
     private SpanData onlyFinishedSpan() {

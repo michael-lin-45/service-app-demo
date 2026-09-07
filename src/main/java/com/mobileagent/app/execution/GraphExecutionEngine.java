@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.graph.streaming.OutputType;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.data.WorkflowOutput;
+import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.MetricsRegistry;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
@@ -22,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * Graph执行服务 - 封装官方模式二: interruptBefore + updateState + resume
@@ -70,23 +72,32 @@ public class GraphExecutionEngine {
      */
     public Flux<StreamChunk> executeGraph(CompiledGraph graph, String intent,
                                            Map<String, Object> input, String threadId) {
-        boolean streamable = subGraphRegistry.isStreamable(intent);
-        if (!streamable) {
-            return executeBlocking(graph, intent, input, threadId);
-        }
-        return executeStreaming(graph, intent, input, threadId);
+        return withL2Envelope(intent, () -> {
+            boolean streamable = subGraphRegistry.isStreamable(intent);
+            if (!streamable) {
+                return executeBlocking(graph, intent, input, threadId);
+            }
+            return executeStreaming(graph, intent, input, threadId);
+        });
     }
 
-    /**
-     * 恢复执行Graph — 统一返回 Flux<StreamChunk>
-     */
     public Flux<StreamChunk> resumeGraph(CompiledGraph graph, String intent,
                                            String userInput, String threadId) {
-        boolean streamable = subGraphRegistry.isStreamable(intent);
-        if (!streamable) {
-            return resumeBlocking(graph, intent, userInput, threadId);
-        }
-        return resumeStreaming(graph, intent, userInput, threadId);
+        return withL2Envelope(intent, () -> {
+            boolean streamable = subGraphRegistry.isStreamable(intent);
+            if (!streamable) {
+                return resumeBlocking(graph, intent, userInput, threadId);
+            }
+            return resumeStreaming(graph, intent, userInput, threadId);
+        });
+    }
+
+    private Flux<StreamChunk> withL2Envelope(String intent, Supplier<Flux<StreamChunk>> inner) {
+        return Flux.defer(() -> {
+            String name = (intent == null || intent.isBlank()) ? "Skill" : intent.trim();
+            AgentSpanContext ctx = AgentSpanContext.openRouterSpan("L2", name, null, null, null);
+            return inner.get().doFinally(sig -> AgentSpanContext.finishEnvelope(ctx, null));
+        });
     }
 
     /**
@@ -374,7 +385,7 @@ public class GraphExecutionEngine {
 
             // interruptBefore中断 — 带question
             if (nextNode != null && !nextNode.isEmpty() && !nextNode.equals("__END__")) {
-                finishGraphTrace(graph, state, "WAITING_USER");
+                finishGraphTrace(graph, state, "WAITING_USER", nextNode);
                 observabilityMetrics.recordWorkflowInterrupt(intent, nextNode);
                 return StreamChunk.interrupted(intent, question);
             }
@@ -457,7 +468,7 @@ public class GraphExecutionEngine {
                 log.info("[GraphExec] Interrupted by interruptBefore: nextNode={}, questionChars={}",
                         nextNode, question == null ? 0 : question.length());
                 observabilityMetrics.recordWorkflowInterrupt(intent, nextNode);
-                finishGraphTrace(graph, currentState, "WAITING_USER");
+                finishGraphTrace(graph, currentState, "WAITING_USER", nextNode);
                 return WorkflowOutput.interrupted(intent, question);
             }
 
@@ -514,8 +525,12 @@ public class GraphExecutionEngine {
     }
 
     private void finishGraphTrace(CompiledGraph graph, OverAllState state, String outcome) {
+        finishGraphTrace(graph, state, outcome, null);
+    }
+
+    private void finishGraphTrace(CompiledGraph graph, OverAllState state, String outcome, String nextNode) {
         if (state != null) {
-            GraphTraceLifecycleListener.finishInstalledListeners(graph, state.data(), outcome);
+            GraphTraceLifecycleListener.finishInstalledListeners(graph, state.data(), outcome, nextNode);
         }
     }
 }

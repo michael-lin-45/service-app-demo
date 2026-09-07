@@ -19,12 +19,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class AgentSpanScopeTest {
 
+    private InMemorySpanExporter exporter;
     private OpenTelemetrySdk sdk;
 
     @BeforeEach
     void setUp() {
         GlobalOpenTelemetry.resetForTest();
-        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        exporter = InMemorySpanExporter.create();
         SdkTracerProvider tracerProvider = SdkTracerProvider.builder()
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter))
                 .build();
@@ -72,5 +73,25 @@ class AgentSpanScopeTest {
         assertThat(span.isRecording()).isFalse();
         AgentSpanContext.clear();
         assertThat(AgentSpanContext.get()).isNull();
+    }
+
+    @Test
+    void wrapL0EndsAtCommitNotWhenFluxCompletes() {
+        reactor.core.publisher.Mono.delay(java.time.Duration.ofMillis(120))
+                .thenMany(Flux.just(StreamChunk.complete("CHAT", "ok")))
+                .transform(inner -> AgentSpanScope.wrapL0("s1", "u1", "hello", () -> {
+                    AgentSpanContext ctx = AgentSpanContext.get();
+                    assertThat(ctx).isNotNull();
+                    ctx.commitIntent("CHAT", java.util.Map.of("routing.mode", "deterministic"));
+                    assertThat(AgentSpanContext.get()).isNull();
+                    return inner;
+                }))
+                .blockLast();
+        io.opentelemetry.sdk.trace.data.SpanData l0 = exporter.getFinishedSpanItems().stream()
+                .filter(s -> "L0-DomainRouter".equals(s.getName()))
+                .findFirst()
+                .orElseThrow();
+        long durMs = (l0.getEndEpochNanos() - l0.getStartEpochNanos()) / 1_000_000L;
+        assertThat(durMs).isLessThan(80L);
     }
 }

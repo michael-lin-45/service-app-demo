@@ -308,9 +308,9 @@ public class TransferGraphConfig extends AbstractGraphConfig {
             }
             String purpose = node.has("purpose") && !node.get("purpose").isNull() ? node.get("purpose").asText() : null;
 
-            if (receiver != null && !receiver.isEmpty()) result.put("transfer.receiver", receiver);
-            if (amount != null) result.put("transfer.amount", amount);
-            if (purpose != null && !purpose.isEmpty()) result.put("transfer.purpose", purpose);
+            result.put("transfer.receiver", receiver);
+            result.put("transfer.amount", amount);
+            result.put("transfer.purpose", purpose);
         } catch (Exception e) {
             log.warn("[TransferGraph] Failed to parse extract result: {}", content, e);
         }

@@ -105,6 +105,11 @@ public class DomainRouter {
             return completeDeterministicRoute(sessionId, userInput, deterministic);
         }
 
+        DomainResult slotFill = routeSlotFill(sessionId, userInput, safeExcludedDomains);
+        if (slotFill != null) {
+            return completeDeterministicRoute(sessionId, userInput, slotFill);
+        }
+
         // 2. 模型路由: system(静态规则+动态上下文) + messages(对话历史) + user(当前输入)
         try {
             String staticRules = loadTemplate("prompts/l0-domain-rules.st");
@@ -133,12 +138,26 @@ public class DomainRouter {
                     content == null ? 0 : content.length());
 
             DomainResult result = parseDomainResponse(content);
+            if (ORCHESTRATION_DOMAIN.equals(result.domain()) && !looksLikeMultiIntent(userInput)) {
+                String lastDomain = globalSessionStore.getLastDomain(sessionId);
+                if (lastDomain != null && shouldRememberDomain(lastDomain)
+                        && !safeExcludedDomains.contains(lastDomain)) {
+                    log.info("[DomainRouter] Coerce LLM ORCHESTRATION → lastDomain={}, inputChars={}",
+                            lastDomain, userInput == null ? 0 : userInput.length());
+                    result = new DomainResult(lastDomain, null, "LLM:coerced_from_orchestration");
+                }
+            }
             log.info("[DomainRouter] Model resolved: domain={}, featurePresent={}",
                     result.domain(), result.unsupportedFeature() != null);
-            annotateEnvelope(result.domain(), "llm_fallback");
-            observabilityMetrics.recordRouterLlmFallback();
+            String routingMode = result.rawResponse() != null
+                    && result.rawResponse().startsWith("LLM:coerced_from_orchestration")
+                    ? "llm_coerced" : "llm_fallback";
+            annotateEnvelope(result.domain(), routingMode);
+            if ("llm_fallback".equals(routingMode)) {
+                observabilityMetrics.recordRouterLlmFallback();
+            }
             observabilityMetrics.recordIntentRecognized(result.domain(), 0.5);
-            observabilityMetrics.recordRouterDecision("L0", "llm_fallback", result.domain());
+            observabilityMetrics.recordRouterDecision("L0", routingMode, result.domain());
 
             if (shouldRememberDomain(result.domain())) {
                 updateLastDomain(sessionId, result.domain());
@@ -190,6 +209,82 @@ public class DomainRouter {
             return null;
         }
         return new DomainResult(normalized, null, "DETERMINISTIC:short_answer");
+    }
+
+    /**
+     * L1 追问中的槽位填空（「转给谁？」→「奥特曼」）不要再走 L0 LLM。
+     * 模型偶发会把短回答标成 ORCHESTRATION。最近助手在提问、且当前句无领域关键词时，粘在 lastDomain。
+     */
+    private DomainResult routeSlotFill(
+            String sessionId,
+            String userInput,
+            Set<String> excludedDomains) {
+        if (userInput == null || userInput.isBlank()) {
+            return null;
+        }
+        String lastDomain = globalSessionStore.getLastDomain(sessionId);
+        if (lastDomain == null) {
+            return null;
+        }
+        String normalized = lastDomain.toUpperCase(Locale.ROOT);
+        if (!shouldRememberDomain(normalized) || excludedDomains.contains(normalized)) {
+            return null;
+        }
+        if (looksLikeMultiIntent(userInput)) {
+            return null;
+        }
+        if (matchDomainKeywords(userInput.trim()) != null) {
+            return null;
+        }
+        if (!lastAssistantAskedQuestion(sessionId)) {
+            return null;
+        }
+        return new DomainResult(normalized, null, "DETERMINISTIC:slot_fill");
+    }
+
+    private boolean looksLikeMultiIntent(String userInput) {
+        if (userInput == null || userInput.isBlank()) {
+            return false;
+        }
+        String input = userInput.trim();
+        if (matchesSingleDomainMultiStep(input)) {
+            return true;
+        }
+        List<String> clauses = splitIntentClauses(input);
+        if (clauses.size() < 2) {
+            return false;
+        }
+        int domainHits = 0;
+        for (String clause : clauses) {
+            if (singleDomainHit(clause) != null) {
+                domainHits++;
+            }
+        }
+        return domainHits >= 2;
+    }
+
+    private boolean lastAssistantAskedQuestion(String sessionId) {
+        try {
+            List<Message> history = globalSessionStore.formatChatHistoryAsMessages(sessionId, l0MaxPairs);
+            if (history == null || history.isEmpty()) {
+                return false;
+            }
+            for (int i = history.size() - 1; i >= 0; i--) {
+                Message message = history.get(i);
+                if (message == null || message.getMessageType() == null) {
+                    continue;
+                }
+                if (!"ASSISTANT".equalsIgnoreCase(message.getMessageType().name())) {
+                    continue;
+                }
+                String text = message.getText();
+                return text != null && (text.contains("？") || text.contains("?"));
+            }
+        } catch (Exception e) {
+            log.debug("[DomainRouter] Failed to inspect chat history for slot-fill: errorType={}",
+                    e.getClass().getSimpleName());
+        }
+        return false;
     }
 
     private static Pattern compileShortAnswerPattern(SubGraphProperties properties) {

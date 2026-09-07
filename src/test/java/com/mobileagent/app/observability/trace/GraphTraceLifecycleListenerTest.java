@@ -1,5 +1,7 @@
 package com.mobileagent.app.observability.trace;
 
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -92,6 +94,33 @@ class GraphTraceLifecycleListenerTest {
     }
 
     @Test
+    void interruptBeforeDoesNotEmitSpanForNextNode() {
+        GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "bank.transfer");
+        Map<String, Object> state = new HashMap<>();
+        state.put(GraphLifecycleListener.EXECUTION_ID_KEY, "graph-run-wait");
+        state.put("_latestUserInput", "我想转账");
+        state.put("_question", "请问您要转给谁？");
+
+        listener.onStart("__START__", state, runnableConfig);
+        listener.before("extractParams", state, runnableConfig, 1L);
+        listener.after("extractParams", state, runnableConfig, 2L);
+        listener.before("paramRouter", state, runnableConfig, 3L);
+        listener.after("paramRouter", state, runnableConfig, 4L);
+        listener.finish(state, "WAITING_USER", "askReceiver");
+
+        List<SpanData> spans = exporter.getFinishedSpanItems();
+        assertThat(spans).extracting(SpanData::getName)
+                .contains("agent.graph.node extractParams", "agent.graph.node paramRouter")
+                .doesNotContain("agent.graph.node askReceiver")
+                .doesNotContain("agent.graph.node executeTransfer");
+        SpanData run = span(spans, "agent.graph.run bank.transfer");
+        assertThat(run.getAttributes().get(AttributeKey.stringKey("graph.outcome")))
+                .isEqualTo("WAITING_USER");
+        assertThat(spans.stream().filter(s -> s.getName().equals("agent.graph.node paramRouter")).count())
+                .isEqualTo(1);
+    }
+
+    @Test
     void nodeBeforePushesCallerContextAndAfterPopsWithoutClearingEnvelope() {
         AgentSpanContext envelope = AgentSpanContext.set("L0", "DomainRouter", "TRANSFER", "sess-1", null);
         GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "bank.transfer");
@@ -123,6 +152,130 @@ class GraphTraceLifecycleListenerTest {
         assertThat(exporter.getFinishedSpanItems())
                 .filteredOn(span -> span.getName().equals("agent.graph.node paramRouter"))
                 .hasSize(2);
+    }
+
+    @Test
+    void afterWritesBusinessOutputNotJustEchoedUserInput() {
+        GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "bank.account");
+        Map<String, Object> beforeState = Map.of(
+                GraphLifecycleListener.EXECUTION_ID_KEY, "graph-run-balance",
+                "_latestUserInput", "查一下我的账户余额");
+        Map<String, Object> afterState = new HashMap<>(beforeState);
+        afterState.put("_outputContent", "您的活期余额为 12,345.67 元");
+        afterState.put("_summaryContent", "BILL_ACCOUNT_QUERY: ok");
+        afterState.put("_outputType", "TEXT");
+        afterState.put("_isFinal", true);
+
+        listener.onStart("__START__", beforeState, runnableConfig);
+        listener.before("executeBalanceQuery", beforeState, runnableConfig, 1L);
+        listener.after("executeBalanceQuery", afterState, runnableConfig, 2L);
+        listener.finish(afterState, "COMPLETED");
+
+        SpanData node = span(exporter.getFinishedSpanItems(), "agent.graph.node executeBalanceQuery");
+        assertThat(node.getAttributes().get(AttributeKey.stringKey("ai.io.prompt")))
+                .contains("_latestUserInput")
+                .contains("查一下我的账户余额")
+                .doesNotContain("_outputContent");
+        assertThat(node.getAttributes().get(AttributeKey.stringKey("ai.io.response")))
+                .contains("_outputContent")
+                .contains("您的活期余额为 12,345.67 元")
+                .contains("_summaryContent");
+        assertThat(node.getAttributes().get(AttributeKey.stringKey("graph.node.output")))
+                .contains("12,345.67");
+    }
+
+    @Test
+    void extractParamsOutputIncludesNullSlotsAndExtractResult() {
+        GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "bank.transfer");
+        Map<String, Object> before = new HashMap<>();
+        before.put(GraphLifecycleListener.EXECUTION_ID_KEY, "graph-run-extract");
+        before.put("_latestUserInput", "我要转账");
+        Map<String, Object> after = new HashMap<>(before);
+        after.put("transfer.receiver", null);
+        after.put("transfer.amount", null);
+        after.put("transfer.purpose", null);
+        Map<String, Object> extract = new LinkedHashMap<>();
+        extract.put("receiver", null);
+        extract.put("amount", null);
+        extract.put("purpose", null);
+        after.put("_extractResult", extract);
+
+        listener.onStart("__START__", before, runnableConfig);
+        listener.before("extractParams", before, runnableConfig, 1L);
+        listener.after("extractParams", after, runnableConfig, 2L);
+        listener.finish(after, "WAITING_USER");
+
+        SpanData node = span(exporter.getFinishedSpanItems(), "agent.graph.node extractParams");
+        String input = node.getAttributes().get(AttributeKey.stringKey("ai.io.prompt"));
+        String output = node.getAttributes().get(AttributeKey.stringKey("ai.io.response"));
+        assertThat(input).contains("_latestUserInput").contains("我要转账");
+        assertThat(output)
+                .contains("_extractResult")
+                .contains("transfer.receiver")
+                .contains("\"receiver\":null")
+                .isNotEqualTo(input);
+    }
+
+    @Test
+    void afterProjectsIoForNonTransferL2GraphsNotJustLatestUserInput() {
+        GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "WealthFilterGraph");
+        Map<String, Object> before = new HashMap<>();
+        before.put(GraphLifecycleListener.EXECUTION_ID_KEY, "graph-run-filter");
+        before.put("_latestUserInput", "有哪些稳健型的理财产品？");
+        before.put("wealthFilter_riskLevel", "稳健");
+        before.put("messages", List.of("RAW_HISTORY"));
+        Map<String, Object> after = new HashMap<>(before);
+        after.put("_outputContent", "稳利宝稳健版: 年化3.1%");
+        after.put("_summaryContent", "WEALTH_FILTER: risk=稳健");
+        after.put("_paramName", "ALL_GOOD");
+
+        listener.onStart("__START__", before, runnableConfig);
+        listener.before("executeWealthFilter", before, runnableConfig, 1L);
+        listener.after("executeWealthFilter", after, runnableConfig, 2L);
+        listener.finish(after, "COMPLETED");
+
+        SpanData node = span(exporter.getFinishedSpanItems(), "agent.graph.node executeWealthFilter");
+        assertThat(node.getAttributes().get(AttributeKey.stringKey("ai.io.prompt")))
+                .contains("wealthFilter_riskLevel")
+                .contains("_latestUserInput")
+                .doesNotContain("RAW_HISTORY");
+        assertThat(node.getAttributes().get(AttributeKey.stringKey("ai.io.response")))
+                .contains("_outputContent")
+                .contains("稳利宝稳健版")
+                .contains("_summaryContent")
+                .contains("_paramName");
+    }
+
+    @Test
+    void afterProjectsPurchaseAndRiskAndCompareKeys() {
+        GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "WealthPurchaseGraph");
+        Map<String, Object> after = new HashMap<>();
+        after.put(GraphLifecycleListener.EXECUTION_ID_KEY, "graph-run-purchase");
+        after.put("fundPurchase.fundName", "朝朝盈");
+        after.put("fundPurchase.amount", "10000");
+        after.put("risk.ageRange", "45岁左右");
+        after.put("compare.product1", "稳利宝");
+        after.put("_outputContent", "购买已提交");
+        after.put("_summaryContent", "WEALTH_PURCHASE: ok");
+        after.put("streaming_output", "Flux");
+        after.put("_sessionId", "hidden-session");
+
+        listener.onStart("__START__", after, runnableConfig);
+        listener.before("submitOrder", after, runnableConfig, 1L);
+        listener.after("submitOrder", after, runnableConfig, 2L);
+        listener.finish(after, "COMPLETED");
+
+        SpanData node = span(exporter.getFinishedSpanItems(), "agent.graph.node submitOrder");
+        String io = node.getAttributes().get(AttributeKey.stringKey("ai.io.response"));
+        assertThat(io)
+                .contains("fundPurchase.fundName")
+                .contains("朝朝盈")
+                .contains("risk.ageRange")
+                .contains("compare.product1")
+                .contains("_outputContent")
+                .contains("_summaryContent")
+                .doesNotContain("streaming_output")
+                .doesNotContain("hidden-session");
     }
 
     private SpanData span(List<SpanData> spans, String name) {

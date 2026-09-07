@@ -198,6 +198,36 @@ class AgentSpanContextRouterSpanTest {
                 .isEqualTo("L1");
     }
 
+    @Test
+    void clipGovernedContentKeepsTrailingUser() {
+        String text = "[SYSTEM] " + "规则".repeat(20000) + "\n[USER] 我想转账\n";
+        String clipped = AgentSpanContext.clipGovernedContent(text);
+        assertThat(clipped).contains("[USER] 我想转账");
+        assertThat(clipped).contains("truncated");
+        assertThat(clipped.length()).isLessThanOrEqualTo(
+                AgentSpanContext.GOVERNED_CONTENT_MAX_CHARS + "…[truncated]\n".length());
+    }
+
+    @Test
+    void clipGovernedContentKeepsHistoryAndTrailingUser() {
+        String text = "[SYSTEM] " + "规则".repeat(20000)
+                + "\n[USER] 上一轮问余额\n[ASSISTANT] 余额 100 元\n[USER] 对比一下稳利宝\n";
+        String clipped = AgentSpanContext.clipGovernedContent(text);
+        assertThat(clipped).contains("[USER] 对比一下稳利宝");
+        assertThat(clipped).contains("上一轮问余额");
+        assertThat(clipped).contains("余额 100 元");
+        assertThat(clipped).contains("truncated");
+        assertThat(clipped).contains("[SYSTEM]");
+    }
+
+    @Test
+    void clipGovernedContentDoesNotTrimTypicalL0Prompt() {
+        String text = "[SYSTEM] " + "规则".repeat(4000)
+                + "\n[USER] 查余额\n[ASSISTANT] 100\n[USER] 再转一笔\n";
+        assertThat(text.length()).isLessThan(AgentSpanContext.GOVERNED_CONTENT_MAX_CHARS);
+        assertThat(AgentSpanContext.clipGovernedContent(text)).isEqualTo(text);
+    }
+
     private static SpanData named(List<SpanData> spans, String name) {
         return spans.stream()
                 .filter(span -> span.getName().equals(name))

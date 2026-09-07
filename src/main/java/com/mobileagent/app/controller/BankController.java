@@ -190,7 +190,7 @@ public class BankController {
             globalSessionStore.addUserMessage(sessionId, userInput);
         }
 
-        return dispatchWithReroute(sessionId, userInput, excludedDomains, rerouteCount, currentDomainRef)
+        return dispatchWithReroute(sessionId, userInput, userId, excludedDomains, rerouteCount, currentDomainRef)
                 .doOnNext(accumulator::onChunk)
                 .doFinally(signal -> {
                     String reply = accumulator.getFullReply();
@@ -234,12 +234,12 @@ public class BankController {
                 });
     }
 
-    private Flux<StreamChunk> dispatchWithReroute(String sessionId, String userInput,
+    private Flux<StreamChunk> dispatchWithReroute(String sessionId, String userInput, String userId,
                                                    Set<String> excludedDomains,
                                                    AtomicInteger rerouteCount,
                                                    AtomicReference<String> currentDomainRef) {
-        // L0层意图路由
-        DomainRouter.DomainResult domainResult = domainRouter.route(sessionId, userInput, excludedDomains);
+        DomainRouter.DomainResult domainResult = routeAndCommitL0(
+                sessionId, userId, userInput, excludedDomains);
         String currentDomain = domainResult.domain();
         currentDomainRef.set(currentDomain);
 
@@ -255,7 +255,7 @@ public class BankController {
             if (rerouteCount.get() >= maxRerouteAttempts) {
                 return Flux.just(StreamChunk.complete(null, "抱歉，暂时无法识别您的请求，请换个方式描述。"));
             }
-            return dispatchWithReroute(sessionId, userInput, excludedDomains, rerouteCount, currentDomainRef);
+            return dispatchWithReroute(sessionId, userInput, userId, excludedDomains, rerouteCount, currentDomainRef);
         }
 
         Flux<StreamChunk> resultFlux = dispatchToDomain(domainResult, sessionId, userInput);
@@ -273,8 +273,46 @@ public class BankController {
             if (rerouteCount.get() >= maxRerouteAttempts) {
                 return Flux.just(StreamChunk.complete(null, "抱歉，暂时无法识别您的请求，请换个方式描述。"));
             }
-            return dispatchWithReroute(sessionId, userInput, excludedDomains, rerouteCount, currentDomainRef);
+            return dispatchWithReroute(sessionId, userInput, userId, excludedDomains, rerouteCount, currentDomainRef);
         });
+    }
+
+    /**
+     * Open (or reuse) L0-DomainRouter, run DomainRouter, then end the span immediately.
+     * Duration is routing time, not the whole HTTP turn. Reroute opens a new L0.
+     */
+    private DomainRouter.DomainResult routeAndCommitL0(String sessionId, String userId, String userInput,
+                                                       Set<String> excludedDomains) {
+        AgentSpanContext l0 = AgentSpanContext.get();
+        if (l0 == null || !l0.isRecordingRouter("DomainRouter")) {
+            l0 = AgentSpanContext.openRouterSpan("L0", "DomainRouter", sessionId, userId, userInput);
+        }
+        DomainRouter.DomainResult domainResult = domainRouter.route(sessionId, userInput, excludedDomains);
+        l0.commitIntent(domainResult.domain(), Map.of("routing.mode", routingModeOf(domainResult)));
+        return domainResult;
+    }
+
+    private static String routingModeOf(DomainRouter.DomainResult result) {
+        String raw = result == null ? null : result.rawResponse();
+        if (raw == null || raw.isBlank()) {
+            return "unknown";
+        }
+        if (raw.startsWith("DETERMINISTIC:keyword")) {
+            return "deterministic";
+        }
+        if (raw.startsWith("DETERMINISTIC:short_answer")) {
+            return "short_answer";
+        }
+        if (raw.startsWith("DETERMINISTIC:slot_fill")) {
+            return "slot_fill";
+        }
+        if (raw.startsWith("LLM:coerced_from_orchestration")) {
+            return "llm_coerced";
+        }
+        if (raw.startsWith("ORCHESTRATION:")) {
+            return "orch_active";
+        }
+        return "llm_fallback";
     }
 
     // ==================== 领域分发 ====================

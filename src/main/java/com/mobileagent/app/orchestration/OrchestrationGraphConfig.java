@@ -13,6 +13,7 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.mobileagent.app.orchestration.listener.OrchestrationLifecycleListener;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
+import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
@@ -254,6 +255,8 @@ public class OrchestrationGraphConfig {
         CompiledGraph compiled = graph.compile(CompileConfig.builder()
             .saverConfig(SaverConfig.builder().register(checkpointSaver).build())
             .withLifecycleListener(lifecycleListener)
+            .withLifecycleListener(GraphTraceLifecycleListener.usingGlobalTelemetry(
+                    graph.getName() != null ? graph.getName() : "orchestration"))
             .recursionLimit(recursionLimit)
             .interruptBefore("waitUserNode") // 暂停等待用户输入
             .build());

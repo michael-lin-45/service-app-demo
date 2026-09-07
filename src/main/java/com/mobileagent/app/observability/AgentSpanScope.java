@@ -2,13 +2,16 @@ package com.mobileagent.app.observability;
 
 import com.mobileagent.app.data.ChunkType;
 import com.mobileagent.app.data.StreamChunk;
+import io.opentelemetry.api.trace.Span;
 import reactor.core.publisher.Flux;
 
 import java.util.function.Supplier;
 
 /**
- * Opens the L0-DomainRouter envelope on the subscribe worker and closes the
- * captured span in {@code doFinally}, even when completion runs on another thread.
+ * Binds the HTTP SERVER span as the E2E carrier and opens {@code L0-DomainRouter}
+ * for this turn. L0 is ended by {@code commitIntent} after {@code DomainRouter.route()},
+ * so its duration is routing time, not the whole request. {@code doFinally} only
+ * stamps RUN-003 onto the HTTP span and drains leftovers.
  */
 public final class AgentSpanScope {
 
@@ -18,12 +21,18 @@ public final class AgentSpanScope {
     public static Flux<StreamChunk> wrapL0(String sessionId, String userId, String userInput,
                                            Supplier<Flux<StreamChunk>> inner) {
         return Flux.defer(() -> {
+            Span http = Span.current();
+            AgentSpanContext.bindE2eCarrier(http);
             AgentSpanContext ctx = AgentSpanContext.openRouterSpan(
                     "L0", "DomainRouter", sessionId, userId, userInput);
             StringBuilder reply = new StringBuilder();
             return inner.get()
                     .doOnNext(chunk -> appendVisible(reply, chunk))
-                    .doFinally(signal -> AgentSpanContext.finishEnvelope(ctx, reply.toString()));
+                    .doFinally(signal -> {
+                        AgentSpanContext.recordE2eFirstVisible(System.currentTimeMillis());
+                        AgentSpanContext.finishEnvelope(ctx, reply.toString());
+                        AgentSpanContext.unbindE2eCarrier();
+                    });
         });
     }
 

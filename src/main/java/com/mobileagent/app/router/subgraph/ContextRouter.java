@@ -64,9 +64,12 @@ public class ContextRouter {
                                String currentAgent, boolean hasActiveAgent,
                                String templatePath, String domainName, List<Message> chatHistoryMessages,
                                String lastQuestion) {
-        // 无活跃意图 → FOLLOW/CANCEL无意义，直接SWITCH（省一次LLM调用）
+        // 无活跃意图 → FOLLOW/CANCEL无意义，直接 SWITCH，但仍开 span 以便看见判断结果
         if (!hasActiveAgent) {
             log.info("[ContextRouter] No active agent -> short-circuit SWITCH");
+            AgentSpanContext spanContext = AgentSpanContext.openRouterSpan(
+                    "L1-LLM1", "ContextRouter", sessionId, null, userInput);
+            spanContext.commitIntent("SWITCH", Map.of("routing.mode", "short_circuit"));
             return RoutingResult.builder()
                     .routeType("SWITCH")
                     .reasoning("无活跃意图，必定为新意图")

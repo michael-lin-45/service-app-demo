@@ -92,4 +92,23 @@ class ChatServiceObservabilityTest {
         assertThat(sent.get(0).getText()).contains("手机银行助手");
         assertThat(sent.get(sent.size() - 1).getText()).isEqualTo("今天天气不错");
     }
+
+    @Test
+    void keywordHandoffOpensL1ChatServiceWithoutLlm() {
+        AgentSpanContext.openRouterSpan("L0", "DomainRouter", "sess-1", null, "转人工");
+        var chunk = chatService.handle("sess-1", "我要转人工").blockFirst();
+        AgentSpanContext.finishEnvelope("handshake");
+
+        assertThat(chunk).isNotNull();
+        assertThat(chunk.getContent()).contains("人工客服");
+        List<SpanData> spans = exporter.getFinishedSpanItems();
+        assertThat(spans).extracting(SpanData::getName).contains("L1-ChatService");
+        SpanData l1 = spans.stream().filter(s -> "L1-ChatService".equals(s.getName())).findFirst().orElseThrow();
+        assertThat(l1.getAttributes().get(io.opentelemetry.api.common.AttributeKey.stringKey("intent")))
+                .isEqualTo("CHAT");
+        assertThat(l1.getAttributes().get(io.opentelemetry.api.common.AttributeKey.stringKey("routing.mode")))
+                .isEqualTo("keyword_handoff");
+        assertThat(spans.stream().map(SpanData::getName).noneMatch(n -> n != null && n.contains("ChatService-LLM")))
+                .isTrue();
+    }
 }

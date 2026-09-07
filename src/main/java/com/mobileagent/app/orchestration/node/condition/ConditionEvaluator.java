@@ -11,6 +11,7 @@ import com.mobileagent.app.orchestration.node.condition.ConditionClassifier.Comp
 import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
@@ -494,7 +495,7 @@ public class ConditionEvaluator {
                 .replace("{step_results}", resultsText.length() > 0 ? resultsText.toString() : "（无结果）");
 
             String response = conditionChatClient.prompt()
-                .user(prompt)
+                .messages(new SystemMessage(prompt))
                 .call()
                 .content();
 

@@ -12,6 +12,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
+import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
 import com.mobileagent.app.router.domain.DomainRouter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -131,7 +132,10 @@ public class GraphRunner {
                 StreamChunk finalChunk = extractFinalResult(sessionId, threadId);
                 return finalChunk != null ? Flux.just(finalChunk) : Flux.empty();
             }))
-            .doFinally(sig -> sinkRegistry.unregister(threadId));
+            .doFinally(sig -> {
+                finishOrchestrationTrace(config);
+                sinkRegistry.unregister(threadId);
+            });
     }
 
     /**
@@ -168,7 +172,10 @@ public class GraphRunner {
                 StreamChunk finalChunk = extractFinalResult(sessionId, graphThreadId);
                 return finalChunk != null ? Flux.just(finalChunk) : Flux.empty();
             }))
-            .doFinally(sig -> sinkRegistry.unregister(graphThreadId));
+            .doFinally(sig -> {
+                finishOrchestrationTrace(config);
+                sinkRegistry.unregister(graphThreadId);
+            });
     }
 
     // ==================== Checkpoint cleanup (reference: GES clearCheckpoint) ====================
@@ -304,6 +311,19 @@ public class GraphRunner {
             }
         } catch (Exception e) {
             log.debug("[GraphRunner.saveWaitingQuestionToStep] Error: {}", e.getMessage());
+        }
+    }
+
+    private void finishOrchestrationTrace(RunnableConfig config) {
+        try {
+            var snapshot = orchestrationGraph.getState(config);
+            if (snapshot != null && snapshot.state() != null) {
+                GraphTraceLifecycleListener.finishInstalledListeners(
+                        orchestrationGraph, snapshot.state().data(), "COMPLETED");
+            }
+        } catch (Exception e) {
+            log.debug("[GraphRunner] finish graph trace skipped: errorType={}",
+                    e.getClass().getSimpleName());
         }
     }
 

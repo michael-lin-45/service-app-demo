@@ -32,4 +32,24 @@ class ChatPromptComposerTest {
         assertThat(all).hasSize(1);
         assertThat(all.get(0).getMessageType()).isEqualTo(MessageType.USER);
     }
+
+    @Test
+    void fromTemplateWithUserPutsUtteranceOnUserNotSystem() {
+        String full = """
+                你是手机银行智能助手。判断用户是否想取消/放弃当前操作。
+
+                当前场景: 正在解读理财产品
+                用户输入: 对比一下稳利宝
+
+                判断标准:
+                - 取消: 用户明确表达不想继续
+                """;
+        var prompt = ChatPromptComposer.fromTemplateWithUser(full, "对比一下稳利宝");
+        assertThat(prompt.getInstructions()).anyMatch(m ->
+                m.getMessageType() == MessageType.SYSTEM
+                        && m.getText().contains("判断用户是否想取消")
+                        && !m.getText().contains("对比一下稳利宝"));
+        assertThat(prompt.getInstructions()).anyMatch(m ->
+                m.getMessageType() == MessageType.USER && "对比一下稳利宝".equals(m.getText()));
+    }
 }

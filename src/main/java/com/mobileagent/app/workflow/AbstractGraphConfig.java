@@ -14,10 +14,9 @@ import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.skill.SkillParamDef;
 import com.mobileagent.app.util.JsonParseUtils;
+import com.mobileagent.app.observability.trace.GraphNodeIoProjection;
 import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.messages.SystemMessage;
-import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -52,7 +51,7 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
  * - getGraphName(): Graph名称 (用于日志)
  * - buildExtractPrompt(): 提取参数的prompt
  * - parseExtractResult(): 解析LLM返回的JSON
- * - registerCustomKeys(): 注册Graph专用的state keys
+ * - registerCustomKeys(): 注册 Graph 专用 state keys（同时进入图节点 IO 白名单）
  * - getCancelDetectionContext(): 取消检测的上下文描述(如"正在询问收款人")
  *
  * 子类可覆盖:
@@ -102,7 +101,7 @@ public abstract class AbstractGraphConfig {
     /** 解析LLM返回的提取结果JSON */
     protected abstract Map<String, Object> parseExtractResult(String content);
 
-    /** 注册Graph专用的state keys (如transfer.receiver, bill.timePeriod等) */
+    /** 注册 Graph 专用 state keys（如 transfer.receiver）；编译时自动进入图节点 IO 白名单 */
     protected abstract void registerCustomKeys(Map<String, KeyStrategy> strategies);
 
     /**
@@ -190,8 +189,14 @@ public abstract class AbstractGraphConfig {
                 // state中无值: 新值非空才写入
                 if (newValue != null && !newValue.toString().isEmpty()) {
                     result.put(key, newValue);
+                } else if (GraphNodeIoProjection.include(key)) {
+                    // 空提取也写入，图节点 output 才能看到「抽了但都是 null」
+                    result.put(key, newValue);
                 }
             }
+        }
+        if (extracted != null) {
+            result.put("_extractResult", extracted);
         }
     }
 
@@ -210,37 +215,11 @@ public abstract class AbstractGraphConfig {
 
     /** 把「用户输入: …」从提取规则里剥出，拆成 SystemMessage + UserMessage。 */
     static Prompt toExtractPrompt(String full, String userInput) {
-        String system = stripEmbeddedUserInput(full, userInput);
-        if (system == null || system.isBlank()) {
-            system = full == null ? "" : full;
-        }
-        String user = userInput == null ? "" : userInput;
-        return new Prompt(List.of(new SystemMessage(system), new UserMessage(user)));
+        return com.mobileagent.app.util.ChatPromptComposer.fromTemplateWithUser(full, userInput);
     }
 
     static String stripEmbeddedUserInput(String full, String userInput) {
-        if (full == null) {
-            return "";
-        }
-        if (userInput == null || userInput.isBlank()) {
-            return full;
-        }
-        String[] markers = {"用户输入: " + userInput, "用户输入:" + userInput};
-        for (String marker : markers) {
-            int idx = full.indexOf(marker);
-            if (idx >= 0) {
-                String before = full.substring(0, idx).trim();
-                String after = full.substring(idx + marker.length()).trim();
-                if (before.isEmpty()) {
-                    return after;
-                }
-                if (after.isEmpty()) {
-                    return before;
-                }
-                return before + "\n\n" + after;
-            }
-        }
-        return full;
+        return com.mobileagent.app.util.ChatPromptComposer.stripEmbeddedUserInput(full, userInput);
     }
 
     /** 从LLM返回内容中提取JSON */
@@ -325,7 +304,7 @@ public abstract class AbstractGraphConfig {
 
         try {
             long startMs = System.currentTimeMillis();
-            ChatResponse response = chatModel.call(new Prompt(prompt));
+            ChatResponse response = chatModel.call(toExtractPrompt(prompt, userInput));
             long elapsedMs = System.currentTimeMillis() - startMs;
             String content = response.getResult().getOutput().getText().trim();
             log.info("[{}.detectCancel] LLM call completed in {}ms | input={}", getGraphName(), elapsedMs, userInput);
@@ -758,8 +737,10 @@ public abstract class AbstractGraphConfig {
             strategies.put("_cancelSignal", new ReplaceStrategy());
             strategies.put("_sessionId", new ReplaceStrategy());
             strategies.put("_summaryContent", new ReplaceStrategy());
-            // 子类自定义keys
+            strategies.put("_extractResult", new ReplaceStrategy());
+            // 子类自定义keys — 登记到图节点 IO 白名单，新增 L2 不必再改 listener
             registerCustomKeys(strategies);
+            GraphTraceLifecycleListener.registerGraphIoKeys(strategies.keySet());
             return strategies;
         };
     }

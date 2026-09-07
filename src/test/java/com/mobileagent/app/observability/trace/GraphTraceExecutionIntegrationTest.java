@@ -17,6 +17,7 @@ import com.mobileagent.app.execution.GraphExecutionEngine;
 import com.mobileagent.app.observability.MetricsRegistry;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
+import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
@@ -56,7 +57,7 @@ class GraphTraceExecutionIntegrationTest {
     }
 
     @Test
-    void interruptBeforeProducesSpansOnlyForNodesThatActuallyRan() throws Exception {
+    void interruptBeforeDoesNotEmitSpanForNextNode() throws Exception {
         GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "bank.transfer");
         CompiledGraph graph = transferFixture(listener);
         SubGraphRegistry registry = mock(SubGraphRegistry.class);
@@ -80,13 +81,14 @@ class GraphTraceExecutionIntegrationTest {
                         "agent.graph.node extractParams",
                         "agent.graph.node paramRouter",
                         "gen_ai.chat fixture")
-                .doesNotContain(
-                        "agent.graph.node askReceiver",
-                        "agent.graph.node executeTransfer");
+                .doesNotContain("agent.graph.node askReceiver")
+                .doesNotContain("agent.graph.node executeTransfer");
         SpanData run = named(spans, "agent.graph.run bank.transfer");
         SpanData extract = named(spans, "agent.graph.node extractParams");
         SpanData atomic = named(spans, "gen_ai.chat fixture");
         assertThat(extract.getParentSpanId()).isEqualTo(run.getSpanId());
+        assertThat(run.getAttributes().get(AttributeKey.stringKey("graph.outcome")))
+                .isEqualTo("WAITING_USER");
         assertThat(atomic.getParentSpanId()).isEqualTo(extract.getSpanId());
     }
 

@@ -14,6 +14,7 @@ import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.tools.WealthProductQueryTool;
 import com.mobileagent.app.skill.SkillParamDef;
 import com.mobileagent.app.skill.SkillParamParser;
+import com.mobileagent.app.util.ChatPromptComposer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -277,7 +278,9 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
         // 每个 ChatResponse → StreamingOutput(GRAPH_NODE_STREAMING) → StreamChunk.chunk()
         try {
             Flux<ChatResponse> responseFlux = recommendChatClient.prompt()
-                    .user("请将以下理财推荐内容原样输出，不要修改、增减或总结：\n\n" + content)
+                    .messages(ChatPromptComposer.compose(
+                            "请将以下理财推荐内容原样输出，不要修改、增减或总结。",
+                            content == null ? "" : content))
                     .stream()
                     .chatResponse();
 
