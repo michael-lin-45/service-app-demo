@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,6 +15,8 @@ import java.util.concurrent.TimeUnit;
  * Shared sandbox for Python scripts: no shell, scripts/ prefix, bounded wait.
  */
 public final class ScriptProcessSupport {
+
+    static final int MAX_OUTPUT_CHARS = 256 * 1024;
 
     public static final class RejectedException extends RuntimeException {
         public RejectedException(String message) {
@@ -39,19 +42,23 @@ public final class ScriptProcessSupport {
         if (lower.startsWith("cmd ") || lower.startsWith("powershell") || lower.contains("/c ")) {
             throw new RejectedException("禁止通过 shell 执行");
         }
-        if (!trimmed.startsWith("python ") && !trimmed.startsWith("python3 ")) {
+        if (!lower.startsWith("python ") && !lower.startsWith("python3 ")) {
             throw new RejectedException("只允许执行 python 命令，收到: " + trimmed);
         }
         String[] parts = trimmed.split("\\s+");
         if (parts.length < 2) {
             throw new RejectedException("缺少脚本路径");
         }
-        String interpreter = parts[0];
+        String interpreter = parts[0].toLowerCase(Locale.ROOT);
+        if (!"python".equals(interpreter) && !"python3".equals(interpreter)) {
+            throw new RejectedException("只允许 python/python3 解释器");
+        }
         Path script = resolveUnderScripts(parts[1], projectRoot);
         List<String> argv = new ArrayList<>();
         argv.add(interpreter);
         argv.add(script.toString());
         for (int i = 2; i < parts.length; i++) {
+            rejectUnsafeArg(parts[i], projectRoot);
             argv.add(parts[i]);
         }
         return argv;
@@ -64,13 +71,35 @@ public final class ScriptProcessSupport {
         argv.add(script.toString());
         if (args != null) {
             for (String arg : args) {
-                if (arg != null && containsMetacharacters(arg)) {
-                    throw new RejectedException("参数包含非法字符");
-                }
+                rejectUnsafeArg(arg, projectRoot);
                 argv.add(arg);
             }
         }
         return argv;
+    }
+
+    static void rejectUnsafeArg(String arg, Path projectRoot) {
+        if (arg == null) {
+            return;
+        }
+        if (containsMetacharacters(arg)) {
+            throw new RejectedException("参数包含非法字符");
+        }
+        String normalized = arg.replace('\\', '/');
+        if (normalized.contains("..")) {
+            throw new RejectedException("参数不允许路径穿越");
+        }
+        if (looksLikeFilesystemPath(normalized) && !normalized.startsWith("scripts/")) {
+            resolveUnderScripts(normalized, projectRoot);
+        }
+    }
+
+    private static boolean looksLikeFilesystemPath(String arg) {
+        return arg.startsWith("/")
+                || arg.matches("^[A-Za-z]:.*")
+                || arg.startsWith("scripts/")
+                || arg.endsWith(".py")
+                || arg.endsWith(".sh");
     }
 
     public static Path resolveUnderScripts(String scriptPath, Path projectRoot) {
@@ -86,6 +115,20 @@ public final class ScriptProcessSupport {
         Path resolved = root.resolve(normalized).toAbsolutePath().normalize();
         if (!resolved.startsWith(scriptsRoot)) {
             throw new RejectedException("脚本路径必须在 scripts/ 目录下，收到: " + scriptPath);
+        }
+        try {
+            if (Files.exists(resolved)) {
+                Path real = resolved.toRealPath();
+                Path scriptsReal = Files.exists(scriptsRoot) ? scriptsRoot.toRealPath() : scriptsRoot;
+                if (!real.startsWith(scriptsReal)) {
+                    throw new RejectedException("脚本路径不能通过符号链接逃出 scripts/");
+                }
+                return real;
+            }
+        } catch (RejectedException e) {
+            throw e;
+        } catch (IOException ignored) {
+            // fall through to lexical path when the file is not yet materialized
         }
         return resolved;
     }
@@ -104,6 +147,10 @@ public final class ScriptProcessSupport {
                     new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = in.readLine()) != null) {
+                    if (output.length() >= MAX_OUTPUT_CHARS) {
+                        output.append("\n…[truncated]");
+                        break;
+                    }
                     output.append(line).append('\n');
                 }
             } catch (IOException ignored) {

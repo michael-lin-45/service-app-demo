@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -39,12 +40,12 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 @Configuration
 public class TransferGraphConfig extends AbstractGraphConfig {
 
-    private final MockBankingService mockBankingService;
+    private final BankingPort mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
 
     public TransferGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
                                  SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
-                                 MockBankingService mockBankingService,
+                                 BankingPort mockBankingService,
                                  ObjectMapper objectMapper,
                                  SubGraphRegistry subGraphRegistry,
                                  MemorySessionStateStoreAdapter adapter) {
@@ -119,7 +120,7 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         if (cancelResult != null) return cancelResult;
 
         String userInput = getLatestInput(state);
-        log.info("[TransferGraph.extractParams] userInput={}", userInput);
+        log.info("[TransferGraph.extractParams] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         try {
@@ -159,7 +160,7 @@ public class TransferGraphConfig extends AbstractGraphConfig {
 
     private Map<String, Object> askReceiverLogic(OverAllState state) {
         String userInput = getLatestInput(state);
-        log.info("[TransferGraph.askReceiver] userInput={}", userInput);
+        log.info("[TransferGraph.askReceiver] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         if (userInput == null || userInput.isEmpty()) {
@@ -193,7 +194,7 @@ public class TransferGraphConfig extends AbstractGraphConfig {
 
     private Map<String, Object> askAmountLogic(OverAllState state) {
         String userInput = getLatestInput(state);
-        log.info("[TransferGraph.askAmount] userInput={}", userInput);
+        log.info("[TransferGraph.askAmount] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         if (userInput == null || userInput.isEmpty()) {

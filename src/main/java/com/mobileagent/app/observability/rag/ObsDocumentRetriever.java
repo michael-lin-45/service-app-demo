@@ -37,6 +37,15 @@ public class ObsDocumentRetriever implements DocumentRetriever {
             new RedactingObservationHandler(
                     new RedactionService(DataClassificationPolicy.bankDefaults()));
 
+    private static volatile io.opentelemetry.api.trace.Tracer tracer =
+            GlobalOpenTelemetry.getTracer(RagConstants.TRACER_NAME);
+
+    public static void installTracer(io.opentelemetry.api.trace.Tracer installed) {
+        if (installed != null) {
+            tracer = installed;
+        }
+    }
+
     private final DocumentRetriever delegate;
     private final RagMetrics ragMetrics;
     private final String retrieverName;
@@ -129,8 +138,8 @@ public class ObsDocumentRetriever implements DocumentRetriever {
      */
     private Span startBusinessSpan(ResolvedCtx rc, String collection) {
         try {
-            io.opentelemetry.api.trace.Tracer tracer = GlobalOpenTelemetry.getTracer(RagConstants.TRACER_NAME);
-            Span span = tracer.spanBuilder(RagConstants.SPAN_RETRIEVE)
+            io.opentelemetry.api.trace.Tracer otel = tracer;
+            Span span = otel.spanBuilder(RagConstants.SPAN_RETRIEVE)
                     .setSpanKind(SpanKind.INTERNAL)
                     .startSpan();
             setSpanAttribute(span, "agent.layer", rc.layer);

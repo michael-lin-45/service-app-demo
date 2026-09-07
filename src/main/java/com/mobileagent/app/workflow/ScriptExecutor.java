@@ -47,7 +47,7 @@ public class ScriptExecutor {
         pb.environment().put("PYTHONUTF8", "1");
 
         try {
-            log.info("[ScriptExecutor] Running: {} (action={})", String.join(" ", argv), action);
+            log.info("[ScriptExecutor] Running action={} argvCount={}", action, argv.size());
             ScriptProcessSupport.Execution execution = ScriptProcessSupport.execute(pb, TIMEOUT_SECONDS);
             if (execution.timedOut()) {
                 log.error("[ScriptExecutor] Timeout after {}s: {}", TIMEOUT_SECONDS, scriptPath);
@@ -76,7 +76,7 @@ public class ScriptExecutor {
             }
 
             log.info("[Timing] {} took {}ms", action, System.currentTimeMillis() - startTime);
-            log.info("[ScriptExecutor] Success: data={}", data);
+            log.info("[ScriptExecutor] Success: dataKeys={}", data.keySet());
             return ScriptResult.success(data, stateUpdates);
 
         } catch (Exception e) {

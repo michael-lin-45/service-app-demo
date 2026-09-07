@@ -20,7 +20,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
 import org.springframework.ai.tool.definition.ToolDefinition;
-import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
@@ -29,8 +28,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -201,6 +198,12 @@ public class L2GraphTool implements StateAwareToolCallback {
      * @param timeoutSinkMessage message to emit to sink on timeout (differs per caller)
      * @return BridgeResult with output on success, or timeout flag on timeout
      */
+    /**
+     * Bridge Flux to Sink, waiting for the terminal chunk with a Reactor timeout.
+     * ToolCallback.call() is still synchronous (Spring AI contract); this removes the
+     * CountDownLatch so timeout/cancel cannot leak a parked waiter. Full destream
+     * (Tool → graph node) remains Q-013.
+     */
     private BridgeResult bridgeFluxToSinkAndBlock(
             Flux<StreamChunk> resultFlux,
             Sinks.Many<StreamChunk> sink,
@@ -210,13 +213,15 @@ public class L2GraphTool implements StateAwareToolCallback {
             int timeoutSeconds,
             String timeoutSinkMessage) {
 
-        if (sink != null) {
-            // ===== Streamable path: subscribe + forward non-terminal to sink + capture terminal =====
-            AtomicReference<WorkflowOutput> terminalRef = new AtomicReference<>();
-            CountDownLatch latch = new CountDownLatch(1);
+        if (sink == null) {
+            log.warn("[L2GraphTool] NO SINK for traceId={} — L2 result will NOT be bridged to SSE! tool={} stepId={}",
+                traceId, toolName, stepId);
+        }
 
-            Disposable subscription = resultFlux.subscribe(
-                chunk -> {
+        AtomicReference<WorkflowOutput> terminalRef = new AtomicReference<>();
+        try {
+            resultFlux
+                .doOnNext(chunk -> {
                     log.info("[L2GraphTool] Chunk received: tool={} type={} intent={} contentLen={} isTerminal={} replyContentLen={}",
                         toolName, chunk.getType(), chunk.getIntent(),
                         chunk.getContent() != null ? chunk.getContent().length() : 0,
@@ -224,53 +229,23 @@ public class L2GraphTool implements StateAwareToolCallback {
                         chunk.getReplyContent() != null ? chunk.getReplyContent().length() : 0);
                     if (chunk.isTerminal()) {
                         terminalRef.set(chunk.toWorkflowOutput());
-                    } else if (chunk.getContent() != null && !chunk.getContent().isEmpty()) {
+                    } else if (sink != null && chunk.getContent() != null && !chunk.getContent().isEmpty()) {
                         var emitResult = sink.tryEmitNext(chunk);
                         if (emitResult.isFailure()) {
-                            log.warn("[L2GraphTool] sink.tryEmitNext FAILED for non-terminal: {} tool={} type={}", emitResult, toolName, chunk.getType());
+                            log.warn("[L2GraphTool] sink.tryEmitNext FAILED for non-terminal: {} tool={} type={}",
+                                emitResult, toolName, chunk.getType());
                         }
                     }
-                },
-                err -> {
-                    log.error("[L2GraphTool] Flux error: tool={} stepId={} error={}", toolName, stepId, err.getMessage());
-                    latch.countDown();
-                },
-                () -> latch.countDown()
-            );
-
-            try {
-                boolean completed = latch.await(timeoutSeconds, TimeUnit.SECONDS);
-                if (!completed) {
-                    log.error("[L2GraphTool] TIMEOUT after {}s: tool={} stepId={} threadId={}", timeoutSeconds, toolName, stepId, l2ThreadId);
-                    subscription.dispose();
-                    sink.tryEmitNext(StreamChunk.complete(toolName.toUpperCase(), timeoutSinkMessage));
-                    return BridgeResult.timeout(timeoutSinkMessage);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                log.warn("[L2GraphTool] Interrupted while waiting: tool={} stepId={}", toolName, stepId);
-                subscription.dispose();
-                return BridgeResult.timeout(timeoutSinkMessage);
+                })
+                .blockLast(Duration.ofSeconds(timeoutSeconds));
+            return BridgeResult.success(terminalRef.get());
+        } catch (Exception e) {
+            log.error("[L2GraphTool] TIMEOUT or error after {}s: tool={} stepId={} threadId={} errorType={}",
+                timeoutSeconds, toolName, stepId, l2ThreadId, e.getClass().getSimpleName());
+            if (sink != null) {
+                sink.tryEmitNext(StreamChunk.complete(toolName.toUpperCase(), timeoutSinkMessage));
             }
-
-            WorkflowOutput output = terminalRef.get();
-            return BridgeResult.success(output);
-
-        } else {
-            // ===== Non-streamable path: block with timeout =====
-            log.warn("[L2GraphTool] NO SINK for traceId={} — L2 result will NOT be bridged to SSE! tool={} stepId={}",
-                traceId, toolName, stepId);
-            try {
-                WorkflowOutput output = resultFlux
-                    .filter(StreamChunk::isTerminal)
-                    .last()
-                    .map(StreamChunk::toWorkflowOutput)
-                    .block(Duration.ofSeconds(timeoutSeconds));
-                return BridgeResult.success(output);
-            } catch (Exception e) {
-                log.warn("[L2GraphTool] Block failed (timeout?): tool={} stepId={} error={}", toolName, stepId, e.getMessage());
-                return BridgeResult.timeout(timeoutSinkMessage);
-            }
+            return BridgeResult.timeout(timeoutSinkMessage);
         }
     }
 
@@ -325,8 +300,8 @@ public class L2GraphTool implements StateAwareToolCallback {
             // 只需要用户的回答，不需要 ReactAgent 再加上下文。
             String userAnswer = accessor.readStepRewrittenInput(toolContext, currentStepId).orElse(null);
             String resumeInput = (userAnswer != null && !userAnswer.isEmpty()) ? userAnswer : actualInput;
-            log.info("[L2GraphTool] RESUMING via GES | tool={} | stepId={} | threadId={} | userInput={} | source={}",
-                toolName, currentStepId, l2ThreadId, resumeInput,
+            log.info("[L2GraphTool] RESUMING via GES | tool={} | stepId={} | threadId={} | inputChars={} | source={}",
+                toolName, currentStepId, l2ThreadId, resumeInput == null ? 0 : resumeInput.length(),
                 (userAnswer != null && !userAnswer.isEmpty()) ? "stepRewrittenInput" : "actualInput(fallback)");
             clearPendingInExtraState(toolContext, currentStepId);
             resultFlux = graphExecutionEngine.resumeGraph(l2Graph, toolName.toUpperCase(), resumeInput, l2ThreadId);
@@ -444,7 +419,7 @@ public class L2GraphTool implements StateAwareToolCallback {
         inputs.put("user_input", actualInput);
         inputs.put("_latestUserInput", actualInput);
         // NOTE: "messages" not set here — GES normalizes String → List<UserMessage>
-        log.info("[L2GraphTool] parseToolInput: actualInput={}", actualInput);
+        log.info("[L2GraphTool] parseToolInput: inputChars={}", actualInput == null ? 0 : actualInput.length());
         return inputs;
     }
 

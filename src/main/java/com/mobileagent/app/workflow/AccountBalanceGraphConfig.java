@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -34,12 +35,12 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 @Configuration
 public class AccountBalanceGraphConfig extends AbstractGraphConfig {
 
-    private final MockBankingService mockBankingService;
+    private final BankingPort mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
 
     public AccountBalanceGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
                                       SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
-                                      MockBankingService mockBankingService,
+                                      BankingPort mockBankingService,
                                       ObjectMapper objectMapper,
                                       SubGraphRegistry subGraphRegistry,
                                       MemorySessionStateStoreAdapter adapter) {

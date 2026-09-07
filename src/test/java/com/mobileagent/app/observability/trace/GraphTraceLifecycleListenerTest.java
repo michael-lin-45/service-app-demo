@@ -36,6 +36,7 @@ class GraphTraceLifecycleListenerTest {
                 .build();
         tracer = tracerProvider.get("graph-trace-test");
         runnableConfig = RunnableConfig.builder().threadId("thread-transfer-1").build();
+        AgentSpanContext.configureGovernedContent(true);
     }
 
     @AfterEach

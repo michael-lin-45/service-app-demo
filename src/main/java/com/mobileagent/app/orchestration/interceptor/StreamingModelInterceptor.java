@@ -59,12 +59,6 @@ public class StreamingModelInterceptor extends ModelInterceptor {
     private final StreamingMode mode;
     /** streamable SKILL 意图集合 — 仅这些意图的 SKILL 步骤会推送流式 CHUNK */
     private final Set<String> streamableIntents;
-    /**
-     * SKILL 模式下，跟踪当前 ReactAgent 循环中是否已见过 tool-call。
-     * 如果已见过 tool-call，则后续的非 tool-call 文本是最终回答（应推送）；
-     * 如果没见过 tool-call，则是工具调用前的推理文本（不应推送给用户）。
-     */
-    private boolean hasSeenToolCallInCurrentLoop = false;
 
     public StreamingModelInterceptor(StepResultSinkRegistry sinkRegistry,
                                         StreamingMode mode,
@@ -134,7 +128,6 @@ public class StreamingModelInterceptor extends ModelInterceptor {
                         if (!hadToolCall[0] && buffer.length() > 0) {
                             pushToSink(request, intent, buffer.toString());
                         } else if (hadToolCall[0]) {
-                            hasSeenToolCallInCurrentLoop = true;
                             log.debug("[SKILL] Streaming round had toolCall, suppressing {} chars of reasoning text", buffer.length());
                         }
                     });
@@ -246,7 +239,6 @@ public class StreamingModelInterceptor extends ModelInterceptor {
         // SKILL 模式
         boolean hasToolCalls = am.getToolCalls() != null && !am.getToolCalls().isEmpty();
         if (hasToolCalls) {
-            hasSeenToolCallInCurrentLoop = true;
             return false;  // tool-call 轮次本身不推
         }
         // 无 toolCalls：如果是纯对话（没调过工具）或最终回答（调过工具后的最后一轮），都推

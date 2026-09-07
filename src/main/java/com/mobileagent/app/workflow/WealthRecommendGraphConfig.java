@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.tools.WealthProductQueryTool;
@@ -56,7 +57,7 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
     private static final String PARAM_PREFIX = "wealthRecommend";
     private static final String SKILL_PATH = "skills/wealth/domain/wealth-recommend/SKILL.md";
 
-    private final MockBankingService mockBankingService;
+    private final BankingPort mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
     private final ChatModel recommendChatModel;
     private final ChatClient recommendChatClient;
@@ -66,7 +67,7 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
 
     public WealthRecommendGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
                                        SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
-                                       MockBankingService mockBankingService,
+                                       BankingPort mockBankingService,
                                        @Qualifier("wealthInterpretChatModel") ChatModel recommendChatModel,
                                        @Qualifier("wealthInterpretChatClient") ChatClient recommendChatClient,
                                        ObjectMapper objectMapper,
@@ -210,7 +211,7 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
         if (cancelResult != null) return cancelResult;
 
         String userInput = getLatestInput(state);
-        log.info("[WealthRecommendGraph.extractParams] userInput={}", userInput);
+        log.info("[WealthRecommendGraph.extractParams] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new java.util.HashMap<>();
         try {

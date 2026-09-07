@@ -1,5 +1,6 @@
 package com.mobileagent.app.tools;
 
+import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.ToolCallback;
@@ -50,10 +51,10 @@ public class WealthProductQueryTool implements ToolCallback {
         }
         """;
 
-    private final MockBankingService mockBankingService;
+    private final BankingPort mockBankingService;
     private final ToolDefinition toolDefinition;
 
-    public WealthProductQueryTool(MockBankingService mockBankingService) {
+    public WealthProductQueryTool(BankingPort mockBankingService) {
         this.mockBankingService = mockBankingService;
         this.toolDefinition = DefaultToolDefinition.builder()
             .name(TOOL_NAME)

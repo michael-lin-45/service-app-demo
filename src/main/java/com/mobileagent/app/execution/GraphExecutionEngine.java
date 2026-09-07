@@ -16,6 +16,8 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
+
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +44,9 @@ public class GraphExecutionEngine {
     private final SubGraphRegistry subGraphRegistry;
     private final ObservabilityMetrics observabilityMetrics;
     private final MetricsRegistry metricsRegistry;
+
+    @org.springframework.beans.factory.annotation.Value("${orchestration.global.timeout-seconds:300}")
+    private int graphTimeoutSeconds = 300;
 
     public GraphExecutionEngine(SubGraphRegistry subGraphRegistry,
                                 ObservabilityMetrics observabilityMetrics,
@@ -159,7 +164,7 @@ public class GraphExecutionEngine {
                 log.info("[GraphExec] Blocking execute: intent={}", intent);
                 long startMs = System.currentTimeMillis();
                 var timerSample = observabilityMetrics.startWorkflowTimer();
-                graph.stream(input, config).blockLast();
+                graph.stream(input, config).blockLast(Duration.ofSeconds(graphTimeoutSeconds));
                 observabilityMetrics.stopWorkflowTimer(timerSample);
                 observabilityMetrics.recordWorkflowDuration(intent, intent,
                         System.currentTimeMillis() - startMs);
@@ -169,7 +174,6 @@ public class GraphExecutionEngine {
             } catch (Exception e) {
                 log.error("[GraphExec] Blocking execute failed: errorType={}",
                         e.getClass().getSimpleName());
-                observabilityMetrics.recordBusinessFail();
                 return Flux.just(StreamChunk.error("执行暂时不可用，请稍后重试"));
             }
         });
@@ -189,7 +193,7 @@ public class GraphExecutionEngine {
                 long startMs = System.currentTimeMillis();
                 var timerSample = observabilityMetrics.startWorkflowTimer();
                 RunnableConfig updatedConfig = graph.updateState(config, updateData, null);
-                graph.stream(null, updatedConfig).blockLast();
+                graph.stream(null, updatedConfig).blockLast(Duration.ofSeconds(graphTimeoutSeconds));
                 observabilityMetrics.stopWorkflowTimer(timerSample);
                 observabilityMetrics.recordWorkflowDuration(intent, intent,
                         System.currentTimeMillis() - startMs);
@@ -200,7 +204,6 @@ public class GraphExecutionEngine {
             } catch (Exception e) {
                 log.error("[GraphExec] Blocking resume failed: errorType={}",
                         e.getClass().getSimpleName());
-                observabilityMetrics.recordBusinessFail();
                 return Flux.just(StreamChunk.error("恢复执行暂时不可用，请稍后重试"));
             }
         });
@@ -233,13 +236,11 @@ public class GraphExecutionEngine {
                 .onErrorResume(e -> {
                     log.error("[GraphExec] Streaming execute failed: errorType={}",
                             e.getClass().getSimpleName());
-                    observabilityMetrics.recordBusinessFail();
                     return Flux.just(StreamChunk.error("执行暂时不可用，请稍后重试"));
                 });
         } catch (Exception e) {
             log.error("[GraphExec] Streaming execute setup failed: errorType={}",
                     e.getClass().getSimpleName());
-            observabilityMetrics.recordBusinessFail();
             return Flux.just(StreamChunk.error("执行暂时不可用，请稍后重试"));
         }
     }
@@ -273,13 +274,11 @@ public class GraphExecutionEngine {
                 .onErrorResume(e -> {
                     log.error("[GraphExec] Streaming resume failed: errorType={}",
                             e.getClass().getSimpleName());
-                    observabilityMetrics.recordBusinessFail();
                     return Flux.just(StreamChunk.error("恢复执行暂时不可用，请稍后重试"));
                 });
         } catch (Exception e) {
             log.error("[GraphExec] Streaming resume setup failed: errorType={}",
                     e.getClass().getSimpleName());
-            observabilityMetrics.recordBusinessFail();
             return Flux.just(StreamChunk.error("恢复执行暂时不可用，请稍后重试"));
         }
     }
@@ -500,23 +499,17 @@ public class GraphExecutionEngine {
         } catch (Exception e) {
             log.error("[GraphExec] Failed to check graph result: errorType={}",
                     e.getClass().getSimpleName());
-            observabilityMetrics.recordBusinessFail();
             return WorkflowOutput.completed(intent, "操作完成(状态检查失败)");
         }
     }
 
     private void recordOutcome(String intent, WorkflowOutput output) {
         if (output == null || output.getStatus() == null) {
-            observabilityMetrics.recordBusinessFail();
             return;
         }
-        if (output.getStatus() == com.mobileagent.app.data.WorkflowStatus.COMPLETED) {
-            observabilityMetrics.recordBusinessSuccess();
-        } else if (output.getStatus() == com.mobileagent.app.data.WorkflowStatus.INTERRUPTED) {
+        if (output.getStatus() == com.mobileagent.app.data.WorkflowStatus.INTERRUPTED) {
             observabilityMetrics.recordWorkflowInterrupt(intent, "interruptBefore");
             metricsRegistry.addUpDown("workflow.pending_approval", 1L, "intent", intent);
-        } else {
-            observabilityMetrics.recordBusinessFail();
         }
     }
 

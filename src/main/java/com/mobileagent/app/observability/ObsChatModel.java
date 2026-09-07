@@ -89,6 +89,18 @@ public class ObsChatModel implements ChatModel {
 
     /** 原文截断上限（与观测后端日志截断口径一致）。 */
     private static final int GOVERNED_CONTENT_MAX_CHARS = 8192;
+    private static volatile io.opentelemetry.api.trace.Tracer tracer;
+
+    public static void installTracer(io.opentelemetry.api.trace.Tracer installed) {
+        if (installed != null) {
+            tracer = installed;
+        }
+    }
+
+    private static io.opentelemetry.api.trace.Tracer tracer() {
+        io.opentelemetry.api.trace.Tracer installed = tracer;
+        return installed != null ? installed : GlobalOpenTelemetry.getTracer(SpanNaming.CHAT);
+    }
 
     /**
      * @param delegate          被装饰的原始 ChatModel (如 OpenAiChatModel)
@@ -508,7 +520,7 @@ public class ObsChatModel implements ChatModel {
      */
     private io.opentelemetry.api.trace.Span startBusinessSpan(ResolvedCtx rc) {
         try {
-            io.opentelemetry.api.trace.Tracer otelTracer = GlobalOpenTelemetry.getTracer("obs-chat-model");
+            io.opentelemetry.api.trace.Tracer otelTracer = tracer();
             String caller = rc.name != null && !rc.name.isBlank() ? rc.name.trim() : "LLM";
             String spanName = caller + "-LLM:" + modelName;
 

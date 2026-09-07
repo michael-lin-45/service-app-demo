@@ -1,6 +1,7 @@
 package com.mobileagent.app.config;
 
 import com.mobilebank.memory.advisor.MemoryAutoSaveAdvisor;
+import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.ObsChatModel;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -289,6 +290,7 @@ public class ModelConfig {
                 && observabilityProperties.getTrace().isIncludePrompt();
         boolean includeCompletion = observabilityProperties != null
                 && observabilityProperties.getTrace().isIncludeCompletion();
+        AgentSpanContext.configureGovernedContent(includePrompt);
         if (includePrompt || includeCompletion) {
             log.info("[ModelConfig] governed span content enabled: includePrompt={}, includeCompletion={}",
                     includePrompt, includeCompletion);

@@ -202,7 +202,8 @@ public abstract class AbstractGraphConfig {
         ChatResponse response = chatModel.call(prompt);
         long elapsedMs = System.currentTimeMillis() - startMs;
         String content = response.getResult().getOutput().getText();
-        log.info("[{}.callExtractModel] LLM call completed in {}ms | input={}", getGraphName(), elapsedMs, userInput);
+        log.info("[{}.callExtractModel] LLM call completed in {}ms | inputChars={}",
+                getGraphName(), elapsedMs, userInput == null ? 0 : userInput.length());
         log.debug("[{}.callExtractModel] LLM raw response: {}", getGraphName(), content);
         return parseExtractResult(content);
     }
@@ -715,7 +716,7 @@ public abstract class AbstractGraphConfig {
     protected Map<String, Object> askLogicForParam(OverAllState state, String prefix,
                                                     List<SkillParamDef> params) {
         String userInput = getLatestInput(state);
-        log.info("[{}.askLogicForParam] userInput={}", getGraphName(), userInput);
+        log.info("[{}.askLogicForParam] inputChars={}", getGraphName(), userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         if (userInput == null || userInput.isEmpty()) {

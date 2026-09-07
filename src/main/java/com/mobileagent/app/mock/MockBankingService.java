@@ -1,5 +1,6 @@
 package com.mobileagent.app.mock;
 
+import com.mobileagent.app.banking.BankingPort;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -11,7 +12,7 @@ import java.util.*;
  * 模拟银行服务 - 提供转账和账单查询的模拟数据
  */
 @Service
-public class MockBankingService {
+public class MockBankingService implements BankingPort {
 
     /**
      * 模拟执行转账

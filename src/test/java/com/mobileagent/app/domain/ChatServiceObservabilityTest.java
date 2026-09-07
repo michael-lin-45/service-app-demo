@@ -44,6 +44,7 @@ class ChatServiceObservabilityTest {
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter))
                 .build();
         sdk = OpenTelemetrySdk.builder().setTracerProvider(tracerProvider).buildAndRegisterGlobal();
+        AgentSpanContext.configureGovernedContent(true);
         chatClient = mock(ChatClient.class, Answers.RETURNS_DEEP_STUBS);
         sessionStore = mock(MemorySessionStateStoreAdapter.class);
         when(sessionStore.formatChatHistoryAsMessages(anyString(), anyInt()))

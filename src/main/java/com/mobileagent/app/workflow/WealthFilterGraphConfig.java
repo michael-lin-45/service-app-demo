@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -58,12 +59,12 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
     private static final String KEY_PRODUCT_TYPE = "wealthFilter_productType";
     private static final String KEY_FOCUS = "wealthFilter_focusArea";
 
-    private final MockBankingService mockBankingService;
+    private final BankingPort mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
 
     public WealthFilterGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
                                        SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
-                                       MockBankingService mockBankingService,
+                                       BankingPort mockBankingService,
                                        ObjectMapper objectMapper,
                                        SubGraphRegistry subGraphRegistry,
                                        MemorySessionStateStoreAdapter adapter) {
@@ -135,7 +136,7 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
         if (cancelResult != null) return cancelResult;
 
         String userInput = getLatestInput(state);
-        log.info("[WealthFilterGraph.extractParams] userInput={}", userInput);
+        log.info("[WealthFilterGraph.extractParams] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         try {
@@ -180,7 +181,7 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
     /** askClarify — 宽松追问，用户有任何倾向即可 */
     private Map<String, Object> askClarifyLogic(OverAllState state) {
         String userInput = getLatestInput(state);
-        log.info("[WealthFilterGraph.askClarify] userInput={}", userInput);
+        log.info("[WealthFilterGraph.askClarify] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         if (userInput == null || userInput.isEmpty()) {

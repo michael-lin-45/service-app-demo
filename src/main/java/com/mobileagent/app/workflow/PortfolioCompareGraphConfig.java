@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -38,12 +39,12 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 @Configuration
 public class PortfolioCompareGraphConfig extends AbstractGraphConfig {
 
-    private final MockBankingService mockBankingService;
+    private final BankingPort mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
 
     public PortfolioCompareGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
                                         SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
-                                        MockBankingService mockBankingService,
+                                        BankingPort mockBankingService,
                                         ObjectMapper objectMapper,
                                         SubGraphRegistry subGraphRegistry,
                                         MemorySessionStateStoreAdapter adapter) {
@@ -117,7 +118,7 @@ public class PortfolioCompareGraphConfig extends AbstractGraphConfig {
         if (cancelResult != null) return cancelResult;
 
         String userInput = getLatestInput(state);
-        log.info("[PortfolioCompareGraph.extractParams] userInput={}", userInput);
+        log.info("[PortfolioCompareGraph.extractParams] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         try {
@@ -156,7 +157,7 @@ public class PortfolioCompareGraphConfig extends AbstractGraphConfig {
 
     private Map<String, Object> askProduct1Logic(OverAllState state) {
         String userInput = getLatestInput(state);
-        log.info("[PortfolioCompareGraph.askProduct1] userInput={}", userInput);
+        log.info("[PortfolioCompareGraph.askProduct1] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         if (userInput == null || userInput.isEmpty()) {
@@ -186,7 +187,7 @@ public class PortfolioCompareGraphConfig extends AbstractGraphConfig {
 
     private Map<String, Object> askProduct2Logic(OverAllState state) {
         String userInput = getLatestInput(state);
-        log.info("[PortfolioCompareGraph.askProduct2] userInput={}", userInput);
+        log.info("[PortfolioCompareGraph.askProduct2] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         if (userInput == null || userInput.isEmpty()) {

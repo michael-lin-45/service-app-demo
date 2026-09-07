@@ -140,7 +140,7 @@ public class DomainRouter {
             observabilityMetrics.recordIntentRecognized(result.domain(), 0.5);
             observabilityMetrics.recordRouterDecision("L0", "llm_fallback", result.domain());
 
-            if (!"CHAT".equals(result.domain()) && !result.isUnsupported()) {
+            if (shouldRememberDomain(result.domain())) {
                 updateLastDomain(sessionId, result.domain());
             }
             return result;
@@ -211,6 +211,26 @@ public class DomainRouter {
         Set<String> unsupportedKw = domainKeywords.get(UNSUPPORTED_DOMAIN);
         if (unsupportedKw != null && containsAny(input, unsupportedKw)) return UNSUPPORTED_DOMAIN;
 
+        if (matchesSingleDomainMultiStep(input)) {
+            log.info("[DomainRouter] Rule C multi-step route selected");
+            return ORCHESTRATION_DOMAIN;
+        }
+
+        List<String> clauses = splitIntentClauses(input);
+        if (clauses.size() >= 2) {
+            List<String> clauseDomains = new ArrayList<>();
+            for (String clause : clauses) {
+                String domain = singleDomainHit(clause);
+                if (domain != null) {
+                    clauseDomains.add(domain);
+                }
+            }
+            if (clauseDomains.size() >= 2) {
+                log.info("[DomainRouter] Rule A/D multi-intent route selected: domains={}", clauseDomains);
+                return ORCHESTRATION_DOMAIN;
+            }
+        }
+
         List<String> hitDomains = new ArrayList<>();
         for (var entry : domainKeywords.entrySet()) {
             if (UNSUPPORTED_DOMAIN.equals(entry.getKey())) continue;
@@ -226,6 +246,41 @@ public class DomainRouter {
 
         if (hitDomains.size() == 1) return hitDomains.get(0);
         return null;
+    }
+
+    /** 规则 C：单域多步骤协作（理财规划 / 综合分析 / 资产配置）。 */
+    private static boolean matchesSingleDomainMultiStep(String input) {
+        return input.contains("理财规划")
+                || input.contains("资产配置")
+                || input.contains("综合理财")
+                || input.contains("全面分析")
+                || (input.contains("帮我做") && input.contains("规划"));
+    }
+
+    private static List<String> splitIntentClauses(String input) {
+        String[] parts = input.split("然后|接着|还有|同时|之后|以后|，再|再");
+        List<String> clauses = new ArrayList<>();
+        for (String part : parts) {
+            String trimmed = part == null ? "" : part.trim();
+            if (!trimmed.isEmpty()) {
+                clauses.add(trimmed);
+            }
+        }
+        return clauses;
+    }
+
+    private String singleDomainHit(String clause) {
+        String hit = null;
+        for (var entry : domainKeywords.entrySet()) {
+            if (UNSUPPORTED_DOMAIN.equals(entry.getKey())) continue;
+            if (containsAny(clause, entry.getValue())) {
+                if (hit != null && !hit.equals(entry.getKey())) {
+                    return ORCHESTRATION_DOMAIN;
+                }
+                hit = entry.getKey();
+            }
+        }
+        return hit;
     }
 
     private boolean containsAny(String input, Set<String> keywords) {
@@ -271,6 +326,14 @@ public class DomainRouter {
         long expireAt = System.currentTimeMillis() + lastDomainExpireMinutes * 60 * 1000;
         globalSessionStore.setLastDomain(sessionId, domain, expireAt);
         log.debug("[DomainRouter] Updated last domain: domain={}", domain);
+    }
+
+    /** UNSUPPORTED / CHAT / ORCHESTRATION 不写入 lastDomain，关键词与 LLM 路径同一口径。 */
+    private static boolean shouldRememberDomain(String domain) {
+        return domain != null
+                && !"CHAT".equals(domain)
+                && !UNSUPPORTED_DOMAIN.equals(domain)
+                && !ORCHESTRATION_DOMAIN.equals(domain);
     }
 
     private String formatLastDomainContext(String sessionId) {
@@ -331,7 +394,9 @@ public class DomainRouter {
             String userInput,
             DomainResult result) {
         annotateEnvelope(result.domain(), "deterministic");
-        updateLastDomain(sessionId, result.domain());
+        if (shouldRememberDomain(result.domain())) {
+            updateLastDomain(sessionId, result.domain());
+        }
         log.info("[DomainRouter] Deterministic route: domain={}, inputChars={}",
                 result.domain(), userInput == null ? 0 : userInput.length());
         observabilityMetrics.recordRouterHit();

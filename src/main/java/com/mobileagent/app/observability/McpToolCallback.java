@@ -34,11 +34,17 @@ import java.util.function.Supplier;
 @Component
 public class McpToolCallback {
 
-    private static final Tracer TRACER = GlobalOpenTelemetry.getTracer("mcp-tool", "1.0.0");
+    private static volatile Tracer TRACER = GlobalOpenTelemetry.getTracer(SpanNaming.MCP, "1.0.0");
     private static final String CATEGORY = "mcp";
     private static final RedactingObservationHandler SAFE_ATTRIBUTES =
             new RedactingObservationHandler(
                     new RedactionService(DataClassificationPolicy.bankDefaults()));
+
+    public static void installTracer(Tracer tracer) {
+        if (tracer != null) {
+            TRACER = tracer;
+        }
+    }
 
     private final ObservabilityMetrics metrics;
 
@@ -59,7 +65,8 @@ public class McpToolCallback {
         String spanName = "MCP:" + safeTool;
         String instrumentedName = "MCP:" + safeTool;
 
-        Span span = TRACER.spanBuilder(spanName)
+        Span span = (TRACER != null ? TRACER : GlobalOpenTelemetry.getTracer(SpanNaming.MCP, "1.0.0"))
+                .spanBuilder(spanName)
                 .startSpan();
         SAFE_ATTRIBUTES.setAttribute(span, "mcp.tool.name", safeTool);
         SAFE_ATTRIBUTES.setAttribute(span, "mcp.category", CATEGORY);

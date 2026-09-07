@@ -86,6 +86,21 @@ class DomainRouterDeterministicTest {
     void loanKeywordRoutesToUnsupportedWithoutCallingTheModel() {
         assertThat(router.route("s1", "我想贷款", Set.of()).domain()).isEqualTo("UNSUPPORTED");
         verify(chatClient, never()).prompt();
+        verify(sessionStore, never()).setLastDomain(eq("s1"), eq("UNSUPPORTED"), anyLong());
+    }
+
+    @Test
+    void sameDomainIndependentOpsRouteToOrchestration() {
+        assertThat(router.route("s1", "转账给妈，再转账给爸", Set.of()).domain())
+                .isEqualTo("ORCHESTRATION");
+        verify(chatClient, never()).prompt();
+    }
+
+    @Test
+    void wealthPlanningRoutesToOrchestration() {
+        assertThat(router.route("s1", "帮我做一个理财规划", Set.of()).domain())
+                .isEqualTo("ORCHESTRATION");
+        verify(chatClient, never()).prompt();
     }
 
     @Test

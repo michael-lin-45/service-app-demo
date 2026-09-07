@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -47,13 +48,13 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 @Configuration
 public class WealthInterpretGraphConfig extends AbstractGraphConfig {
 
-    private final MockBankingService mockBankingService;
+    private final BankingPort mockBankingService;
     private final ChatClient wealthInterpretChatClient;
     private final SubGraphRegistry subGraphRegistry;
 
     public WealthInterpretGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
                                           SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
-                                          MockBankingService mockBankingService,
+                                          BankingPort mockBankingService,
                                           @Qualifier("wealthInterpretChatClient") ChatClient wealthInterpretChatClient,
                                           ObjectMapper objectMapper,
                                           SubGraphRegistry subGraphRegistry,
@@ -125,7 +126,7 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
         if (cancelResult != null) return cancelResult;
 
         String userInput = getLatestInput(state);
-        log.info("[WealthInterpretGraph.extractParams] userInput={}", userInput);
+        log.info("[WealthInterpretGraph.extractParams] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         try {
@@ -159,7 +160,7 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
 
     private Map<String, Object> askProductNameLogic(OverAllState state) {
         String userInput = getLatestInput(state);
-        log.info("[WealthInterpretGraph.askProductName] userInput={}", userInput);
+        log.info("[WealthInterpretGraph.askProductName] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         if (userInput == null || userInput.isEmpty()) {

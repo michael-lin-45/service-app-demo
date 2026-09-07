@@ -62,8 +62,6 @@ public class ExecuteScriptTool implements ToolCallback {
 
     @Override
     public String call(String toolInput) {
-        log.info("[ExecuteScriptTool] call() input={}", toolInput);
-
         String command = parseCommand(toolInput);
         if (command == null || command.isEmpty()) {
             return "错误：未提供要执行的命令";
@@ -71,6 +69,9 @@ public class ExecuteScriptTool implements ToolCallback {
 
         try {
             List<String> argv = ScriptProcessSupport.parsePythonCommand(command, Path.of(projectRoot));
+            log.info("[ExecuteScriptTool] running interpreter={} scriptChars={}",
+                    argv.isEmpty() ? "-" : argv.get(0),
+                    argv.size() > 1 ? argv.get(1).length() : 0);
             ProcessBuilder pb = new ProcessBuilder(argv);
             pb.directory(new java.io.File(projectRoot));
             pb.environment().put("PYTHONIOENCODING", "utf-8");
@@ -83,8 +84,7 @@ public class ExecuteScriptTool implements ToolCallback {
                 return "脚本执行失败（退出码 " + execution.exitCode() + "）: " + execution.output();
             }
             String result = execution.output();
-            log.info("[ExecuteScriptTool] Script output ({} chars): {}", result.length(),
-                result.length() > 200 ? result.substring(0, 200) + "..." : result);
+            log.info("[ExecuteScriptTool] Script output chars={}", result.length());
             return result;
         } catch (ScriptProcessSupport.RejectedException e) {
             return "错误：" + e.getMessage();

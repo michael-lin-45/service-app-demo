@@ -71,6 +71,7 @@ public class BankController {
     private final MetricsRegistry metricsRegistry;
     private final TurnLifecycleMetrics turnLifecycleMetrics;
     private final Set<String> keywordHandoffSessions = ConcurrentHashMap.newKeySet();
+    private final Set<String> seenSessions = ConcurrentHashMap.newKeySet();
 
     public BankController(DomainRouter domainRouter,
                           DomainServiceRegistry domainServiceRegistry,
@@ -177,7 +178,9 @@ public class BankController {
 
         // explicit 模式: 手动写 user/assistant; advisor 模式: Advisor 自动拦截，无需手动写
         boolean advisorMode = "advisor".equalsIgnoreCase(memoryStrategy);
-        observabilityMetrics.recordSessionCreated();
+        if (sessionId != null && !sessionId.isBlank() && seenSessions.add(sessionId.trim())) {
+            observabilityMetrics.recordSessionCreated();
+        }
 
         // 创建Accumulator用于积累Chunk的回复
         AtomicReference<String> currentDomainRef = new AtomicReference<>();
@@ -189,10 +192,21 @@ public class BankController {
 
         return dispatchWithReroute(sessionId, userInput, excludedDomains, rerouteCount, currentDomainRef)
                 .doOnNext(accumulator::onChunk)
-                .doOnTerminate(() -> {
+                .doFinally(signal -> {
                     String reply = accumulator.getFullReply();
-                    boolean completed = reply != null && !reply.isBlank();
                     String intent = currentDomainRef.get() == null ? "CHAT" : currentDomainRef.get();
+                    ChunkType terminal = accumulator.getLastTerminalType();
+                    boolean unsupported = "UNSUPPORTED".equalsIgnoreCase(intent)
+                            || (reply != null && reply.contains("功能暂不支持"));
+                    boolean pending = terminal == ChunkType.INTERRUPTED
+                            || terminal == ChunkType.DISAMBIGUATION;
+                    boolean businessSuccess = signal != reactor.core.publisher.SignalType.CANCEL
+                            && terminal == ChunkType.COMPLETE
+                            && !unsupported
+                            && reply != null && !reply.isBlank();
+                    String reportStatus = signal == reactor.core.publisher.SignalType.CANCEL
+                            ? "CANCELLED"
+                            : (businessSuccess ? "COMPLETED" : (pending ? "WAITING" : "ERROR"));
                     sessionBridge.reportSession(
                             sessionId,
                             userInput,
@@ -203,15 +217,18 @@ public class BankController {
                             System.currentTimeMillis() - pipelineStartMs,
                             0,
                             getCurrentTraceId(),
-                            completed ? "COMPLETED" : "ERROR",
+                            reportStatus,
                             rerouteCount.get() > 0,
                             userInput,
                             userId);
-                    if (completed) {
+                    if (signal == reactor.core.publisher.SignalType.CANCEL) {
+                        observabilityMetrics.recordSessionAbandoned();
+                        return;
+                    }
+                    if (businessSuccess) {
                         observabilityMetrics.recordSessionCompleted(intent, "completed");
                         observabilityMetrics.recordBusinessSuccess();
-                    } else {
-                        observabilityMetrics.recordSessionAbandoned();
+                    } else if (!pending) {
                         observabilityMetrics.recordBusinessFail();
                     }
                 });
@@ -336,6 +353,9 @@ public class BankController {
         }
         domainRouter.clearLastDomain(sessionId);
         globalSessionStore.clearSession(sessionId);
+        if (sessionId != null && seenSessions.remove(sessionId)) {
+            observabilityMetrics.recordSessionClosed();
+        }
         return Map.of("status", "cleared", "sessionId", sessionId);
     }
 
@@ -354,6 +374,7 @@ public class BankController {
         private final boolean advisorMode;
         private final StringBuilder accumulator = new StringBuilder();
         private String lastTerminalReply;
+        private ChunkType lastTerminalType;
 
         public AssistantAccumulator(String sessionId, MemorySessionStateStoreAdapter sessionStore,
                                      AtomicReference<String> domainRef, boolean advisorMode) {
@@ -368,6 +389,7 @@ public class BankController {
                 accumulator.append(chunk.getContent());
             }
             if (chunk.isTerminal() && chunk.getType() != ChunkType.REROUTE) {
+                lastTerminalType = chunk.getType();
                 String fullReply = accumulator.length() > 0
                         ? accumulator.toString()
                         : chunk.getReplyContent();
@@ -387,6 +409,10 @@ public class BankController {
                 return accumulator.toString();
             }
             return lastTerminalReply == null ? "" : lastTerminalReply;
+        }
+
+        public ChunkType getLastTerminalType() {
+            return lastTerminalType;
         }
     }
 }

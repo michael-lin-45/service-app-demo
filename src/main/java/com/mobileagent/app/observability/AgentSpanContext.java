@@ -27,6 +27,12 @@ public class AgentSpanContext {
     private static final RedactingObservationHandler SAFE_ATTRIBUTES =
             new RedactingObservationHandler(
                     new RedactionService(DataClassificationPolicy.bankDefaults()));
+    private static volatile io.opentelemetry.api.trace.Tracer tracer;
+
+    private static io.opentelemetry.api.trace.Tracer tracer() {
+        io.opentelemetry.api.trace.Tracer installed = tracer;
+        return installed != null ? installed : GlobalOpenTelemetry.getTracer(SpanNaming.APP);
+    }
 
     private String agentLayer;
     private String agentName;
@@ -43,8 +49,15 @@ public class AgentSpanContext {
     private boolean e2eVisibleWritten;
 
     private static final int GOVERNED_CONTENT_MAX_CHARS = 8192;
+    private static volatile boolean includePromptContent;
 
     private AgentSpanContext() {}
+
+    public static void installTracer(io.opentelemetry.api.trace.Tracer installed) {
+        if (installed != null) {
+            tracer = installed;
+        }
+    }
 
     public static AgentSpanContext set(String agentLayer, String agentName,
                                         String intent, String sessionId, String userId) {
@@ -80,14 +93,14 @@ public class AgentSpanContext {
         AgentSpanContext ctx = set(agentLayer, agentName, null, sessionId, userId);
         try {
             String spanName = routerSpanName(agentLayer, agentName);
-            Span span = GlobalOpenTelemetry.getTracer("mobile-ai-bank")
+            Span span = tracer()
                     .spanBuilder(spanName)
                     .setSpanKind(SpanKind.INTERNAL)
                     .startSpan();
             SAFE_ATTRIBUTES.setAttribute(span, "agent.layer", agentLayer);
             SAFE_ATTRIBUTES.setAttribute(span, "agent.name", agentName);
             SAFE_ATTRIBUTES.setAttribute(span, "session.id.token", SAFE_ATTRIBUTES.token("session", sessionId));
-            if (userInput != null && !userInput.isBlank()) {
+            if (includePromptContent && userInput != null && !userInput.isBlank()) {
                 setGovernedContent(span, "ai.io.prompt", "[USER] " + userInput);
             }
             ctx.liveSpan = span;
@@ -166,19 +179,53 @@ public class AgentSpanContext {
         SAFE_ATTRIBUTES.setAttribute(span, key, value);
     }
 
+    public static void configureGovernedContent(boolean includePrompt) {
+        includePromptContent = includePrompt;
+    }
+
+    public static boolean includePromptContent() {
+        return includePromptContent;
+    }
+
     /** Write final user reply onto the envelope and drain the stack (wrapL0 doFinally). */
     public static void finishEnvelope(String finalReply) {
-        AgentSpanContext env = envelopeContext();
-        Span span = env == null ? null : env.liveSpan;
-        if (span != null && span.isRecording()) {
-            if (finalReply != null && !finalReply.isBlank()) {
-                setGovernedContent(span, "ai.io.response", finalReply);
+        finishEnvelope(envelopeContext(), finalReply);
+    }
+
+    /**
+     * Close a captured envelope even when {@code doFinally} runs on another thread.
+     * Ends the captured span by reference; does not {@link #clear()} the current
+     * thread's stack (that stack may belong to a different request).
+     */
+    public static void finishEnvelope(AgentSpanContext env, String finalReply) {
+        if (env != null && env.liveSpan != null && env.liveSpan.isRecording()) {
+            if (includePromptContent && finalReply != null && !finalReply.isBlank()) {
+                setGovernedContent(env.liveSpan, "ai.io.response", finalReply);
             }
             if (!env.e2eVisibleWritten) {
-                recordE2eFirstVisible(System.currentTimeMillis());
+                env.e2eVisibleWritten = true;
+                SAFE_ATTRIBUTES.setAttribute(env.liveSpan, "e2e.first_visible_time",
+                        String.valueOf(System.currentTimeMillis()));
             }
         }
-        clear();
+        if (env != null) {
+            closeScope(env);
+            if (env.liveSpan != null && env.liveSpan.isRecording()) {
+                env.liveSpan.end();
+            }
+            removeFromCurrentThread(env);
+        }
+    }
+
+    private static void removeFromCurrentThread(AgentSpanContext env) {
+        Deque<AgentSpanContext> stack = STACK.get();
+        if (stack == null) {
+            return;
+        }
+        stack.remove(env);
+        if (stack.isEmpty()) {
+            STACK.remove();
+        }
     }
 
     /**
@@ -237,7 +284,7 @@ public class AgentSpanContext {
         } catch (Exception ignored) {
             // 属性写入失败不影响主业务
         }
-        if (intent != null && !intent.isBlank()) {
+        if (includePromptContent && intent != null && !intent.isBlank()) {
             String mode = extra != null ? extra.getOrDefault("routing.mode", "") : "";
             String json = "{\"intent\":\"" + escapeJson(intent) + "\""
                     + (mode == null || mode.isBlank() ? "" : ",\"routing.mode\":\"" + escapeJson(mode) + "\"")

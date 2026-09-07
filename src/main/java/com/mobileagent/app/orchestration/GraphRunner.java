@@ -129,9 +129,9 @@ public class GraphRunner {
         return Flux.merge(graphFlux, sinkRegistry.getFlux(threadId))
             .concatWith(Flux.defer(() -> {
                 StreamChunk finalChunk = extractFinalResult(sessionId, threadId);
-                sinkRegistry.unregister(threadId);
                 return finalChunk != null ? Flux.just(finalChunk) : Flux.empty();
-            }));
+            }))
+            .doFinally(sig -> sinkRegistry.unregister(threadId));
     }
 
     /**
@@ -166,9 +166,9 @@ public class GraphRunner {
         return Flux.merge(graphFlux, sinkRegistry.getFlux(graphThreadId))
             .concatWith(Flux.defer(() -> {
                 StreamChunk finalChunk = extractFinalResult(sessionId, graphThreadId);
-                sinkRegistry.unregister(graphThreadId);
                 return finalChunk != null ? Flux.just(finalChunk) : Flux.empty();
-            }));
+            }))
+            .doFinally(sig -> sinkRegistry.unregister(graphThreadId));
     }
 
     // ==================== Checkpoint cleanup (reference: GES clearCheckpoint) ====================
@@ -244,11 +244,10 @@ public class GraphRunner {
                 if (state != null) {
                     String waitingQuestion = extractTextFromState(state, OrchestrationStateKeys.WAITING_QUESTION);
                     if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
-                        log.info("[GraphRunner] L2 interrupt detected: question={} — INTERRUPT SSE emitted by LifecycleListener",
-                            waitingQuestion);
+                        log.info("[GraphRunner] L2 interrupt detected: questionChars={} — emitting INTERRUPTED",
+                            waitingQuestion.length());
                         saveWaitingQuestionToStep(state);
-                        // INTERRUPTED — 保留 checkpoint 供 resume 恢复，不清理
-                        return null;
+                        return StreamChunk.interrupted("ORCHESTRATION", waitingQuestion);
                     }
 
                     // 编排到达 END（正常完成 / CANCEL_ALL 全部取消后结束 / 规划失败）

@@ -32,6 +32,7 @@ class AgentSpanContextRouterSpanTest {
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter))
                 .build();
         sdk = OpenTelemetrySdk.builder().setTracerProvider(tracerProvider).buildAndRegisterGlobal();
+        AgentSpanContext.configureGovernedContent(true);
     }
 
     @AfterEach

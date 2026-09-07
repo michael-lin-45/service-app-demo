@@ -1,19 +1,43 @@
 package com.mobileagent.app.observability;
 
 import com.mobileagent.app.data.StreamChunk;
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class AgentSpanScopeTest {
 
+    private OpenTelemetrySdk sdk;
+
+    @BeforeEach
+    void setUp() {
+        GlobalOpenTelemetry.resetForTest();
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        SdkTracerProvider tracerProvider = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(exporter))
+                .build();
+        sdk = OpenTelemetrySdk.builder().setTracerProvider(tracerProvider).buildAndRegisterGlobal();
+    }
+
     @AfterEach
     void clear() {
         AgentSpanContext.clear();
+        if (sdk != null) {
+            sdk.close();
+        }
+        GlobalOpenTelemetry.resetForTest();
     }
 
     @Test
@@ -27,6 +51,26 @@ class AgentSpanScopeTest {
                 })))
                 .blockLast();
         assertThat(seenInside.get()).isTrue();
+        assertThat(AgentSpanContext.get()).isNull();
+    }
+
+    @Test
+    void finishEnvelopeEndsCapturedSpanWhenCalledFromAnotherThread() throws Exception {
+        AgentSpanContext ctx = AgentSpanContext.openRouterSpan("L0", "DomainRouter", "s1", "u1", "hello");
+        io.opentelemetry.api.trace.Span span = AgentSpanContext.envelopeSpan();
+        assertThat(span).isNotNull();
+        assertThat(span.isRecording()).isTrue();
+
+        CountDownLatch latch = new CountDownLatch(1);
+        Thread worker = new Thread(() -> {
+            AgentSpanContext.finishEnvelope(ctx, "ok");
+            latch.countDown();
+        }, "wrapL0-offthread");
+        worker.start();
+        assertThat(latch.await(2, TimeUnit.SECONDS)).isTrue();
+        worker.join(2_000);
+        assertThat(span.isRecording()).isFalse();
+        AgentSpanContext.clear();
         assertThat(AgentSpanContext.get()).isNull();
     }
 }

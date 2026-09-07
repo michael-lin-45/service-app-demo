@@ -196,6 +196,10 @@ public class ObservabilityMetrics {
                 .description("Rewrite accuracy rate")
                 .register(meterRegistry);
 
+        rewritePass = Counter.builder("agent.rewrite.pass")
+                .description("Rewrite attempts that passed the rule check")
+                .register(meterRegistry);
+
         // ── LLM 调用计时 ──
         llmCallDuration = Timer.builder("gen_ai.client.operation.duration")
                 .description("LLM call duration")
@@ -462,7 +466,11 @@ public class ObservabilityMetrics {
     public void recordSessionCompleted(String intent, String result) {
         recordCounter("agent.session.completed",
                 "intent", intent, "result", result);
-        activeSessionCount.decrementAndGet();
+    }
+
+    /** Close a tracked session without treating the turn as abandoned. */
+    public void recordSessionClosed() {
+        safeRecord(() -> activeSessionCount.updateAndGet(v -> Math.max(0, v - 1)));
     }
 
     /** 会话异常放弃 */

@@ -30,6 +30,7 @@ public final class GraphDefinitionRegistry {
     private static final int MAX_DEFINITION_CHARS = 8192;
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Map<String, StateGraph> GRAPHS = new ConcurrentHashMap<>();
+    private static final Map<String, Map<String, Object>> DEFINITIONS = new ConcurrentHashMap<>();
 
     private GraphDefinitionRegistry() {
     }
@@ -38,17 +39,24 @@ public final class GraphDefinitionRegistry {
     public static void register(String graphName, StateGraph graph) {
         if (graphName != null && !graphName.isBlank() && graph != null) {
             GRAPHS.put(graphName, graph);
+            DEFINITIONS.put(graphName, export(graph));
         }
+    }
+
+    /** 公开只读注册表（替代运行时再反射 StateGraph 私有字段）。 */
+    public static Map<String, Map<String, Object>> definitions() {
+        return Map.copyOf(DEFINITIONS);
     }
 
     /** 运行时导出图定义 JSON；导出失败返回 null（前端降级执行链，不阻塞排障主链路）。 */
     public static String definitionJsonOf(String graphName) {
         StateGraph graph = graphName == null ? null : GRAPHS.get(graphName);
-        if (graph == null) {
+        Map<String, Object> cached = graphName == null ? null : DEFINITIONS.get(graphName);
+        if (cached == null && graph == null) {
             return null;
         }
         try {
-            String json = MAPPER.writeValueAsString(export(graph));
+            String json = MAPPER.writeValueAsString(cached != null ? cached : export(graph));
             return json.length() > MAX_DEFINITION_CHARS ? json.substring(0, MAX_DEFINITION_CHARS) : json;
         } catch (Exception e) {
             return null;

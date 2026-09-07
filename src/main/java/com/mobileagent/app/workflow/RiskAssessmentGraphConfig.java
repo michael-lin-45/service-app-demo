@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -40,12 +41,12 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 @Configuration
 public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
 
-    private final MockBankingService mockBankingService;
+    private final BankingPort mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
 
     public RiskAssessmentGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
                                       SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
-                                      MockBankingService mockBankingService,
+                                      BankingPort mockBankingService,
                                       ObjectMapper objectMapper,
                                       SubGraphRegistry subGraphRegistry,
                                       MemorySessionStateStoreAdapter adapter) {
@@ -127,7 +128,7 @@ public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
         if (cancelResult != null) return cancelResult;
 
         String userInput = getLatestInput(state);
-        log.info("[RiskAssessmentGraph.extractParams] userInput={}", userInput);
+        log.info("[RiskAssessmentGraph.extractParams] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         try {
@@ -176,7 +177,7 @@ public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
 
     private Map<String, Object> askAgeLogic(OverAllState state) {
         String userInput = getLatestInput(state);
-        log.info("[RiskAssessmentGraph.askAge] userInput={}", userInput);
+        log.info("[RiskAssessmentGraph.askAge] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         if (userInput == null || userInput.isEmpty()) {
@@ -200,7 +201,7 @@ public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
 
     private Map<String, Object> askIncomeStabilityLogic(OverAllState state) {
         String userInput = getLatestInput(state);
-        log.info("[RiskAssessmentGraph.askIncomeStability] userInput={}", userInput);
+        log.info("[RiskAssessmentGraph.askIncomeStability] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         if (userInput == null || userInput.isEmpty()) {
@@ -224,7 +225,7 @@ public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
 
     private Map<String, Object> askInvestmentExperienceLogic(OverAllState state) {
         String userInput = getLatestInput(state);
-        log.info("[RiskAssessmentGraph.askInvestmentExperience] userInput={}", userInput);
+        log.info("[RiskAssessmentGraph.askInvestmentExperience] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         if (userInput == null || userInput.isEmpty()) {
@@ -248,7 +249,7 @@ public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
 
     private Map<String, Object> askLossToleranceLogic(OverAllState state) {
         String userInput = getLatestInput(state);
-        log.info("[RiskAssessmentGraph.askLossTolerance] userInput={}", userInput);
+        log.info("[RiskAssessmentGraph.askLossTolerance] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
         if (userInput == null || userInput.isEmpty()) {

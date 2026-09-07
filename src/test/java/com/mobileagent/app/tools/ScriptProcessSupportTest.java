@@ -53,6 +53,17 @@ class ScriptProcessSupportTest {
     }
 
     @Test
+    void rejectsDotDotInPythonArgv() throws Exception {
+        Path scripts = projectRoot.resolve("scripts");
+        scripts.toFile().mkdirs();
+        scripts.resolve("ok.py").toFile().createNewFile();
+
+        assertThatThrownBy(() -> ScriptProcessSupport.pythonArgv(
+                "scripts/ok.py", new String[]{"--file", "../secret.txt"}, projectRoot))
+                .isInstanceOf(ScriptProcessSupport.RejectedException.class);
+    }
+
+    @Test
     void executeTimesOutAndDoesNotHang() {
         ProcessBuilder ping = new ProcessBuilder("ping", "-n", "30", "127.0.0.1");
         long started = System.nanoTime();

@@ -22,7 +22,7 @@ public final class RedactionService {
     private static final Pattern PURE_DIGITS = Pattern.compile("\\d{10,20}");
     private static final Pattern CONTENT_LABEL = Pattern.compile(
             "(?i)(^|[\\s\\[])"
-                    + "(prompt|completion|response|input|output|question|waitingquestion|"
+                    + "(prompt|completion|response|input(?!chars)|output|question|waitingquestion|"
                     + "userinput|user_input|rewritteninput|cachedinput|actualinput|message|content|raw|"
                     + "error|exception|sessionid|session_id|userid|user_id|replaninput|"
                     + "threadid|graphthreadid|l2threadid|cachekey|originalrequest|"

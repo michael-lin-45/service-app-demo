@@ -10,6 +10,7 @@ import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.mobileagent.app.observability.AgentSpanContext;
+import com.mobileagent.app.observability.SpanNaming;
 import com.mobileagent.app.observability.security.DataClassificationPolicy;
 import com.mobileagent.app.observability.security.RedactingObservationHandler;
 import com.mobileagent.app.observability.security.RedactionService;
@@ -43,15 +44,24 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
     private final String graphId;
     private final Map<String, RunTrace> runs = new ConcurrentHashMap<>();
 
+    private static volatile Tracer defaultTracer;
+
     public GraphTraceLifecycleListener(Tracer tracer, String graphId) {
         this.tracer = tracer;
         this.graphId = normalizeRequired(graphId, "graphId");
     }
 
+    public static void installDefaultTracer(Tracer tracer) {
+        if (tracer != null) {
+            defaultTracer = tracer;
+        }
+    }
+
     public static GraphTraceLifecycleListener usingGlobalTelemetry(String graphId) {
-        return new GraphTraceLifecycleListener(
-                GlobalOpenTelemetry.getTracer("mobile-ai-bank-graph"),
-                graphId);
+        Tracer resolved = defaultTracer != null
+                ? defaultTracer
+                : GlobalOpenTelemetry.getTracer(SpanNaming.GRAPH);
+        return new GraphTraceLifecycleListener(resolved, graphId);
     }
 
     public static void finishInstalledListeners(
@@ -232,6 +242,9 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
     }
 
     private static void writeGovernedIo(Span span, String ioKey, String aliasKey, String json) {
+        if (!AgentSpanContext.includePromptContent()) {
+            return;
+        }
         if (span == null || json == null || json.isBlank() || "{}".equals(json)) {
             return;
         }

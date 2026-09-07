@@ -7,7 +7,8 @@ import reactor.core.publisher.Flux;
 import java.util.function.Supplier;
 
 /**
- * Opens the L0-DomainRouter envelope on the subscribe worker and closes it on the same thread.
+ * Opens the L0-DomainRouter envelope on the subscribe worker and closes the
+ * captured span in {@code doFinally}, even when completion runs on another thread.
  */
 public final class AgentSpanScope {
 
@@ -17,11 +18,12 @@ public final class AgentSpanScope {
     public static Flux<StreamChunk> wrapL0(String sessionId, String userId, String userInput,
                                            Supplier<Flux<StreamChunk>> inner) {
         return Flux.defer(() -> {
-            AgentSpanContext.openRouterSpan("L0", "DomainRouter", sessionId, userId, userInput);
+            AgentSpanContext ctx = AgentSpanContext.openRouterSpan(
+                    "L0", "DomainRouter", sessionId, userId, userInput);
             StringBuilder reply = new StringBuilder();
             return inner.get()
                     .doOnNext(chunk -> appendVisible(reply, chunk))
-                    .doFinally(signal -> AgentSpanContext.finishEnvelope(reply.toString()));
+                    .doFinally(signal -> AgentSpanContext.finishEnvelope(ctx, reply.toString()));
         });
     }
 
