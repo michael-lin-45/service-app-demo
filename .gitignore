@@ -231,3 +231,13 @@ docs/codemap/
 /ui_server.log
 /run_main.log
 /test-failures.csv
+
+############################################################
+# 0907 过程文件 / 一次性诊断残留（防止再次入库）
+############################################################
+/shots/
+observability/backend/tmp-start.cmd
+observability/backend/H2Query.java
+observability/backend/startup-*.log
+observability/backend/backend-run-*.log
+observability/backend/prometheus-run.*.log
