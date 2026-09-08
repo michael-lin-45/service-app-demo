@@ -241,3 +241,14 @@ observability/backend/H2Query.java
 observability/backend/startup-*.log
 observability/backend/backend-run-*.log
 observability/backend/prometheus-run.*.log
+
+############################################################
+# 0908 整理增补（docs/仓库整理与文件迁移清单-0907.md C-2/C-6/F-10，防回流）
+# backend Node 原型（9092 Express）已被 Spring Boot 后端取代；
+# .workbuddy 日志见上方 .workbuddy/ 规则（08-25.md 已 git rm --cached）
+############################################################
+src/**/Untitled
+observability/backend/index.js
+observability/backend/package.json
+observability/backend/package-lock.json
+observability/backend/db.json
