@@ -2,8 +2,10 @@ package com.mobileagent.app.observability.trace;
 
 import java.util.Collection;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
@@ -30,9 +32,12 @@ import io.opentelemetry.context.Scope;
  * <p>Identifiers and outcomes are always written. Compact business state
  * is projected via {@link GraphNodeIoProjection} into governed
  * {@code ai.io.prompt}/{@code ai.io.response} (and {@code graph.node.input/output}).
- * Covers every L2 graph: protocol IO ({@code _latestUserInput}/{@code _outputContent}/
- * {@code _summaryContent}/…) plus each graph's {@code registerCustomKeys}.
- * Full graph state dump remains gated by {@code include-graph-state} (not used here).</p>
+ * Input is the projected state at {@code before()}. Output is the <em>delta</em>
+ * of projected keys that changed or were added by the node (not a second dump of
+ * the full graph). Covers every L2 graph: protocol IO ({@code _latestUserInput}/
+ * {@code _outputContent}/{@code _summaryContent}/…) plus each graph's
+ * {@code registerCustomKeys}. Full graph state dump remains gated by
+ * {@code include-graph-state} (not used here).</p>
  */
 public final class GraphTraceLifecycleListener implements GraphLifecycleListener {
 
@@ -120,9 +125,10 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
                 .startSpan();
         Scope scope = Context.root().with(nodeSpan).makeCurrent();
         AgentSpanContext.set("L2", nodeId, null, null, null);
-        writeGovernedIo(nodeSpan, "ai.io.prompt", "graph.node.input", compactStateJson(state));
+        Map<String, Object> beforeProjected = projectState(state);
+        writeGovernedIo(nodeSpan, "ai.io.prompt", "graph.node.input", compactStateJson(beforeProjected));
         run.nodes.computeIfAbsent(nodeId, ignored -> new ConcurrentLinkedDeque<>())
-                .addLast(new NodeTrace(nodeSpan, scope, true));
+                .addLast(new NodeTrace(nodeSpan, scope, true, beforeProjected));
         run.seenNodes.add(nodeId);
     }
 
@@ -141,7 +147,11 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
             return;
         }
         node.span.setAttribute("graph.node.outcome", "OK");
-        writeGovernedIo(node.span, "ai.io.response", "graph.node.output", compactStateJson(state));
+        writeGovernedIo(
+                node.span,
+                "ai.io.response",
+                "graph.node.output",
+                compactMapJson(nodeOutputPayload(nodeId, node.beforeProjected(), state, "OK"), false));
         closeAndEnd(node);
     }
 
@@ -223,14 +233,21 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
         if (run == null) {
             return;
         }
-        run.nodes.values().forEach(nodes -> {
+        run.nodes.forEach((leftoverNodeId, nodes) -> {
             NodeTrace node;
             while ((node = nodes.pollLast()) != null) {
                 if (isErrorOutcome(outcome)) {
                     markError(node.span, error);
                 } else {
-                    node.span.setAttribute("graph.node.outcome", normalizedOutcome(outcome));
-                    writeGovernedIo(node.span, "ai.io.response", "graph.node.output", compactStateJson(state));
+                    String normalized = normalizedOutcome(outcome);
+                    node.span.setAttribute("graph.node.outcome", normalized);
+                    writeGovernedIo(
+                            node.span,
+                            "ai.io.response",
+                            "graph.node.output",
+                            compactMapJson(
+                                    nodeOutputPayload(leftoverNodeId, node.beforeProjected(), state, normalized),
+                                    false));
                 }
                 closeAndEnd(node);
             }
@@ -278,13 +295,17 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
     }
 
     static String compactStateJson(Map<String, Object> state) {
+        return compactMapJson(state, true);
+    }
+
+    private static String compactMapJson(Map<String, Object> state, boolean filterKeys) {
         if (state == null || state.isEmpty()) {
             return "{}";
         }
         StringBuilder sb = new StringBuilder("{");
         boolean first = true;
         for (Map.Entry<String, Object> entry : state.entrySet()) {
-            if (!includeStateKey(entry.getKey())) {
+            if (filterKeys && !includeStateKey(entry.getKey())) {
                 continue;
             }
             String rendered = renderCompactValue(entry.getValue());
@@ -299,6 +320,44 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
         }
         sb.append('}');
         return sb.toString();
+    }
+
+    static Map<String, Object> projectState(Map<String, Object> state) {
+        Map<String, Object> projected = new LinkedHashMap<>();
+        if (state == null || state.isEmpty()) {
+            return projected;
+        }
+        for (Map.Entry<String, Object> entry : state.entrySet()) {
+            if (!includeStateKey(entry.getKey())) {
+                continue;
+            }
+            projected.put(entry.getKey(), entry.getValue());
+        }
+        return projected;
+    }
+
+    static Map<String, Object> nodeOutputPayload(
+            String nodeId,
+            Map<String, Object> beforeProjected,
+            Map<String, Object> afterState,
+            String outcome) {
+        Map<String, Object> afterProjected = projectState(afterState);
+        Map<String, Object> before = beforeProjected == null ? Map.of() : beforeProjected;
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("_nodeId", nodeId);
+        payload.put("_outcome", outcome == null ? "OK" : outcome);
+        int changed = 0;
+        for (Map.Entry<String, Object> entry : afterProjected.entrySet()) {
+            if (!before.containsKey(entry.getKey())
+                    || !Objects.equals(entry.getValue(), before.get(entry.getKey()))) {
+                payload.put(entry.getKey(), entry.getValue());
+                changed += 1;
+            }
+        }
+        if (changed == 0) {
+            payload.putAll(afterProjected);
+        }
+        return payload;
     }
 
     private static boolean includeStateKey(String key) {
@@ -399,9 +458,9 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
         }
     }
 
-    private record NodeTrace(Span span, Scope scope, boolean pushedCtx) {
+    private record NodeTrace(Span span, Scope scope, boolean pushedCtx, Map<String, Object> beforeProjected) {
         NodeTrace(Span span, Scope scope) {
-            this(span, scope, false);
+            this(span, scope, false, Map.of());
         }
     }
 }

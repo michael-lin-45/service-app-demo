@@ -278,6 +278,75 @@ class GraphTraceLifecycleListenerTest {
                 .doesNotContain("hidden-session");
     }
 
+    @Test
+    void orchControlNodeOutputIsDeltaNotEchoedSessionKeys() {
+        GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "orchestration");
+        Map<String, Object> before = new LinkedHashMap<>();
+        before.put(GraphLifecycleListener.EXECUTION_ID_KEY, "graph-run-orch");
+        before.put("orch_sessionId", "sfd417aa5661d");
+        before.put("orch_originalRequest", "先查询余额，然后再买1万的汇添富理财产品。");
+        Map<String, Object> after = new LinkedHashMap<>(before);
+        after.put("orch_status", "EXECUTING");
+        after.put("orch_agentName", "wealth_agent");
+        after.put("orch_nextAction", "conditionCheck");
+        after.put("orch_stepStatus", "RUNNING");
+        after.put("orch_currentStepIndex", 0);
+        after.put("messages", List.of("INTERNAL_TASK"));
+
+        listener.onStart("__START__", before, runnableConfig);
+        listener.before("executeStepNode", before, runnableConfig, 1L);
+        listener.after("executeStepNode", after, runnableConfig, 2L);
+        listener.finish(after, "COMPLETED");
+
+        SpanData node = span(exporter.getFinishedSpanItems(), "agent.graph.node executeStepNode");
+        String input = node.getAttributes().get(AttributeKey.stringKey("ai.io.prompt"));
+        String output = node.getAttributes().get(AttributeKey.stringKey("ai.io.response"));
+        assertThat(input)
+                .contains("orch_sessionId")
+                .contains("orch_originalRequest")
+                .doesNotContain("orch_agentName")
+                .doesNotContain("INTERNAL_TASK");
+        assertThat(output)
+                .contains("executeStepNode")
+                .contains("orch_agentName")
+                .contains("wealth_agent")
+                .contains("orch_status")
+                .contains("EXECUTING")
+                .doesNotContain("orch_originalRequest")
+                .doesNotContain("INTERNAL_TASK")
+                .isNotEqualTo(input);
+        assertThat(node.getAttributes().get(AttributeKey.stringKey("graph.node.output")))
+                .contains("wealth_agent");
+    }
+
+    @Test
+    void wealthAgentOutputIncludesResultKeyNotJustSessionEcho() {
+        GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "orchestration");
+        Map<String, Object> before = new LinkedHashMap<>();
+        before.put(GraphLifecycleListener.EXECUTION_ID_KEY, "graph-run-wealth");
+        before.put("orch_sessionId", "sfd417aa5661d");
+        before.put("orch_originalRequest", "先查询余额，然后再买1万的汇添富理财产品。");
+        before.put("orch_status", "EXECUTING");
+        Map<String, Object> after = new LinkedHashMap<>(before);
+        after.put("wealth_result", "已提交汇添富理财申购 10000 元");
+        after.put("orch_stepStatus", "COMPLETED");
+
+        listener.onStart("__START__", before, runnableConfig);
+        listener.before("wealth_agent", before, runnableConfig, 1L);
+        listener.after("wealth_agent", after, runnableConfig, 2L);
+        listener.finish(after, "COMPLETED");
+
+        SpanData node = span(exporter.getFinishedSpanItems(), "agent.graph.node wealth_agent");
+        String input = node.getAttributes().get(AttributeKey.stringKey("ai.io.prompt"));
+        String output = node.getAttributes().get(AttributeKey.stringKey("ai.io.response"));
+        assertThat(input).contains("orch_sessionId").doesNotContain("wealth_result");
+        assertThat(output)
+                .contains("wealth_result")
+                .contains("已提交汇添富理财申购")
+                .doesNotContain("orch_originalRequest")
+                .isNotEqualTo(input);
+    }
+
     private SpanData span(List<SpanData> spans, String name) {
         return spans.stream()
                 .filter(span -> span.getName().equals(name))

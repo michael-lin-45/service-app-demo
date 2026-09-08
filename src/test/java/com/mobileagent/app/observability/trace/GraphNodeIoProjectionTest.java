@@ -80,6 +80,8 @@ class GraphNodeIoProjectionTest {
         assertThat(GraphNodeIoProjection.include("loan.applyAmount")).isTrue();
         assertThat(GraphNodeIoProjection.include("cardFilter_level")).isTrue();
         assertThat(GraphNodeIoProjection.include("advisor_result")).isTrue();
+        assertThat(GraphNodeIoProjection.include("orch_status")).isTrue();
+        assertThat(GraphNodeIoProjection.include("wealth_result")).isTrue();
     }
 
     @Test

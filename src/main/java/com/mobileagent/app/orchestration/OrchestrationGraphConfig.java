@@ -103,7 +103,7 @@ public class OrchestrationGraphConfig {
             domainToAgentMap != null ? domainToAgentMap.size() : 0);
 
         // ===== 1. KeyStrategy Factory =====
-        KeyStrategyFactory keyStrategyFactory = createKeyStrategyFactory();
+        KeyStrategyFactory keyStrategyFactory = createKeyStrategyFactory(props);
 
         StateGraph graph = new StateGraph("orchestration", keyStrategyFactory);
 
@@ -430,7 +430,7 @@ public class OrchestrationGraphConfig {
      *   <li>ReplaceStrategy: 所有其他key — 新值覆盖旧值</li>
      * </ul>
      */
-    private KeyStrategyFactory createKeyStrategyFactory() {
+    private KeyStrategyFactory createKeyStrategyFactory(OrchestrationProperties props) {
         return () -> {
             Map<String, KeyStrategy> strategies = new LinkedHashMap<>();
 
@@ -486,6 +486,18 @@ public class OrchestrationGraphConfig {
             // 规划失败标记
             strategies.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, new ReplaceStrategy());
 
+            // 域 Agent output-key（wealth_result / transfer_result / bill_result / …）
+            // 必须进 KeyStrategy，否则 ReactAgent 写入会被图丢掉，节点 after() 看起来和 before() 一样。
+            if (props != null && props.getAgents() != null) {
+                for (OrchestrationProperties.AgentDefinition def : props.getAgents()) {
+                    if (def == null || def.getOutputKey() == null || def.getOutputKey().isBlank()) {
+                        continue;
+                    }
+                    strategies.put(def.getOutputKey(), new ReplaceStrategy());
+                }
+            }
+
+            GraphTraceLifecycleListener.registerGraphIoKeys(strategies.keySet());
             return strategies;
         };
     }
