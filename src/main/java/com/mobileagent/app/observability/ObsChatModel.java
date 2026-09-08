@@ -667,6 +667,9 @@ public class ObsChatModel implements ChatModel {
                 if (wroteSystem && "SYSTEM".equalsIgnoreCase(role)) continue;
                 String body = nullToEmpty(message.getText());
                 if (body.isBlank() && !"USER".equalsIgnoreCase(role)) continue;
+                if ("USER".equalsIgnoreCase(role) && looksLikeAgentInstruction(body)) {
+                    role = "SYSTEM";
+                }
                 sb.append('[').append(role).append("] ").append(body).append('\n');
             }
         }
@@ -696,6 +699,19 @@ public class ObsChatModel implements ChatModel {
         String block = text.substring(idx + 7).strip();
         String want = user.strip();
         return block.equals(want) || block.startsWith(want + "\n");
+    }
+
+    static boolean looksLikeAgentInstruction(String text) {
+        if (text == null) {
+            return false;
+        }
+        String t = text.strip();
+        if (t.length() < 24) {
+            return false;
+        }
+        return (t.startsWith("你是") && (t.contains("专家") || t.contains("助手") || t.contains("分析师")))
+                || t.startsWith("You are")
+                || t.contains("## Skills System");
     }
 
     private static String nullToEmpty(String value) {

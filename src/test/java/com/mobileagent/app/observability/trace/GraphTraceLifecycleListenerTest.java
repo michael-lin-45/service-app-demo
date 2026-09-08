@@ -347,6 +347,23 @@ class GraphTraceLifecycleListenerTest {
                 .isNotEqualTo(input);
     }
 
+    @Test
+    void fallsBackToThreadIdWhenExecutionIdMissing() {
+        GraphTraceLifecycleListener listener = new GraphTraceLifecycleListener(tracer, "WealthPurchaseGraph");
+        Map<String, Object> state = new HashMap<>();
+        state.put("_threadId", "thread-purchase-1");
+        state.put("fundPurchase.fundName", "汇添富");
+
+        listener.onStart("__START__", state, runnableConfig);
+        listener.before("extractParams", state, runnableConfig, 1L);
+        listener.after("extractParams", state, runnableConfig, 2L);
+        listener.finish(state, "COMPLETED");
+
+        assertThat(exporter.getFinishedSpanItems())
+                .extracting(SpanData::getName)
+                .contains("agent.graph.run WealthPurchaseGraph", "agent.graph.node extractParams");
+    }
+
     private SpanData span(List<SpanData> spans, String name) {
         return spans.stream()
                 .filter(span -> span.getName().equals(name))

@@ -78,7 +78,7 @@ public class WaitingUserDecomposer {
         // === Level 1: decomposeByIntent (LLM ~500ms) — main path ===
         DecomposeResult decomposeResult = null;
         try {
-            decomposeResult = decomposeByIntent(graphThreadId, userInput);
+            decomposeResult = decomposeByIntent(sessionId, graphThreadId, userInput);
         } catch (Exception e) {
             log.warn("[WaitingUserDecomposer.handle] decomposeByIntent exception: {}", e.getMessage());
         }
@@ -118,7 +118,7 @@ public class WaitingUserDecomposer {
      * Call LLM to decompose user input into ordered operation list.
      * Uses prompts/orch-answer-split.st template with step list and intent list.
      */
-    private DecomposeResult decomposeByIntent(String graphThreadId, String userInput) {
+    private DecomposeResult decomposeByIntent(String sessionId, String graphThreadId, String userInput) {
         try {
             RunnableConfig config = RunnableConfig.builder().threadId(graphThreadId).build();
             var snapshot = orchestrationGraph.getState(config);
@@ -176,10 +176,18 @@ public class WaitingUserDecomposer {
                 .replace("{intent_list}", intentList);
 
             long startMs = System.currentTimeMillis();
-            String content = decomposeChatClient.prompt()
-                .messages(ChatPromptComposer.fromTemplateWithUser(prompt, userInput).getInstructions())
-                .call()
-                .content();
+            com.mobileagent.app.observability.AgentSpanContext decomposeCtx =
+                    com.mobileagent.app.observability.AgentSpanContext.openRouterSpan(
+                            "L1", "OrchDecomposer", sessionId, null, userInput);
+            String content;
+            try {
+                content = decomposeChatClient.prompt()
+                    .messages(ChatPromptComposer.fromTemplateWithUser(prompt, userInput).getInstructions())
+                    .call()
+                    .content();
+            } finally {
+                com.mobileagent.app.observability.AgentSpanContext.finishEnvelope(decomposeCtx, null);
+            }
             long elapsedMs = System.currentTimeMillis() - startMs;
             log.info("[WaitingUserDecomposer.decomposeByIntent] LLM call completed in {}ms", elapsedMs);
             log.info("[WaitingUserDecomposer.decomposeByIntent] LLM raw response:\n{}", content);

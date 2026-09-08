@@ -72,7 +72,7 @@ public class GraphExecutionEngine {
      */
     public Flux<StreamChunk> executeGraph(CompiledGraph graph, String intent,
                                            Map<String, Object> input, String threadId) {
-        return withL2Envelope(intent, () -> {
+        return withL2Envelope(intent, l2UserInput(input), () -> {
             boolean streamable = subGraphRegistry.isStreamable(intent);
             if (!streamable) {
                 return executeBlocking(graph, intent, input, threadId);
@@ -83,7 +83,7 @@ public class GraphExecutionEngine {
 
     public Flux<StreamChunk> resumeGraph(CompiledGraph graph, String intent,
                                            String userInput, String threadId) {
-        return withL2Envelope(intent, () -> {
+        return withL2Envelope(intent, userInput, () -> {
             boolean streamable = subGraphRegistry.isStreamable(intent);
             if (!streamable) {
                 return resumeBlocking(graph, intent, userInput, threadId);
@@ -92,12 +92,24 @@ public class GraphExecutionEngine {
         });
     }
 
-    private Flux<StreamChunk> withL2Envelope(String intent, Supplier<Flux<StreamChunk>> inner) {
+    private Flux<StreamChunk> withL2Envelope(String intent, String userInput, Supplier<Flux<StreamChunk>> inner) {
         return Flux.defer(() -> {
             String name = (intent == null || intent.isBlank()) ? "Skill" : intent.trim();
+            // L2 信封只做父子挂载：输入/输出都在子图节点或 LLM 上，避免只写 USER 没有输出。
             AgentSpanContext ctx = AgentSpanContext.openRouterSpan("L2", name, null, null, null);
             return inner.get().doFinally(sig -> AgentSpanContext.finishEnvelope(ctx, null));
         });
+    }
+
+    private static String l2UserInput(Map<String, Object> input) {
+        if (input == null) {
+            return null;
+        }
+        Object latest = input.get("_latestUserInput");
+        if (latest instanceof String text && !text.isBlank()) {
+            return text;
+        }
+        return null;
     }
 
     /**

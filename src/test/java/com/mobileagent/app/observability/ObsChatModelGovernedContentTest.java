@@ -337,6 +337,36 @@ class ObsChatModelGovernedContentTest {
         assertThat(prompt).contains("[USER] 对比一下稳利宝");
     }
 
+    @Test
+    void promptToTextPromotesReactAgentInstructionUserToSystem() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse response = mock(ChatResponse.class);
+        Generation generation = mock(Generation.class);
+        AssistantMessage output = mock(AssistantMessage.class);
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        when(response.getResult()).thenReturn(generation);
+        when(generation.getOutput()).thenReturn(output);
+        when(output.getText()).thenReturn("ok");
+
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "test-model", "L2", "planNode",
+                true, false);
+        model.call(new Prompt(List.of(
+                new UserMessage("先查询余额，然后再买1万的汇添富理财产品。"),
+                new UserMessage("你是多意图编排规划专家。根据用户输入，生成执行计划。"))));
+
+        SpanData span = onlyFinishedSpan();
+        String prompt = span.getAttributes().get(AttributeKey.stringKey("ai.io.prompt"));
+        assertThat(prompt).contains("[SYSTEM] 你是多意图编排规划专家");
+        assertThat(prompt).contains("[USER] 先查询余额");
+        String lastUserLine = java.util.Arrays.stream(prompt.split("\n"))
+                .filter(line -> line.startsWith("[USER] "))
+                .reduce((a, b) -> b)
+                .orElse("");
+        assertThat(lastUserLine).contains("先查询余额");
+        assertThat(lastUserLine).doesNotContain("规划专家");
+    }
+
     private SpanData onlyFinishedSpan() {
         List<SpanData> spans = exporter.getFinishedSpanItems();
         assertThat(spans).hasSize(1);

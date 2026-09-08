@@ -5,6 +5,7 @@ import com.mobileagent.app.data.StreamChunk;
 import io.opentelemetry.api.trace.Span;
 import reactor.core.publisher.Flux;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -26,14 +27,34 @@ public final class AgentSpanScope {
             AgentSpanContext ctx = AgentSpanContext.openRouterSpan(
                     "L0", "DomainRouter", sessionId, userId, userInput);
             StringBuilder reply = new StringBuilder();
+            AtomicBoolean e2eWritten = new AtomicBoolean();
             return inner.get()
-                    .doOnNext(chunk -> appendVisible(reply, chunk))
+                    .doOnNext(chunk -> {
+                        appendVisible(reply, chunk);
+                        if (isUserVisible(chunk) && e2eWritten.compareAndSet(false, true)) {
+                            AgentSpanContext.writeE2eFirstVisible(http, System.currentTimeMillis());
+                        }
+                    })
                     .doFinally(signal -> {
-                        AgentSpanContext.recordE2eFirstVisible(System.currentTimeMillis());
+                        if (e2eWritten.compareAndSet(false, true)) {
+                            AgentSpanContext.writeE2eFirstVisible(http, System.currentTimeMillis());
+                        }
                         AgentSpanContext.finishEnvelope(ctx, reply.toString());
                         AgentSpanContext.unbindE2eCarrier();
                     });
         });
+    }
+
+    private static boolean isUserVisible(StreamChunk chunk) {
+        if (chunk == null || chunk.getType() == null) {
+            return false;
+        }
+        return switch (chunk.getType()) {
+            case CHUNK, COMPLETE -> chunk.getContent() != null && !chunk.getContent().isBlank();
+            case INTERRUPTED, DISAMBIGUATION -> chunk.getQuestion() != null && !chunk.getQuestion().isBlank();
+            case ERROR -> chunk.getErrorMessage() != null && !chunk.getErrorMessage().isBlank();
+            case THINK, REROUTE -> false;
+        };
     }
 
     private static void appendVisible(StringBuilder reply, StreamChunk chunk) {

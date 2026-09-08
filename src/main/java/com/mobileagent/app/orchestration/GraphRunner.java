@@ -70,24 +70,25 @@ public class GraphRunner {
 
         L1InterruptScanner.L1InterruptScanResult l1ScanResult = l1InterruptScanner.scan(sessionId, userInput);
 
-        String plannerInput = userInput;
         String l1InterruptSummary = l1ScanResult.summary();
-        if (l1InterruptSummary != null && !l1InterruptSummary.isEmpty()) {
-            plannerInput = userInput + "\n\n" + l1InterruptSummary;
-            log.info("[GraphRunner.startOrchestration] Injected L1 interrupt context into PlannerAgent input");
-        }
 
         int orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
         String conversationHistory = globalSessionStore.formatRecentItems(sessionId, orchMaxMessages);
+        List<org.springframework.ai.chat.messages.Message> plannerMessages = new ArrayList<>();
+        if (l1InterruptSummary != null && !l1InterruptSummary.isEmpty()) {
+            plannerMessages.add(new UserMessage(l1InterruptSummary));
+            log.info("[GraphRunner.startOrchestration] Injected L1 interrupt context into PlannerAgent input");
+        }
         if (conversationHistory != null && !"(无历史对话)".equals(conversationHistory)) {
-            plannerInput = plannerInput + "\n\n【对话历史】\n" + conversationHistory;
+            plannerMessages.add(new UserMessage("【对话历史】\n" + conversationHistory));
             log.info("[GraphRunner.startOrchestration] Injected {} messages of conversation history into PlannerAgent input",
                 orchMaxMessages);
         }
+        plannerMessages.add(new UserMessage(userInput));
 
         Map<String, Object> inputs = new LinkedHashMap<>();
-        inputs.put("messages", List.of(new UserMessage(plannerInput)));
-        inputs.put(OrchestrationStateKeys.ORIGINAL_REQUEST, plannerInput);
+        inputs.put("messages", plannerMessages);
+        inputs.put(OrchestrationStateKeys.ORIGINAL_REQUEST, userInput);
         inputs.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
         inputs.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.PLANNING.name());
         inputs.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, false);

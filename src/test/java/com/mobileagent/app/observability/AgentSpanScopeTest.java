@@ -77,21 +77,46 @@ class AgentSpanScopeTest {
 
     @Test
     void wrapL0EndsAtCommitNotWhenFluxCompletes() {
-        reactor.core.publisher.Mono.delay(java.time.Duration.ofMillis(120))
-                .thenMany(Flux.just(StreamChunk.complete("CHAT", "ok")))
-                .transform(inner -> AgentSpanScope.wrapL0("s1", "u1", "hello", () -> {
+        reactor.core.publisher.Sinks.Many<StreamChunk> sink =
+                reactor.core.publisher.Sinks.many().unicast().onBackpressureBuffer();
+        AgentSpanScope.wrapL0("s1", "u1", "hello", () -> {
                     AgentSpanContext ctx = AgentSpanContext.get();
                     assertThat(ctx).isNotNull();
                     ctx.commitIntent("CHAT", java.util.Map.of("routing.mode", "deterministic"));
                     assertThat(AgentSpanContext.get()).isNull();
-                    return inner;
-                }))
-                .blockLast();
-        io.opentelemetry.sdk.trace.data.SpanData l0 = exporter.getFinishedSpanItems().stream()
+                    return sink.asFlux();
+                })
+                .subscribe();
+        assertThat(exporter.getFinishedSpanItems())
+                .extracting(io.opentelemetry.sdk.trace.data.SpanData::getName)
+                .contains("L0-DomainRouter");
+        sink.tryEmitNext(StreamChunk.complete("CHAT", "ok"));
+        sink.tryEmitComplete();
+        assertThat(exporter.getFinishedSpanItems().stream()
                 .filter(s -> "L0-DomainRouter".equals(s.getName()))
+                .count()).isEqualTo(1L);
+    }
+
+    @Test
+    void wrapL0WritesE2eFirstVisibleOnCapturedHttpSpan() {
+        io.opentelemetry.api.trace.Span http = GlobalOpenTelemetry.getTracer("http-test")
+                .spanBuilder("HTTP POST /api/bank/chat")
+                .setSpanKind(io.opentelemetry.api.trace.SpanKind.SERVER)
+                .startSpan();
+        try (io.opentelemetry.context.Scope ignored = http.makeCurrent()) {
+            Flux.just(StreamChunk.chunk("CHAT", "首包可见"))
+                    .publishOn(reactor.core.scheduler.Schedulers.boundedElastic())
+                    .transform(inner -> AgentSpanScope.wrapL0("s1", "u1", "hello", () -> inner))
+                    .blockLast();
+        } finally {
+            http.end();
+        }
+        io.opentelemetry.sdk.trace.data.SpanData httpData = exporter.getFinishedSpanItems().stream()
+                .filter(s -> "HTTP POST /api/bank/chat".equals(s.getName()))
                 .findFirst()
                 .orElseThrow();
-        long durMs = (l0.getEndEpochNanos() - l0.getStartEpochNanos()) / 1_000_000L;
-        assertThat(durMs).isLessThan(80L);
+        assertThat(httpData.getAttributes().get(
+                io.opentelemetry.api.common.AttributeKey.stringKey("e2e.first_visible_time")))
+                .isNotBlank();
     }
 }

@@ -99,7 +99,7 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
 
     @Override
     public void onStart(String nodeId, Map<String, Object> state, RunnableConfig config) {
-        String executionId = executionId(state);
+        String executionId = executionId(state, config);
         if (executionId == null) {
             return;
         }
@@ -108,7 +108,7 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
 
     @Override
     public void before(String nodeId, Map<String, Object> state, RunnableConfig config, Long timestamp) {
-        String executionId = executionId(state);
+        String executionId = executionId(state, config);
         if (executionId == null || nodeId == null || START.equals(nodeId) || END.equals(nodeId)) {
             return;
         }
@@ -134,7 +134,7 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
 
     @Override
     public void after(String nodeId, Map<String, Object> state, RunnableConfig config, Long timestamp) {
-        String executionId = executionId(state);
+        String executionId = executionId(state, config);
         if (executionId == null) {
             return;
         }
@@ -161,7 +161,7 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
             Map<String, Object> state,
             Throwable error,
             RunnableConfig config) {
-        String executionId = executionId(state);
+        String executionId = executionId(state, config);
         RunTrace run = executionId == null ? null : runs.get(executionId);
         if (run != null) {
             NodeTrace node = removeLatest(run, nodeId);
@@ -226,10 +226,11 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
     private void finish(Map<String, Object> state, String outcome, Throwable error, String nextNode) {
         // nextNode = interruptBefore 暂停点；节点体未执行，故意不补 GRAPH_NODE span。
         String executionId = executionId(state);
-        if (executionId == null) {
-            return;
+        RunTrace run = executionId == null ? null : runs.remove(executionId);
+        if (run == null && executionId == null && runs.size() == 1) {
+            String only = runs.keySet().iterator().next();
+            run = runs.remove(only);
         }
-        RunTrace run = runs.remove(executionId);
         if (run == null) {
             return;
         }
@@ -432,12 +433,32 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
                 : outcome.trim().toUpperCase(Locale.ROOT);
     }
 
+    private static String executionId(Map<String, Object> state, RunnableConfig config) {
+        String fromState = executionId(state);
+        if (fromState != null) {
+            return fromState;
+        }
+        if (config == null) {
+            return null;
+        }
+        return config.threadId()
+                .map(text -> text == null || text.isBlank() ? null : text.trim())
+                .orElse(null);
+    }
+
     private static String executionId(Map<String, Object> state) {
         if (state == null) {
             return null;
         }
         Object value = state.get(GraphLifecycleListener.EXECUTION_ID_KEY);
-        return value instanceof String text && !text.isBlank() ? text : null;
+        if (value instanceof String text && !text.isBlank()) {
+            return text;
+        }
+        Object thread = state.get("_threadId");
+        if (thread instanceof String threadId && !threadId.isBlank()) {
+            return threadId;
+        }
+        return null;
     }
 
     private static String normalizeRequired(String value, String fieldName) {

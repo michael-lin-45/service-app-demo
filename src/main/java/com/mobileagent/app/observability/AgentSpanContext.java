@@ -280,18 +280,30 @@ public class AgentSpanContext {
 
     public static void recordE2eFirstVisible(long epochMs) {
         Span carrier = E2E_CARRIER.get();
-        if (carrier != null && carrier.isRecording() && !Boolean.TRUE.equals(E2E_WRITTEN.get())) {
+        if (writeE2eFirstVisible(carrier, epochMs)) {
             E2E_WRITTEN.set(Boolean.TRUE);
-            SAFE_ATTRIBUTES.setAttribute(carrier, "e2e.first_visible_time", String.valueOf(epochMs));
             return;
         }
         AgentSpanContext env = envelopeContext();
         Span span = env == null ? null : env.liveSpan;
-        if (span == null || !span.isRecording() || env.e2eVisibleWritten) {
+        if (span == null || env.e2eVisibleWritten) {
             return;
         }
-        env.e2eVisibleWritten = true;
+        if (writeE2eFirstVisible(span, epochMs)) {
+            env.e2eVisibleWritten = true;
+        }
+    }
+
+    /**
+     * 把 RUN-003 写到指定 span（通常是 HTTP）。不要依赖 ThreadLocal：
+     * SSE {@code doOnNext}/{@code doFinally} 常在别的 reactor 线程。
+     */
+    public static boolean writeE2eFirstVisible(Span span, long epochMs) {
+        if (span == null || !span.isRecording()) {
+            return false;
+        }
         SAFE_ATTRIBUTES.setAttribute(span, "e2e.first_visible_time", String.valueOf(epochMs));
+        return true;
     }
 
     public boolean isRecordingRouter(String agentName) {
