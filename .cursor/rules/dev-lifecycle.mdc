@@ -12,4 +12,4 @@ alwaysApply: true
 - 遗留问题、需用户确认的问题：写入该次设计文档的「问题处理及跟踪记录」。
 - 小问题直接修；大功能或方案选型只记录，对齐前不改。
 - 设计或用例不完整时，测试/开发必须质疑并要求返工，不得带着缺口往下做。
-- 文档目录：`docs/plans` 规划；`docs/specs` 设计；`docs/tests` 测试方案/用例/报告；`scripts` 可复用运维脚本；`test` 可复跑自动化测试；`tmp/test` 测试当次产物（不入库）；`tmp/debug` 编码调试草稿（不入库）。报告要引用的精选证据再拷入 `docs/tests/.../evidence/`。
+- 文档目录：`docs/plans` 规划；`docs/specs` 设计；`docs/reviews` 审查/整理过程记录；`docs/tests` 测试方案/用例/报告；`scripts` 可复用运维脚本；`test` 可复跑自动化测试；`tmp/test` 测试当次产物（不入库）；`tmp/debug` 编码调试草稿（不入库）。报告要引用的精选证据再拷入 `docs/tests/.../evidence/`。

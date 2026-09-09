@@ -29,6 +29,7 @@ description: Enforces design-then-test-then-E2E for every development task, with
 |---|---|
 | 规划 | `docs/plans/` |
 | 设计 | `docs/specs/` |
+| 审查 / 整理过程记录 | `docs/reviews/` |
 | 测试方案/用例/报告 | `docs/tests/` |
 | 可复用脚本 | `scripts/` |
 | 可复跑自动化测试 | `test/` |

@@ -159,14 +159,19 @@ docs/specs/trace-detail-standalone-v*.html
 !docs/specs/trace-detail-standalone-v5B.html
 
 # 可观测 DEMO：当前定稿为 v25.9 方案A/方案B（选型中，两版都留）
+docs/specs/可观测DEMO-v25.5-WorkBuddy-0826.html
 docs/specs/可观测DEMO-v25.6-WorkBuddy-0826.html
 docs/specs/可观测DEMO-v25.7-WorkBuddy-0828.html
 docs/specs/可观测DEMO-v25.8-WorkBuddy-0829.html
 docs/specs/trace-detail-v25.8-design/
 
-# 落地设计规格：只保留最新小版本（当前 v1.5）
+# 落地设计规格：只保留最新小版本（当前 v1.5，不含 -old）
+docs/specs/AI业务可观测落地设计规格-v1.0-*.md
+docs/specs/AI业务可观测落地设计规格-v1.1-*.md
+docs/specs/AI业务可观测落地设计规格-v1.2-*.md
 docs/specs/AI业务可观测落地设计规格-v1.3-*.md
 docs/specs/AI业务可观测落地设计规格-v1.4-*.md
+docs/specs/AI业务可观测落地设计规格-v1.5-*-old.md
 
 ############################################################
 # 评审 / 分析过程稿（结论已并入终版，过程件不入库）
@@ -202,7 +207,10 @@ docs/AI手机银行Agent集成交付清单.xlsx
 docs/.AI手机银行Agent集成交付清单.ref/
 docs/delivery/
 scripts/build_delivery_checklist_xlsx.py
-docs/superpowers/specs/09-02最新整改进展.md
+docs/superpowers/
+docs/design-demos/
+/scripts/adhoc/
+TEST_CASES.xlsx
 
 ############################################################
 # 种子数据库（运行时会被程序改写，不纳入版本控制）
@@ -213,7 +221,7 @@ scripts/wealth/db/*.db
 ############################################################
 # 以下为「保留」清单（不忽略，需提交）：
 #   package.json / package-lock.json          —— 依赖声明
-#   observability/frontend/playwright.config.js —— 测试配置源码
+#   playwright.config.mjs（仓库根）—— 唯一 Playwright 配置
 #   observability/frontend/src/**             —— 前端源码
 #   observability/backend/src/**              —— 后端源码（含 src/test 测试）
 #   test/observability/*.spec.mjs             —— E2E 测试源码
