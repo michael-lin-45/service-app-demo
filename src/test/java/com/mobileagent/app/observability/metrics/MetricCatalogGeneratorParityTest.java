@@ -12,6 +12,27 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MetricCatalogGeneratorParityTest {
 
     @Test
+    void generatedCatalogProjectsImplementationEvidenceForAvailableAndWaitingMetrics() throws Exception {
+        String yaml = Files.readString(
+                Path.of("src/main/resources/observability/metric-catalog-v1.yaml"),
+                StandardCharsets.UTF_8);
+
+        assertThat(yaml).contains("catalog_version: \"2026-09-11.1\"");
+        assertThat(metricBlock(yaml, "RUN-024"))
+                .contains("evidence_type: \"PROMETHEUS_RULE\"")
+                .contains("producer_ref: \"src/main/java/com/mobileagent/app/observability/ObsChatModel.java;")
+                .contains("source_signal: \"RUN-014 period token total / REL-016 accepted user turns\"")
+                .contains("query_ref: \"observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;")
+                .contains("test_ref: \"src/test/java/com/mobileagent/app/observability/metrics/PrometheusGovernedMetricRuleContractTest.java;")
+                .contains("dependency_owner: \"N/A\"")
+                .contains("missing_contract: \"N/A\"");
+        assertThat(metricBlock(yaml, "QLT-003"))
+                .contains("evidence_type: \"\"")
+                .contains("dependency_owner: \"模型评测平台\"")
+                .contains("missing_contract: \"外部测评系统未接入：缺少意图识别标注集、版本和最小样本\"");
+    }
+
+    @Test
     void checkedInYamlMustExactlyMatchTheDeterministicWorkbookGenerator() throws Exception {
         Path temporaryDirectory = Files.createTempDirectory(
                 Path.of("target"), "metric-catalog-parity-");
@@ -56,5 +77,13 @@ class MetricCatalogGeneratorParityTest {
                 // Do not turn a successful parity assertion into a platform cleanup failure.
             }
         }
+    }
+
+    private static String metricBlock(String yaml, String metricId) {
+        String marker = "  - id: \"" + metricId + "\"";
+        int start = yaml.indexOf(marker);
+        assertThat(start).as("metric block " + metricId).isGreaterThanOrEqualTo(0);
+        int next = yaml.indexOf("\n  - id: ", start + marker.length());
+        return next < 0 ? yaml.substring(start) : yaml.substring(start, next);
     }
 }
