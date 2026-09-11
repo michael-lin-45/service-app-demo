@@ -19,6 +19,7 @@ class MetricCatalogGeneratorParityTest {
 
         assertThat(yaml).contains("catalog_version: \"2026-09-11.1\"");
         assertThat(metricBlock(yaml, "RUN-024"))
+                .contains("implementation_method: \"Prometheus recording rule派生\"")
                 .contains("evidence_type: \"PROMETHEUS_RULE\"")
                 .contains("producer_ref: \"src/main/java/com/mobileagent/app/observability/ObsChatModel.java;")
                 .contains("source_signal: \"RUN-014 period token total / REL-016 accepted user turns\"")
