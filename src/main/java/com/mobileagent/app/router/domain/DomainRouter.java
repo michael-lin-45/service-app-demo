@@ -116,7 +116,8 @@ public class DomainRouter {
             String dynamicContext = buildDynamicContext(sessionId, safeExcludedDomains);
             String systemPrompt = staticRules + "\n\n" + dynamicContext;
 
-            List<Message> chatHistoryMessages = globalSessionStore.formatChatHistoryAsMessages(sessionId, l0MaxPairs);
+            List<Message> chatHistoryMessages = globalSessionStore.formatChatHistoryAsMessages(
+                    sessionId, l0MaxPairs, userInput);
             List<Message> promptMessages = ChatPromptComposer.compose(
                     systemPrompt, chatHistoryMessages, userInput);
 

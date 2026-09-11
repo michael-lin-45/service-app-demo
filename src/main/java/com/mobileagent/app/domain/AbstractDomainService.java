@@ -143,7 +143,12 @@ public abstract class AbstractDomainService implements DomainHandler {
 
     /** 从 MemorySessionStateStoreAdapter 获取最近X对消息(Message对象列表, 用于ChatClient .messages() API) */
     protected List<Message> getChatHistoryAsMessages(String sessionId) {
-        return globalSessionStore.formatChatHistoryAsMessages(sessionId, l1DomainPairs);
+        return getChatHistoryAsMessages(sessionId, null);
+    }
+
+    /** 排除本轮已写入的 USER，只把更早的轮次交给 LLM。 */
+    protected List<Message> getChatHistoryAsMessages(String sessionId, String currentUserInput) {
+        return globalSessionStore.formatChatHistoryAsMessages(sessionId, l1DomainPairs, currentUserInput);
     }
 
     // ==================== activeAgent状态管理 ====================

@@ -131,7 +131,7 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
     private Flux<StreamChunk> handleWithLastQuestion(String sessionId, String userInput,
                                                        ActiveAgentInfo ownActive) {
         String currentAgent = ownActive.getIntent();
-        List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId);
+        List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId, userInput);
 
         RoutingResult phase1 = contextRouter.route(sessionId, userInput,
                 currentAgent, true,
@@ -172,7 +172,7 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
     }
 
     private Flux<StreamChunk> handleNewIntention(String sessionId, String userInput) {
-        List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId);
+        List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId, userInput);
 
         // 无活跃意图 → ContextRouter直接短路SWITCH，省一次LLM调用
         RoutingResult phase1 = contextRouter.route(sessionId, userInput,
@@ -196,7 +196,7 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
     private RoutingResult runSubGraphRouter(String sessionId, String userInput, RoutingResult phase1,
                                            String currentAgent) {
         String domainIntentScopeList = subGraphRegistry.getDomainIntentScopeDescription(List.of(intent));
-        List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId);
+        List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId, userInput);
 
         RoutingResult phase2 = subGraphRouter.rewriteAndIdentify(sessionId, userInput, phase1,
                 currentAgent, null, null,

@@ -87,6 +87,19 @@ class SessionBridgeOutboxTest {
     }
 
     @Test
+    void preservesClientTurnIdWhenCallerSuppliesOne() {
+        List<SessionEvent> published = new ArrayList<>();
+        SessionBridge bridge = new SessionBridge(published::add);
+
+        bridge.reportSession(
+                "session-1", "hello", "hi", "CHAT", "L0→L1", 0.9, 100, 20,
+                "trace-1", "COMPLETED", false, "hello", "ui-user-9", "client-turn-7");
+
+        assertThat(published).singleElement().extracting(SessionEvent::turnId)
+                .isEqualTo("client-turn-7");
+    }
+
+    @Test
     void publishesAProtectedTurnEventWithoutLoggingOrProjectingRawContent() {
         List<SessionEvent> published = new ArrayList<>();
         SessionBridge bridge = new SessionBridge(published::add);

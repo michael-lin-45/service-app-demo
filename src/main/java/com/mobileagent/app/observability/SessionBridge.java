@@ -67,8 +67,34 @@ public class SessionBridge {
             boolean reRouted,
             String originalQuery,
             String userId) {
+        reportSession(
+                sessionId, userInput, aiResponse, intent, agentPath, confidence,
+                durationMs, tokens, traceId, status, reRouted, originalQuery, userId, null);
+    }
+
+    /**
+     * Publish a turn using the client-generated turn id when one is available.
+     * This keeps the UI answer id, answer_presented fact and server SessionTurn
+     * on one identity; legacy callers may omit it and retain server generation.
+     */
+    public void reportSession(
+            String sessionId,
+            String userInput,
+            String aiResponse,
+            String intent,
+            String agentPath,
+            double confidence,
+            long durationMs,
+            int tokens,
+            String traceId,
+            String status,
+            boolean reRouted,
+            String originalQuery,
+            String userId,
+            String clientTurnId) {
         String normalizedSessionId = sessionId == null ? null : sessionId.trim();
-        String turnId = newTurnId();
+        String turnId = clientTurnId == null || clientTurnId.isBlank()
+                ? newTurnId() : clientTurnId.trim();
         String payloadRef = storePayload(
                 normalizedSessionId,
                 turnId,

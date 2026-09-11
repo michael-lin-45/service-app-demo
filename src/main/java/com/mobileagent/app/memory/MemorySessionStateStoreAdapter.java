@@ -127,6 +127,14 @@ public class MemorySessionStateStoreAdapter {
      * @return 按时间排序的 Message 列表，空会话返回空列表
      */
     public List<Message> formatChatHistoryAsMessages(String sessionId, int maxPairs) {
+        return formatChatHistoryAsMessages(sessionId, maxPairs, null);
+    }
+
+    /**
+     * @param currentUserInput 本轮用户原文；非空时去掉队列末尾与之相同的 USER
+     *                          （Controller 在组 prompt 前已写入），避免占掉 maxPairs 且重复发给模型。
+     */
+    public List<Message> formatChatHistoryAsMessages(String sessionId, int maxPairs, String currentUserInput) {
         MemorySessionState state = getSession(sessionId);
         if (state == null) return Collections.emptyList();
 
@@ -134,9 +142,27 @@ public class MemorySessionStateStoreAdapter {
         if (records.isEmpty()) return Collections.emptyList();
 
         // 默认: 只保留 user/assistant（编排层历史对 L0 路由无帮助，反而干扰）
-        List<MemoryRecord> filtered = records.stream()
-                .filter(r -> "user".equals(r.getMsgType()) || "assistant".equals(r.getMsgType()))
-                .toList();
+        List<MemoryRecord> filtered = new ArrayList<>();
+        for (MemoryRecord record : records) {
+            if ("user".equals(record.getMsgType()) || "assistant".equals(record.getMsgType())) {
+                filtered.add(record);
+            }
+        }
+
+        if (currentUserInput != null && !currentUserInput.isBlank()) {
+            String current = currentUserInput.trim();
+            while (!filtered.isEmpty()) {
+                MemoryRecord last = filtered.get(filtered.size() - 1);
+                if (!"user".equals(last.getMsgType())) {
+                    break;
+                }
+                String content = last.getContent() == null ? "" : last.getContent().trim();
+                if (!current.equals(content)) {
+                    break;
+                }
+                filtered.remove(filtered.size() - 1);
+            }
+        }
 
         if (filtered.isEmpty()) return Collections.emptyList();
 

@@ -17,6 +17,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -28,6 +30,7 @@ import com.mobileagent.app.observability.metrics.MetricCatalogLoader;
 import com.mobileagent.app.observability.metrics.MetricRecorder;
 import com.mobileagent.app.observability.metrics.MicrometerMetricRecorder;
 import org.springframework.core.io.ClassPathResource;
+import reactor.core.publisher.Flux;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -119,6 +122,130 @@ class ObsChatModelGovernedContentTest {
     }
 
     @Test
+    void exactUsageWritesStableCatalogIdentityForLlmMetrics() {
+        ChatModel delegate = mock(ChatModel.class);
+        Generation generation = new Generation(new AssistantMessage("ok"));
+        ChatResponse response = new ChatResponse(
+                List.of(generation),
+                ChatResponseMetadata.builder()
+                        .model("test-model")
+                        .usage(new DefaultUsage(12, 7))
+                        .build());
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+
+        MetricCatalog catalog = new MetricCatalogLoader().load(
+                new ClassPathResource("observability/metric-catalog-v1.yaml"));
+        MetricRecorder recorder = new MicrometerMetricRecorder(meterRegistry, catalog, true);
+        MetricsRegistry metricsRegistry = new MetricsRegistry(meterRegistry, recorder);
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "test-model", "L1", "test-agent",
+                false, false, metricsRegistry);
+
+        model.call(new Prompt(new UserMessage("hello")));
+
+        assertThat(meterRegistry.get("gen_ai.client.token.usage")
+                .tag("model", "test-model")
+                .tag("gen_ai.token.type", "input")
+                .tag("ai.metric.id", "RUN-011")
+                .counter().count()).isEqualTo(12.0);
+        assertThat(meterRegistry.get("gen_ai.client.token.usage")
+                .tag("model", "test-model")
+                .tag("gen_ai.token.type", "output")
+                .tag("ai.metric.id", "RUN-012")
+                .counter().count()).isEqualTo(7.0);
+        assertThat(meterRegistry.get("gen_ai.client.operation.duration")
+                .tag("model", "test-model")
+                .tag("ai.metric.id", "RUN-005")
+                .timer().count()).isEqualTo(1);
+        assertThat(meterRegistry.find("llm.token.input").counter()).isNull();
+        assertThat(meterRegistry.find("llm.token.output").counter()).isNull();
+        assertThat(meterRegistry.find("llm.operation.duration").timer()).isNull();
+        assertThat(meterRegistry.get("llm.call.started")
+                .tag("model", "test-model").counter().count()).isEqualTo(1.0);
+        assertThat(meterRegistry.find("llm.call.failed").counter()).isNull();
+    }
+
+    @Test
+    void toolCallOnlyAnswerIsNotEmptyResponse() {
+        ChatModel delegate = mock(ChatModel.class);
+        AssistantMessage.ToolCall toolCall = new AssistantMessage.ToolCall(
+                "call-1", "function", "transferGraph", "{\"intent\":\"TRANSFER\"}");
+        AssistantMessage output = mock(AssistantMessage.class);
+        when(output.getText()).thenReturn("");
+        when(output.hasToolCalls()).thenReturn(true);
+        when(output.getToolCalls()).thenReturn(List.of(toolCall));
+        ChatResponse response = new ChatResponse(List.of(new Generation(output)));
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "test-model", "L2", "transfer_agent",
+                true, true);
+
+        model.call(new Prompt(new UserMessage("转账理财")));
+
+        SpanData span = onlyFinishedSpan();
+        assertThat(span.getStatus().getStatusCode())
+                .isNotEqualTo(io.opentelemetry.api.trace.StatusCode.ERROR);
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("error.type"))).isNull();
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("ai.io.response")))
+                .contains("[TOOL] transferGraph");
+        assertThat(meterRegistry.find("llm.call.failed").counter()).isNull();
+    }
+
+    @Test
+    void blankNonStreamingAnswerCountsAsFailedModelCall() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse response = new ChatResponse(List.of(
+                new Generation(new AssistantMessage("   "))));
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "test-model", "L1", "test-agent");
+
+        model.call(new Prompt(new UserMessage("hello")));
+
+        assertThat(meterRegistry.get("llm.call.started")
+                .tag("model", "test-model").counter().count()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("llm.call.failed")
+                .tag("model", "test-model")
+                .tag("error_type", "empty_response")
+                .counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void nullNonStreamingAnswerCountsAsOneEmptyResponseFailure() {
+        ChatModel delegate = mock(ChatModel.class);
+        when(delegate.call(any(Prompt.class))).thenReturn(null);
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "test-model", "L1", "test-agent");
+
+        assertThat(model.call(new Prompt(new UserMessage("hello")))).isNull();
+
+        assertThat(meterRegistry.get("llm.call.started")
+                .tag("model", "test-model").counter().count()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("llm.call.failed")
+                .tag("model", "test-model")
+                .tag("error_type", "empty_response")
+                .counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void blankStreamingAnswerCountsAsFailedModelCall() {
+        ChatModel delegate = mock(ChatModel.class);
+        when(delegate.stream(any(Prompt.class))).thenReturn(Flux.just(
+                new ChatResponse(List.of(new Generation(new AssistantMessage(""))))));
+        ObsChatModel model = new ObsChatModel(
+                delegate, meterRegistry, "test-model", "L1", "test-agent");
+
+        model.stream(new Prompt(new UserMessage("hello"))).blockLast();
+
+        assertThat(meterRegistry.get("llm.call.started")
+                .tag("model", "test-model").counter().count()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("llm.call.failed")
+                .tag("model", "test-model")
+                .tag("error_type", "empty_response")
+                .counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
     void exceptionMessageIsNotExportedAsSpanContent() {
         ChatModel delegate = mock(ChatModel.class);
         when(delegate.call(any(Prompt.class)))
@@ -134,6 +261,10 @@ class ObsChatModelGovernedContentTest {
                 .noneMatch(value -> String.valueOf(value).contains(CANARY));
         assertThat(span.getAttributes().get(AttributeKey.stringKey("error.type")))
                 .isEqualTo("IllegalStateException");
+        assertThat(meterRegistry.get("llm.call.failed")
+                .tag("model", "test-model")
+                .tag("error_type", "IllegalStateException")
+                .counter().count()).isEqualTo(1.0);
     }
 
     @Test

@@ -26,7 +26,7 @@ class MetricCatalogContractTest {
     @Test
     void catalogMustContainTheApproved95UniqueMetricIds() {
         assertThat(catalog.schemaVersion()).isEqualTo("2.0");
-        assertThat(catalog.catalogVersion()).isEqualTo("2026-08-30.10");
+        assertThat(catalog.catalogVersion()).isEqualTo("2026-09-10.5");
         assertThat(catalog.metrics()).hasSize(95);
         assertThat(catalog.metrics().stream().map(MetricCatalog.MetricDefinition::id))
                 .contains("USG-003", "GOV-016")
@@ -48,13 +48,47 @@ class MetricCatalogContractTest {
         assertThat(catalog.require("USG-008").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("QLT-003").status())
-                .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EVALUATION);
-        assertThat(catalog.require("RUN-024").status().name()).isEqualTo("WAITING_SOURCE");
+                .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL);
+        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.AVAILABLE, 38L);
+        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_SOURCE, 21L);
+        assertThat(statuses.getOrDefault(MetricCatalog.ImplementationStatus.WAITING_EVALUATION, 0L)).isZero();
+        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL, 36L);
+        assertThat(catalog.metrics().stream()
+                .filter(metric -> metric.status() == MetricCatalog.ImplementationStatus.WAITING_EXTERNAL)
+                .map(MetricCatalog.MetricDefinition::id))
+                .contains("QLT-003", "GOV-001", "GOV-008", "GOV-015");
+        assertThat(catalog.require("RUN-024").status()).isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("REL-006").status().name()).isEqualTo("WAITING_SOURCE");
         assertThat(catalog.require("BUS-002").status())
-                .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL);
+                .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("RUN-014").displayName()).isEqualTo("周期总Token消耗量");
+        assertThat(catalog.require("RUN-014").displayUnit()).isEqualTo("Token");
+        assertThat(catalog.require("RUN-014").denominator()).isBlank();
+        assertThat(catalog.require("RUN-024").displayName()).isEqualTo("单轮交互平均总Token");
+        assertThat(catalog.require("RUN-024").displayUnit()).isEqualTo("Token/轮");
+        assertThat(catalog.require("RUN-024").numerator()).contains("RUN-014");
+        assertThat(catalog.require("RUN-024").denominator()).contains("有效提问");
         assertThat(catalog.require("BUS-003").status())
-                .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL);
+                .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("BUS-008").status())
+                .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("QLT-021").displayName()).isEqualTo("答案点赞数");
+        assertThat(catalog.require("QLT-022").displayName()).isEqualTo("答案点踩数");
+        assertThat(catalog.require("QLT-021").instrument()).isEqualTo(MetricCatalog.InstrumentType.COUNTER);
+        assertThat(catalog.require("QLT-022").instrument()).isEqualTo(MetricCatalog.InstrumentType.COUNTER);
+        assertThat(catalog.require("QLT-021").displayUnit()).isEqualTo("条回答");
+        assertThat(catalog.require("QLT-021").collection()).contains("AnswerFeedbackEvent");
+        assertThat(catalog.require("QLT-023").definition()).contains("最后一次点赞或点踩");
+        assertThat(catalog.require("QLT-023").dataSource()).contains("回答呈现/评价埋点");
+        assertThat(catalog.require("BUS-002").definition()).contains("最终向用户呈现");
+        assertThat(catalog.require("BUS-002").dataSource()).isEqualTo("Agent服务端交互终态事件");
+        assertThat(catalog.require("BUS-002").collection()).isEqualTo("TurnOutcomeEvent");
+        assertThat(catalog.require("BUS-003").definition()).contains("BUS-002");
+        assertThat(catalog.require("BUS-007").definition()).contains("提示问");
+        assertThat(catalog.require("BUS-008").definition()).contains("提示问点击次数");
+        assertThat(catalog.require("BUS-008").collection()).contains("SuggestionImpressionEvent");
+        assertThat(catalog.require("REL-005").definition()).contains("StreamChunk.ERROR");
+        assertThat(catalog.require("REL-018").definition()).contains("没有任何非空回答");
 
         assertThat(catalog.metrics().stream()
                 .filter(metric -> metric.implementationPriority() == MetricCatalog.ImplementationPriority.LOW)
@@ -68,8 +102,6 @@ class MetricCatalogContractTest {
                 Path.of("observability", "prometheus", "recording-rules.yml"));
 
         assertThat(rules)
-                .doesNotContain("\"metric_id\", \"RUN-024\"")
-                .doesNotContain("metric_id: RUN-024")
                 .doesNotContain("\"metric_id\", \"REL-006\"")
                 .doesNotContain("metric_id: REL-006");
     }
@@ -109,7 +141,7 @@ class MetricCatalogContractTest {
 
     @Test
     void generatedCatalogMustBeBoundToTheExactApprovedWorkbook() throws Exception {
-        Path workbook = Path.of("docs", "specs", "AI_Agent可观测指标体系_整合_0830V10_整改版.xlsx");
+        Path workbook = Path.of("docs", "specs", "AI_Agent可观测指标体系_整合_0830V10_整改版_0910全链路口径同步_公式修复.xlsx");
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         String actual = HexFormat.of().formatHex(digest.digest(Files.readAllBytes(workbook)));
         assertThat(actual).isEqualToIgnoringCase(catalog.sourceSha256());
@@ -136,6 +168,8 @@ class MetricCatalogContractTest {
         Map<String, Object> derived = row(metrics, "GOV-002");
         assertThat(derived.get("derived_source_ids")).isEqualTo(List.of("GOV-004"));
         assertThat(derived.get("derived_formula").toString()).contains("GOV-004");
+        assertThat(row(metrics, "BUS-008").get("derived_source_ids")).isEqualTo(List.of());
+        assertThat(row(metrics, "REL-005").get("derived_source_ids")).isEqualTo(List.of());
     }
 
     @Test

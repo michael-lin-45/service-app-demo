@@ -150,6 +150,8 @@ public class ObsChatModel implements ChatModel {
 
     @Override
     public ChatResponse call(Prompt prompt) {
+        recordModelCallStarted();
+        AtomicBoolean failureRecorded = new AtomicBoolean(false);
         long start = System.nanoTime();
         long startEpochMs = System.currentTimeMillis();
         ResolvedCtx rc = resolve();
@@ -175,6 +177,17 @@ public class ObsChatModel implements ChatModel {
             ChatResponse response = delegate.call(prompt);
             long totalNs = System.nanoTime() - start;
             long ttftMs = TimeUnit.NANOSECONDS.toMillis(totalNs);
+            boolean emptyResponse = !hasNonBlankAnswer(response);
+            if (emptyResponse) {
+                recordModelCallFailedOnce(failureRecorded, "empty_response");
+                if (span != null) {
+                    setSpanAttribute(span, "error.type", "empty_response");
+                    span.setStatus(StatusCode.ERROR);
+                }
+            }
+            if (response == null) {
+                return null;
+            }
 
             // Set response attributes on span
             if (span != null) {
@@ -185,11 +198,9 @@ public class ObsChatModel implements ChatModel {
                     setSpanAttribute(span, "ai.token.input", String.valueOf(usage0.getPromptTokens() != null ? usage0.getPromptTokens() : 0));
                     setSpanAttribute(span, "ai.token.output", String.valueOf(usage0.getCompletionTokens() != null ? usage0.getCompletionTokens() : 0));
                 }
-                // v1.3 D1：治理通道——完整 completion 原文
-                if (includeCompletionContent && response.getResult() != null
-                        && response.getResult().getOutput() != null) {
-                    setGovernedContent(span, "ai.io.response",
-                            nullToEmpty(response.getResult().getOutput().getText()));
+                // v1.3 D1：治理通道——完整 completion 原文（ReAct 调工具时正文常空，要带上 TOOL）
+                if (includeCompletionContent) {
+                    setGovernedContent(span, "ai.io.response", completionToText(response));
                 }
             }
 
@@ -208,7 +219,7 @@ public class ObsChatModel implements ChatModel {
 
             return response;
         } catch (Exception e) {
-            recordError(e);
+            recordError(e, failureRecorded);
             if (span != null) {
                 setSpanAttribute(span, "error.type", e.getClass().getSimpleName());
                 span.setStatus(StatusCode.ERROR);
@@ -233,6 +244,8 @@ public class ObsChatModel implements ChatModel {
 
     @Override
     public Flux<ChatResponse> stream(Prompt prompt) {
+        recordModelCallStarted();
+        AtomicBoolean failureRecorded = new AtomicBoolean(false);
         long start = System.nanoTime();
         long startEpochMs = System.currentTimeMillis();
         ResolvedCtx rc = resolve();
@@ -257,8 +270,31 @@ public class ObsChatModel implements ChatModel {
         AtomicLong usageInputTokens = new AtomicLong(0);
         AtomicLong usageOutputTokens = new AtomicLong(0);
         AtomicBoolean usageCollected = new AtomicBoolean(false);
+        java.util.Set<String> seenToolCallIds = new java.util.LinkedHashSet<>();
 
-        return delegate.stream(prompt)
+        Flux<ChatResponse> responseFlux;
+        try {
+            responseFlux = delegate.stream(prompt);
+        } catch (RuntimeException e) {
+            recordError(e, failureRecorded);
+            if (span != null) {
+                setSpanAttribute(span, "error.type", e.getClass().getSimpleName());
+                span.setStatus(StatusCode.ERROR);
+                span.end();
+            }
+            throw e;
+        }
+        if (responseFlux == null) {
+            recordModelCallFailedOnce(failureRecorded, "empty_response");
+            if (span != null) {
+                setSpanAttribute(span, "error.type", "empty_response");
+                span.setStatus(StatusCode.ERROR);
+                span.end();
+            }
+            return Flux.empty();
+        }
+
+        return responseFlux
             .doOnNext(response -> {
                 long now = System.nanoTime();
                 // 记录首 token 时间
@@ -277,11 +313,20 @@ public class ObsChatModel implements ChatModel {
                     usageOutputTokens.set(usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0);
                     usageCollected.set(true);
                 }
-                // 累积内容
+                // 累积内容（含 ReAct 工具调用；仅正文会把调工具那一轮误标 empty_response）
                 if (response.getResult() != null && response.getResult().getOutput() != null) {
-                    String text = response.getResult().getOutput().getText();
+                    org.springframework.ai.chat.messages.AssistantMessage output =
+                            response.getResult().getOutput();
+                    String text = output.getText();
                     if (text != null) {
                         contentAccumulator.append(text);
+                    }
+                    String tools = toolCallsToText(output, seenToolCallIds);
+                    if (!tools.isBlank()) {
+                        if (contentAccumulator.length() > 0) {
+                            contentAccumulator.append('\n');
+                        }
+                        contentAccumulator.append(tools);
                     }
                 }
             })
@@ -291,6 +336,10 @@ public class ObsChatModel implements ChatModel {
                         ? TimeUnit.NANOSECONDS.toMillis(ttftNs.get())
                         : TimeUnit.NANOSECONDS.toMillis(totalNs);
                 long totalMs = TimeUnit.NANOSECONDS.toMillis(totalNs);
+                boolean emptyResponse = contentAccumulator.toString().isBlank();
+                if (emptyResponse) {
+                    recordModelCallFailedOnce(failureRecorded, "empty_response");
+                }
 
                 if (span != null) {
                     if (usageCollected.get()) {
@@ -300,6 +349,10 @@ public class ObsChatModel implements ChatModel {
                     // v1.3 D1：治理通道——流式聚合后的完整 completion 原文
                     if (includeCompletionContent) {
                         setGovernedContent(span, "ai.io.response", contentAccumulator.toString());
+                    }
+                    if (emptyResponse) {
+                        setSpanAttribute(span, "error.type", "empty_response");
+                        span.setStatus(StatusCode.ERROR);
                     }
                     // 不在此 scope.close()：本回调在 reactor 线程执行，与装配线程不同；
                     // 已不再打开装配线程 scope，直接结束 span 即可。
@@ -323,7 +376,7 @@ public class ObsChatModel implements ChatModel {
                 }
             })
             .doOnError(e -> {
-                recordError(e);
+                recordError(e, failureRecorded);
                 if (span != null) {
                     setSpanAttribute(span, "error.type", e.getClass().getSimpleName());
                     span.setStatus(StatusCode.ERROR);
@@ -357,6 +410,16 @@ public class ObsChatModel implements ChatModel {
             long inputTokens = usage.getPromptTokens() != null ? usage.getPromptTokens() : 0;
             long outputTokens = usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
             long tpotMs = outputTokens > 0 ? (totalMs - ttftMs) / outputTokens : 0;
+
+            if (metricsRegistry != null) {
+                // The governed path is the only producer of the catalog LLM facts.
+                // Legacy llm.* meters intentionally stay available only for callers
+                // that have not yet supplied a governed registry; emitting both would
+                // make the same request appear twice after OTLP ingestion.
+                recordGovernedLlmMetrics(inputTokens, outputTokens, totalMs);
+                recordTtft(ttftMs, agentLevel, agentName, intent);
+                return;
+            }
 
             if (inputTokens > 0) {
                 Counter.Builder builder = Counter.builder("llm.token.input")
@@ -396,6 +459,12 @@ public class ObsChatModel implements ChatModel {
                                       long ttftMs, long totalMs, long tpotMs,
                                       String agentLevel, String agentName, String intent) {
         safeRecord(() -> {
+            if (metricsRegistry != null) {
+                recordGovernedLlmMetrics(inputTokens, outputTokens, totalMs);
+                recordTtft(ttftMs, agentLevel, agentName, intent);
+                return;
+            }
+
             if (inputTokens > 0) {
                 Counter.Builder builder = Counter.builder("llm.token.input")
                         .tag("model", modelName);
@@ -422,6 +491,22 @@ public class ObsChatModel implements ChatModel {
                                          long ttftMs, long totalMs, long tpotMs,
                                          String agentLevel, String agentName, String intent) {
         safeRecord(() -> {
+            if (metricsRegistry != null) {
+                // Estimated tokens are deliberately not published as RUN-011/012:
+                // those catalog facts require provider Usage. Keep the quality marker
+                // on the legacy compatibility meter while making duration/TTFT exact.
+                recordTtft(ttftMs, agentLevel, agentName, intent);
+                metricsRegistry.recordCatalogDuration(
+                        "RUN-005", totalMs,
+                        "model", modelName,
+                        "modality", "text");
+                Counter.builder("llm.token.estimated")
+                        .tag("model", modelName)
+                        .register(meterRegistry)
+                        .increment();
+                return;
+            }
+
             if (inputTokens > 0) {
                 Counter.Builder builder = Counter.builder("llm.token.input")
                         .tag("model", modelName);
@@ -451,6 +536,25 @@ public class ObsChatModel implements ChatModel {
                         .record(tpotMs, TimeUnit.MILLISECONDS);
             }
         });
+    }
+
+    private void recordGovernedLlmMetrics(long inputTokens, long outputTokens, long totalMs) {
+        if (inputTokens > 0) {
+            metricsRegistry.recordCatalogCounter(
+                    "RUN-011", inputTokens,
+                    "model", modelName,
+                    "modality", "text");
+        }
+        if (outputTokens > 0) {
+            metricsRegistry.recordCatalogCounter(
+                    "RUN-012", outputTokens,
+                    "model", modelName,
+                    "modality", "text");
+        }
+        metricsRegistry.recordCatalogDuration(
+                "RUN-005", totalMs,
+                "model", modelName,
+                "modality", "text");
     }
 
     private void recordTtft(long ttftMs, String agentLevel, String agentName, String intent) {
@@ -492,9 +596,10 @@ public class ObsChatModel implements ChatModel {
     /**
      * 记录错误指标
      */
-    private void recordError(Throwable e) {
+    private void recordError(Throwable e, AtomicBoolean failureRecorded) {
+        String errorType = e != null ? e.getClass().getSimpleName() : "unknown";
+        recordModelCallFailedOnce(failureRecorded, errorType);
         safeRecord(() -> {
-            String errorType = e != null ? e.getClass().getSimpleName() : "unknown";
             Counter.builder("llm.error.count")
                     .description("LLM error count")
                     .tag("model", modelName)
@@ -502,6 +607,88 @@ public class ObsChatModel implements ChatModel {
                     .register(meterRegistry)
                     .increment();
         });
+    }
+
+    private void recordModelCallStarted() {
+        safeRecord(() -> Counter.builder("llm.call.started")
+                .description("LLM call attempts")
+                .tag("model", modelName)
+                .register(meterRegistry)
+                .increment());
+    }
+
+    private void recordModelCallFailed(String errorType) {
+        safeRecord(() -> Counter.builder("llm.call.failed")
+                .description("LLM calls that returned an error or no answer")
+                .tag("model", modelName)
+                .tag("error_type", errorType == null || errorType.isBlank() ? "unknown" : errorType)
+                .register(meterRegistry)
+                .increment());
+    }
+
+    private void recordModelCallFailedOnce(AtomicBoolean failureRecorded, String errorType) {
+        if (failureRecorded != null && failureRecorded.compareAndSet(false, true)) {
+            recordModelCallFailed(errorType);
+        }
+    }
+
+    private static boolean hasNonBlankAnswer(ChatResponse response) {
+        if (response == null || response.getResult() == null || response.getResult().getOutput() == null) {
+            return false;
+        }
+        org.springframework.ai.chat.messages.AssistantMessage output = response.getResult().getOutput();
+        if (output.hasToolCalls()) {
+            return true;
+        }
+        return output.getText() != null && !output.getText().isBlank();
+    }
+
+    static String completionToText(ChatResponse response) {
+        if (response == null || response.getResult() == null || response.getResult().getOutput() == null) {
+            return "";
+        }
+        org.springframework.ai.chat.messages.AssistantMessage output = response.getResult().getOutput();
+        StringBuilder sb = new StringBuilder();
+        String text = output.getText();
+        if (text != null && !text.isBlank()) {
+            sb.append("[ASSISTANT] ").append(text);
+        }
+        String tools = toolCallsToText(output, null);
+        if (!tools.isBlank()) {
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(tools);
+        }
+        return sb.toString();
+    }
+
+    private static String toolCallsToText(
+            org.springframework.ai.chat.messages.AssistantMessage output,
+            java.util.Set<String> seenIds) {
+        if (output == null || !output.hasToolCalls() || output.getToolCalls() == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (org.springframework.ai.chat.messages.AssistantMessage.ToolCall toolCall : output.getToolCalls()) {
+            if (toolCall == null) {
+                continue;
+            }
+            String id = toolCall.id() != null && !toolCall.id().isBlank()
+                    ? toolCall.id()
+                    : (nullToEmpty(toolCall.name()) + "|" + nullToEmpty(toolCall.arguments()));
+            if (seenIds != null && !seenIds.add(id)) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append("[TOOL] ").append(nullToEmpty(toolCall.name()));
+            if (toolCall.arguments() != null && !toolCall.arguments().isBlank()) {
+                sb.append(' ').append(toolCall.arguments());
+            }
+        }
+        return sb.toString();
     }
 
     // ==================== Helpers ====================

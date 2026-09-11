@@ -60,7 +60,7 @@ public class ChatService implements DomainHandler {
         try {
             long startMs = System.currentTimeMillis();
 
-            List<Message> history = globalSessionStore.formatChatHistoryAsMessages(sessionId, chatMaxPairs);
+            List<Message> history = globalSessionStore.formatChatHistoryAsMessages(sessionId, chatMaxPairs, userInput);
             List<Message> promptMessages = ChatPromptComposer.compose(SYSTEM_PROMPT, history, userInput);
 
             AgentSpanContext spanContext = AgentSpanContext.openRouterSpan(

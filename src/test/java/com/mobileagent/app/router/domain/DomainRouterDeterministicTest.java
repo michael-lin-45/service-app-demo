@@ -42,6 +42,7 @@ class DomainRouterDeterministicTest {
         sessionStore = mock(MemorySessionStateStoreAdapter.class);
         when(sessionStore.readOrchStatus(anyString(), any(CompiledGraph.class))).thenReturn(null);
         when(sessionStore.formatChatHistoryAsMessages(anyString(), anyInt())).thenReturn(List.of());
+        when(sessionStore.formatChatHistoryAsMessages(anyString(), anyInt(), any())).thenReturn(List.of());
         when(chatClient.prompt()
                 .messages(anyList())
                 .call()

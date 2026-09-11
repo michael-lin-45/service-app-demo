@@ -20,7 +20,7 @@ import java.util.List;
  * - 非流式Graph: 终结chunk带content，直接使用
  */
 @Data
-@Builder
+@Builder(toBuilder = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class StreamChunk {
 
@@ -42,6 +42,9 @@ public class StreamChunk {
 
     /** 错误信息 (ERROR时) */
     private String errorMessage;
+
+    /** Terminal business outcome used by BUS-002/003; not an internal router mode. */
+    private String outcome;
 
     /** 候选意图 (DISAMBIGUATION时) */
     private List<String> candidateIntents;
@@ -106,6 +109,10 @@ public class StreamChunk {
     /** 错误 */
     public static StreamChunk error(String errorMessage) {
         return StreamChunk.builder().type(ChunkType.ERROR).errorMessage(errorMessage).build();
+    }
+
+    public StreamChunk withOutcome(String value) {
+        return toBuilder().outcome(value).build();
     }
 
     /** 重新路由 */

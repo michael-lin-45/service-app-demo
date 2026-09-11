@@ -1,6 +1,7 @@
 package com.mobileagent.app.util;
 
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -28,14 +29,27 @@ public final class ChatPromptComposer {
         if (systemPrompt != null && !systemPrompt.isBlank()) {
             all.add(new SystemMessage(systemPrompt));
         }
+        String current = userInput == null ? "" : userInput;
         if (history != null) {
             for (Message message : history) {
                 if (message != null) {
                     all.add(message);
                 }
             }
+            // BankController 在路由前已 addUserMessage；历史末尾若已是本轮 USER，不再重复追加。
+            while (!all.isEmpty()) {
+                Message last = all.get(all.size() - 1);
+                if (last.getMessageType() != MessageType.USER) {
+                    break;
+                }
+                String text = last.getText() == null ? "" : last.getText();
+                if (!current.equals(text)) {
+                    break;
+                }
+                all.remove(all.size() - 1);
+            }
         }
-        all.add(new UserMessage(userInput == null ? "" : userInput));
+        all.add(new UserMessage(current));
         return all;
     }
 

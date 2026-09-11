@@ -101,6 +101,7 @@ public class BankController {
                        HttpServletResponse response) {
         String userInput = req.get("message");
         String userId = firstNonBlank(req.get("userId"), req.get("user_id"));
+        String clientTurnId = firstNonBlank(req.get("turnId"), req.get("turn_id"));
         bindSpanIdentity(sessionId, userId);
         log.info("[BankController] Chat request accepted: inputChars={}",
                 userInput == null ? 0 : userInput.length());
@@ -134,8 +135,8 @@ public class BankController {
         } else {
             pipeline = AgentSpanScope.wrapL0(sessionId, userId, userInput,
                     () -> turnLifecycleMetrics.instrument(
-                            sessionId,
-                            buildChatPipeline(sessionId, userInput, userId),
+                    sessionId,
+                    buildChatPipeline(sessionId, userInput, userId, clientTurnId),
                             transport))
                     .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
         }
@@ -171,7 +172,8 @@ public class BankController {
 
     // ==================== 管道构建 ====================
 
-    private Flux<StreamChunk> buildChatPipeline(String sessionId, String userInput, String userId) {
+    private Flux<StreamChunk> buildChatPipeline(
+            String sessionId, String userInput, String userId, String clientTurnId) {
         long pipelineStartMs = System.currentTimeMillis();
         Set<String> excludedDomains = new HashSet<>();
         AtomicInteger rerouteCount = new AtomicInteger(0);
@@ -184,6 +186,7 @@ public class BankController {
 
         // 创建Accumulator用于积累Chunk的回复
         AtomicReference<String> currentDomainRef = new AtomicReference<>();
+        AtomicReference<String> terminalOutcomeRef = new AtomicReference<>();
         AssistantAccumulator accumulator = new AssistantAccumulator(sessionId, globalSessionStore, currentDomainRef, advisorMode);
 
         if (!advisorMode) {
@@ -192,6 +195,11 @@ public class BankController {
 
         return dispatchWithReroute(sessionId, userInput, userId, excludedDomains, rerouteCount, currentDomainRef)
                 .doOnNext(accumulator::onChunk)
+                .doOnNext(chunk -> {
+                    if (chunk.isTerminal() && chunk.getOutcome() != null) {
+                        terminalOutcomeRef.set(chunk.getOutcome());
+                    }
+                })
                 .doFinally(signal -> {
                     String reply = accumulator.getFullReply();
                     String intent = currentDomainRef.get() == null ? "CHAT" : currentDomainRef.get();
@@ -207,6 +215,12 @@ public class BankController {
                     String reportStatus = signal == reactor.core.publisher.SignalType.CANCEL
                             ? "CANCELLED"
                             : (businessSuccess ? "COMPLETED" : (pending ? "WAITING" : "ERROR"));
+                    String terminalOutcome = terminalOutcomeRef.get();
+                    if (terminalOutcome == null || terminalOutcome.isBlank()) {
+                        terminalOutcome = signal == reactor.core.publisher.SignalType.CANCEL
+                                ? "cancelled"
+                                : (businessSuccess ? "completed" : "error");
+                    }
                     sessionBridge.reportSession(
                             sessionId,
                             userInput,
@@ -220,7 +234,8 @@ public class BankController {
                             reportStatus,
                             rerouteCount.get() > 0,
                             userInput,
-                            userId);
+                            userId,
+                            clientTurnId);
                     if (signal == reactor.core.publisher.SignalType.CANCEL) {
                         observabilityMetrics.recordSessionAbandoned();
                         return;
@@ -253,7 +268,8 @@ public class BankController {
             log.warn("[BankController] L0 routed to excluded domain={}, counting as failed attempt ({}/{})",
                     currentDomain, rerouteCount.get(), maxRerouteAttempts);
             if (rerouteCount.get() >= maxRerouteAttempts) {
-                return Flux.just(StreamChunk.complete(null, "抱歉，暂时无法识别您的请求，请换个方式描述。"));
+                return Flux.just(StreamChunk.complete(null, "抱歉，暂时无法识别您的请求，请换个方式描述。")
+                        .withOutcome("fallback"));
             }
             return dispatchWithReroute(sessionId, userInput, userId, excludedDomains, rerouteCount, currentDomainRef);
         }
@@ -271,7 +287,8 @@ public class BankController {
             log.info("[BankController] REROUTE #{}: domain={} excluded, rerouteIntent={}, rerouteHint={}, excluded={}",
                     rerouteCount.get(), currentDomain, chunk.getRerouteIntent(), chunk.getRerouteHint(), excludedDomains);
             if (rerouteCount.get() >= maxRerouteAttempts) {
-                return Flux.just(StreamChunk.complete(null, "抱歉，暂时无法识别您的请求，请换个方式描述。"));
+                return Flux.just(StreamChunk.complete(null, "抱歉，暂时无法识别您的请求，请换个方式描述。")
+                        .withOutcome("fallback"));
             }
             return dispatchWithReroute(sessionId, userInput, userId, excludedDomains, rerouteCount, currentDomainRef);
         });
@@ -322,21 +339,28 @@ public class BankController {
         if (domainResult.isUnsupported()) {
             String feature = domainResult.unsupportedFeature() != null
                     ? domainResult.unsupportedFeature() : "该";
-            return Flux.just(StreamChunk.complete(null, feature + "功能暂不支持"));
+            return Flux.just(StreamChunk.complete(null, feature + "功能暂不支持")
+                    .withOutcome("fallback"));
         }
 
         DomainHandler handler = domainServiceRegistry.getHandler(domainResult.domain());
         if (handler != null) {
-            return handler.handle(sessionId, userInput);
+            Flux<StreamChunk> handled = handler.handle(sessionId, userInput);
+            if ("CHAT".equalsIgnoreCase(domainResult.domain())) {
+                return handled.map(chunk -> chunk.isTerminal() ? chunk.withOutcome("chitchat") : chunk);
+            }
+            return handled.map(chunk -> chunk.isTerminal() ? chunk.withOutcome("completed") : chunk);
         }
 
         log.warn("[BankController] No handler registered for domain: {}, falling back to CHAT", domainResult.domain());
         DomainHandler chatHandler = domainServiceRegistry.getHandler("CHAT");
         if (chatHandler != null) {
-            return chatHandler.handle(sessionId, userInput);
+            return chatHandler.handle(sessionId, userInput)
+                    .map(chunk -> chunk.isTerminal() ? chunk.withOutcome("chitchat") : chunk);
         }
 
-        return Flux.just(StreamChunk.complete(null, "功能暂不支持"));
+        return Flux.just(StreamChunk.complete(null, "功能暂不支持")
+                .withOutcome("fallback"));
     }
 
     private void bindSpanIdentity(String sessionId, String userId) {

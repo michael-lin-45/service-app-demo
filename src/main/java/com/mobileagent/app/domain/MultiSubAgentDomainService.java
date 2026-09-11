@@ -252,7 +252,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
             ActiveAgentInfo activeAgentForRouting = getOwnActiveAgent(sessionId);
             boolean hasActiveAgent = activeAgentForRouting != null;
             String lastQuestion = hasActiveAgent ? activeAgentForRouting.getLastQuestion() : null;
-            List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId);
+            List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId, userInput);
 
             RoutingResult phase1 = contextRouter.route(sessionId, userInput,
                     buildCurrentAgent(sessionId), hasActiveAgent,

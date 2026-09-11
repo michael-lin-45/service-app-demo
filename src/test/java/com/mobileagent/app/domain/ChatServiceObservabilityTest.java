@@ -47,7 +47,7 @@ class ChatServiceObservabilityTest {
         AgentSpanContext.configureGovernedContent(true);
         chatClient = mock(ChatClient.class, Answers.RETURNS_DEEP_STUBS);
         sessionStore = mock(MemorySessionStateStoreAdapter.class);
-        when(sessionStore.formatChatHistoryAsMessages(anyString(), anyInt()))
+        when(sessionStore.formatChatHistoryAsMessages(anyString(), anyInt(), any()))
                 .thenReturn(List.of(new UserMessage("昨天聊过")));
         when(chatClient.prompt()
                 .messages(anyList())
@@ -74,7 +74,7 @@ class ChatServiceObservabilityTest {
 
         List<SpanData> spans = exporter.getFinishedSpanItems();
         assertThat(spans).extracting(SpanData::getName).contains("L1-ChatService");
-        verify(sessionStore).formatChatHistoryAsMessages("sess-1", 10);
+        verify(sessionStore).formatChatHistoryAsMessages("sess-1", 10, "今天天气不错");
         verify(chatClient, org.mockito.Mockito.atLeastOnce()).prompt();
     }
 

@@ -62,6 +62,10 @@ class OtelContextPropagationTest {
 
     @Test
     void noCrossRequestContextLeak() {
+        // Test suites may leave an ambient SDK context on the runner thread. Start from an
+        // explicit root so this regression test verifies request-scope cleanup rather than
+        // inheriting unrelated test state.
+        try (Scope cleanTestRoot = Context.root().makeCurrent()) {
         // ── 请求 1 ──
         Span root1 = tracer.spanBuilder("SERVER-req1").startSpan();
         Span child1;
@@ -109,5 +113,6 @@ class OtelContextPropagationTest {
         assertNotEquals(root2.getSpanContext().getTraceId(), orphan.getSpanContext().getTraceId(),
                 "orphan 不得继承 root2 的 trace");
         orphan.end();
+        }
     }
 }

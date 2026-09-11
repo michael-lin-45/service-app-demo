@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MetricWorkbookFormulaContractTest {
 
     private static final Path WORKBOOK = Path.of(
-            "docs", "specs", "AI_Agent可观测指标体系_整合_0830V10_整改版.xlsx");
+            "docs", "specs", "AI_Agent可观测指标体系_整合_0830V10_整改版_0910全链路口径同步_公式修复.xlsx");
     private static final List<String> PROJECTION_SHEETS = List.of(
             "指标字典",
             "指标主数据",

@@ -18,7 +18,7 @@ class MetricCatalogGeneratorEvidenceValidationTest {
     private static final Path EVIDENCE = Path.of(
             "tools", "observability", "metric-implementation-evidence.tsv");
     private static final Path WORKBOOK = Path.of(
-            "docs", "specs", "AI_Agent可观测指标体系_整合_0830V10_整改版.xlsx");
+            "docs", "specs", "AI_Agent可观测指标体系_整合_0830V10_整改版_0910全链路口径同步_公式修复.xlsx");
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("invalidEvidenceScenarios")
@@ -61,7 +61,7 @@ class MetricCatalogGeneratorEvidenceValidationTest {
                 }),
                 new Scenario("implemented derived metric with waiting source", "depends on non-implemented source",
                         lines -> {
-                            replaceColumn(lines, "RUN-014", 4, "RUN-024");
+                            replaceColumn(lines, "RUN-014", 4, "REL-006");
                             return lines;
                         }),
                 new Scenario("waiting metric without owner", "lacks dependency_owner", lines -> {
