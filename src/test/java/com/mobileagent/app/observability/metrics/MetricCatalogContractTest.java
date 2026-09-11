@@ -26,7 +26,7 @@ class MetricCatalogContractTest {
     @Test
     void catalogMustContainTheApproved95UniqueMetricIds() {
         assertThat(catalog.schemaVersion()).isEqualTo("2.0");
-        assertThat(catalog.catalogVersion()).isEqualTo("2026-09-10.5");
+        assertThat(catalog.catalogVersion()).isEqualTo("2026-09-11.1");
         assertThat(catalog.metrics()).hasSize(95);
         assertThat(catalog.metrics().stream().map(MetricCatalog.MetricDefinition::id))
                 .contains("USG-003", "GOV-016")
