@@ -46,6 +46,13 @@ public class StreamChunk {
     /** Terminal business outcome used by BUS-002/003; not an internal router mode. */
     private String outcome;
 
+    /** Controlled user-visible fallback/error reason used by QLT-027. */
+    private String outcomeReason;
+
+    /** Domain-owned business result used by the card-origin conversion funnel. */
+    private String businessType;
+    private String businessResultCode;
+
     /** 候选意图 (DISAMBIGUATION时) */
     private List<String> candidateIntents;
 
@@ -115,6 +122,14 @@ public class StreamChunk {
         return toBuilder().outcome(value).build();
     }
 
+    public StreamChunk withOutcome(String value, String reason) {
+        return toBuilder().outcome(value).outcomeReason(reason).build();
+    }
+
+    public StreamChunk withBusinessResult(String type, String resultCode) {
+        return toBuilder().businessType(type).businessResultCode(resultCode).build();
+    }
+
     /** 重新路由 */
     public static StreamChunk reroute(String rerouteIntent, String rerouteHint) {
         return StreamChunk.builder().type(ChunkType.REROUTE).rerouteIntent(rerouteIntent).rerouteHint(rerouteHint).build();
@@ -148,7 +163,8 @@ public class StreamChunk {
     /** 转换为WorkflowOutput — 仅用于Accept: application/json场景 */
     public WorkflowOutput toWorkflowOutput() {
         return switch (type) {
-            case COMPLETE -> WorkflowOutput.completed(intent, content, summary);
+            case COMPLETE -> WorkflowOutput.completed(
+                    intent, content, summary, businessType, businessResultCode);
             case INTERRUPTED -> WorkflowOutput.interrupted(intent, question);
             case DISAMBIGUATION -> WorkflowOutput.disambiguation(question, candidateIntents);
             case ERROR -> WorkflowOutput.error(errorMessage);
@@ -161,7 +177,8 @@ public class StreamChunk {
     /** 从WorkflowOutput转换 — 非流式路径GES内部使用 */
     public static StreamChunk fromWorkflowOutput(WorkflowOutput output) {
         return switch (output.getStatus()) {
-            case COMPLETED -> complete(output.getIntent(), output.getContent(), output.getSummary());
+            case COMPLETED -> complete(output.getIntent(), output.getContent(), output.getSummary())
+                    .withBusinessResult(output.getBusinessType(), output.getBusinessResultCode());
             case INTERRUPTED -> interrupted(output.getIntent(), output.getQuestion());
             case DISAMBIGUATION -> disambiguation(output.getQuestion(), output.getCandidateIntents());
             case ERROR -> error(output.getErrorMessage());

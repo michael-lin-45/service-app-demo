@@ -260,4 +260,47 @@ class BankControllerObservabilityTest {
         verify(metricsRegistry).recordCatalogCounter(
                 eq("BUS-001"), eq(1.0), eq("handoff_reason"), eq("keyword"), eq("channel"), eq("app"));
     }
+
+    @Test
+    void explicitFallbackFromChatIsNotOverwrittenAsChitchat() {
+        DomainHandler handler = mock(DomainHandler.class);
+        when(domainRouter.route(eq("session-1"), eq("hello"), ArgumentMatchers.<Set<String>>any()))
+                .thenReturn(new DomainRouter.DomainResult("CHAT", null, "test"));
+        when(domainServiceRegistry.getHandler("CHAT")).thenReturn(handler);
+        when(handler.handle("session-1", "hello"))
+                .thenReturn(Flux.just(StreamChunk.complete("CHAT", "能力未接入")
+                        .withOutcome("fallback")));
+        when(sseAdapter.toJson(any())).thenAnswer(invocation -> {
+            Flux<StreamChunk> pipeline = invocation.getArgument(0);
+            return pipeline.filter(StreamChunk::isTerminal).last().block();
+        });
+
+        Object output = controller.chat(
+                "session-1", Map.of("message", "hello"),
+                MediaType.APPLICATION_JSON_VALUE, new MockHttpServletResponse());
+
+        assertThat(output).isInstanceOf(StreamChunk.class);
+        assertThat(((StreamChunk) output).getOutcome()).isEqualTo("fallback");
+    }
+
+    @Test
+    void nonChatErrorIsClassifiedAsErrorInsteadOfCompleted() {
+        DomainHandler handler = mock(DomainHandler.class);
+        when(domainRouter.route(eq("session-1"), eq("transfer"), ArgumentMatchers.<Set<String>>any()))
+                .thenReturn(new DomainRouter.DomainResult("TRANSFER", null, "test"));
+        when(domainServiceRegistry.getHandler("TRANSFER")).thenReturn(handler);
+        when(handler.handle("session-1", "transfer"))
+                .thenReturn(Flux.just(StreamChunk.error("业务执行失败")));
+        when(sseAdapter.toJson(any())).thenAnswer(invocation -> {
+            Flux<StreamChunk> pipeline = invocation.getArgument(0);
+            return pipeline.filter(StreamChunk::isTerminal).last().block();
+        });
+
+        Object output = controller.chat(
+                "session-1", Map.of("message", "transfer"),
+                MediaType.APPLICATION_JSON_VALUE, new MockHttpServletResponse());
+
+        assertThat(output).isInstanceOf(StreamChunk.class);
+        assertThat(((StreamChunk) output).getOutcome()).isEqualTo("error");
+    }
 }

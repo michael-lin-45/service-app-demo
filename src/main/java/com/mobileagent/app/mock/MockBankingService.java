@@ -194,63 +194,64 @@ public class MockBankingService implements BankingPort {
 
     /**
      * 模拟理财产品解读
+     *
+     * <p>解析顺序：
+     * <ol>
+     *   <li>走 {@link ProductCatalog#find(String)} 归一化 —— 于是 {@code 稳利宝稳健版}、
+     *       {@code 汇添富稳健债券}、{@code 优选理财组合A} 等 {@link #wealthFilter} 推荐出去的名字
+     *       也能拿到真实属性，而不再是一律落到通用模板。</li>
+     *   <li>目录未命中时退回通用模板（不猜测、不编造）。</li>
+     * </ol>
+     *
+     * <p>注：本方法只是 LLM 流式失败时的降级路径。正常路径由
+     * {@code WealthInterpretGraphConfig.executeWealthInterpretNode} 走 LLM。
      */
     public WealthInterpretResult wealthInterpret(String productName) {
         StringBuilder sb = new StringBuilder();
         sb.append("【").append(productName).append(" 产品解读】\n");
 
-        switch (productName) {
-            case "稳利宝" -> {
-                sb.append("- 产品类型: 固定收益类理财\n");
-                sb.append("- 风险等级: R2(中低风险)\n");
-                sb.append("- 年化收益率: 3.0%~3.8%(根据版本)\n");
-                sb.append("- 投资期限: 灵活申赎\n");
-                sb.append("- 起购金额: 1万元\n");
-                sb.append("- 底层资产: 国债、政策性金融债、银行存款\n");
-                sb.append("- 适合人群: 追求稳健收益、资金灵活性要求高的投资者\n");
-            }
-            case "汇添富" -> {
-                sb.append("- 产品类型: 混合型基金理财\n");
-                sb.append("- 风险等级: R3(中风险)\n");
-                sb.append("- 年化收益率: 3.8%~5.8%(根据版本)\n");
-                sb.append("- 投资期限: 锁定3~6个月\n");
-                sb.append("- 起购金额: 1000元\n");
-                sb.append("- 底层资产: 债券80%+股票20%\n");
-                sb.append("- 适合人群: 追求收益高于存款、能承受一定波动的投资者\n");
-            }
-            case "天天利" -> {
-                sb.append("- 产品类型: 现金管理类理财\n");
-                sb.append("- 风险等级: R1(低风险)\n");
-                sb.append("- 年化收益率: 2.8%~4.2%(根据版本)\n");
-                sb.append("- 投资期限: 灵活申赎(T+1到账)\n");
-                sb.append("- 起购金额: 1元\n");
-                sb.append("- 底层资产: 银行间同业存单、央行票据\n");
-                sb.append("- 适合人群: 闲置资金短期理财,替代活期存款\n");
-            }
-            case "安心宝" -> {
-                sb.append("- 产品类型: 保本型理财\n");
-                sb.append("- 风险等级: R1(低风险)\n");
-                sb.append("- 年化收益率: 2.8%~3.0%\n");
-                sb.append("- 投资期限: 锁定3个月\n");
-                sb.append("- 起购金额: 5万元\n");
-                sb.append("- 底层资产: 银行存款、国债\n");
-                sb.append("- 保本机制: 银行提供本金保障\n");
-                sb.append("- 适合人群: 追求本金安全、稳健收益的保守型投资者\n");
-            }
-            default -> {
-                sb.append("- 产品类型: 综合理财\n");
-                sb.append("- 风险等级: R2(中低风险)\n");
-                sb.append("- 年化收益率: 3.0%~4.5%\n");
-                sb.append("- 投资期限: 灵活申赎\n");
-                sb.append("- 起购金额: 1万元\n");
-                sb.append("- 底层资产: 债券、货币市场工具\n");
-                sb.append("- 如需了解具体产品详情,请提供准确的产品名称\n");
-            }
+        ProductCatalog.Product product = ProductCatalog.find(productName).orElse(null);
+        if (product != null) {
+            sb.append("- 产品代码: ").append(product.code()).append("\n");
+            sb.append("- 产品类型: ").append(product.type()).append("（").append(product.focus()).append("方向）\n");
+            sb.append("- 风险等级: ").append(product.riskLevel()).append("(").append(product.riskLabel()).append(")\n");
+            sb.append("- 年化收益率: ").append(product.yieldText()).append("\n");
+            sb.append("- 投资期限: ").append(product.term()).append("\n");
+            sb.append("- 起购金额: ").append(product.minInvest()).append("\n");
+            sb.append("- 申购费率: ").append(product.fee()).append("\n");
+            sb.append("- 底层资产: ").append(product.assets()).append("\n");
+            sb.append("- 适合人群: ").append(suitableInvestor(product));
+        } else {
+            sb.append("- 产品类型: 综合理财\n");
+            sb.append("- 风险等级: R2(中低风险)\n");
+            sb.append("- 年化收益率: 3.0%~4.5%\n");
+            sb.append("- 投资期限: 灵活申赎\n");
+            sb.append("- 起购金额: 1万元\n");
+            sb.append("- 底层资产: 债券、货币市场工具\n");
+            sb.append("- 如需了解具体产品详情,请提供准确的产品名称\n");
         }
 
         sb.append("\n温馨提示: 以上信息仅供参考,具体以产品说明书为准。");
 
         return new WealthInterpretResult(true, productName, sb.toString());
+    }
+
+    /** 按风险等级与期限生成"适合人群"描述，避免为每个产品手写一句。 */
+    private String suitableInvestor(ProductCatalog.Product p) {
+        String appetite = switch (p.riskLevel()) {
+            case "R1" -> "追求本金安全、流动性好的保守型投资者";
+            case "R2" -> "追求稳健收益、能承受极小波动的投资者";
+            case "R3" -> "能承受一定净值波动、追求中等收益的投资者";
+            case "R4" -> "风险承受能力较强、追求较高收益的投资者";
+            default -> "风险承受能力强、追求高收益的进取型投资者";
+        };
+        if (p.term() != null && p.term().contains("灵活")) {
+            return appetite + "，且对资金灵活性要求较高";
+        }
+        if (p.term() != null && p.term().contains("锁定")) {
+            return appetite + "，可接受" + p.term().replace("锁定", "") + "的资金占用";
+        }
+        return appetite;
     }
 
     /**
@@ -269,15 +270,15 @@ public class MockBankingService implements BankingPort {
         return new WealthPurchaseResult(true, productName, shareCount, unitPrice, totalAmount, orderId, message);
     }
 
+    /**
+     * 申购单价（元/份）。
+     *
+     * <p>修复前这里是对 4 个名字做 {@code switch} 精确匹配，导致 {@link #wealthFilter}
+     * 推荐出去的 {@code 汇添富稳健债券} 这类名字全部落 {@code default}，单价被静默兜底成 1.0000。
+     * 现在统一走 {@link ProductCatalog#unitPriceOf(String)}，未识别产品仍按 1.0000 兜底（行为不变）。
+     */
     private BigDecimal getUnitPrice(String productName) {
-        if (productName == null) return new BigDecimal("1.00");
-        return switch (productName) {
-            case "稳利宝" -> new BigDecimal("1.0000");
-            case "汇添富" -> new BigDecimal("1.2500");
-            case "天天利" -> new BigDecimal("1.0000");
-            case "安心宝" -> new BigDecimal("1.0000");
-            default -> new BigDecimal("1.0000");
-        };
+        return new BigDecimal(ProductCatalog.unitPriceOf(productName));
     }
 
     private String normalizeRiskLevel(String riskLevel) {
@@ -406,10 +407,9 @@ public class MockBankingService implements BankingPort {
         sb.append("产品对比：").append(product1).append(" vs ").append(product2).append("\n\n");
         sb.append("| 维度 | ").append(product1).append(" | ").append(product2).append(" |\n");
         sb.append("|------|------|------|\n");
-        // Use mock data based on product names
-        Map<String, ProductInfo> products = getProductInfoMap();
-        ProductInfo p1 = products.getOrDefault(product1, new ProductInfo("R2", "3.5%", "灵活", "0", "1万", "债券、货币"));
-        ProductInfo p2 = products.getOrDefault(product2, new ProductInfo("R2", "3.5%", "灵活", "0", "1万", "债券、货币"));
+        // Use catalog-resolved data so any product recommended by wealthFilter can be compared
+        ProductInfo p1 = productInfoOf(product1);
+        ProductInfo p2 = productInfoOf(product2);
 
         sb.append("| 风险等级 | ").append(p1.riskLevel()).append(" | ").append(p2.riskLevel()).append(" |\n");
         sb.append("| 年化收益 | ").append(p1.yield()).append(" | ").append(p2.yield()).append(" |\n");
@@ -430,17 +430,22 @@ public class MockBankingService implements BankingPort {
 
     private record ProductInfo(String riskLevel, String yield, String term, String fee, String minInvest, String assets) {}
 
-    private Map<String, ProductInfo> getProductInfoMap() {
-        Map<String, ProductInfo> map = new HashMap<>();
-        map.put("稳利宝", new ProductInfo("R2", "3.0%~3.8%", "灵活申赎", "0", "1万", "国债、金融债"));
-        map.put("汇添富", new ProductInfo("R3", "3.8%~5.8%", "3~6个月", "0.5%", "1000元", "债券80%+股票20%"));
-        map.put("天天利", new ProductInfo("R1", "2.8%~4.2%", "灵活申赎", "0", "1元", "同业存单、央行票据"));
-        map.put("安心宝", new ProductInfo("R1", "2.8%~3.0%", "3个月", "0", "5万", "银行存款、国债"));
-        map.put("科技成长基金", new ProductInfo("R4", "6.8%", "1年", "1.2%", "1000元", "科技股、成长股"));
-        map.put("新能源进取基金", new ProductInfo("R4", "6.2%", "1年", "1.0%", "1000元", "新能源股票"));
-        map.put("稳利宝稳健版", new ProductInfo("R2", "3.5%", "灵活申赎", "0", "1万", "国债、金融债"));
-        map.put("优选理财组合A", new ProductInfo("R3", "4.0%", "6个月", "0.3%", "1万", "债券+混合基金"));
-        return map;
+    /** 未识别产品的对比兜底值 —— 保持修复前的默认值不变。 */
+    private static final ProductInfo UNKNOWN_PRODUCT_INFO =
+            new ProductInfo("R2", "3.5%", "灵活", "0", "1万", "债券、货币");
+
+    /**
+     * 取产品对比用的属性快照。
+     *
+     * <p>修复前用的是 8 条硬编码 map，而 {@link #wealthFilter} 推荐列表里的
+     * {@code 沪深300指数基金}、{@code 科技稳健债基} 等都不在其中，对比结果会静默退化成
+     * "两个产品一模一样"。现在统一走 {@link ProductCatalog}，推荐列表里的产品全部可对比。
+     */
+    private ProductInfo productInfoOf(String raw) {
+        return ProductCatalog.find(raw)
+                .map(p -> new ProductInfo(p.riskLevel(), p.yieldText(), p.term(),
+                        p.fee(), p.minInvest(), p.assets()))
+                .orElse(UNKNOWN_PRODUCT_INFO);
     }
 
     public record TransferResult(boolean success, String receiver, BigDecimal amount,

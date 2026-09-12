@@ -252,6 +252,10 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         result.put("_outputType", "CONFIRMATION");
         result.put("_isFinal", true);
         result.put("_summaryContent", transferResult.summary());
+        if (transferResult.success()) {
+            result.put("_businessType", "TRANSFER");
+            result.put("_businessResultCode", "SUCCESS");
+        }
         return result;
     }
 

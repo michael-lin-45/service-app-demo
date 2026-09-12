@@ -130,7 +130,8 @@ public class BankController {
         if (isForceErrorTurn(userInput)) {
             pipeline = turnLifecycleMetrics.instrument(
                     sessionId,
-                    Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试")),
+                    Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试")
+                            .withOutcome("error", "UPSTREAM_ERROR")),
                     transport);
         } else {
             pipeline = AgentSpanScope.wrapL0(sessionId, userId, userInput,
@@ -269,7 +270,7 @@ public class BankController {
                     currentDomain, rerouteCount.get(), maxRerouteAttempts);
             if (rerouteCount.get() >= maxRerouteAttempts) {
                 return Flux.just(StreamChunk.complete(null, "抱歉，暂时无法识别您的请求，请换个方式描述。")
-                        .withOutcome("fallback"));
+                        .withOutcome("fallback", "REROUTE_EXHAUSTED"));
             }
             return dispatchWithReroute(sessionId, userInput, userId, excludedDomains, rerouteCount, currentDomainRef);
         }
@@ -288,7 +289,7 @@ public class BankController {
                     rerouteCount.get(), currentDomain, chunk.getRerouteIntent(), chunk.getRerouteHint(), excludedDomains);
             if (rerouteCount.get() >= maxRerouteAttempts) {
                 return Flux.just(StreamChunk.complete(null, "抱歉，暂时无法识别您的请求，请换个方式描述。")
-                        .withOutcome("fallback"));
+                        .withOutcome("fallback", "REROUTE_EXHAUSTED"));
             }
             return dispatchWithReroute(sessionId, userInput, userId, excludedDomains, rerouteCount, currentDomainRef);
         });
@@ -340,27 +341,42 @@ public class BankController {
             String feature = domainResult.unsupportedFeature() != null
                     ? domainResult.unsupportedFeature() : "该";
             return Flux.just(StreamChunk.complete(null, feature + "功能暂不支持")
-                    .withOutcome("fallback"));
+                    .withOutcome("fallback", "DEPENDENCY_UNAVAILABLE"));
         }
 
         DomainHandler handler = domainServiceRegistry.getHandler(domainResult.domain());
         if (handler != null) {
             Flux<StreamChunk> handled = handler.handle(sessionId, userInput);
-            if ("CHAT".equalsIgnoreCase(domainResult.domain())) {
-                return handled.map(chunk -> chunk.isTerminal() ? chunk.withOutcome("chitchat") : chunk);
-            }
-            return handled.map(chunk -> chunk.isTerminal() ? chunk.withOutcome("completed") : chunk);
+            return handled.map(chunk -> classifyTerminal(domainResult.domain(), chunk));
         }
 
         log.warn("[BankController] No handler registered for domain: {}, falling back to CHAT", domainResult.domain());
         DomainHandler chatHandler = domainServiceRegistry.getHandler("CHAT");
         if (chatHandler != null) {
             return chatHandler.handle(sessionId, userInput)
-                    .map(chunk -> chunk.isTerminal() ? chunk.withOutcome("chitchat") : chunk);
+                    .map(chunk -> classifyTerminal("CHAT", chunk));
         }
 
         return Flux.just(StreamChunk.complete(null, "功能暂不支持")
-                .withOutcome("fallback"));
+                .withOutcome("fallback", "DEPENDENCY_UNAVAILABLE"));
+    }
+
+    private static StreamChunk classifyTerminal(String domain, StreamChunk chunk) {
+        if (chunk == null || !chunk.isTerminal()) {
+            return chunk;
+        }
+        if (chunk.getType() == ChunkType.ERROR) {
+            String reason = chunk.getOutcomeReason() == null || chunk.getOutcomeReason().isBlank()
+                    ? "UPSTREAM_ERROR"
+                    : chunk.getOutcomeReason();
+            return chunk.withOutcome("error", reason);
+        }
+        if (chunk.getOutcome() != null && !chunk.getOutcome().isBlank()) {
+            return chunk;
+        }
+        return "CHAT".equalsIgnoreCase(domain)
+                ? chunk.withOutcome("chitchat")
+                : chunk.withOutcome("completed");
     }
 
     private void bindSpanIdentity(String sessionId, String userId) {

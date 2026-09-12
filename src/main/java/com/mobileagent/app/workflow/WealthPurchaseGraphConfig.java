@@ -147,6 +147,9 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         strategies.put("fundPurchase.availableAccounts", new ReplaceStrategy());
         strategies.put("fundPurchase.validated", new ReplaceStrategy());
         strategies.put("fundPurchase.subscriptionFee", new ReplaceStrategy());
+        // 费率与费用是两个量：subscriptionRate 是比率（0.0012 → 0.12%），
+        // subscriptionFee 是金额（元）。早先只存了金额却按「费率」展示，见 formatResultNode。
+        strategies.put("fundPurchase.subscriptionRate", new ReplaceStrategy());
         strategies.put("fundPurchase.totalFee", new ReplaceStrategy());
         strategies.put("fundPurchase.previewRef", new ReplaceStrategy());
         strategies.put("fundPurchase.previewContent", new ReplaceStrategy());
@@ -803,6 +806,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         String orderId = getStringValue(state, "fundPurchase.orderId");
         String accountLabel = getStringValue(state, "fundPurchase.accountLabel");
         String fee = getStringValue(state, "fundPurchase.subscriptionFee");
+        String feeRate = getStringValue(state, "fundPurchase.subscriptionRate");
 
         StringBuilder sb = new StringBuilder();
         if ("ACCEPTED".equals(orderStatus)) sb.append("您的基金购买申请已受理。\n\n");
@@ -813,7 +817,12 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         sb.append("基金名称：").append(fundName != null ? fundName : "—").append("\n");
         sb.append("购买金额：").append(amount != null ? amount + " 元" : "—").append("\n");
         if (accountLabel != null) sb.append("扣款账户：").append(accountLabel).append("\n");
-        if (fee != null) sb.append("申购费率：").append(fee).append("\n");
+        // ⚠️ subscriptionFee 存的是**费用金额（元）**，不是费率：
+        //    fund_purchase.py: fee_amount = round(amount * fee_rate, 2) → 10000 × 0.0012 = 12.00
+        //    旧代码把它标成「申购费率：12.0」，会被读成 12%（真实费率 0.12%），
+        //    银行场景下这是严重的表述事故。费率与费用必须分开、各自带对单位。
+        if (feeRate != null) sb.append("申购费率：").append(formatPercent(feeRate)).append("\n");
+        if (fee != null) sb.append("申购费：").append(fee).append(" 元\n");
         sb.append("订单编号：").append(orderId != null ? orderId : "—").append("\n");
         sb.append("订单状态：").append(orderStatus != null ? orderStatus : "—").append("\n\n");
 
@@ -828,7 +837,33 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         result.put("_summaryContent", String.format("WEALTH_PURCHASE: %s %s元 orderId=%s status=%s",
                 fundName != null ? fundName : "?", amount != null ? amount : "?",
                 orderId != null ? orderId : "?", orderStatus != null ? orderStatus : "?"));
+        if ("ACCEPTED".equals(orderStatus)) {
+            result.put("_businessType", "WEALTH_PURCHASE");
+            result.put("_businessResultCode", "ACCEPTED");
+        }
         return result;
+    }
+
+    /**
+     * 把小数形式的费率转成百分数文本：{@code 0.0012 → "0.12%"}、{@code 0.015 → "1.5%"}。
+     *
+     * <p>走 {@link java.math.BigDecimal} 而不是 {@code rate * 100} —— 后者是二进制浮点，
+     * {@code 0.0012 * 100} 会得到 {@code 0.12000000000000001}，直接拼字符串就是脏数据。
+     * {@code stripTrailingZeros()} 顺带消掉 {@code 1.50} 这种多余尾零（但要避开指数形式）。
+     */
+    private static String formatPercent(String rate) {
+        if (rate == null || rate.isBlank()) return "—";
+        try {
+            String plain = new java.math.BigDecimal(rate.trim())
+                    .multiply(new java.math.BigDecimal("100"))
+                    .stripTrailingZeros()
+                    .toPlainString();
+            return plain + "%";
+        } catch (NumberFormatException e) {
+            // 费率不是数字（上游给了「面议」之类的文本）时原样透出，不吞掉信息
+            log.warn("[WealthPurchase] 费率非数字，原样展示: {}", rate);
+            return rate;
+        }
     }
 
     private Map<String, Object> failNodeLogic(OverAllState state) {

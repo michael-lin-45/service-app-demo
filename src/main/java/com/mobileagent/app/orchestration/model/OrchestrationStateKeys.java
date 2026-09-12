@@ -42,6 +42,10 @@ public final class OrchestrationStateKeys {
     // 区别于 STEP_SUMMARIES：content 是客户可见文本（如"转账成功！已向..."），summary 是结构化业务摘要（供 Memory）
     public static final String STEP_DISPLAY_CONTENT = "_stepDisplayContent";
 
+    // 最近一次由 L2 子图明确给出的业务成功结果；仅用于跨越编排汇总边界，禁止从摘要文本推断。
+    public static final String LAST_BUSINESS_TYPE = "_lastBusinessType";
+    public static final String LAST_BUSINESS_RESULT_CODE = "_lastBusinessResultCode";
+
     // stepId → threadId 映射
     public static final String L2_STEP_THREAD_MAP = "_l2_stepThreadMap";
 

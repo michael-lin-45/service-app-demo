@@ -502,6 +502,12 @@ public class GraphExecutionEngine {
             String summaryContent = currentState != null
                     ? (String) currentState.value("_summaryContent").orElse(null)
                     : null;
+            String businessType = currentState != null
+                    ? (String) currentState.value("_businessType").orElse(null)
+                    : null;
+            String businessResultCode = currentState != null
+                    ? (String) currentState.value("_businessResultCode").orElse(null)
+                    : null;
             if (summaryContent != null && !summaryContent.isEmpty()) {
                 log.info("[GraphExec] Graph completed: contentChars={}, summaryPresent={}",
                         content == null ? 0 : content.length(), summaryContent != null);
@@ -515,9 +521,11 @@ public class GraphExecutionEngine {
 
             // D16: 传播 summaryContent 到 WorkflowOutput，供 AbstractDomainService 写 Memory
             if (summaryContent != null && !summaryContent.isEmpty()) {
-                return WorkflowOutput.completed(intent, content, summaryContent);
+                return WorkflowOutput.completed(
+                        intent, content, summaryContent, businessType, businessResultCode);
             }
-            return WorkflowOutput.completed(intent, content);
+            return WorkflowOutput.completed(
+                    intent, content, null, businessType, businessResultCode);
 
         } catch (Exception e) {
             log.error("[GraphExec] Failed to check graph result: errorType={}",

@@ -48,6 +48,10 @@ public class WorkflowOutput {
     @JsonIgnore
     private String summary;
 
+    /** Domain-owned structured result; safe for the client funnel contract. */
+    private String businessType;
+    private String businessResultCode;
+
     public static WorkflowOutput completed(String intent, String content) {
         return WorkflowOutput.builder()
                 .status(WorkflowStatus.COMPLETED)
@@ -63,6 +67,22 @@ public class WorkflowOutput {
                 .intent(intent)
                 .content(content)
                 .summary(summary)
+                .build();
+    }
+
+    public static WorkflowOutput completed(
+            String intent,
+            String content,
+            String summary,
+            String businessType,
+            String businessResultCode) {
+        return WorkflowOutput.builder()
+                .status(WorkflowStatus.COMPLETED)
+                .intent(intent)
+                .content(content)
+                .summary(summary)
+                .businessType(businessType)
+                .businessResultCode(businessResultCode)
                 .build();
     }
 

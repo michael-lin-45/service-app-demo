@@ -312,7 +312,11 @@ def get_fee(args):
     fee_rate = row["fee_rate"]
     fee_amount = round(amount * fee_rate, 2)
     output({"feeRate": fee_rate, "feeAmount": fee_amount},
-           {"fundPurchase.subscriptionFee": fee_amount, "fundPurchase.totalFee": fee_amount})
+           {"fundPurchase.subscriptionFee": fee_amount, "fundPurchase.totalFee": fee_amount,
+            # 费率与费用要分开送：前者是比率（0.0012），后者是金额（元）。
+            # 早先只送了金额，Java 侧却按「申购费率」展示，于是一条 10000 元的申购
+            # 回执上会出现「申购费率：12.0」= 被读成 12%。
+            "fundPurchase.subscriptionRate": fee_rate})
 
 
 def create_preview(args):
@@ -473,6 +477,8 @@ def assembly_build(args):
         {"fundPurchase.amount": amount, "fundPurchase.validated": True,
          "fundPurchase.accountBalance": acct["balance"],
          "fundPurchase.subscriptionFee": fee_amount, "fundPurchase.totalFee": fee_amount,
+         # 见 get_fee()：费率与费用是两个量，必须分别送
+         "fundPurchase.subscriptionRate": fee_rate,
          "fundPurchase.previewRef": preview_ref, "fundPurchase.previewContent": content,
          "fundPurchase.mode": "transaction_enabled",
          "fundPurchase.debitAccount": account_id,

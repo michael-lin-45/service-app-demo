@@ -462,6 +462,8 @@ public class OrchestrationGraphConfig {
 
             // L2 execution status
             strategies.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.LAST_BUSINESS_TYPE, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.LAST_BUSINESS_RESULT_CODE, new ReplaceStrategy());
 
             // stepId → threadId 映射 + 步骤级等待 + 图线程ID
             strategies.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, new ReplaceStrategy());

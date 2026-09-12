@@ -93,6 +93,8 @@ public class GraphRunner {
         inputs.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.PLANNING.name());
         inputs.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, false);
         inputs.put(OrchestrationStateKeys.SESSION_ID, sessionId);
+        inputs.put(OrchestrationStateKeys.LAST_BUSINESS_TYPE, "");
+        inputs.put(OrchestrationStateKeys.LAST_BUSINESS_RESULT_CODE, "");
 
         if (!l1ScanResult.cancelledL1Intents().isEmpty()) {
             List<Map<String, String>> cancelledList = l1ScanResult.cancelledL1Intents().stream()
@@ -284,7 +286,8 @@ public class GraphRunner {
                     }
 
                     log.info("[GraphRunner] Returning COMPLETE: contentLen={}", content != null ? content.length() : 0);
-                    return StreamChunk.complete("ORCHESTRATION", content);
+                    return OrchestrationBusinessResultBridge.attach(
+                            StreamChunk.complete("ORCHESTRATION", content), state);
                 }
             }
         } catch (Exception e) {

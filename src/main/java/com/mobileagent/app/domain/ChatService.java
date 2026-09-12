@@ -54,7 +54,15 @@ public class ChatService implements DomainHandler {
             AgentSpanContext spanContext = AgentSpanContext.openRouterSpan(
                     "L1", "ChatService", sessionId, null, userInput);
             spanContext.commitIntent("CHAT", Map.of("routing.mode", "keyword_handoff"));
-            return Flux.just(StreamChunk.complete("CHAT", HandoffKeyword.HANDSHAKE_REPLY));
+            return Flux.just(StreamChunk.complete("CHAT", HandoffKeyword.HANDSHAKE_REPLY)
+                    .withOutcome("fallback", "DEPENDENCY_UNAVAILABLE"));
+        }
+
+        if (isUnavailableWeatherCapability(userInput)) {
+            return Flux.just(StreamChunk.complete(
+                            "CHAT",
+                            "抱歉，我是手机银行助手，暂时无法提供天气查询服务。您可以关注手机自带的天气应用获取实时气象信息。")
+                    .withOutcome("fallback", "DEPENDENCY_UNAVAILABLE"));
         }
 
         try {
@@ -86,13 +94,18 @@ public class ChatService implements DomainHandler {
         } catch (Exception e) {
             log.error("[ChatService] Error handling chat: errorType={}",
                     e.getClass().getSimpleName());
-            return Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试"));
+            return Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试")
+                    .withOutcome("error", "UPSTREAM_ERROR"));
         }
     }
 
     @Override
     public String getDomainName() {
         return "闲聊";
+    }
+
+    private static boolean isUnavailableWeatherCapability(String userInput) {
+        return userInput != null && (userInput.contains("天气") || userInput.contains("气温"));
     }
 
     private static final String SYSTEM_PROMPT = """

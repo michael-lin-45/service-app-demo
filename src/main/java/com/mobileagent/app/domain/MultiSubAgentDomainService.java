@@ -351,7 +351,8 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
                     }
                     yield Flux.just(StreamChunk.disambiguation(resolution.getQuestion(), resolution.getCandidateIntents()));
                 }
-                case REJECTED -> Flux.just(StreamChunk.complete(null, rejectedMessage));
+                case REJECTED -> Flux.just(StreamChunk.complete(null, rejectedMessage)
+                        .withOutcome("fallback", "OUT_OF_SCOPE"));
                 case CANCELLED -> {
                     clearDisambiguationState(sessionId);
                     yield Flux.just(StreamChunk.complete(null, "好的,已取消当前操作。还有什么可以帮您的吗？"));

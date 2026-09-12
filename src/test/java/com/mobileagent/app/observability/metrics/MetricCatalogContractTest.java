@@ -26,7 +26,7 @@ class MetricCatalogContractTest {
     @Test
     void catalogMustContainTheApproved95UniqueMetricIds() {
         assertThat(catalog.schemaVersion()).isEqualTo("2.0");
-        assertThat(catalog.catalogVersion()).isEqualTo("2026-09-11.1");
+        assertThat(catalog.catalogVersion()).isEqualTo("2026-09-12.1");
         assertThat(catalog.metrics()).hasSize(95);
         assertThat(catalog.metrics().stream().map(MetricCatalog.MetricDefinition::id))
                 .contains("USG-003", "GOV-016")
@@ -49,10 +49,10 @@ class MetricCatalogContractTest {
                 .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("QLT-003").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL);
-        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.AVAILABLE, 38L);
-        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_SOURCE, 21L);
+        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.AVAILABLE, 43L);
+        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_SOURCE, 17L);
         assertThat(statuses.getOrDefault(MetricCatalog.ImplementationStatus.WAITING_EVALUATION, 0L)).isZero();
-        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL, 36L);
+        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL, 35L);
         assertThat(catalog.metrics().stream()
                 .filter(metric -> metric.status() == MetricCatalog.ImplementationStatus.WAITING_EXTERNAL)
                 .map(MetricCatalog.MetricDefinition::id))
@@ -87,6 +87,20 @@ class MetricCatalogContractTest {
         assertThat(catalog.require("BUS-007").definition()).contains("提示问");
         assertThat(catalog.require("BUS-008").definition()).contains("提示问点击次数");
         assertThat(catalog.require("BUS-008").collection()).contains("SuggestionImpressionEvent");
+        assertThat(catalog.require("BUS-009").status()).isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("BUS-009").displayName()).isEqualTo("业务办理启动用户数");
+        assertThat(catalog.require("BUS-009").collection()).contains("BusinessFlowStartedEvent");
+        assertThat(catalog.require("BUS-012").status()).isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("BUS-012").definition()).contains("SUCCESS", "ACCEPTED", "24 小时");
+        assertThat(catalog.require("BUS-012").collection()).contains("BusinessFlowCompletedEvent");
+        assertThat(catalog.require("BUS-017").status()).isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("BUS-017").definition()).contains("去重搜索结果卡片可见曝光数");
+        assertThat(catalog.require("BUS-017").collection()).contains("ResultCardImpressionEvent");
+        assertThat(catalog.require("BUS-018").status()).isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("BUS-018").displayName()).isEqualTo("业务引导办理次数");
+        assertThat(catalog.require("QLT-027").status()).isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("QLT-027").definition()).contains("outcome_reason", "正常闲聊");
+        assertThat(catalog.require("QLT-027").collection()).isEqualTo("QuestionSubmitEvent + TurnOutcomeEvent");
         assertThat(catalog.require("REL-005").definition()).contains("StreamChunk.ERROR");
         assertThat(catalog.require("REL-018").definition()).contains("没有任何非空回答");
 

@@ -10,6 +10,7 @@ import com.mobileagent.app.data.WorkflowOutput;
 import com.mobileagent.app.data.WorkflowStatus;
 import com.mobileagent.app.execution.GraphExecutionEngine;
 import com.mobileagent.app.orchestration.StepResultSinkRegistry;
+import com.mobileagent.app.orchestration.OrchestrationBusinessResultBridge;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
@@ -362,6 +363,7 @@ public class L2GraphTool implements StateAwareToolCallback {
 
         // Normal completion
         if (extraState != null) {
+            OrchestrationBusinessResultBridge.write(extraState, output);
             // Phase 2A: Remove threadId from L2_STEP_THREAD_MAP (step completed)
             if (stepId != null && !stepId.isEmpty()) {
                 if (StepThreadMapHelper.remove(extraState, StepThreadMapHelper.get(extraState), stepId)) {
