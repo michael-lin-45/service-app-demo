@@ -9,12 +9,13 @@ description: Enforces design-then-test-then-E2E for every development task, with
 
 ## 强制顺序
 
-1. 开发设计文档（`docs/specs/`）
-2. 测试方案、测试用例（`docs/tests/`）
-3. 实现（测试先行）与完整开发自测
-4. 严格测试；失败则开发返工
-5. E2E 验证
-6. 最终测试报告（`docs/tests/`）
+1. 开发设计文档（`docs/specs/`）或实施计划（`docs/plans/`）
+2. **停住，等主人确认方案**（未说可以改代码 / 按方案施工 / 开始开发，禁止改生产代码）
+3. 测试方案、测试用例（`docs/tests/`）
+4. 实现（测试先行）与完整开发自测
+5. 严格测试；失败则开发返工
+6. E2E 验证
+7. 最终测试报告（`docs/tests/`）
 
 ## 回写规则
 
