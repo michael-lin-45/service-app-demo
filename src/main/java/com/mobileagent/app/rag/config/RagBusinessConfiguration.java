@@ -1,0 +1,89 @@
+package com.mobileagent.app.rag.config;
+
+import com.mobileagent.app.config.ModelConfig;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.document.MetadataMode;
+import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.openai.OpenAiEmbeddingModel;
+import org.springframework.ai.openai.OpenAiEmbeddingOptions;
+import org.springframework.ai.openai.api.OpenAiApi;
+import org.springframework.ai.vectorstore.SimpleVectorStore;
+import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Scope;
+
+/**
+ * 业务 RAG 装配（设计 v1.1 §4、§8）。
+ *
+ * <p>与观测层 {@code observability.rag.RagConfig} 的分工：
+ * <ul>
+ *   <li>本类负责<b>真实实现</b>：Embedding 客户端、内存向量索引、产品文档源、精排器、业务门面；</li>
+ *   <li>{@code observability.rag.RagConfig} 负责<b>埋点装饰</b>：把真实实现包进 Obs 装饰器。</li>
+ * </ul>
+ *
+ * <p><b>装配严格性（设计 §6.3）</b>：{@code rag.enabled=true} 时这两个 Bean 是必需依赖。
+ * API Key 缺失必须让启动失败，不允许退化为"静默无 RAG"。这与既有 {@code ModelConfig}
+ * 的 {@link ModelConfig#requireCredential} 策略一致。
+ *
+ * <p>{@code rag.enabled=false} 时本类整体不装配，业务走目录结构化回退，且不产生任何
+ * RAG 查询指标样本（CFG-005 / ANS-006）。
+ */
+@Slf4j
+@Configuration
+@EnableConfigurationProperties(RagProperties.class)
+@ConditionalOnProperty(prefix = "rag", name = "enabled", havingValue = "true", matchIfMissing = true)
+public class RagBusinessConfiguration {
+
+    /**
+     * Embedding 兼容端点的相对路径；显式指定而非依赖框架默认值（设计 §4.1）。
+     *
+     * <p>声明为 {@code public} 是为了让 Provider 契约测试（{@code com.mobileagent.app.rag}
+     * 包下的 {@code EmbeddingProviderContractTest}）能以同一常量构造真实客户端，
+     * 避免测试与生产两条路径各写一份字面量、日后改一处漏一处。
+     */
+    public static final String EMBEDDINGS_PATH = "/v1/embeddings";
+
+    /**
+     * RAG 文本嵌入模型（{@code qwen3.7-text-embedding-flash}）。
+     *
+     * <p>刻意使用 3 参构造（不注入 RetryTemplate）：Provider 不可用属于运行故障，
+     * 由索引状态机进入 DEGRADED 并走受控回退，而不是在装配期反复重试。
+     */
+    @Bean("ragEmbeddingModel")
+    public EmbeddingModel ragEmbeddingModel(
+            @Value("${models.rag-embedding.base-url}") String baseUrl,
+            @Value("${models.rag-embedding.api-key}") String apiKey,
+            @Value("${models.rag-embedding.model}") String model) {
+        // 只记录非敏感定位信息；API Key 绝不进日志（CFG-001 / MET-007）。
+        log.info("[RagBusinessConfiguration] ragEmbeddingModel: baseUrl={}, model={}", baseUrl, model);
+
+        OpenAiApi api = OpenAiApi.builder()
+                .baseUrl(baseUrl)
+                .apiKey(ModelConfig.requireCredential("models.rag-embedding.api-key", apiKey))
+                .embeddingsPath(EMBEDDINGS_PATH)
+                .build();
+
+        return new OpenAiEmbeddingModel(
+                api,
+                MetadataMode.NONE,
+                OpenAiEmbeddingOptions.builder().model(model).build());
+    }
+
+    /**
+     * 内存向量索引容器。每次进程启动重建，不把派生向量当作新的产品事实源（设计 §4.2）。
+     *
+     * <p><b>为什么是 {@code prototype}</b>：索引重建要求"写入全新的临时 store，全部批次成功后
+     * 才原子换引用发布"（见 {@code SimpleVectorStoreIndexManager}）。若本 Bean 是单例，
+     * 重建就会往正在被查询的同一个 store 上写，半成品对查询可见 —— 这恰恰是原子发布要避免的。
+     * 故声明为 prototype：每个构建者各取一个全新容器。
+     */
+    @Bean("ragVectorStore")
+    @Scope("prototype")
+    public VectorStore ragVectorStore(EmbeddingModel ragEmbeddingModel) {
+        return SimpleVectorStore.builder(ragEmbeddingModel).build();
+    }
+}

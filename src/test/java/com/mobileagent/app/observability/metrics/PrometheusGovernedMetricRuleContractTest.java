@@ -45,8 +45,13 @@ class PrometheusGovernedMetricRuleContractTest {
         assertThat(section(rules, "# REL-018", "# AGT-002"))
                 .contains("workbuddy_llm_call_failed_total")
                 .contains("workbuddy_llm_call_started_total")
+                .contains("or")
                 .doesNotContain("workbuddy_llm_operation_duration_milliseconds_count")
                 .doesNotContain("workbuddy_agent_intent_recognized_total");
+        assertThat(section(rules, "# AGT-002", "# REL-001"))
+                .contains("or")
+                .contains("metric_id=\"AGT-001\"")
+                .contains("result=\"completed\"");
         assertThat(section(rules, "# REL-005", "# QLT-011"))
                 .contains("or")
                 .contains("metric_id=\"REL-016\"");

@@ -1,6 +1,9 @@
 package com.mobileagent.app.observability.rag;
 
 import com.mobileagent.app.observability.AgentSpanContext;
+import com.mobileagent.app.rag.RagConstants;
+import com.mobileagent.app.rag.RagDocument;
+import com.mobileagent.app.rag.ReRanker;
 import com.mobileagent.app.observability.security.DataClassificationPolicy;
 import com.mobileagent.app.observability.security.RedactingObservationHandler;
 import com.mobileagent.app.observability.security.RedactionService;
@@ -10,9 +13,9 @@ import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 重排埋点装饰器（沿用 {@code ObsChatModel} 装饰器模式）。
@@ -26,7 +29,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code rag.topk.relevance} — Top-K 文档平均相关性（0..1）</li>
  * </ul>
  *
- * <p>异常路径只记录低敏错误类型并标记 ERROR，不导出异常消息或检索正文。
+ * <p>I/O 走治理通道 {@code ai.io.prompt}/{@code ai.io.response}：输入是查询 + 候选文档，
+ * 输出是精排后的文档。本地元数据精排不产生 token。
  */
 @Slf4j
 public class ObsReRanker implements ReRanker {
@@ -46,21 +50,25 @@ public class ObsReRanker implements ReRanker {
     private final ReRanker delegate;
     private final RagMetrics ragMetrics;
     private final String rerankerName;
+    private final RagObservationLabels labels;
     private final String defaultAgentLayer;
     private final String defaultAgentName;
 
     /**
      * @param delegate         被装饰的原始重排器（如 MinimalReferenceReRanker）
      * @param ragMetrics       RAG 指标门面
-     * @param rerankerName     重排器名，用于 metric tag 与 span 名（如 "minimal-reference"）
+     * @param rerankerName     重排器名，用于 metric tag 与 span 名（如 "local-product-metadata-v1"）
+     * @param labels           受控标签取值（collection 与 rerank_model），见 {@link RagObservationLabels}
      * @param defaultAgentLayer ThreadLocal 缺失时兜底层级（默认 "RAG"）
      * @param defaultAgentName  ThreadLocal 缺失时兜底名称（默认 rerankerName）
      */
     public ObsReRanker(ReRanker delegate, RagMetrics ragMetrics,
-                       String rerankerName, String defaultAgentLayer, String defaultAgentName) {
+                       String rerankerName, RagObservationLabels labels,
+                       String defaultAgentLayer, String defaultAgentName) {
         this.delegate = delegate;
         this.ragMetrics = ragMetrics;
         this.rerankerName = rerankerName != null && !rerankerName.isBlank() ? rerankerName : "unknown";
+        this.labels = labels != null ? labels : RagObservationLabels.referenceCorpus();
         this.defaultAgentLayer = defaultAgentLayer != null && !defaultAgentLayer.isBlank()
                 ? defaultAgentLayer : RagConstants.DEFAULT_AGENT_LAYER;
         this.defaultAgentName = defaultAgentName != null && !defaultAgentName.isBlank()
@@ -71,25 +79,30 @@ public class ObsReRanker implements ReRanker {
     public List<RagDocument> rerank(String query, List<RagDocument> candidates, int topK) {
         long start = System.nanoTime();
         ResolvedCtx rc = resolve();
-        String collection = RagConstants.DEFAULT_COLLECTION;
-        Span span = startBusinessSpan(rc, collection);
+        Span span = startBusinessSpan(rc, topK);
+        RagSpanIo.writePrompt(span, RagSpanIo.rerankPrompt(
+                query, candidates, topK, this.rerankerName));
         boolean ended = false;
         try {
             List<RagDocument> reranked = delegate.rerank(query, candidates, topK);
-            long latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            // 本地精排经常在亚毫秒完成：必须走纳秒 Duration，否则 RUN-007 恒为 0ms（MET-003）。
+            Duration latency = Duration.ofNanos(System.nanoTime() - start);
 
+            int candidateCount = (candidates != null) ? candidates.size() : 0;
             int k = (topK > 0) ? topK : ((reranked != null) ? reranked.size() : 0);
             double topKRelevance = averageTopK(reranked, k);
 
             if (span != null) {
+                setSpanAttribute(span, "rag.candidate_count", String.valueOf(candidateCount));
                 setSpanAttribute(span, "rag.rerank.count",
                         String.valueOf(reranked != null ? reranked.size() : 0));
                 setSpanAttribute(span, "rag.topk.relevance",
                         String.format(Locale.ROOT, "%.4f", topKRelevance));
+                RagSpanIo.writeResponse(span, RagSpanIo.docsResponse(reranked));
             }
 
-            ragMetrics.recordRerank(latencyMs, topKRelevance,
-                    RagConstants.TAG_COLLECTION, collection,
+            ragMetrics.recordRerank(latency, topKRelevance, topK, candidateCount,
+                    RagConstants.TAG_COLLECTION, labels.collection(),
                     RagConstants.TAG_RERANKER, this.rerankerName);
 
             if (span != null) {
@@ -101,6 +114,7 @@ public class ObsReRanker implements ReRanker {
             if (span != null) {
                 span.setStatus(StatusCode.ERROR);
                 setSpanAttribute(span, "error.type", e.getClass().getSimpleName());
+                RagSpanIo.writeResponse(span, RagSpanIo.errorResponse(e));
                 span.end();
                 ended = true;
             }
@@ -137,7 +151,7 @@ public class ObsReRanker implements ReRanker {
 
     // ==================== OTel Span Helpers（同步，mirror ObsChatModel） ====================
 
-    private Span startBusinessSpan(ResolvedCtx rc, String collection) {
+    private Span startBusinessSpan(ResolvedCtx rc, int topK) {
         try {
             io.opentelemetry.api.trace.Tracer otel = tracer;
             Span span = otel.spanBuilder(RagConstants.SPAN_RERANK)
@@ -146,7 +160,9 @@ public class ObsReRanker implements ReRanker {
             setSpanAttribute(span, "agent.layer", rc.layer);
             setSpanAttribute(span, "agent.name", rc.name);
             setSpanAttribute(span, "intent", rc.intent);
-            setSpanAttribute(span, "rag.collection", collection);
+            setSpanAttribute(span, "rag.collection", labels.collection());
+            setSpanAttribute(span, "rag.index", labels.collection());
+            setSpanAttribute(span, "rag.top_k", String.valueOf(topK));
             setSpanAttribute(span, "rag.reranker", this.rerankerName);
             return span;
         } catch (Exception e) {

@@ -221,6 +221,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 // confirmation ReactAgent
                 .addNode("prepareConfirmationInput", node_async(this::prepareConfirmationInputNode))
                 .addNode("confirmationSkill", confirmationAgent.asNode(true, false))
+                .addNode("ensureConfirmQuestion", node_async(this::ensureConfirmQuestionNode))
                 .addNode("askConfirmation", askNode("askConfirmation", this::askFromQuestionLogic))
                 // 确定性安全节点
                 .addNode("authNode", node_async(this::authNode))
@@ -243,6 +244,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 .addEdge("askDebitAccount", "batchAssemblyNode")
                 .addEdge("askAmountRetry", "batchAssemblyNode")
                 .addEdge("prepareConfirmationInput", "confirmationSkill")
+                .addEdge("ensureConfirmQuestion", "askConfirmation")
                 .addEdge("askConfirmation", "confirmationSkill")
                 .addEdge("getOrderStatusNode", "formatResult")
                 .addEdge("formatResult", END)
@@ -334,13 +336,10 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
         // GATE_DOUBLE_CHECK
         graph.addConditionalEdges("confirmationSkill",
-                edge_async(state -> {
-                    if (hasQuestion(state)) return "ASK";
-                    Boolean confirmed = (Boolean) state.value("fundPurchase.confirmed").orElse(false);
-                    Boolean validated = (Boolean) state.value("fundPurchase.validated").orElse(false);
-                    return (confirmed && validated) ? "PASS" : "FAIL";
-                }),
-                Map.of("ASK", "askConfirmation", "PASS", "authNode", "FAIL", "fail_node"));
+                edge_async(state -> confirmationNext(
+                        (Boolean) state.value("fundPurchase.confirmed").orElse(false),
+                        (Boolean) state.value("fundPurchase.validated").orElse(false))),
+                Map.of("NEED_CONFIRM", "ensureConfirmQuestion", "PASS", "authNode"));
 
         // authNode
         graph.addConditionalEdges("authNode",
@@ -670,6 +669,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             }
         } else {
             updates.put("_outputContent", "交易组装失败，请稍后重试。");
+            log.warn("[WealthPurchase] assembly_build failed errorCode={} message={}",
+                    result.getErrorCode(), result.getErrorMessage());
         }
         log.info("[Timing] batchAssemblyNode took {}ms (passed={})", System.currentTimeMillis() - start,
                 result.isSuccess() ? result.getBool("passed") : "ERROR");
@@ -808,6 +809,23 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         String fee = getStringValue(state, "fundPurchase.subscriptionFee");
         String feeRate = getStringValue(state, "fundPurchase.subscriptionRate");
 
+        Map<String, Object> result = purchaseReceipt(
+                orderStatus, fundName, amount, orderId, accountLabel, fee, feeRate);
+        return result;
+    }
+
+    /**
+     * 购买回执：必须同时给 {@code streaming_output} 与 {@code _outputContent}，
+     * 否则流式 COMPLETE 不带正文，SSE 客户端收到空回复。
+     */
+    static Map<String, Object> purchaseReceipt(
+            String orderStatus,
+            String fundName,
+            String amount,
+            String orderId,
+            String accountLabel,
+            String fee,
+            String feeRate) {
         StringBuilder sb = new StringBuilder();
         if ("ACCEPTED".equals(orderStatus)) sb.append("您的基金购买申请已受理。\n\n");
         else if ("PROCESSING".equals(orderStatus)) sb.append("您的基金购买正在处理中。\n\n");
@@ -817,10 +835,6 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         sb.append("基金名称：").append(fundName != null ? fundName : "—").append("\n");
         sb.append("购买金额：").append(amount != null ? amount + " 元" : "—").append("\n");
         if (accountLabel != null) sb.append("扣款账户：").append(accountLabel).append("\n");
-        // ⚠️ subscriptionFee 存的是**费用金额（元）**，不是费率：
-        //    fund_purchase.py: fee_amount = round(amount * fee_rate, 2) → 10000 × 0.0012 = 12.00
-        //    旧代码把它标成「申购费率：12.0」，会被读成 12%（真实费率 0.12%），
-        //    银行场景下这是严重的表述事故。费率与费用必须分开、各自带对单位。
         if (feeRate != null) sb.append("申购费率：").append(formatPercent(feeRate)).append("\n");
         if (fee != null) sb.append("申购费：").append(fee).append(" 元\n");
         sb.append("订单编号：").append(orderId != null ? orderId : "—").append("\n");
@@ -830,10 +844,12 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         else if ("FAILED".equals(orderStatus)) sb.append("如有疑问，请联系客服。");
         else sb.append("请勿重复提交，请通过手机银行 APP 查看最新状态。");
 
+        String receipt = sb.toString();
         Map<String, Object> result = new HashMap<>();
-        result.put("_outputContent", sb.toString());
+        result.put("_outputContent", receipt);
         result.put("_outputType", "TEXT");
         result.put("_isFinal", true);
+        result.put("streaming_output", purchaseTextFlux(receipt));
         result.put("_summaryContent", String.format("WEALTH_PURCHASE: %s %s元 orderId=%s status=%s",
                 fundName != null ? fundName : "?", amount != null ? amount : "?",
                 orderId != null ? orderId : "?", orderStatus != null ? orderStatus : "?"));
@@ -842,6 +858,14 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             result.put("_businessResultCode", "ACCEPTED");
         }
         return result;
+    }
+
+    static reactor.core.publisher.Flux<org.springframework.ai.chat.model.ChatResponse> purchaseTextFlux(String text) {
+        org.springframework.ai.chat.messages.AssistantMessage message =
+                new org.springframework.ai.chat.messages.AssistantMessage(text == null ? "" : text);
+        return reactor.core.publisher.Flux.just(
+                new org.springframework.ai.chat.model.ChatResponse(
+                        java.util.List.of(new org.springframework.ai.chat.model.Generation(message))));
     }
 
     /**
@@ -864,6 +888,28 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             log.warn("[WealthPurchase] 费率非数字，原样展示: {}", rate);
             return rate;
         }
+    }
+
+    static String confirmationNext(Boolean confirmed, Boolean validated) {
+        return Boolean.TRUE.equals(confirmed) && Boolean.TRUE.equals(validated) ? "PASS" : "NEED_CONFIRM";
+    }
+
+    static String confirmationQuestion(String existingQuestion, String previewContent) {
+        if (existingQuestion != null && !existingQuestion.isBlank()) {
+            return existingQuestion;
+        }
+        if (previewContent != null && !previewContent.isBlank()) {
+            return "请确认以下购买信息：\n" + previewContent + "\n回复「确认」，或复述基金名称、购买金额和扣款账户尾号。";
+        }
+        return "请确认是否购买该基金。回复「确认」继续，或复述基金名称、金额和扣款账户尾号。";
+    }
+
+    private Map<String, Object> ensureConfirmQuestionNode(OverAllState state) {
+        Map<String, Object> result = new HashMap<>();
+        result.put("_question", confirmationQuestion(
+                getStringValue(state, "_question"),
+                getStringValue(state, "fundPurchase.previewContent")));
+        return result;
     }
 
     private Map<String, Object> failNodeLogic(OverAllState state) {

@@ -16,12 +16,13 @@ from datetime import datetime, timedelta
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "customer_risk.db")
 
 
-def init_db():
-    if os.path.exists(DB_PATH):
-        os.remove(DB_PATH)
-        print(f"[init] 已删除旧数据库: {DB_PATH}")
+def init_db(db_path=DB_PATH):
+    db_path = os.fspath(db_path)
+    if os.path.exists(db_path):
+        os.remove(db_path)
+        print(f"[init] 已删除旧数据库: {db_path}")
 
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
 
     # ================================================================
@@ -221,6 +222,7 @@ def init_db():
         ("AXB-DQ",     "安心宝定期",            "安心宝定期",       "PUBLIC", "R1", 1, "正常申购", 50000, 5000000, 100, 0,     1.0000, "2026-08-07", "测试基金", "CNY"),
         ("WLB-BB",     "稳利宝保本版",          "稳利宝保本",       "PUBLIC", "R1", 1, "正常申购", 10000, 5000000, 100, 0,     1.0000, "2026-08-07", "测试基金", "CNY"),
         ("GZ-NHG",     "国债逆回购",            "国债逆回购",       "PUBLIC", "R1", 1, "正常申购", 1000,  5000000, 100, 0,     1.0000, "2026-08-07", "测试基金", "CNY"),
+        ("ZZY",        "朝朝盈",                "朝朝盈",           "PUBLIC", "R1", 1, "正常申购", 1,     5000000, 1,   0,     1.0000, "2026-08-07", "Demo 产品目录", "CNY"),
         ("TTL",        "天天利",                "天天利",           "PUBLIC", "R1", 1, "正常申购", 1,     5000000, 1,   0,     1.0000, "2026-08-07", "测试基金", "CNY"),
         ("AXB",        "安心宝",                "安心宝",           "PUBLIC", "R1", 1, "正常申购", 50000, 5000000, 100, 0,     1.0000, "2026-08-07", "测试基金", "CNY"),
 
@@ -322,7 +324,7 @@ def init_db():
     # 验证输出
     # ================================================================
     print("=" * 60)
-    print(f"数据库初始化完成: {DB_PATH}")
+    print(f"数据库初始化完成: {db_path}")
     print("=" * 60)
 
     print(f"\n📋 客户 ({cursor.execute('SELECT COUNT(*) FROM customer').fetchone()[0]} 人):")

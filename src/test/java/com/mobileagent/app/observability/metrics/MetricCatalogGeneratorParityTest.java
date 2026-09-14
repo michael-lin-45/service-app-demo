@@ -17,7 +17,7 @@ class MetricCatalogGeneratorParityTest {
                 Path.of("src/main/resources/observability/metric-catalog-v1.yaml"),
                 StandardCharsets.UTF_8);
 
-        assertThat(yaml).contains("catalog_version: \"2026-09-12.1\"");
+        assertThat(yaml).contains("catalog_version: \"2026-09-13.3\"");
         assertThat(metricBlock(yaml, "RUN-024"))
                 .contains("implementation_method: \"Prometheus recording rule派生\"")
                 .contains("evidence_type: \"PROMETHEUS_RULE\"")
@@ -31,6 +31,11 @@ class MetricCatalogGeneratorParityTest {
                 .contains("evidence_type: \"\"")
                 .contains("dependency_owner: \"模型评测平台\"")
                 .contains("missing_contract: \"外部测评系统未接入：缺少意图识别标注集、版本和最小样本\"");
+        assertThat(metricBlock(yaml, "BUS-001"))
+                .contains("display_name: \"主动转人工次数\"")
+                .contains("display_unit: \"次\"")
+                .contains("collection: \"BankControllerKeywordHandoff\"")
+                .contains("source_signal: \"each user message matching the configured human-handoff expressions increments once; no session_id deduplication\"");
     }
 
     @Test

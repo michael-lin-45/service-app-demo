@@ -66,22 +66,29 @@ class ChatServiceObservabilityTest {
         GlobalOpenTelemetry.resetForTest();
     }
 
+    /*
+     * 用例输入必须是**不触发任何短路分支**的闲聊句。
+     * ChatService.handle 在进入 LLM 分支前依次短路：`HandoffKeyword.matches`（转人工系）与
+     * `isUnavailableWeatherCapability`（含"天气"/"气温"）。短路分支不会创建 L1 span、也不会调用 ChatClient，
+     * 因此原先的输入"今天天气不错"（含"天气"）会让下面两个用例断言全部落空。
+     * 勿改回带"天气"/"人工"字样的输入。
+     */
     @Test
     void handleOpensL1ChatServiceAndPassesHistoryAsMessages() {
-        AgentSpanContext.openRouterSpan("L0", "DomainRouter", "sess-1", null, "今天天气不错");
-        chatService.handle("sess-1", "今天天气不错").blockFirst();
+        AgentSpanContext.openRouterSpan("L0", "DomainRouter", "sess-1", null, "今天心情不错");
+        chatService.handle("sess-1", "今天心情不错").blockFirst();
         AgentSpanContext.finishEnvelope("嗯，确实不错");
 
         List<SpanData> spans = exporter.getFinishedSpanItems();
         assertThat(spans).extracting(SpanData::getName).contains("L1-ChatService");
-        verify(sessionStore).formatChatHistoryAsMessages("sess-1", 10, "今天天气不错");
+        verify(sessionStore).formatChatHistoryAsMessages("sess-1", 10, "今天心情不错");
         verify(chatClient, org.mockito.Mockito.atLeastOnce()).prompt();
     }
 
     @Test
     void handlePassesSystemInMessagesList() {
-        AgentSpanContext.openRouterSpan("L0", "DomainRouter", "sess-1", null, "今天天气不错");
-        chatService.handle("sess-1", "今天天气不错").blockFirst();
+        AgentSpanContext.openRouterSpan("L0", "DomainRouter", "sess-1", null, "今天心情不错");
+        chatService.handle("sess-1", "今天心情不错").blockFirst();
 
         org.mockito.ArgumentCaptor<List> captor = org.mockito.ArgumentCaptor.forClass(List.class);
         verify(chatClient.prompt(), org.mockito.Mockito.atLeastOnce()).messages(captor.capture());
@@ -90,7 +97,7 @@ class ChatServiceObservabilityTest {
                 captor.getAllValues().get(captor.getAllValues().size() - 1);
         assertThat(sent.get(0).getMessageType().name()).isEqualTo("SYSTEM");
         assertThat(sent.get(0).getText()).contains("手机银行助手");
-        assertThat(sent.get(sent.size() - 1).getText()).isEqualTo("今天天气不错");
+        assertThat(sent.get(sent.size() - 1).getText()).isEqualTo("今天心情不错");
     }
 
     @Test

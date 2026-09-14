@@ -1,5 +1,7 @@
 package com.mobileagent.app.observability.rag;
 
+import com.mobileagent.app.rag.RagPipeline;
+import com.mobileagent.app.rag.RagRetrieveResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -45,6 +47,7 @@ public class RagController {
 
     @GetMapping("/retrieve")
     public ResponseEntity<?> retrieve(@RequestParam String query,
+                                      @RequestParam(defaultValue = "8") int candidateK,
                                       @RequestParam(defaultValue = "5") int topK) {
         if (!referenceEnabled) {
             log.warn("[RagController] RAG reference endpoint disabled "
@@ -56,12 +59,16 @@ public class RagController {
 
         log.info("[RagController] Retrieve request accepted: queryChars={}, topK={}",
                 query == null ? 0 : query.length(), topK);
-        RagRetrieveResult result = ragPipeline.retrieveAndRerank(query, topK);
+        RagRetrieveResult result = ragPipeline.retrieveAndRerank(query, candidateK, topK);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("query", result.getQuery());
+        body.put("candidateK", result.getCandidateK());
         body.put("requestedTopK", result.getRequestedTopK());
+        body.put("candidateCount", result.getCandidateCount());
         body.put("retrievedCount", result.getRetrievedCount());
+        body.put("outcome", result.getOutcome() == null ? null : result.getOutcome().name());
+        body.put("knowledgeVersion", result.getKnowledgeVersion());
         body.put("topKRelevance", result.getTopKRelevance());
         body.put("retrievalHitRate", result.getRetrievalHitRate());
         body.put("totalLatencyMs", result.getTotalLatencyMs());

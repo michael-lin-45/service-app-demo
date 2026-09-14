@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.observability.AgentSpanContext;
+import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.util.ChatPromptComposer;
 import com.mobileagent.app.util.JsonParseUtils;
@@ -85,6 +86,17 @@ public class DomainRouter {
 
     public DomainResult route(String sessionId, String userInput, Set<String> excludedDomains) {
         Set<String> safeExcludedDomains = excludedDomains == null ? Set.of() : excludedDomains;
+
+        // Explicit human-service intent must outrank the broad transfer keyword
+        // "转" (and any active/multi-intent routing). Otherwise "转人工" is
+        // deterministically classified as TRANSFER before the L0 prompt runs.
+        if (HandoffKeyword.matches(userInput)
+                && !safeExcludedDomains.contains("CHAT")) {
+            return completeDeterministicRoute(
+                    sessionId, userInput,
+                    new DomainResult("CHAT", null, "DETERMINISTIC:handoff"));
+        }
+
         // Orchestration-aware routing: if orchestration is active (WAITING_USER), force route to ORCHESTRATION
         String orchStatus = globalSessionStore.readOrchStatus(sessionId, orchestrationGraph);
         if ("WAITING_USER".equals(orchStatus)) {

@@ -15,6 +15,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.Disposable;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -175,16 +176,53 @@ public class SseOutputAdapter {
     /**
      * Flux<StreamChunk> → JSON响应（非SSE模式）
      *
-     * 取终结chunk → WorkflowOutput → block返回
+     * 取终结chunk → WorkflowOutput → block返回。
+     *
+     * <p>流式 L2 即使在 JSON 请求下也会产生 CHUNK + 空 content 的 COMPLETE
+     * 终结块；只取终结块会把一个实际有内容的回答序列化成 {@code content:null}。
+     * JSON 适配器因此在保留终态语义的同时，把 CHUNK 文本聚合到完成结果中，
+     * 让 application/json 与 text/event-stream 两条通道返回同一份用户可见回答。
      */
     public Object toJson(Flux<StreamChunk> pipeline) {
         return pipeline
+                .collectList()
+                .map(this::toJsonOutput)
+                .block();
+    }
+
+    private com.mobileagent.app.data.WorkflowOutput toJsonOutput(List<StreamChunk> chunks) {
+        StreamChunk terminal = chunks.stream()
                 .filter(chunk -> chunk.isTerminal()
                         && chunk.getType() != com.mobileagent.app.data.ChunkType.THINK
                         && chunk.getType() != com.mobileagent.app.data.ChunkType.REROUTE)
-                .last()
-                .map(StreamChunk::toWorkflowOutput)
-                .block();
+                .reduce((first, last) -> last)
+                .orElse(null);
+
+        if (terminal == null) {
+            return chunks.stream()
+                    .filter(chunk -> chunk.getType() == com.mobileagent.app.data.ChunkType.CHUNK)
+                    .reduce((first, last) -> last)
+                    .map(StreamChunk::toWorkflowOutput)
+                    .orElse(null);
+        }
+
+        if (terminal.getType() == com.mobileagent.app.data.ChunkType.COMPLETE
+                && (terminal.getContent() == null || terminal.getContent().isBlank())) {
+            String streamedContent = chunks.stream()
+                    .filter(chunk -> chunk.getType() == com.mobileagent.app.data.ChunkType.CHUNK)
+                    .map(StreamChunk::getContent)
+                    .filter(content -> content != null && !content.isEmpty())
+                    .reduce("", String::concat);
+            if (!streamedContent.isEmpty()) {
+                return com.mobileagent.app.data.WorkflowOutput.completed(
+                        terminal.getIntent(),
+                        streamedContent,
+                        terminal.getSummary(),
+                        terminal.getBusinessType(),
+                        terminal.getBusinessResultCode());
+            }
+        }
+        return terminal.toWorkflowOutput();
     }
 
     private String serialize(StreamChunk chunk) {

@@ -51,6 +51,22 @@
 - 无法归入任何已注册意图 → intent_name=UNKNOWN, belongs_to_domain=false
 - 本域仅1个意图且输入与本域相关 → 直接匹配
 
+★★★ 购买硬规则(违反即严重错误) ★★★
+当前消息含「购买/买入/申购/要买/想买」，且出现产品名或金额时：
+- intent_name 必须是 WEALTH_PURCHASE
+- is_ambiguous=false
+- belongs_to_domain=true
+- 禁止 UNKNOWN
+- rewritten_input 不可省略；消息已自洽则必须等于用户原话
+- 禁止把系统内部路由理由写入 rewritten_input（例如「无活跃意图」「必定为新意图」）
+
+正例:
+用户: "我要购买稳利宝稳健版，金额10000元"
+→ {"intent_name":"WEALTH_PURCHASE","rewritten_input":"我要购买稳利宝稳健版，金额10000元","belongs_to_domain":true,"is_ambiguous":false,"candidate_intents":[]}
+
+UNKNOWN 仅用于无对应 L2 子图的知识问答/市场分析（如「基金是什么」「哪个板块涨得最多」）。明确的购买操作不是 UNKNOWN。
+「有什么可以买 / 有哪些产品」是筛选，不是购买。
+
 任务3 — 归属判断(核心):
 用户意图必须匹配子智能体的intentType才属于本域:
 - OPERATION: 用户要求执行操作(不是追问结果/问知识)

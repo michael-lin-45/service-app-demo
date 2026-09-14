@@ -30,6 +30,10 @@ allowed_span_attributes:
   - ai.token.input
   - ai.token.output
   - rag.collection
+  - rag.index
+  - rag.top_k
+  - rag.candidate_count
+  - rag.outcome
   - rag.retriever
   - rag.reranker
   - rag.doc.count

@@ -1,5 +1,8 @@
 package com.mobileagent.app.observability.rag;
 
+import com.mobileagent.app.rag.RagConstants;
+import com.mobileagent.app.rag.RagDocument;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;

@@ -33,6 +33,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -226,7 +227,7 @@ class BankControllerObservabilityTest {
     }
 
     @Test
-    void keywordHandoffRecordsBus001OncePerSession() {
+    void keywordHandoffRecordsBus001ForEveryMatchingTurnRegardlessOfSession() {
         when(sseAdapter.toJson(any())).thenAnswer(invocation -> {
             Flux<StreamChunk> pipeline = invocation.getArgument(0);
             return pipeline.filter(StreamChunk::isTerminal)
@@ -235,29 +236,43 @@ class BankControllerObservabilityTest {
                     .block();
         });
         DomainHandler handler = mock(DomainHandler.class);
-        when(domainRouter.route(eq("session-handoff"), eq("我要转人工"), ArgumentMatchers.<Set<String>>any()))
+        when(domainRouter.route(eq("session-handoff"), eq("人工"), ArgumentMatchers.<Set<String>>any()))
                 .thenReturn(new DomainRouter.DomainResult("CHAT", null, "test"));
-        when(domainRouter.route(eq("session-handoff"), eq("请再转人工一次"), ArgumentMatchers.<Set<String>>any()))
+        when(domainRouter.route(eq("session-handoff"), eq("转客服"), ArgumentMatchers.<Set<String>>any()))
+                .thenReturn(new DomainRouter.DomainResult("CHAT", null, "test"));
+        when(domainRouter.route(eq("session-other"), eq("人工客服"), ArgumentMatchers.<Set<String>>any()))
+                .thenReturn(new DomainRouter.DomainResult("CHAT", null, "test"));
+        when(domainRouter.route(eq("session-other"), eq("请转人工客服，也转客服"), ArgumentMatchers.<Set<String>>any()))
                 .thenReturn(new DomainRouter.DomainResult("CHAT", null, "test"));
         when(domainServiceRegistry.getHandler("CHAT")).thenReturn(handler);
-        when(handler.handle(eq("session-handoff"), any()))
+        when(handler.handle(any(), any()))
                 .thenReturn(Flux.just(StreamChunk.complete("CHAT", "ok")));
-        when(turnLifecycleMetrics.instrument(eq("session-handoff"), any(), any()))
+        when(turnLifecycleMetrics.instrument(any(), any(), any()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
 
         MockHttpServletResponse response = new MockHttpServletResponse();
         controller.chat(
                 "session-handoff",
-                Map.of("message", "我要转人工"),
+                Map.of("message", "人工"),
                 MediaType.APPLICATION_JSON_VALUE,
                 response);
         controller.chat(
                 "session-handoff",
-                Map.of("message", "请再转人工一次"),
+                Map.of("message", "转客服"),
+                MediaType.APPLICATION_JSON_VALUE,
+                response);
+        controller.chat(
+                "session-other",
+                Map.of("message", "人工客服"),
+                MediaType.APPLICATION_JSON_VALUE,
+                response);
+        controller.chat(
+                "session-other",
+                Map.of("message", "请转人工客服，也转客服"),
                 MediaType.APPLICATION_JSON_VALUE,
                 response);
 
-        verify(metricsRegistry).recordCatalogCounter(
+        verify(metricsRegistry, times(4)).recordCatalogCounter(
                 eq("BUS-001"), eq(1.0), eq("handoff_reason"), eq("keyword"), eq("channel"), eq("app"));
     }
 

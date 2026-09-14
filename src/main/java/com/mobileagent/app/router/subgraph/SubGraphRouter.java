@@ -90,7 +90,7 @@ public class SubGraphRouter {
                     elapsedMs, userInput == null ? 0 : userInput.length(),
                     content == null ? 0 : content.length());
 
-            RoutingResult result = parseRewriteResponse(content, phase1Result);
+            RoutingResult result = parseRewriteResponse(content, phase1Result, userInput);
             spanContext.commitIntent(result.getIntentName(), Map.of("routing.mode", "llm"));
             log.info("[SubGraphRouter] Result: intent={}, rewritten={}",
                     result.getIntentName(),
@@ -138,13 +138,14 @@ public class SubGraphRouter {
         return sb.toString();
     }
 
-    private RoutingResult parseRewriteResponse(String content, RoutingResult phase1Result) {
+    RoutingResult parseRewriteResponse(String content, RoutingResult phase1Result, String userInput) {
         try {
             String json = JsonParseUtils.extractJson(content);
             var node = objectMapper.readTree(json);
 
             String intentName = node.has("intent_name") ? node.get("intent_name").asText() : "UNKNOWN";
-            String rewrittenInput = node.has("rewritten_input") ? node.get("rewritten_input").asText() : phase1Result.getReasoning();
+            String rewrittenInput = node.has("rewritten_input") ? node.get("rewritten_input").asText() : null;
+            rewrittenInput = IntentRewriteSanitizer.usableRewritten(rewrittenInput, userInput);
             boolean ambiguous = node.has("is_ambiguous") && node.get("is_ambiguous").asBoolean();
             java.util.List<String> candidateIntents = null;
             if (node.has("candidate_intents") && node.get("candidate_intents").isArray()) {
@@ -169,7 +170,7 @@ public class SubGraphRouter {
             return RoutingResult.builder()
                     .routeType(phase1Result.getRouteType())
                     .intentName("UNKNOWN")
-                    .rewrittenInput(phase1Result.getReasoning())
+                    .rewrittenInput(userInput)
                     .reasoning("解析失败")
                     .build();
         }

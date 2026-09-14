@@ -94,8 +94,17 @@ public class SubGraphResolver {
         }
 
         String effectiveIntent = phase2.getIntentName();
-        String rewrittenInput = phase2.getRewrittenInput() != null ? phase2.getRewrittenInput() : userInput;
-        if (!phase2.isBelongsToDomain()) {
+        String rewrittenInput = IntentRewriteSanitizer.usableRewritten(phase2.getRewrittenInput(), userInput);
+        boolean recoveredFromUnknown = false;
+        if (effectiveIntent == null || "UNKNOWN".equalsIgnoreCase(effectiveIntent)) {
+            String guessed = subGraphRegistry.guessIntentFromInput(userInput);
+            if (guessed != null) {
+                log.info("[SubGraphResolver] Recovered UNKNOWN via keywords: intent={}", guessed);
+                effectiveIntent = guessed;
+                recoveredFromUnknown = true;
+            }
+        }
+        if (!recoveredFromUnknown && !phase2.isBelongsToDomain()) {
             log.info("[SubGraphResolver] Out-of-domain detected by SubGraphRouter: intent={}, belongsToDomain=false → REROUTE",
                     effectiveIntent);
             return RoutingResolution.outOfDomain(effectiveIntent, rewrittenInput);

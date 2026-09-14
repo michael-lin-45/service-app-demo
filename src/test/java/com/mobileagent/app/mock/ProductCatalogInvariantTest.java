@@ -145,6 +145,17 @@ class ProductCatalogInvariantTest {
                 .isEqualTo("招商中证白酒指数LOF");
     }
 
+    @Test
+    @DisplayName("历史 Demo 主路径产品朝朝盈可被解读与购买事实源识别")
+    void resolvesZhaozhaoyingWithoutInventedAnnualYield() {
+        ProductCatalog.Product product = ProductCatalog.find("我想买10000块的朝朝盈").orElseThrow();
+
+        assertThat(product.code()).isEqualTo("ZZY");
+        assertThat(product.name()).isEqualTo("朝朝盈");
+        assertThat(product.term()).contains("随时申赎");
+        assertThat(product.yieldText()).contains("按日计提").doesNotContain("%");
+    }
+
     @ParameterizedTest
     @CsvSource({
             "'我想买稳利宝稳健版', 稳利宝稳健版",

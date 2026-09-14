@@ -1,4 +1,4 @@
-package com.mobileagent.app.observability.rag;
+package com.mobileagent.app.rag;
 
 /**
  * RAG 埋点层共享常量。
@@ -44,16 +44,35 @@ public final class RagConstants {
     public static final String TAG_RERANKER = "reranker";
     public static final String TAG_ERROR_TYPE = "error_type";
 
+    // RUN-006 / RUN-007 的受治理目录标签（与 metric-catalog-v1.yaml 的 allowed_tags 对齐）。
+    // 只写 collection 不足以让仪表盘按索引与检索器下钻，故按设计 §7.1 补齐。
+    public static final String TAG_VECTOR_STORE = "vector_store";
+    public static final String TAG_RERANK_MODEL = "rerank_model";
+    public static final String TAG_INDEX = "index";
+    public static final String TAG_TOP_K = "top_k";
+    public static final String TAG_CANDIDATE_COUNT = "candidate_count";
+    public static final String TAG_QUERY_TYPE = "query_type";
+
+    /** RUN-006 受控标签 {@code query_type} 的取值：本轮只做文本查询（设计 §7.1）。 */
+    public static final String QUERY_TYPE_TEXT = "text";
+
+    /** 受控标签值为空时的兜底 —— 空串会让标签基数出现一个无意义的取值。 */
+    public static final String UNKNOWN_TAG_VALUE = "unknown";
+
     // ───────────────────────── 默认值 ─────────────────────────
 
-    /** 默认集合名（参考语料） */
+    /**
+     * 诊断端点所用参考语料的集合名。
+     *
+     * <p><b>业务链路不得使用本常量</b>：业务索引名由 {@code rag.index-name} 配置驱动
+     * （当前为 {@code demo-product-catalog-v1}）。此前装饰器把它硬编码成业务 collection，
+     * 导致 RUN-006/RUN-007 的受控标签值长期为 {@code reference-corpus}；
+     * 同族两个 collection 标签来自两套来源（一个配置、一个硬编码），是典型的"改一处漏一处"。
+     */
     public static final String DEFAULT_COLLECTION = "reference-corpus";
 
-    /**
-     * 相关性命中阈值：召回文档中最佳 score >= 该值视为「命中」，hit_rate 记 1.0，否则 0.0。
-     * 接真实检索器时定义不变（仅 score 来源变化）。
-     */
-    public static final double RELEVANCE_HIT_THRESHOLD = 0.5;
+    /** 诊断端点（最小参考实现）在 RUN-006 上登记的 {@code vector_store} 受控值。 */
+    public static final String REFERENCE_VECTOR_STORE = "minimal-reference";
 
     /** 重排 metadata 中用于加权的优先级键名 */
     public static final String METADATA_PRIORITY_KEY = "priority";

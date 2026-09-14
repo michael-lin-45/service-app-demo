@@ -29,6 +29,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -220,6 +221,7 @@ public class L2GraphTool implements StateAwareToolCallback {
         }
 
         AtomicReference<WorkflowOutput> terminalRef = new AtomicReference<>();
+        AtomicBoolean streamedText = new AtomicBoolean();
         try {
             resultFlux
                 .doOnNext(chunk -> {
@@ -230,7 +232,14 @@ public class L2GraphTool implements StateAwareToolCallback {
                         chunk.getReplyContent() != null ? chunk.getReplyContent().length() : 0);
                     if (chunk.isTerminal()) {
                         terminalRef.set(chunk.toWorkflowOutput());
+                        if (sink != null
+                                && !streamedText.get()
+                                && chunk.getContent() != null
+                                && !chunk.getContent().isEmpty()) {
+                            sink.tryEmitNext(StreamChunk.chunk(chunk.getIntent(), chunk.getContent()));
+                        }
                     } else if (sink != null && chunk.getContent() != null && !chunk.getContent().isEmpty()) {
+                        streamedText.set(true);
                         var emitResult = sink.tryEmitNext(chunk);
                         if (emitResult.isFailure()) {
                             log.warn("[L2GraphTool] sink.tryEmitNext FAILED for non-terminal: {} tool={} type={}",

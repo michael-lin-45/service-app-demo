@@ -1,4 +1,4 @@
-package com.mobileagent.app.observability.rag;
+package com.mobileagent.app.rag;
 
 import java.util.List;
 

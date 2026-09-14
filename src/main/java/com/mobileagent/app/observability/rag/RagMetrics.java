@@ -1,8 +1,11 @@
 package com.mobileagent.app.observability.rag;
 
 import com.mobileagent.app.observability.MetricsRegistry;
+import com.mobileagent.app.rag.RagConstants;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+
+import java.time.Duration;
 
 /**
  * RAG 指标门面（语义封装层）。
@@ -22,6 +25,11 @@ import org.springframework.stereotype.Component;
  *   <li>{@code rag.rerank.error}       — Counter（防御）</li>
  * </ul>
  *
+ * <p>受治理目录指标（RUN-006 / RUN-007 / RUN-008）不经 {@code deepflux.*} 命名空间，
+ * 而是按稳定指标 ID 交给 {@link MetricsRegistry#recordCatalogDuration} ——
+ * 指标名、单位、分桶、允许标签全部由 {@code metric-catalog-v1.yaml} 决定，
+ * 一处改动即可让采集侧、查询侧、大屏侧同时对齐。
+ *
  * <p>Timer 类指标由 {@link MetricsRegistry#recordTimer} 强制
  * {@code publishPercentileHistogram(true)}，确保可被观测后端 OtlpParser 解析为 Histogram，
  * 否则延迟恒为 0（与 ObsChatModel 注释一致）。
@@ -39,39 +47,100 @@ public class RagMetrics {
     }
 
     /**
-     * 记录检索指标：延迟(Timer) + 文档数(Summary) + 命中率(Summary)。
+     * 记录检索<b>操作</b>指标：延迟(Timer) + 文档数(Summary) + RUN-006 受控口径。
      *
-     * @param latencyMs 检索耗时（毫秒）
-     * @param docCount  本次检索返回文档数
-     * @param hitRate   命中率（二值 0.0 / 1.0）
-     * @param tags      低基数 tag 对：collection, retriever, ...（key, value 交替）
+     * <p>刻意<b>不</b>在此记录命中率：命中判定已收敛到 {@code RagPipeline}（设计 §5.3）。
+     * 若装饰器也记一个 hit 样本，同一次业务调用就会产生两个口径不同的样本，
+     * QLT-011（空结果率）的分母随之失真。命中率请走 {@link #recordHitRate(double, String...)}。
+     *
+     * <p><b>为什么要接收 {@code candidateK}</b>：RUN-006 的受治理标签含 {@code top_k}，
+     * 它描述的是"这次向量检索按多少 K 召回"，与 {@code deepflux.rag.retrieval.documents}
+     * 记录的实际返回数不是一回事，不能互相顶替。
+     *
+     * @param latency     检索耗时（<b>纳秒精度</b>，禁止先转整数毫秒）
+     * @param candidateK  本次向量召回的候选数上限 → RUN-006 的 {@code top_k}
+     * @param docCount    本次检索实际返回文档数
+     * @param vectorStore RUN-006 的 {@code vector_store} 受控值（如 {@code simple}）；空白兜底为 unknown
+     * @param tags        低基数 tag 对：collection, retriever, ...（key, value 交替）
      */
-    public void recordRetrieval(long latencyMs, int docCount, double hitRate, String... tags) {
+    public void recordRetrieval(Duration latency, int candidateK, int docCount,
+                                String vectorStore, String... tags) {
         safeRecord(() -> {
-            metricsRegistry.recordTimer(RagConstants.METRIC_RETRIEVAL_LATENCY, latencyMs, tags);
+            metricsRegistry.recordTimer(RagConstants.METRIC_RETRIEVAL_LATENCY, latency, tags);
             metricsRegistry.recordSummary(RagConstants.METRIC_RETRIEVAL_DOCUMENTS, docCount, tags);
-            metricsRegistry.recordSummary(RagConstants.METRIC_RETRIEVAL_HIT_RATE, hitRate, tags);
         });
-        String vectorStore = tagValue(tags, RagConstants.TAG_COLLECTION);
+        // RUN-006 的 index 就是 collection 本身（索引名/知识版本），
+        // 而 vector_store 是另一个维度（向量库实现），两者不可互相顶替 ——
+        // 此前的实现把 collection 的值当成 vector_store，等于让一个维度虚设。
+        String index = tagValue(tags, RagConstants.TAG_COLLECTION);
+        String store = blankToUnknown(vectorStore);
         safeRecord(() -> metricsRegistry.recordCatalogDuration(
-                "RUN-006", latencyMs, "vector_store", vectorStore));
+                "RUN-006", latency,
+                RagConstants.TAG_VECTOR_STORE, store,
+                RagConstants.TAG_INDEX, index,
+                RagConstants.TAG_TOP_K, String.valueOf(candidateK),
+                RagConstants.TAG_QUERY_TYPE, RagConstants.QUERY_TYPE_TEXT));
     }
 
     /**
-     * 记录重排指标：重排延迟(Timer) + Top-K 相关性(Summary)。
+     * 记录检索<b>结果</b>指标：命中率（二值 0/1 的 Summary，下游取均值即命中率）。
      *
-     * @param latencyMs     重排耗时（毫秒）
-     * @param topKRelevance Top-K 文档平均相关性（0..1）
-     * @param tags          低基数 tag 对：collection, reranker, ...（key, value 交替）
+     * <p>唯一调用方是 {@code RagPipeline} 的结果记录端口实现，且每轮业务<b>恰好一次</b>——
+     * 包括 ERROR 路径（记 0），否则 Provider 越不稳定、指标反而越好看。
+     *
+     * @param hitRate 1.0（HIT）或 0.0（EMPTY / ERROR）
+     * @param tags    低基数 tag 对：collection, ...   （key, value 交替）
      */
-    public void recordRerank(long latencyMs, double topKRelevance, String... tags) {
+    public void recordHitRate(double hitRate, String... tags) {
+        safeRecord(() -> metricsRegistry.recordSummary(
+                RagConstants.METRIC_RETRIEVAL_HIT_RATE, hitRate, tags));
+    }
+
+    /**
+     * 记录重排指标：重排延迟(Timer) + Top-K 相关性(Summary) + RUN-007 受控口径。
+     *
+     * @param latency      重排耗时（<b>纳秒精度</b>；本地精排常在亚毫秒完成，整数毫秒入口会把它记成 0）
+     * @param topKRelevance Top-K 文档平均相关性（0..1）
+     * @param topK         精排后保留数量上限 → RUN-007 的 {@code top_k}
+     * @param candidateCount 进入精排的候选数 → RUN-007 的 {@code candidate_count}
+     * @param tags         低基数 tag 对：collection, reranker, ...（key, value 交替）
+     */
+    public void recordRerank(Duration latency, double topKRelevance, int topK, int candidateCount,
+                             String... tags) {
         safeRecord(() -> {
-            metricsRegistry.recordTimer(RagConstants.METRIC_RERANK_LATENCY, latencyMs, tags);
+            metricsRegistry.recordTimer(RagConstants.METRIC_RERANK_LATENCY, latency, tags);
             metricsRegistry.recordSummary(RagConstants.METRIC_TOPK_RELEVANCE, topKRelevance, tags);
         });
         String rerankModel = tagValue(tags, RagConstants.TAG_RERANKER);
         safeRecord(() -> metricsRegistry.recordCatalogDuration(
-                "RUN-007", latencyMs, "rerank_model", rerankModel));
+                "RUN-007", latency,
+                RagConstants.TAG_RERANK_MODEL, rerankModel,
+                RagConstants.TAG_TOP_K, String.valueOf(topK),
+                RagConstants.TAG_CANDIDATE_COUNT, String.valueOf(candidateCount)));
+    }
+
+    /**
+     * 记录「知识库检索耗时」（RUN-008）—— 检索编排<b>端到端</b>的单次真实测量。
+     *
+     * <p><b>为什么不复用 {@link #recordRetrieval} / {@link #recordRerank} 的样本</b>：
+     * 那两项记的是<b>分段</b>操作（向量召回 / 精排），RUN-008 记的是<b>整段</b>编排 ——
+     * 它比两段之和还多出编排开销，且采样点、分母、SLO 都不同。
+     * 若用"两个分段相加"或"取平均"来冒充，得到的是一个从未真实观测过的数字。
+     *
+     * <p><b>为什么只有 {@code top_k} / {@code candidate_count} 两个标签</b>：受治理目录给
+     * RUN-008 的 {@code allowed_tags} 就是这两个（与 RUN-007 同源口径）。
+     * 未登记的标签会被 {@code MicrometerMetricRecorder#resolve} 判 {@code unapproved_tag} 而整条丢弃 ——
+     * 这也是为什么本方法不接收 collection / rerank_model 这类在分段指标上才成立的标签。
+     *
+     * @param latency        端到端耗时（<b>纳秒精度</b>；禁止先转整数毫秒，否则亚毫秒样本归零）
+     * @param topK           精排后保留数量上限 → RUN-008 的 {@code top_k}
+     * @param candidateCount 进入精排的候选数 → RUN-008 的 {@code candidate_count}
+     */
+    public void recordRetrievalTotalDuration(Duration latency, int topK, int candidateCount) {
+        safeRecord(() -> metricsRegistry.recordCatalogDuration(
+                "RUN-008", latency,
+                RagConstants.TAG_TOP_K, String.valueOf(topK),
+                RagConstants.TAG_CANDIDATE_COUNT, String.valueOf(candidateCount)));
     }
 
     /**
@@ -110,13 +179,18 @@ public class RagMetrics {
 
     private static String tagValue(String[] tags, String key) {
         if (tags == null) {
-            return "unknown";
+            return RagConstants.UNKNOWN_TAG_VALUE;
         }
         for (int index = 0; index + 1 < tags.length; index += 2) {
             if (key.equals(tags[index]) && tags[index + 1] != null && !tags[index + 1].isBlank()) {
                 return tags[index + 1];
             }
         }
-        return "unknown";
+        return RagConstants.UNKNOWN_TAG_VALUE;
+    }
+
+    /** 受控标签值兜底：空串会在标签基数里多出一个无意义取值，统一收敛为 unknown。 */
+    private static String blankToUnknown(String value) {
+        return (value == null || value.isBlank()) ? RagConstants.UNKNOWN_TAG_VALUE : value.trim();
     }
 }

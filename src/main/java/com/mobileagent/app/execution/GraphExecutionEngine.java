@@ -408,16 +408,12 @@ public class GraphExecutionEngine {
                 return StreamChunk.interrupted(intent, question);
             }
 
-            // 正常完成 — 不带content，只是结束信号；D16: 传播 summaryContent
-            String summaryContent = state != null
-                    ? (String) state.value("_summaryContent").orElse(null)
-                    : null;
+            // 正常完成：回执与业务码必须从 state 带出（与 checkGraphResult 对齐）。
+            // 用户可见文本优先走 CHUNK（节点 streaming_output）；终结块仍携带 content
+            // 供 L2 WorkflowOutput / 无 CHUNK 时的 SSE 兜底。
             clearCheckpoint(graph, config, intent);
             finishGraphTrace(graph, state, "COMPLETED");
-            if (summaryContent != null && !summaryContent.isEmpty()) {
-                return StreamChunk.streamingDone(intent, summaryContent);
-            }
-            return StreamChunk.streamingDone(intent);
+            return GraphStreamingTerminal.fromState(state, intent);
 
         } catch (Exception e) {
             log.error("[GraphExec] Failed to build streaming terminal chunk: errorType={}",

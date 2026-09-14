@@ -8,6 +8,26 @@
             <charset>${CONSOLE_LOG_CHARSET}</charset>
         </encoder>
     </appender>
+    <!-- 文件日志：承接 application.yml 的 logging.file.name。
+         Spring Boot 只把 logging.file.name 映射成 LOG_FILE 系统属性，**不会**自己补 appender ——
+         所以缺了这一支，logging.file.name 就是"看着配了、其实没生效"的死配置。
+         编码走 FILE_LOG_CHARSET（application.yml 已显式 UTF-8，勿改回默认，否则本机 Cp1252 会把中文写成 "?"）；
+         脱敏沿用与控制台同一个 RedactingLogFilter —— 脱敏是硬约束，不能只保护控制台。
+         `${LOG_FILE:-...}` 的兜底保证即使未配 logging.file.name 也不会生成名为 "${LOG_FILE}" 的怪文件。 -->
+    <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_FILE:-logs/mobile-ai-demo.log}</file>
+        <filter class="com.mobileagent.app.observability.security.RedactingLogFilter"/>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <fileNamePattern>${LOG_FILE:-logs/mobile-ai-demo.log}.%d{yyyy-MM-dd}.%i.gz</fileNamePattern>
+            <maxFileSize>10MB</maxFileSize>
+            <maxHistory>7</maxHistory>
+            <totalSizeCap>200MB</totalSizeCap>
+        </rollingPolicy>
+        <encoder>
+            <pattern>${FILE_LOG_PATTERN}</pattern>
+            <charset>${FILE_LOG_CHARSET}</charset>
+        </encoder>
+    </appender>
     <springProfile name="otel">
         <!-- Governed OTLP log export. Keeping the declaration profile-scoped avoids
              constructing an unreferenced appender during normal local startup. -->
@@ -17,12 +37,14 @@
         </appender>
         <root level="INFO">
             <appender-ref ref="CONSOLE"/>
+            <appender-ref ref="FILE"/>
             <appender-ref ref="OTLP"/>
         </root>
     </springProfile>
     <springProfile name="!otel">
         <root level="INFO">
             <appender-ref ref="CONSOLE"/>
+            <appender-ref ref="FILE"/>
         </root>
     </springProfile>
 </configuration>

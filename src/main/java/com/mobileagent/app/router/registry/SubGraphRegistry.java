@@ -260,14 +260,46 @@ public class SubGraphRegistry {
      * @return 推断的意图名(可能是具体意图、组名、或null)
      */
     public String guessIntentFromInput(String userInput) {
-        if (userInput == null) return null;
-        String lower = userInput.toLowerCase();
-        if (lower.contains("转账") || lower.contains("转钱") || lower.contains("汇款") || lower.contains("transfer")) return "TRANSFER";
-        if (lower.contains("账单") || lower.contains("明细") || lower.contains("消费") || lower.contains("支出") || lower.contains("bill")) return "BILL_QUERY";
-        if (lower.contains("理财推荐") || lower.contains("理财筛选") || lower.contains("理财咨询")) return "WEALTH_FILTER";
-        if (lower.contains("理财解读") || lower.contains("理财产品")) return "WEALTH_INTERPRET";
-        if (lower.contains("理财")) return "WEALTH"; // 模糊,需要消歧
+        if (userInput == null || userInput.isBlank()) {
+            return null;
+        }
+        String text = userInput.toLowerCase();
+        // 购买必须先于「理财产品→解读」：用户说「购买理财产品」是下单，不是解读。
+        if (containsAny(text, "购买", "买入", "申购", "要买", "想买")) {
+            return "WEALTH_PURCHASE";
+        }
+        if (text.contains("买") && containsAny(text, "金额", "元", "万")
+                && !containsAny(text, "有什么", "哪些", "可以买")) {
+            return "WEALTH_PURCHASE";
+        }
+        if (containsAny(text, "转账", "转钱", "汇款", "transfer")) {
+            return "TRANSFER";
+        }
+        if (containsAny(text, "账单", "明细", "消费", "支出", "bill")) {
+            return "BILL_QUERY";
+        }
+        if (containsAny(text, "理财推荐", "理财筛选", "理财咨询")) {
+            return "WEALTH_FILTER";
+        }
+        if (containsAny(text, "理财解读")) {
+            return "WEALTH_INTERPRET";
+        }
+        if (text.contains("理财产品") && !text.contains("买")) {
+            return "WEALTH_INTERPRET";
+        }
+        if (text.contains("理财")) {
+            return "WEALTH";
+        }
         return null;
+    }
+
+    private static boolean containsAny(String text, String... needles) {
+        for (String needle : needles) {
+            if (text.contains(needle)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 生成LLM可理解的意图列表描述(含组信息) */

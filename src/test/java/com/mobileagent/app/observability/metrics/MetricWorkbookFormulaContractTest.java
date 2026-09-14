@@ -78,7 +78,7 @@ class MetricWorkbookFormulaContractTest {
             }
         }
 
-        assertThat(formulaCount).isEqualTo(2_933);
+        assertThat(formulaCount).isEqualTo(2_969);
         assertThat(cachedErrors).isEmpty();
         assertThat(unquotedReferences).isEmpty();
     }

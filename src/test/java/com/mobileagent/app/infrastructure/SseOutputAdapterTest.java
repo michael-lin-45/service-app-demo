@@ -2,6 +2,7 @@ package com.mobileagent.app.infrastructure;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.StreamChunk;
+import com.mobileagent.app.data.WorkflowOutput;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -33,6 +34,21 @@ class SseOutputAdapterTest {
         assertThat(emitter.sent.get(1)).isEqualTo("[DONE]");
         assertThat(emitter.completeCount).isEqualTo(1);
         assertThat(emitter.errorCount).isZero();
+    }
+
+    @Test
+    void jsonModeAggregatesStreamingChunksIntoTheFinalContent() {
+        SseOutputAdapter adapter = new SseOutputAdapter(new ObjectMapper());
+
+        WorkflowOutput output = (WorkflowOutput) adapter.toJson(
+                Flux.just(
+                        StreamChunk.chunk("WEALTH_INTERPRET", "朝朝盈是"),
+                        StreamChunk.chunk("WEALTH_INTERPRET", "低风险产品"),
+                        StreamChunk.streamingDone("WEALTH_INTERPRET")));
+
+        assertThat(output.getStatus()).isEqualTo(com.mobileagent.app.data.WorkflowStatus.COMPLETED);
+        assertThat(output.getIntent()).isEqualTo("WEALTH_INTERPRET");
+        assertThat(output.getContent()).isEqualTo("朝朝盈是低风险产品");
     }
 
     @Test

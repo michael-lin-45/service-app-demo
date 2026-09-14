@@ -90,6 +90,30 @@ public class MetricsRegistry {
     }
 
     /**
+     * 记录 Timer（耗时）。<b>纳秒精度重载</b>。
+     *
+     * <p>务必用本重载处理"可能在 1ms 内完成"的操作（本地精排、内存向量检索）：
+     * {@code recordTimer(measure, long durationMs, ...)} 会把 0.4ms 记成 0ms，
+     * 而观测后端的 OtlpParser 只解析 Histogram/Sum/Gauge，分位数一旦落成 0 就再也恢复不了
+     * —— 指标显示"精排耗时恒为 0"，看起来像功能没生效（MET-003）。
+     *
+     * <p>Micrometer 内部以纳秒保存 Timer 样本，故这里直接委托 {@code timer.record(Duration)}，
+     * 精度不丢。
+     */
+    public void recordTimer(String measure, Duration duration, String... tags) {
+        if (duration == null || duration.isNegative()) {
+            return;
+        }
+        String n = name(measure);
+        String key = cacheKey(n, tags);
+        Timer t = timerCache.computeIfAbsent(key, k ->
+                Timer.builder(n).tags(tags)
+                        .publishPercentileHistogram(true)
+                        .register(meterRegistry));
+        t.record(duration);
+    }
+
+    /**
      * 记录 DistributionSummary。
      */
     public void recordSummary(String measure, double value, String... tags) {
@@ -131,6 +155,20 @@ public class MetricsRegistry {
     /** Record a governed catalog Timer by stable metric ID. */
     public void recordCatalogDuration(String metricId, long durationMs, String... tags) {
         metricRecorder.recordDuration(metricId, Duration.ofMillis(durationMs), MetricTags.of(tags));
+    }
+
+    /**
+     * Record a governed catalog Timer by stable metric ID —— <b>纳秒精度重载</b>。
+     *
+     * <p>与 {@link #recordTimer(String, Duration, String...)} 同一理由：受治理目录里的
+     * RUN-006/RUN-007 都是"可能亚毫秒完成"的操作，用整数毫秒入口会把 0.4ms 记成 0，
+     * 让这两项指标在观测后端恒为 0（MET-003）。
+     */
+    public void recordCatalogDuration(String metricId, Duration duration, String... tags) {
+        if (duration == null || duration.isNegative()) {
+            return;
+        }
+        metricRecorder.recordDuration(metricId, duration, MetricTags.of(tags));
     }
 
     /** Record a governed catalog DistributionSummary by stable metric ID. */

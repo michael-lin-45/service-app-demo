@@ -127,11 +127,23 @@ class ObservabilityConfigurationTest {
     }
 
     @Test
-    void bothLogDestinationsUseTheFailClosedFilterAndMdcAllowlist() throws IOException {
+    void logDestinationsUseTheFailClosedFilterAndOtlpUsesMdcAllowlist() throws IOException {
         String xml = new ClassPathResource("logback-spring.xml")
                 .getContentAsString(StandardCharsets.UTF_8);
 
-        assertThat(xml.split("RedactingLogFilter", -1)).hasSize(3);
+        // 脱敏必须覆盖**每一个**投递通道：漏掉任何一支，该通道就会静默吐出原始卡号/手机号。
+        // 断言按 appender 逐个定位，刻意**不**数 "RedactingLogFilter" 出现总次数 —— 总数会被
+        // 注释里的同名字符串污染（0913 加 FILE 支时即被自己的注释顶掉一次），而且"少了哪一支"定位不到。
+        // 0913 起 FILE 支补齐：承接 application.yml 的 logging.file.name。
+        List<String> appenders = declaredAppenders(xml);
+        assertThat(appenders)
+                .as("appender 清单变了就要同步本断言：新增通道必须一并挂上脱敏过滤器")
+                .containsExactlyInAnyOrder("CONSOLE", "FILE", "OTLP");
+        for (String appender : appenders) {
+            assertThat(appenderBlock(xml, appender))
+                    .as("appender %s 必须挂 fail-closed 脱敏过滤器", appender)
+                    .contains("<filter class=\"com.mobileagent.app.observability.security.RedactingLogFilter\"/>");
+        }
         assertThat(xml)
                 .contains("<captureMdcAttributes>traceId,spanId,agent.layer,intent</captureMdcAttributes>")
                 .doesNotContain("<captureMdcAttributes>*</captureMdcAttributes>");
@@ -150,6 +162,30 @@ class ObservabilityConfigurationTest {
 
         assertThat(retriever).doesNotContain("\"rag.query\"", ".recordException(");
         assertThat(graphListener).doesNotContain(".recordException(");
+    }
+
+    /**
+     * 取出指定 appender 的完整声明块（含嵌套内容），用于"某一支是否漏挂过滤器"这类定位断言。
+     * appender 元素之间不嵌套（OTLP 只是被 springProfile 包住），非贪婪匹配到第一个 {@code </appender>} 即该块结束。
+     */
+    private static String appenderBlock(String xml, String appenderName) {
+        int start = xml.indexOf("<appender name=\"" + appenderName + "\"");
+        assertThat(start).as("未找到 appender %s", appenderName).isNotNegative();
+        int end = xml.indexOf("</appender>", start);
+        assertThat(end).as("appender %s 缺少结束标签", appenderName).isNotNegative();
+        return xml.substring(start, end);
+    }
+
+    /** 列出 logback 配置里声明的全部 appender 名（按声明顺序）。 */
+    private static List<String> declaredAppenders(String xml) {
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("<appender\\s+name=\"([^\"]+)\"")
+                .matcher(xml);
+        List<String> names = new java.util.ArrayList<>();
+        while (matcher.find()) {
+            names.add(matcher.group(1));
+        }
+        return names;
     }
 
     private PropertySourcesPropertyResolver applicationPropertyResolver() throws IOException {

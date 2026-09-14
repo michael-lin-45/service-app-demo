@@ -218,7 +218,13 @@ public class ModelConfig {
 
     // ==================== 工具方法 ====================
 
-    static String requireCredential(String logicalName, String value) {
+    /**
+     * 校验模型凭证存在性；缺失即抛异常让启动失败。
+     *
+     * <p>提升为 {@code public} 供 {@code com.mobileagent.app.rag.config.RagBusinessConfiguration}
+     * 复用同一套「缺 Key 即启动失败、且不泄漏 Key 名/值」的语义（RAG 设计 v1.1 §4.1 / §6.3）。
+     */
+    public static String requireCredential(String logicalName, String value) {
         if (value == null || value.isBlank()) {
             String configId = logicalName != null && logicalName.endsWith(".api-key")
                     ? logicalName.substring(0, logicalName.length() - ".api-key".length())

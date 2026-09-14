@@ -70,7 +70,6 @@ public class BankController {
     private final SessionBridge sessionBridge;
     private final MetricsRegistry metricsRegistry;
     private final TurnLifecycleMetrics turnLifecycleMetrics;
-    private final Set<String> keywordHandoffSessions = ConcurrentHashMap.newKeySet();
     private final Set<String> seenSessions = ConcurrentHashMap.newKeySet();
 
     public BankController(DomainRouter domainRouter,
@@ -120,7 +119,7 @@ public class BankController {
         // 治理指标埋点(20260828): 每次接受的用户轮次计入 AGT-001/REL-016
         metricsRegistry.recordCatalogCounter("AGT-001", 1);
         metricsRegistry.recordCatalogCounter("REL-016", 1);
-        recordKeywordHandoff(sessionId, userInput);
+        recordKeywordHandoff(userInput);
 
         boolean sse = accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE);
         TurnLifecycleMetrics.Transport transport = sse
@@ -160,11 +159,8 @@ public class BankController {
                 && forceErrorToken.equals(userInput);
     }
 
-    private void recordKeywordHandoff(String sessionId, String userInput) {
-        if (!HandoffKeyword.matches(userInput) || sessionId == null || sessionId.isBlank()) {
-            return;
-        }
-        if (!keywordHandoffSessions.add(sessionId.trim())) {
+    private void recordKeywordHandoff(String userInput) {
+        if (!HandoffKeyword.matches(userInput)) {
             return;
         }
         metricsRegistry.recordCatalogCounter(

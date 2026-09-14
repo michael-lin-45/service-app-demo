@@ -90,6 +90,12 @@
 			<artifactId>spring-ai-openai</artifactId>
 		</dependency>
 
+		<!-- Spring AI VectorStore: SimpleVectorStore 内存向量索引（理财解读 RAG 知识检索，设计 v1.1 §4.2） -->
+		<dependency>
+			<groupId>org.springframework.ai</groupId>
+			<artifactId>spring-ai-vector-store</artifactId>
+		</dependency>
+
         <!-- Spring AI Alibaba Graph Core (StateGraph, CompiledGraph, OverAllState, MemorySaver) -->
         <dependency>
             <groupId>com.alibaba.cloud.ai</groupId>

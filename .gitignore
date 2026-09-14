@@ -35,9 +35,12 @@ build/
 ### Logs and temp files ###
 *.log
 *.gz
+# 应用文件日志落盘目录（logging.file.name = logs/mobile-ai-demo.log）
+logs/
 *.txt
 !docs/**/*.txt
 *.ps1
+!scripts/run-full-ui-e2e.ps1
 !tools/verify-observability.ps1
 !tools/verify-observability.tests.ps1
 !tools/observability/*.ps1

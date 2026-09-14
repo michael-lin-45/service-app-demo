@@ -7,6 +7,8 @@ import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Answers;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -16,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.nio.charset.StandardCharsets;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -68,6 +71,46 @@ class DomainRouterDeterministicTest {
         verify(chatClient, never()).prompt();
         verify(sessionStore).setLastDomain(eq("s1"), eq("TRANSFER"), anyLong());
         verify(sessionStore).setLastDomain(eq("s2"), eq("BILL"), anyLong());
+    }
+
+    @Test
+    void humanServiceRequestWinsOverGenericTransferKeyword() {
+        DomainRouter.DomainResult result = router.route("s1", "转人工", Set.of());
+
+        assertThat(result.domain()).isEqualTo("CHAT");
+        assertThat(result.rawResponse()).isEqualTo("DETERMINISTIC:handoff");
+        verify(chatClient, never()).prompt();
+        verify(sessionStore, never()).setLastDomain(eq("s1"), eq("TRANSFER"), anyLong());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"人工", "转人工", "转客服", "转人工客服", "人工客服"})
+    void allExplicitHumanServicePhrasesStayInChat(String input) {
+        DomainRouter.DomainResult result = router.route("s1", input, Set.of());
+
+        assertThat(result.domain()).isEqualTo("CHAT");
+        assertThat(result.rawResponse()).isEqualTo("DETERMINISTIC:handoff");
+        verify(chatClient, never()).prompt();
+    }
+
+    @Test
+    void financialTransferWithRecipientAndAmountStillRoutesToTransfer() {
+        assertThat(router.route("s1", "我要转账给张三500元", Set.of()).domain())
+                .isEqualTo("TRANSFER");
+        verify(chatClient, never()).prompt();
+    }
+
+    @Test
+    void l0PromptDeclaresHumanServicePrecedenceOverTransferKeyword() throws Exception {
+        String prompt;
+        try (var stream = getClass().getClassLoader()
+                .getResourceAsStream("prompts/l0-domain-rules.st")) {
+            assertThat(stream).isNotNull();
+            prompt = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        }
+
+        assertThat(prompt).contains("人工客服请求优先于转账");
+        assertThat(prompt).contains("“转人工”中的“转”不是资金转账");
     }
 
     @Test
@@ -155,7 +198,9 @@ class DomainRouterDeterministicTest {
     private static SubGraphProperties routingProperties() {
         SubGraphProperties properties = new SubGraphProperties();
         Map<String, SubGraphProperties.DomainProps> domains = new LinkedHashMap<>();
-        domains.put("TRANSFER", domain("转账", "转给"));
+        // Keep the production broad single-character keyword here so the
+        // regression reproduces the historical "转人工" -> TRANSFER bug.
+        domains.put("TRANSFER", domain("转账", "转给", "转"));
         domains.put("BILL", domain("账单", "支出", "余额"));
         domains.put("WEALTH", domain("理财", "基金"));
         domains.put("UNSUPPORTED", domain("贷款"));

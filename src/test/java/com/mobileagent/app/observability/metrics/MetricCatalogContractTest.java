@@ -26,8 +26,8 @@ class MetricCatalogContractTest {
     @Test
     void catalogMustContainTheApproved95UniqueMetricIds() {
         assertThat(catalog.schemaVersion()).isEqualTo("2.0");
-        assertThat(catalog.catalogVersion()).isEqualTo("2026-09-12.1");
-        assertThat(catalog.metrics()).hasSize(95);
+        assertThat(catalog.catalogVersion()).isEqualTo("2026-09-13.3");
+        assertThat(catalog.metrics()).hasSize(96);
         assertThat(catalog.metrics().stream().map(MetricCatalog.MetricDefinition::id))
                 .contains("USG-003", "GOV-016")
                 .doesNotHaveDuplicates();
@@ -40,7 +40,7 @@ class MetricCatalogContractTest {
                         MetricCatalog.MetricDefinition::status,
                         Collectors.counting()));
 
-        assertThat(statuses.values().stream().mapToLong(Long::longValue).sum()).isEqualTo(95L);
+        assertThat(statuses.values().stream().mapToLong(Long::longValue).sum()).isEqualTo(96L);
         assertThat(catalog.require("RUN-001").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("USG-001").status())
@@ -49,7 +49,7 @@ class MetricCatalogContractTest {
                 .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("QLT-003").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL);
-        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.AVAILABLE, 43L);
+        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.AVAILABLE, 44L);
         assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_SOURCE, 17L);
         assertThat(statuses.getOrDefault(MetricCatalog.ImplementationStatus.WAITING_EVALUATION, 0L)).isZero();
         assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL, 35L);
@@ -84,6 +84,13 @@ class MetricCatalogContractTest {
         assertThat(catalog.require("BUS-002").dataSource()).isEqualTo("Agent服务端交互终态事件");
         assertThat(catalog.require("BUS-002").collection()).isEqualTo("TurnOutcomeEvent");
         assertThat(catalog.require("BUS-003").definition()).contains("BUS-002");
+        assertThat(catalog.require("BUS-001").displayName()).isEqualTo("主动转人工次数");
+        assertThat(catalog.require("BUS-001").displayUnit()).isEqualTo("次");
+        assertThat(catalog.require("BUS-001").definition())
+                .contains("人工/转人工/转客服/转人工客服/人工客服")
+                .contains("不要求客服系统确认");
+        assertThat(catalog.require("BUS-001").dataSource()).isEqualTo("Agent服务端用户消息");
+        assertThat(catalog.require("BUS-001").collection()).isEqualTo("BankControllerKeywordHandoff");
         assertThat(catalog.require("BUS-007").definition()).contains("提示问");
         assertThat(catalog.require("BUS-008").definition()).contains("提示问点击次数");
         assertThat(catalog.require("BUS-008").collection()).contains("SuggestionImpressionEvent");
@@ -164,7 +171,7 @@ class MetricCatalogContractTest {
     @Test
     void schema2MustPreserveSourceSheetAndGovernanceMetadata() throws Exception {
         Map<String, Object> root = loadRawCatalog();
-        assertThat(root).containsEntry("metric_count", 95);
+        assertThat(root).containsEntry("metric_count", 96);
 
         List<Map<String, Object>> metrics = metricRows(root);
         Map<String, Object> usage = row(metrics, "USG-003");

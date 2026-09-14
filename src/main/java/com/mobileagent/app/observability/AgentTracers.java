@@ -1,6 +1,6 @@
 package com.mobileagent.app.observability;
 
-import com.mobileagent.app.observability.rag.RagConstants;
+import com.mobileagent.app.rag.RagConstants;
 import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.trace.Tracer;

@@ -42,52 +42,70 @@ models:
   domain:
     base-url: ${DOMAIN_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}    # L0 领域路由模型API地址
     api-key: ${DOMAIN_API_KEY:}                  # L0 领域路由模型API密钥
-    model: ${DOMAIN_MODEL:qwen3.5-122b-a10b}                                                 # L0 领域路由模型名称
+    model: ${DOMAIN_MODEL:qwen3-next-80b-a3b-instruct}                                                 # L0 领域路由模型名称
   # L1 上下文路由 (FOLLOW/SWITCH/RESUME)
   context:
     base-url: ${CONTEXT_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}    # L1 上下文路由模型API地址
     api-key: ${CONTEXT_API_KEY:}                  # L1 上下文路由模型API密钥
-    model: ${CONTEXT_MODEL:qwen3.5-122b-a10b}                                                 # L1 上下文路由模型名称
+    model: ${CONTEXT_MODEL:qwen3-next-80b-a3b-instruct}                                                 # L1 上下文路由模型名称
   # L1 意图路由+改写 (理财L1)
   intent:
     base-url: ${INTENT_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}     # L1 意图路由模型API地址
     api-key: ${INTENT_API_KEY:}                   # L1 意图路由模型API密钥
-    model: ${INTENT_MODEL:qwen3.5-122b-a10b}                                                  # L1 意图路由模型名称
+    model: ${INTENT_MODEL:qwen3-next-80b-a3b-instruct}                                                  # L1 意图路由模型名称
   # L2 子Graph提参
   param-extract:
     base-url: ${PARAM_EXTRACT_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # L2 参数提取模型API地址
     api-key: ${PARAM_EXTRACT_API_KEY:}                # L2 参数提取模型API密钥
-    model: ${PARAM_EXTRACT_MODEL:qwen3.5-122b-a10b}                                               # L2 参数提取模型名称
+    model: ${PARAM_EXTRACT_MODEL:qwen3-next-80b-a3b-instruct}                                               # L2 参数提取模型名称
   # L1 闲聊 - 默认复用context配置(可改为32B+模型)
   chat:
     base-url: ${CHAT_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}       # 闲聊模型API地址
     api-key: ${CHAT_API_KEY:}                     # 闲聊模型API密钥
-    model: ${CHAT_MODEL:qwen3.5-122b-a10b}                                                   # 闲聊模型名称(可用更快的turbo)
+    model: ${CHAT_MODEL:qwen3-next-80b-a3b-instruct}                                                   # 闲聊模型名称(可用更快的turbo)
   # L2 理财产品解读 - 流式输出，需要较好的模型生成高质量解读内容
   wealth-interpret:
     base-url: ${WEALTH_INTERPRET_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 理财解读模型API地址
     api-key: ${WEALTH_INTERPRET_API_KEY:}                # 理财解读模型API密钥
-    model: ${WEALTH_INTERPRET_MODEL:qwen3.5-122b-a10b}                                               # 理财解读模型名称
+    model: ${WEALTH_INTERPRET_MODEL:qwen3-next-80b-a3b-instruct}                                               # 理财解读模型名称
   # L2 理财产品购买 - ReactAgent Skill 节点使用，需要强指令遵循能力（多步工具调用 + l2_ask_user）
   wealth-purchase:
     base-url: ${WEALTH_PURCHASE_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 理财购买模型API地址
     api-key: ${WEALTH_PURCHASE_API_KEY:}                # 理财购买模型API密钥
-    model: ${WEALTH_PURCHASE_MODEL:qwen3.5-122b-a10b}                                             # 理财购买模型名称
+    model: ${WEALTH_PURCHASE_MODEL:qwen3-next-80b-a3b-instruct}                                             # 理财购买模型名称
   # Orchestration Planner模型 - 多意图规划需要较强的推理能力
   orch-planner:
     base-url: ${ORCH_PLANNER_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 编排规划模型API地址
     api-key: ${ORCH_PLANNER_API_KEY:}                # 编排规划模型API密钥
-    model: ${ORCH_PLANNER_MODEL:qwen3.5-122b-a10b}                                               # 编排规划模型名称
+    model: ${ORCH_PLANNER_MODEL:qwen3-next-80b-a3b-instruct}                                               # 编排规划模型名称
   # Orchestration Agent模型 - 域Agent和SummaryAgent使用
   orch:
     base-url: ${ORCH_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 编排Agent模型API地址
     api-key: ${ORCH_API_KEY:}                # 编排Agent模型API密钥
-    model: ${ORCH_MODEL:qwen3.5-122b-a10b}                                               # 编排Agent模型名称
+    model: ${ORCH_MODEL:qwen3-next-80b-a3b-instruct}                                               # 编排Agent模型名称
   # Decompose模型 - WAITING_USER时拆解用户输入为操作列表,需要强理解能力
   decompose:
     base-url: ${DECOMPOSE_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 拆解模型API地址
     api-key: ${DECOMPOSE_API_KEY:}                # 拆解模型API密钥
-    model: ${DECOMPOSE_MODEL:qwen3.5-122b-a10b}                                       # 拆解模型名称
+    model: ${DECOMPOSE_MODEL:qwen3-next-80b-a3b-instruct}                                       # 拆解模型名称
+  # RAG 文本嵌入模型 - 理财解读知识检索（设计 v1.1 §4.1）
+  # 默认复用理财解读的兼容模式 BASE_URL 与 API Key，可用 RAG_EMBEDDING_* 独立覆盖
+  rag-embedding:
+    base-url: ${RAG_EMBEDDING_BASE_URL:${models.wealth-interpret.base-url}}   # Embedding API地址
+    api-key: ${RAG_EMBEDDING_API_KEY:${models.wealth-interpret.api-key}}      # Embedding API密钥
+    model: ${RAG_EMBEDDING_MODEL:qwen3.7-text-embedding-flash}                # Embedding 模型名称
+
+# ==================== RAG 知识检索配置 ====================
+# 理财解读 RAG（ProductCatalog -> SimpleVectorStore -> 本地元数据精排）
+# 详见 docs/specs/observability/design/27-理财解读接入RAG知识检索-开发详细设计-0912-v1.1.md
+rag:
+  enabled: ${RAG_ENABLED:true}                    # 总开关；true 时 RagKnowledgeService 为必需 Bean
+  index-name: demo-product-catalog-v1             # 内存索引名（不可与生产知识库混用）
+  candidate-k: 8                                  # 向量初检候选数
+  top-k: 3                                        # 精排后最终返回数
+  min-score: ${RAG_MIN_SCORE:0.62}                # Task4 真实向量校准值（误命中率0.62%≤5%，F1=0.75）；证据 tmp/test/rag-calibration-20260912/
+  embedding-batch-size: 16                        # 批量嵌入的批大小
+  initialization-timeout: 30s                     # 索引就绪等待上限
 
 # ==================== 银行客户配置 ====================
 # 当前从 yml 配置读取，后续重构为 sessionId 关联用户身份
@@ -315,8 +333,17 @@ memory:
 logging:
   level:
     com.mobileagent: DEBUG    # 项目日志级别: DEBUG / INFO / WARN / ERROR
+  # ★ 必须显式 UTF-8，勿删 ★
+  # Spring Boot 的 logback defaults.xml 把 CONSOLE_LOG_CHARSET / FILE_LOG_CHARSET 默认取 ${file.encoding}；
+  # 本机 JDK17 的 file.encoding = Cp1252（Windows 英文区域设置），Cp1252 无法表示中文 ⇒ 编码器按 REPLACE
+  # 策略把中文写成字面 "?"（字节级损坏，不是终端显示问题，落盘日志同样不可读）。
+  # 显式声明后，Spring Boot 会把它映射为 CONSOLE_LOG_CHARSET / FILE_LOG_CHARSET 系统属性。
+  charset:
+    console: UTF-8
+    file: UTF-8
   file:
-    name: D:/mobile-agent/mobile-ai-demo-enhanced-fix/app-debug.log
+    # 相对路径：此前写死他机绝对路径 D:/mobile-agent/mobile-ai-demo-enhanced-fix/app-debug.log，换机即失效
+    name: logs/mobile-ai-demo.log
 
 # ==================== 编排Agent配置 ====================
 # 新增域只需修改此段yml，无需改Java代码
