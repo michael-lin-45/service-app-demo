@@ -5,7 +5,17 @@ import java.util.regex.Pattern;
 
 public final class SafeSessionProjection {
 
-    private static final int MAX_LENGTH = 512;
+    /**
+     * 与观测后端契约对齐的投影字段长度上限。
+     *
+     * <p>后端 {@code SessionEventIngestService.validateCurrentContract} 对 safe_projection 内任何
+     * 超过 512 字符的字符串返回 {@code SAFE_PROJECTION_VALUE_TOO_LONG}，整条事件被判永久失败
+     * （HTTP 400 → outbox 直接进 DEAD，不重试），会话与链路随即在观测平台整体丢失。
+     * 因此本类输出的字符串长度必须 **≤** 512，而不是 512 + 省略号。</p>
+     */
+    static final int MAX_LENGTH = 512;
+
+    private static final String ELLIPSIS = "…";
     private static final Pattern PHONE = Pattern.compile("(?<!\\d)(1\\d{10})(?!\\d)");
     private static final Pattern LONG_DIGITS = Pattern.compile("(?<!\\d)(\\d{12,19})(?!\\d)");
     private static final Pattern CONTROL_CHARACTERS = Pattern.compile("[\\p{Cc}&&[^\\r\\n\\t]]");
@@ -21,7 +31,9 @@ public final class SafeSessionProjection {
         sanitized = maskPhones(sanitized);
         sanitized = maskLongNumbers(sanitized);
         if (sanitized.length() > MAX_LENGTH) {
-            sanitized = sanitized.substring(0, MAX_LENGTH) + "…";
+            // 0914 修复：原实现 substring(0, MAX_LENGTH) + "…" 产出 513 字符，越过后端 512 上限，
+            // 导致「回复较长」的每一轮会话事件被 400 拒绝并进 DEAD（长答案会话在观测平台整体消失）。
+            sanitized = sanitized.substring(0, MAX_LENGTH - ELLIPSIS.length()) + ELLIPSIS;
         }
         return sanitized;
     }
