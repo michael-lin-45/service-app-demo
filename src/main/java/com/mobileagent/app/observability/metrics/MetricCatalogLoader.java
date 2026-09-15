@@ -55,6 +55,7 @@ public final class MetricCatalogLoader {
                         text(row, "canonical_metric_id"),
                         text(row, "display_name"),
                         text(row, "canonical_name"),
+                        text(row, "instrument_description"),
                         text(row, "dimension"),
                         optionalText(row, "sub_dimension"),
                         text(row, "source_sheet"),

@@ -26,7 +26,7 @@ class MetricCatalogContractTest {
     @Test
     void catalogMustContainTheApproved95UniqueMetricIds() {
         assertThat(catalog.schemaVersion()).isEqualTo("2.0");
-        assertThat(catalog.catalogVersion()).isEqualTo("2026-09-13.3");
+        assertThat(catalog.catalogVersion()).isEqualTo("2026-09-14.4");
         assertThat(catalog.metrics()).hasSize(96);
         assertThat(catalog.metrics().stream().map(MetricCatalog.MetricDefinition::id))
                 .contains("USG-003", "GOV-016")
@@ -151,6 +151,9 @@ class MetricCatalogContractTest {
         assertThat(outputTokens.canonicalName()).isEqualTo(inputTokens.canonicalName());
         assertThat(inputTokens.fixedTags()).containsEntry("gen_ai.token.type", "input");
         assertThat(outputTokens.fixedTags()).containsEntry("gen_ai.token.type", "output");
+        assertThat(inputTokens.instrumentDescription()).isNotBlank();
+        assertThat(outputTokens.instrumentDescription()).isEqualTo(inputTokens.instrumentDescription());
+        assertThat(inputTokens.definition()).isNotEqualTo(outputTokens.definition());
         assertThat(inputTokens.allowedTags()).contains("gen_ai.token.type");
 
         Map<String, Set<MetricCatalog.InstrumentType>> typesByName = catalog.metrics().stream()
@@ -191,6 +194,20 @@ class MetricCatalogContractTest {
         assertThat(derived.get("derived_formula").toString()).contains("GOV-004");
         assertThat(row(metrics, "BUS-008").get("derived_source_ids")).isEqualTo(List.of());
         assertThat(row(metrics, "REL-005").get("derived_source_ids")).isEqualTo(List.of());
+    }
+
+    @Test
+    void sharedTokenInstrumentsMustCarryOneStablePhysicalDescription() throws Exception {
+        List<Map<String, Object>> metrics = metricRows(loadRawCatalog());
+        Map<String, Object> input = row(metrics, "RUN-011");
+        Map<String, Object> output = row(metrics, "RUN-012");
+
+        assertThat(input).containsKey("instrument_description");
+        assertThat(output).containsKey("instrument_description");
+        assertThat(input.get("instrument_description").toString()).isNotBlank();
+        assertThat(output.get("instrument_description").toString())
+                .isEqualTo(input.get("instrument_description").toString());
+        assertThat(input.get("definition")).isNotEqualTo(output.get("definition"));
     }
 
     @Test

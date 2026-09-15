@@ -171,14 +171,16 @@ test.describe('E2E-RAG 理财产品解读指标闭环', () => {
     // strict-mode collisions with the diagnosis copy.
     const qltCard = page.locator('div[title]').filter({ hasText: '检索空结果占比' }).first();
     await expect(qltCard).toBeVisible({ timeout: 20000 });
-    // The non-triggered contract reuses a real RAG trace from the last 24h,
-    // while the dashboard defaults to 6h. Align the UI window with the API
-    // evidence before asserting the card; otherwise a valid older sample is
-    // incorrectly reported as a missing curve.
+    // The non-triggered contract reuses a real RAG trace from the last 24h, so
+    // the dashboard window must cover it. The topbar default is 24h, but select
+    // it explicitly so this contract never silently depends on that default.
+    // Scope the click to the dropdown option: once 24h is the selected value the
+    // trigger itself also carries the same title, which makes a bare
+    // getByTitle('最近24小时') resolve to two nodes and fail strict mode.
     if (!triggerEnabled) {
       const selector = page.locator('.app-topbar-select').first();
       await selector.click();
-      await page.getByTitle('最近24小时').click({ timeout: 10000 });
+      await page.getByRole('option', { name: '最近24小时' }).click({ timeout: 10000 });
       await expect(qltCard.getByTestId('card-spark')).toHaveCount(1, { timeout: 30000 });
     } else {
       await expect(qltCard.getByTestId('card-spark')).toHaveCount(1, { timeout: 30000 });

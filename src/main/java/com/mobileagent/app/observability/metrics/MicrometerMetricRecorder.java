@@ -55,7 +55,7 @@ public final class MicrometerMetricRecorder implements MetricRecorder {
         }
         MeterKey key = new MeterKey(resolved.definition().canonicalName(), resolved.tags());
         Counter counter = counters.computeIfAbsent(key, ignored -> Counter.builder(key.name())
-                .description(resolved.definition().definition())
+                .description(resolved.definition().instrumentDescription())
                 .tags(toTags(key.tags()))
                 .register(registry));
         counter.increment(amount);
@@ -75,7 +75,7 @@ public final class MicrometerMetricRecorder implements MetricRecorder {
         PeakHoldingGauge state = gauges.computeIfAbsent(key, ignored -> {
             PeakHoldingGauge created = new PeakHoldingGauge();
             Gauge.builder(key.name(), created, PeakHoldingGauge::sample)
-                    .description(resolved.definition().definition())
+                    .description(resolved.definition().instrumentDescription())
                     .tags(toTags(key.tags()))
                     .register(registry);
             return created;
@@ -111,7 +111,7 @@ public final class MicrometerMetricRecorder implements MetricRecorder {
         MeterKey key = new MeterKey(resolved.definition().canonicalName(), resolved.tags());
         DistributionSummary summary = summaries.computeIfAbsent(key, ignored -> {
             DistributionSummary.Builder builder = DistributionSummary.builder(key.name())
-                    .description(resolved.definition().definition())
+                    .description(resolved.definition().instrumentDescription())
                     .tags(toTags(key.tags()))
                     .publishPercentileHistogram();
             if (!resolved.definition().percentiles().isEmpty()) {
@@ -124,7 +124,7 @@ public final class MicrometerMetricRecorder implements MetricRecorder {
 
     private Timer timer(MetricCatalog.MetricDefinition definition, MeterKey key) {
         Timer.Builder builder = Timer.builder(key.name())
-                .description(definition.definition())
+                .description(definition.instrumentDescription())
                 // Micrometer exports Timer values with unit "milliseconds" in this registry;
                 // the backend normalizes the long and abbreviated unit spellings 1:1.
                 .tags(toTags(key.tags()))

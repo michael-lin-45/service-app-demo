@@ -175,4 +175,21 @@ class MeterInstrumentContractTest {
                 .isNotEmpty();
         assertThat(timer.getId().getDescription()).isNotBlank();
     }
+
+    @Test
+    void sharedTokenInstrumentUsesOnePhysicalDescriptionForInputAndOutput() {
+        metrics.recordCatalogCounter("RUN-011", 11, "model", "qwen-max");
+        metrics.recordCatalogCounter("RUN-012", 7, "model", "qwen-max");
+
+        Map<String, Set<String>> descriptions = registry.getMeters().stream()
+                .map(Meter::getId)
+                .filter(id -> id.getName().equals("gen_ai.client.token.usage"))
+                .collect(Collectors.groupingBy(
+                        Meter.Id::getName,
+                        Collectors.mapping(id -> String.valueOf(id.getDescription()), Collectors.toSet())));
+
+        assertThat(descriptions.get("gen_ai.client.token.usage"))
+                .as("RUN-011/RUN-012 share one physical Instrument and must have one description")
+                .hasSize(1);
+    }
 }

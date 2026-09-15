@@ -118,6 +118,7 @@ public final class MetricCatalog {
             String canonicalMetricId,
             String displayName,
             String canonicalName,
+            String instrumentDescription,
             String dimension,
             String subDimension,
             String sourceSheet,
@@ -165,6 +166,7 @@ public final class MetricCatalog {
             canonicalMetricId = requireText(canonicalMetricId, "canonicalMetricId");
             displayName = requireText(displayName, "displayName");
             canonicalName = requireText(canonicalName, "canonicalName");
+            instrumentDescription = requireText(instrumentDescription, "instrumentDescription");
             dimension = requireText(dimension, "dimension");
             sourceSheet = requireText(sourceSheet, "sourceSheet");
             semanticType = java.util.Objects.requireNonNull(semanticType, "semanticType");
