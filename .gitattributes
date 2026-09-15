@@ -1,2 +1,9 @@
 /mvnw text eol=lf
 *.cmd text eol=crlf
+
+# ★ 0916 补：`.sh` 必须强制 LF。
+# 本仓库 `core.autocrlf=true`，缺这条时**每次 clone/checkout 都会把 .sh 写成 CRLF**，
+# 而 `scripts/deploy/*.sh` 是 `scp` 到 Linux 上 `sudo -n bash -l <file>` 执行的
+# ⇒ CRLF 会让 bash 当成 `\r` 参数报错（`bash -n` 直接失败），且本地不可复现。
+# 证据：`git ls-files --eol scripts/` 曾见 `scripts/check-state-writes.sh` 为 `w/crlf`。
+*.sh text eol=lf
