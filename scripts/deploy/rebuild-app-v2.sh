@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# /opt/bank/rebuild-app-v2.sh — 只重编译**主应用**并替换 jar + 重启 bank-app
+#
+# ── 为什么需要 v2（v1 = /opt/bank/rebuild-app.sh 的缺陷）─────────────────────
+#   pom 把构建输出改到 tmp/test/maven-targets/<module>/target-<时间戳>/，
+#   而 v1 用 `ls -dt "$SRC"/target*/mobile-ai-demo-*.jar` ⇒ 只会命中 0914 遗留的
+#   **旧布局**目录，于是把一个新构建**静默降级**成陈旧 jar。redeploy.sh v3.2 的
+#   注释里已记录同款事故：「0915 实测：把 12:06 的新 app jar 降级成 0914 的旧 jar」。
+#   v1 的兜底 `find "$SRC" -maxdepth 2` 也够不到真实输出路径（depth=4）⇒ 兜底同样失效。
+#   ⇒ v2 采用与 redeploy.sh v3.2 **逐字相同**的 find_jar()：只在真实输出根按 mtime
+#     取最新；找不到就大声告警并退回全树搜索，**绝不静默用旧构建**。
+#   另：v2 在换 jar 前后都打 sha256，若新旧一致会 WARN（防"改了没生效"被静默吞掉）。
+#
+# ── 与 redeploy.sh 的分工 ──────────────────────────────────────────────────
+#   redeploy.sh = 全套（git pull + build app + build obs + schema 迁移 + restart）。
+#   v2          = **只改主应用**（如 application.yml 的模型名/开关）时用：
+#                 不构建 obs、不动 obs jar、**不跑 schema 迁移** ⇒ 避免为一行配置
+#                 触发 obs-backend 停服 + 435MB 库备份 + 迁移这类重动作。
+#
+# 用法: sudo bash /opt/bank/rebuild-app-v2.sh [--no-restart]
+set -euo pipefail
+SRC=/opt/bank/src/mobile-ai-bank-demo
+A=/opt/bank/app/mobile-ai-demo.jar
+SKIP="-Dmaven.test.skip=true"
+DO_RESTART=1
+[ "${1:-}" = "--no-restart" ] && DO_RESTART=0
+
+[ -f /root/.m2/settings.xml ] || { mkdir -p /root/.m2; cp -f /home/appuser/.m2/settings.xml /root/.m2/settings.xml; }
+
+# ── 与 redeploy.sh v3.2 同款（勿"优化"成 ls -dt target*/）──────────────────
+find_jar() {   # $1 = find 的 -name 模式；stdout = 最新 jar 路径（可能为空）
+  local out
+  out=$(find "$SRC/tmp/test/maven-targets" -type f -name "$1" ! -name '*.original' \
+             -printf '%T@\t%p\n' 2>/dev/null | sort -rn | head -1 | cut -f2-)
+  if [ -z "$out" ]; then
+    echo "  WARN 在 $SRC/tmp/test/maven-targets 未找到 $1，退回全树搜索（可能命中旧布局残留！）" >&2
+    out=$(find "$SRC" -type f -name "$1" ! -name '*.original' \
+               -printf '%T@\t%p\n' 2>/dev/null | sort -rn | head -1 | cut -f2-)
+  fi
+  printf '%s' "$out"
+}
+
+echo "=== [1/6] 构建前事实（可追溯） ==="
+cd "$SRC"
+git log -1 --format='  HEAD = %h %ad %s' --date=iso
+echo "  git status 非空行数 = $(git status --porcelain | wc -l)"
+echo "  --- 源码 application.yml 的 model 行 ---"
+grep -nE '^\s*model:' src/main/resources/application.yml | sed 's/^/    /'
+OLDSUM="<无 jar>"
+[ -f "$A" ] && { echo "  --- 现存 jar ---"; ls -l --time-style=full-iso "$A"; \
+                 OLDSUM=$(sha256sum "$A" | cut -c1-16); echo "  旧 jar sha256(16) = $OLDSUM"; }
+
+echo "=== [2/6] 源码树属主修正（mvn 需写 target*） ==="
+chown -R root:root "$SRC" 2>/dev/null || true
+
+echo "=== [3/6] 依赖模块 install（仅当存在） ==="
+if [ -d "$SRC/mobile-bank-memory-starter" ]; then
+  cd "$SRC/mobile-bank-memory-starter"; mvn $SKIP install
+else
+  echo "  <无 mobile-bank-memory-starter，跳过>"
+fi
+
+echo "=== [4/6] 构建主应用 ==="
+cd "$SRC"; mvn $SKIP clean package
+J=$(find_jar 'mobile-ai-demo-*.jar')
+[ -n "$J" ] || { echo "ERR: app jar missing（真实输出根与全树都没找到）"; exit 3; }
+echo "  新构建产物 = $J"
+ls -l --time-style=full-iso "$J"
+NEWSUM=$(sha256sum "$J" | cut -c1-16)
+echo "  新 jar sha256(16) = $NEWSUM"
+if [ "$NEWSUM" = "$OLDSUM" ]; then
+  echo "  ★ WARN 新旧 jar 内容完全相同 —— 源码改动可能没进构建，务必核对！"
+fi
+# 反陈旧闸门：产物 mtime 必须晚于源码 application.yml 的 mtime
+if [ "$J" -ot "$SRC/src/main/resources/application.yml" ]; then
+  echo "  ★ ERR 构建产物比 application.yml 还旧 ⇒ 用的是陈旧构建，拒绝部署"; exit 4
+fi
+
+echo "=== [5/6] 换 jar ==="
+cp -f "$A" "$A.bak-prev" 2>/dev/null || true
+cp "$J" "$A"
+chown appuser:appuser "$A"
+ls -l --time-style=full-iso "$A"
+echo "  落位后 sha256(16) = $(sha256sum "$A" | cut -c1-16)  （须等于 $NEWSUM）"
+
+if [ "$DO_RESTART" = 1 ]; then
+  echo "=== [6/6] 重启 bank-app + 强就绪判据 ==="
+  systemctl restart bank-app
+  ok=0
+  for i in $(seq 1 40); do
+    sleep 3
+    code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' \
+                http://127.0.0.1:8080/actuator/health || true)
+    if [ "${code:-000}" = 200 ]; then echo "  第 $((i*3))s：/actuator/health=200"; ok=1; break; fi
+  done
+  if [ "$ok" != 1 ]; then
+    echo "ERR: 120s 内未就绪"; systemctl status bank-app --no-pager | tail -25; exit 5
+  fi
+  # ★ 禁用单次 200 判定（应用崩溃前有 ~16s 的假 200 窗口）⇒ 再等 20s 二次确认
+  sleep 20
+  echo "  MainPID=$(systemctl show -p MainPID --value bank-app)  NRestarts=$(systemctl show -p NRestarts --value bank-app)"
+  code2=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/actuator/health || true)
+  echo "  20s 二次确认：is-active=$(systemctl is-active bank-app)  health=${code2:-000}"
+  echo "  --- [ModelConfig] 实际生效值（铁证）---"
+  grep -oE '\[ModelConfig\] [a-zA-Z]+: baseUrl=[^,]+, model=[^ ]+' /opt/bank/logs/bank-app.log \
+    | sed -E 's/\[ModelConfig\] ([a-zA-Z]+): baseUrl=([^,]+), model=(.*)/    \1 = \3/' | tail -14
+fi
+echo REBUILD_APP_V2_OK
