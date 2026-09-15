@@ -1,0 +1,30 @@
+[Unit]
+Description=Mobile AI Bank Demo (Spring Boot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=appuser
+WorkingDirectory=/opt/bank/app
+EnvironmentFile=/opt/bank/app/.env
+# ── OTel Java Agent（0915 方案1：恢复云端 TraceID / 会话详情「查看本轮 Trace」）─────────
+# 以下 7 项必须与本地 observability/scripts/start-observability-stack.ps1 逐项对齐，勿凭记忆减项。
+# 诊断与逐项理由：docs/reviews/云端缺-OTel-Agent-导致-Trace按钮消失-诊断-0915.md §4.1
+# 回滚：/opt/bank/otel-agent.sh disable
+ExecStart=/usr/bin/java -Xms256m -Xmx512m -Dfile.encoding=UTF-8 \
+  -javaagent:/opt/bank/agent/opentelemetry-javaagent.jar \
+  -Dotel.service.name=mobile-ai-bank-agent \
+  -Dotel.exporter.otlp.protocol=http/protobuf \
+  -Dotel.exporter.otlp.endpoint=http://127.0.0.1:4318 \
+  -Dotel.metrics.exporter=otlp \
+  -Dotel.logs.exporter=otlp \
+  -Dotel.instrumentation.runtime-telemetry.enabled=false \
+  -jar /opt/bank/app/mobile-ai-demo.jar
+SuccessExitStatus=143
+Restart=always
+RestartSec=5
+StandardOutput=append:/opt/bank/logs/bank-app.log
+StandardError=append:/opt/bank/logs/bank-app.log
+
+[Install]
+WantedBy=multi-user.target

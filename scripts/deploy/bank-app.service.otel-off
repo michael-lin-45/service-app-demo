@@ -1,0 +1,18 @@
+[Unit]
+Description=Mobile AI Bank Demo (Spring Boot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=appuser
+WorkingDirectory=/opt/bank/app
+EnvironmentFile=/opt/bank/app/.env
+ExecStart=/usr/bin/java -Xms256m -Xmx512m -Dfile.encoding=UTF-8 -jar /opt/bank/app/mobile-ai-demo.jar
+SuccessExitStatus=143
+Restart=always
+RestartSec=5
+StandardOutput=append:/opt/bank/logs/bank-app.log
+StandardError=append:/opt/bank/logs/bank-app.log
+
+[Install]
+WantedBy=multi-user.target
