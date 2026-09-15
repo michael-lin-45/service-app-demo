@@ -92,8 +92,12 @@ public class ChatService implements DomainHandler {
             return Flux.just(StreamChunk.complete("CHAT", content));
 
         } catch (Exception e) {
-            log.error("[ChatService] Error handling chat: errorType={}",
-                    e.getClass().getSimpleName());
+            // ★ 0916 补：原来只打 errorType，provider 返回的 4xx 报文被整段丢弃 ——
+            //   于是「思考型模型（如 qwen3-14b）在**非流式**调用下必须 enable_thinking=false」
+            //   这类自带解释的错因完全不可见，排障只能靠盲试。
+            //   末位传 e 让 slf4j 打印完整因果链（含 provider 的 error.message）。
+            log.error("[ChatService] Error handling chat: errorType={}, message={}",
+                    e.getClass().getSimpleName(), e.getMessage(), e);
             return Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试")
                     .withOutcome("error", "UPSTREAM_ERROR"));
         }
