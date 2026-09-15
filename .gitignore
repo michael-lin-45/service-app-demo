@@ -94,7 +94,10 @@ observability/**/data/
 playwright-report/
 test-results/
 .playwright/
-/.playwright-cli/
+# ★ 0915 修正：原为 `/.playwright-cli/`，带前导斜杠 ⇒ **只匹配仓库根**，
+# 盖不到 observability/frontend/.playwright-cli/ ⇒ 那 7 张 CLI 时间戳截图被误入库。
+# 去掉前导斜杠后匹配任意层级（同时仍覆盖根级）。
+.playwright-cli/
 /observability/frontend/playwright-report/
 /observability/frontend/.pw-test-results/
 
@@ -195,6 +198,11 @@ docs/specs/指标讨论过程稿/
 /tmp/
 /tmp/debug/
 /tmp/test/
+# ★ 0915 补：上面三条带前导斜杠 ⇒ 只匹配仓库根，盖不到深层 tmp。
+# 后果：observability/backend/tmp/debug/dbcopy/observability.mv.db（H2 空壳）
+# 于 0911 被误入库。显式列出深层路径，比改成不带斜杠的 `tmp/` 更精准
+# （避免连带忽略掉未来某个真叫 tmp 的源码目录）。
+observability/backend/tmp/
 
 ############################################################
 # 本机/非本任务交付物（整改提交不纳入）
