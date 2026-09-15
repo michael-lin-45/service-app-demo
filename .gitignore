@@ -66,6 +66,15 @@ tmp_body.json
 ### Observability frontend generated artifacts ###
 /observability/frontend/node_modules/
 /observability/frontend/dist/
+
+# ★ 0915 补：**带后缀的构建产物备份目录**（如 dist.bak-0915-fontfix/）。
+# 上面两条 `/dist/`、`/observability/frontend/dist/` 只匹配名字**恰好等于 dist** 的目录，
+# 改名后的备份目录会整个漏网 —— 0915 就曾把 `dist.bak-0915-fontfix/` 误入库、需手工清理。
+# 去掉前导斜杠 ⇒ 匹配任意层级（前端产物既可能在仓库根，也可能在子模块下）。
+dist.bak-*/
+dist.old-*/
+dist-bak-*/
+
 /observability/frontend/.design/screenshots/
 
 ############################################################
