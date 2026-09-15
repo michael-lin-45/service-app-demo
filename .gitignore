@@ -94,6 +94,7 @@ observability/**/data/
 playwright-report/
 test-results/
 .playwright/
+/.playwright-cli/
 /observability/frontend/playwright-report/
 /observability/frontend/.pw-test-results/
 
@@ -122,8 +123,8 @@ observability/backend/TraceDiag.class
 
 ############################################################
 # Maven 构建历史快照目录（target-YYYYMMDD-HHMMSS）
-# 本地排障/备份时手工复制出来的构建产物，非源码、体量大
-# （dev-obs 分支当前累积 34 个目录、约 96MB）。
+# 当前 POM 已将时间戳构建产物写入 tmp/test/maven-targets；以下规则保留，
+# 用于兼容旧版本 POM、命令行覆盖 -Dproject.build.directory 和历史残留。
 # 注意：常规 target/ 已被上面的 target/ 规则覆盖，此处只补时间戳副本。
 ############################################################
 /target-*/
