@@ -239,6 +239,15 @@ TEST_CASES.xlsx
 ############################################################
 scripts/wealth/db/*.db
 
+# ★ 0916 例外：`customer_risk.db` 是理财购买／风险评估脚本的**唯一真值源**
+#   （`scripts/wealth/db_helper.py` → `<scripts/wealth>/db/customer_risk.db`，
+#     内含 customer / customer_risk_assessment / fund_product / suitability_rule 等表）。
+#   它被忽略 ⇒ `git pull` 永远带不到云端 ⇒ 云端脚本必然
+#   `{"success": false, "error": {"code":"SCRIPT_ERROR","message":"no such table: customer"}}`
+#   ⇒ 购买流程恒返回「风险评估状态查询失败」。故放开入库。
+#   ★ 配套：`.gitattributes` 已把 `*.db` 标记为 `-text`，防止 autocrlf 写坏二进制。
+!scripts/wealth/db/customer_risk.db
+
 ############################################################
 # 以下为「保留」清单（不忽略，需提交）：
 #   package.json / package-lock.json          —— 依赖声明

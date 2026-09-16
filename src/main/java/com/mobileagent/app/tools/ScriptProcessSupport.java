@@ -1,8 +1,10 @@
 package com.mobileagent.app.tools;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,6 +20,23 @@ public final class ScriptProcessSupport {
 
     static final int MAX_OUTPUT_CHARS = 256 * 1024;
 
+    // ── 解释器解析（0916）────────────────────────────────────────────
+    /**
+     * 解释器候选顺序：Linux 镜像通常只有 {@code python3}，Windows / Git-Bash 通常只有 {@code python}。
+     * 顺序即优先级，第一个在 PATH 上命中者胜出。
+     */
+    private static final List<String> INTERPRETER_CANDIDATES = List.of("python3", "python");
+
+    private static volatile String interpreterCache;
+
+    // ── 脚本根目录解析（0916）────────────────────────────────────────
+    /** 显式覆盖用系统属性（{@code -Dapp.project-root=…}）。 */
+    public static final String PROJECT_ROOT_PROPERTY = "app.project-root";
+    /** 显式覆盖用环境变量（systemd {@code Environment=} 可设）。 */
+    private static final String PROJECT_ROOT_ENV = "APP_PROJECT_ROOT";
+    /** 从 jar / classes 位置向上回溯的最大层数。 */
+    private static final int ROOT_SEARCH_DEPTH = 4;
+
     public static final class RejectedException extends RuntimeException {
         public RejectedException(String message) {
             super(message);
@@ -28,6 +47,147 @@ public final class ScriptProcessSupport {
     }
 
     private ScriptProcessSupport() {
+    }
+
+    /**
+     * 解析可用的 python 解释器名（作为 argv[0]）。
+     *
+     * <p>★ 0916 修：原先 {@link #pythonArgv} 硬编码 {@code "python"}，而云端镜像只有
+     * {@code /usr/bin/python3}（{@code command -v python} 为空）⇒ {@code ProcessBuilder.start()}
+     * 抛 {@code Cannot run program "python": error=2}；偏偏这条 ERROR 又会被
+     * RedactingLogFilter 整条 DENY（rendered 里含 {@code  error=2}）
+     * ⇒ 外部症状是「脚本节点 2~4ms 就 FAILED、日志里零原因」。
+     *
+     * <p>结果按候选顺序缓存（进程内解释器不会变），避免每次执行都扫 PATH。
+     */
+    public static String resolvePythonInterpreter() {
+        String cached = interpreterCache;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (ScriptProcessSupport.class) {
+            if (interpreterCache == null) {
+                interpreterCache = pickInterpreter();
+            }
+            return interpreterCache;
+        }
+    }
+
+    private static String pickInterpreter() {
+        for (String candidate : INTERPRETER_CANDIDATES) {
+            if (isOnPath(candidate)) {
+                return candidate;
+            }
+        }
+        // 两者都不在 PATH：返回首选，让 ProcessBuilder 抛出真实错误，
+        // 不要在这里静默改写语义（否则失败原因会从「找不到解释器」变成更难查的别的东西）。
+        return INTERPRETER_CANDIDATES.get(0);
+    }
+
+    private static boolean isOnPath(String executable) {
+        String path = System.getenv("PATH");
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        String[] suffixes = isWindows()
+                ? new String[]{"", ".exe", ".cmd", ".bat"}
+                : new String[]{""};
+        for (String dir : path.split(File.pathSeparator)) {
+            if (dir.isBlank()) {
+                continue;
+            }
+            for (String suffix : suffixes) {
+                try {
+                    Path candidate = Path.of(dir, executable + suffix);
+                    // 0 字节的「命中」要排除：Windows 上 %LOCALAPPDATA%\Microsoft\WindowsApps
+                    // 下的 python3.exe 就是这种应用商店别名存根，存在但不可用
+                    // ⇒ 若只判存在性，会优先选中一个跑不起来的解释器，比原来的报错更难查。
+                    if (Files.isRegularFile(candidate) && Files.size(candidate) > 0) {
+                        return true;
+                    }
+                } catch (RuntimeException | IOException ignored) {
+                    // 非法 PATH 片段（含通配符等）或读不到属性：跳过，不影响其它目录
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    }
+
+    /**
+     * 解析「脚本根目录」——即包含 {@code scripts/} 的那一层。
+     *
+     * <p>★ 0916 修：原先三处调用点都直接用 {@code System.getProperty("user.dir")}。
+     * 云端 systemd 是 {@code WorkingDirectory=/opt/bank/app}，而源码里的 {@code scripts/}
+     * 在 {@code /opt/bank/src/mobile-ai-bank-demo/scripts} ⇒ 根目录压根不对；更糟的是
+     * {@link #resolveUnderScripts} 对<b>不存在</b>的路径只做词法归一、不报错，
+     * 于是把不存在的路径原样交给 python。
+     *
+     * <p>优先级：
+     * <ol>
+     *   <li>{@code -Dapp.project-root} / {@code APP_PROJECT_ROOT}（部署可显式指定）</li>
+     *   <li>{@code user.dir}（本地开发：cwd 即仓库根）</li>
+     *   <li>jar / classes 所在目录及其祖先，最多回溯 {@value #ROOT_SEARCH_DEPTH} 层
+     *       （服务 {@code java -jar} 部署：jar 旁放 {@code scripts/} 软链即可命中）</li>
+     * </ol>
+     * 全部落空时返回 {@code user.dir}（保持旧行为，让失败暴露在调用方）。
+     *
+     * <p>不做缓存：仅在三处配置构造时调用，缓存反而会在测试间串味。
+     */
+    public static Path resolveProjectRoot() {
+        Path fallback = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
+
+        String override = System.getProperty(PROJECT_ROOT_PROPERTY);
+        if (override == null || override.isBlank()) {
+            override = System.getenv(PROJECT_ROOT_ENV);
+        }
+        if (override != null && !override.isBlank()) {
+            Path candidate = Path.of(override.trim());
+            if (hasScriptsDir(candidate)) {
+                return candidate.toAbsolutePath().normalize();
+            }
+        }
+
+        if (hasScriptsDir(fallback)) {
+            return fallback;
+        }
+
+        for (Path base : codeSourceBases()) {
+            Path cursor = base;
+            for (int depth = 0; depth <= ROOT_SEARCH_DEPTH && cursor != null; depth++) {
+                if (hasScriptsDir(cursor)) {
+                    return cursor.toAbsolutePath().normalize();
+                }
+                cursor = cursor.getParent();
+            }
+        }
+        return fallback;
+    }
+
+    /** 取本类所在 jar（或 classes 目录）的位置，作为回溯起点。 */
+    private static List<Path> codeSourceBases() {
+        List<Path> bases = new ArrayList<>();
+        try {
+            URL location = ScriptProcessSupport.class.getProtectionDomain()
+                    .getCodeSource().getLocation();
+            if (location != null) {
+                Path path = Path.of(location.toURI());
+                Path base = Files.isDirectory(path) ? path : path.getParent();
+                if (base != null) {
+                    bases.add(base);
+                }
+            }
+        } catch (Exception ignored) {
+            // 自定义 ClassLoader / 非 file: 协议取不到位置：退化为只用 user.dir
+        }
+        return bases;
+    }
+
+    private static boolean hasScriptsDir(Path root) {
+        return root != null && Files.isDirectory(root.resolve("scripts"));
     }
 
     public static List<String> parsePythonCommand(String command, Path projectRoot) {
@@ -55,7 +215,9 @@ public final class ScriptProcessSupport {
         }
         Path script = resolveUnderScripts(parts[1], projectRoot);
         List<String> argv = new ArrayList<>();
-        argv.add(interpreter);
+        // ① 校验仍按「命令必须以 python/python3 开头」；② 真正落地的解释器取本机可用者
+        // （LLM 只表达「用 python 跑」，选哪个二进制是运行时的事）。
+        argv.add(resolvePythonInterpreter());
         argv.add(script.toString());
         for (int i = 2; i < parts.length; i++) {
             rejectUnsafeArg(parts[i], projectRoot);
@@ -67,7 +229,7 @@ public final class ScriptProcessSupport {
     public static List<String> pythonArgv(String scriptPath, String[] args, Path projectRoot) {
         Path script = resolveUnderScripts(scriptPath, projectRoot);
         List<String> argv = new ArrayList<>();
-        argv.add("python");
+        argv.add(resolvePythonInterpreter());
         argv.add(script.toString());
         if (args != null) {
             for (String arg : args) {

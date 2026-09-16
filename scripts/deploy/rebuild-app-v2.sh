@@ -76,6 +76,67 @@ if [ "$J" -ot "$SRC/src/main/resources/application.yml" ]; then
   echo "  ★ ERR 构建产物比 application.yml 还旧 ⇒ 用的是陈旧构建，拒绝部署"; exit 4
 fi
 
+echo "=== [4.5/6] 脚本根目录 + 风险库就位（jar 旁必须有 scripts/） ==="
+# 为什么要在产物目录建软链（0916）：
+#   `ScriptProcessSupport.resolveProjectRoot()` 的第三优先级是「jar 所在目录及其祖先」，
+#   而云端 systemd 是 WorkingDirectory=/opt/bank/app ⇒ jar 就在 /opt/bank/app，
+#   但源码树与产物目录分离（scripts/ 只在 $SRC 下）⇒ 不建软链就解析不到。
+#   指向 src 树而非拷一份：`git pull` 后脚本自动最新，避免"两份脚本漂移"。
+#   `resolveUnderScripts()` 的逃逸检查仍会通过 —— scripts 根与 resolved 文件的
+#   `toRealPath()` 都落在同一个真实目录下（已核对该实现）。
+APP_DIR=$(dirname "$A")
+SRC_SCRIPTS="$SRC/scripts"
+if [ -d "$SRC_SCRIPTS" ]; then
+  if [ -L "$APP_DIR/scripts" ]; then
+    echo "  已存在软链：$APP_DIR/scripts -> $(readlink "$APP_DIR/scripts")"
+  elif [ -d "$APP_DIR/scripts" ]; then
+    echo "  WARN $APP_DIR/scripts 是实体目录（非软链）——保留不动，但脚本可能不是最新"
+  else
+    ln -s "$SRC_SCRIPTS" "$APP_DIR/scripts"
+    echo "  已创建软链：$APP_DIR/scripts -> $SRC_SCRIPTS"
+  fi
+  if [ -f "$APP_DIR/scripts/wealth/FUND_PURCHASE/fund_purchase.py" ]; then
+    echo "  OK fund_purchase.py 可达"
+  else
+    echo "  ★ ERR fund_purchase.py 不可达 ⇒ 理财购买/风险评估仍会失败"
+  fi
+else
+  echo "  ★ WARN 源码树缺少 $SRC_SCRIPTS（预期之外，请检查 git pull）"
+fi
+# Python 解释器（`resolvePythonInterpreter()` 按 python3 → python 取第一个可用者）
+echo "  解释器候选：python3=$(command -v python3 || echo '缺')  python=$(command -v python || echo '缺')"
+# 风险库：缺表与缺文件在 SQLite 下都表现为 "no such table"，所以两者都查
+RISK_DB="$APP_DIR/scripts/wealth/db/customer_risk.db"
+if [ -s "$RISK_DB" ]; then
+  echo "  风险库 $RISK_DB = $(stat -c%s "$RISK_DB") B"
+  python3 - "$RISK_DB" <<'PYEOF' || echo "  ★ WARN 风险库自检失败"
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+need = {"customer", "customer_risk_assessment", "fund_product", "suitability_rule"}
+missing = sorted(need - tables)
+if missing:
+    print("  ★ ERR 风险库缺表: %s" % missing)
+    sys.exit(1)
+cust = conn.execute("SELECT COUNT(*) FROM customer").fetchone()[0]
+fund = conn.execute("SELECT COUNT(*) FROM fund_product").fetchone()[0]
+print("  OK 风险库自检通过：customer=%d fund_product=%d" % (cust, fund))
+PYEOF
+else
+  echo "  ★ ERR 风险库缺失或 0 字节：$RISK_DB"
+  echo "        （SQLite 会把它当空库 ⇒ 脚本报 no such table: customer，而不是 no such file）"
+fi
+# 风险库是「种子 + 运行时会被改写」：入库只为让云端第一次拿到数据，但脚本会写它
+# （UPDATE customer_risk_assessment …）。不告诉 git 忽略本地改动的话，**下一次
+# `git pull` 会以 "Your local changes … would be overwritten" 直接失败**，
+# 在 redeploy.sh 里表现为「部署莫名失败」。故标记 skip-worktree（仅影响状态跟踪，
+# 不改变文件内容；日后若要主动更新该库，先 `git update-index --no-skip-worktree`）。
+if git -C "$SRC" ls-files --error-unmatch scripts/wealth/db/customer_risk.db >/dev/null 2>&1; then
+  if git -C "$SRC" update-index --skip-worktree scripts/wealth/db/customer_risk.db 2>/dev/null; then
+    echo "  已标记 skip-worktree: scripts/wealth/db/customer_risk.db"
+  fi
+fi
+
 echo "=== [5/6] 换 jar ==="
 cp -f "$A" "$A.bak-prev" 2>/dev/null || true
 cp "$J" "$A"

@@ -25,6 +25,7 @@ import com.mobileagent.app.orchestration.tool.L2GraphTool;
 import com.mobileagent.app.orchestration.tool.MemoryQueryTool;
 import com.mobileagent.app.orchestration.tool.OrchestrationStateAccessor;
 import com.mobileagent.app.tools.ExecuteScriptTool;
+import com.mobileagent.app.tools.ScriptProcessSupport;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.tool.ToolCallback;
@@ -305,7 +306,8 @@ public class OrchAgentConfig {
                 // 3.5 为 Skill agent 添加 ask_user + execute_script 工具
                 if (hasSkills) {
                     allTools.add(new AskUserTool(stateAccessor, sinkRegistry));
-                    allTools.add(new ExecuteScriptTool(System.getProperty("user.dir")));
+                    allTools.add(new ExecuteScriptTool(
+                            ScriptProcessSupport.resolveProjectRoot().toString()));
                     log.info("[OrchAgentConfig] Added AskUserTool + ExecuteScriptTool for Skill agent: {}", def.getName());
                 }
 

@@ -10,6 +10,7 @@ import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
+import com.mobileagent.app.tools.ScriptProcessSupport;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -277,7 +278,8 @@ public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
         if (customerId == null || customerId.isEmpty()) customerId = "沈砚";
 
         String scriptPath = "scripts/wealth/FUND_PURCHASE/fund_purchase.py";
-        ScriptExecutor scriptExecutor = new ScriptExecutor(System.getProperty("user.dir"));
+        ScriptExecutor scriptExecutor = new ScriptExecutor(
+                ScriptProcessSupport.resolveProjectRoot().toString());
         Map<String, Object> scoringResult = RiskAssessmentSubgraphBuilder.scoreRisk(
                 state, scriptExecutor, scriptPath, customerId);
 

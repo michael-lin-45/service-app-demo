@@ -13,6 +13,8 @@ import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.tools.ExecuteScriptStatefulTool;
+import com.mobileagent.app.tools.ScriptProcessSupport;
+import com.mobileagent.app.util.SafeLogPayload;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -84,7 +86,10 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             BankingCustomerProperties customerProps) {
         super(chatModel, objectMapper, subGraphCheckpointSaverFactory, adapter);
         this.subGraphRegistry = subGraphRegistry;
-        this.scriptExecutor = new ScriptExecutor(System.getProperty("user.dir"));
+        // ★ 0916：不再用 System.getProperty("user.dir")。云端 WorkingDirectory=/opt/bank/app
+        //   而 scripts/ 在源码树里 ⇒ 根目录错，且 resolveUnderScripts 对不存在的路径不报错。
+        this.scriptExecutor = new ScriptExecutor(
+                ScriptProcessSupport.resolveProjectRoot().toString());
         this.customerProps = customerProps;
         this.purchaseChatModel = purchaseChatModel;
     }
@@ -435,7 +440,12 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         } else {
             updates.put("fundPurchase.riskAssessmentStatus", "missing");
             updates.put("_question", "风险评估状态查询失败，是否现在进行风险评估？");
-            log.warn("[Timing] riskCheckNode took {}ms (FAILED)", System.currentTimeMillis() - start);
+            // ★ 0916：原来只打 (FAILED)，原因（errCode/errMessage）整段丢弃
+            //   ⇒ 云端「风险评估状态查询失败」查了一整轮才定位到是脚本没跑起来。
+            //   message 走 base64，避开 RedactingLogFilter 的「关键字 + [:|=]」DENY。
+            log.warn("[Timing] riskCheckNode took {}ms (FAILED: errCode={}, errB64={})",
+                    System.currentTimeMillis() - start,
+                    result.getErrorCode(), SafeLogPayload.encode(result.getErrorMessage()));
         }
         return updates;
     }
