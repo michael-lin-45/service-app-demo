@@ -76,7 +76,7 @@ if [ "$J" -ot "$SRC/src/main/resources/application.yml" ]; then
   echo "  ★ ERR 构建产物比 application.yml 还旧 ⇒ 用的是陈旧构建，拒绝部署"; exit 4
 fi
 
-echo "=== [4.5/6] 脚本根目录 + 风险库就位（jar 旁必须有 scripts/） ==="
+echo "=== [4.5/6] 脚本根目录 + 技能目录 + 风险库就位（jar 旁必须有 scripts/ 与 skills/） ==="
 # 为什么要在产物目录建软链（0916）：
 #   `ScriptProcessSupport.resolveProjectRoot()` 的第三优先级是「jar 所在目录及其祖先」，
 #   而云端 systemd 是 WorkingDirectory=/opt/bank/app ⇒ jar 就在 /opt/bank/app，
@@ -84,8 +84,23 @@ echo "=== [4.5/6] 脚本根目录 + 风险库就位（jar 旁必须有 scripts/�
 #   指向 src 树而非拷一份：`git pull` 后脚本自动最新，避免"两份脚本漂移"。
 #   `resolveUnderScripts()` 的逃逸检查仍会通过 —— scripts 根与 resolved 文件的
 #   `toRealPath()` 都落在同一个真实目录下（已核对该实现）。
+#
+# 为什么 skills/ 同样要软链（0916 实测，与 scripts 同源的第二个受害者）：
+#   以下 4 处都拿**裸相对路径**去解析（相对 JVM 的 user.dir，云端 = /opt/bank/app）：
+#     1) WealthRecommendGraphConfig.SKILL_PATH = "skills/wealth/domain/wealth-recommend/SKILL.md"
+#        （→ SkillParamParser.parse(Path.of(SKILL_PATH))，失败即 paramDefs 为空）
+#     2) WealthPurchaseGraphConfig.SKILLS_DIRECTORY = "skills/wealth/FUND_PURCHASE"
+#        （→ ReactAgent .projectSkillsDirectory(...)）
+#     3) application.yml:392  directory: skills/bill
+#     4) application.yml:438  directory: skills/wealth/domain
+#   缺软链的实测后果（修复前 14 次启动）：`SkillParamParser Failed to read` ×14、
+#   `[WealthRecommendGraph] No params parsed from SKILL.md!` ×14、`Loaded N param defs` **0 次**
+#   ⇒ 理财推荐无法按 SKILL.md 追问 riskLevel/investGoal（功能静默残废，不报错）。
+#   补链后：`Loaded 2 param defs from SKILL.md: [riskLevel, investGoal]`，链路实测通过。
+#   注：本次未改 Java/yml（保持最小改动面），软链一处即覆盖上述 4 个使用点。
 APP_DIR=$(dirname "$A")
 SRC_SCRIPTS="$SRC/scripts"
+SRC_SKILLS="$SRC/skills"
 if [ -d "$SRC_SCRIPTS" ]; then
   if [ -L "$APP_DIR/scripts" ]; then
     echo "  已存在软链：$APP_DIR/scripts -> $(readlink "$APP_DIR/scripts")"
@@ -102,6 +117,27 @@ if [ -d "$SRC_SCRIPTS" ]; then
   fi
 else
   echo "  ★ WARN 源码树缺少 $SRC_SCRIPTS（预期之外，请检查 git pull）"
+fi
+# ── skills/ 软链（同上理由；上面注释里的 4 个裸相对路径使用点共用）──────
+if [ -d "$SRC_SKILLS" ]; then
+  if [ -L "$APP_DIR/skills" ]; then
+    echo "  已存在软链：$APP_DIR/skills -> $(readlink "$APP_DIR/skills")"
+  elif [ -d "$APP_DIR/skills" ]; then
+    echo "  WARN $APP_DIR/skills 是实体目录（非软链）——保留不动，但技能内容可能不是最新"
+  else
+    ln -s "$SRC_SKILLS" "$APP_DIR/skills"
+    echo "  已创建软链：$APP_DIR/skills -> $SRC_SKILLS"
+  fi
+  # 两个代表性 SKILL.md：理财推荐的参数定义源 + 理财购买的子技能
+  for probe in "wealth/domain/wealth-recommend/SKILL.md" "wealth/FUND_PURCHASE/assembly/SKILL.md"; do
+    if [ -f "$APP_DIR/skills/$probe" ]; then
+      echo "  OK skills/$probe 可达"
+    else
+      echo "  ★ ERR skills/$probe 不可达 ⇒ 理财推荐参数解析/理财购买子技能可能失效"
+    fi
+  done
+else
+  echo "  ★ WARN 源码树缺少 $SRC_SKILLS（预期之外，请检查 git pull）"
 fi
 # Python 解释器（`resolvePythonInterpreter()` 按 python3 → python 取第一个可用者）
 echo "  解释器候选：python3=$(command -v python3 || echo '缺')  python=$(command -v python || echo '缺')"
