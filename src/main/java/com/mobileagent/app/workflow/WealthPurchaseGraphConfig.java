@@ -23,6 +23,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.math.BigDecimal;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -577,9 +578,21 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         String amount = getStringValue(state, "fundPurchase.amount");
         Map<String, Object> result = new HashMap<>();
         if (amount == null || amount.isEmpty()) {
-            result.put("_question", "请问您要购买多少金额？");
+            result.put("_question", amountQuestion(getStringValue(state, "fundPurchase.minAmount")));
         }
         return result;
+    }
+
+    static String amountQuestion(String minAmount) {
+        if (minAmount == null || minAmount.isBlank()) {
+            return "请问您要购买多少金额？";
+        }
+        try {
+            String formatted = new BigDecimal(minAmount.trim()).stripTrailingZeros().toPlainString();
+            return "请问您要购买多少金额？（起购金额" + formatted + "元）";
+        } catch (NumberFormatException ignored) {
+            return "请问您要购买多少金额？";
+        }
     }
 
     private Map<String, Object> askAmountLogic(OverAllState state) {

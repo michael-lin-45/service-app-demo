@@ -170,8 +170,9 @@ public class TransferGraphConfig extends AbstractGraphConfig {
 
         try {
             Map<String, Object> extracted = callExtractModel(userInput);
+            if (extracted == null) extracted = Map.of();
             String receiver = (String) extracted.get("transfer.receiver");
-            if (receiver != null && !receiver.isEmpty()) {
+            if (receiver != null && !receiver.isBlank()) {
                 result.put("transfer.receiver", receiver);
                 log.info("[TransferGraph.askReceiver] Extracted receiver={}", receiver);
             }
@@ -187,6 +188,17 @@ public class TransferGraphConfig extends AbstractGraphConfig {
             }
         } catch (Exception e) {
             log.error("[TransferGraph.askReceiver] Extraction failed", e);
+        }
+
+        // A direct answer to this question is already semantically a receiver.
+        // Keep the model as the primary extractor, but do not lose short names
+        // such as "小白" when it returns null or throws.
+        if (!result.containsKey("transfer.receiver")) {
+            String fallbackReceiver = TransferReceiverParser.fromDirectAnswer(userInput);
+            if (fallbackReceiver != null) {
+                result.put("transfer.receiver", fallbackReceiver);
+                log.info("[TransferGraph.askReceiver] Deterministic receiver fallback={}", fallbackReceiver);
+            }
         }
         result.put("_latestUserInput", "");
         return result;

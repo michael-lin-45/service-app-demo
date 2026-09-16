@@ -9,6 +9,7 @@ import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.router.subgraph.SubGraphRouter;
 import com.mobileagent.app.execution.GraphExecutionEngine;
 import com.mobileagent.app.util.TemplateUtils;
+import com.mobileagent.app.workflow.TransferReceiverParser;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.Message;
 import reactor.core.publisher.Flux;
@@ -131,6 +132,17 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
     private Flux<StreamChunk> handleWithLastQuestion(String sessionId, String userInput,
                                                        ActiveAgentInfo ownActive) {
         String currentAgent = ownActive.getIntent();
+
+        // A short receiver answer such as "小白" is easy for the generic L1
+        // context model to mistake for a new intention. When the active
+        // transfer graph is explicitly asking for a receiver, route a safe
+        // direct-answer candidate back to that graph deterministically.
+        if (isDeterministicTransferReceiverAnswer(currentAgent, ownActive.getLastQuestion(), userInput)) {
+            log.info("[{}] Direct receiver answer → FOLLOW: inputChars={}", logTag,
+                    userInput == null ? 0 : userInput.length());
+            return resumeActiveAgent(sessionId, userInput, ownActive);
+        }
+
         List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId, userInput);
 
         RoutingResult phase1 = contextRouter.route(sessionId, userInput,
@@ -169,6 +181,14 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
         if (upgraded != null) return upgraded;
 
         return handleSwitchNew(sessionId, phase2.getRewrittenInput() != null ? phase2.getRewrittenInput() : userInput);
+    }
+
+    private boolean isDeterministicTransferReceiverAnswer(String currentAgent,
+                                                            String lastQuestion,
+                                                            String userInput) {
+        return intent.equals(currentAgent)
+                && TransferReceiverParser.isDirectAnswerToReceiverQuestion(
+                        currentAgent, lastQuestion, userInput);
     }
 
     private Flux<StreamChunk> handleNewIntention(String sessionId, String userInput) {

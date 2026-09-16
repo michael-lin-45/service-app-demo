@@ -57,37 +57,37 @@ models:
   param-extract:
     base-url: ${PARAM_EXTRACT_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # L2 参数提取模型API地址
     api-key: ${PARAM_EXTRACT_API_KEY:}                # L2 参数提取模型API密钥
-    model: ${PARAM_EXTRACT_MODEL:qwen3-14b}                                               # L2 参数提取模型名称
+    model: ${PARAM_EXTRACT_MODEL:qwen3.6-27b}                                               # L2 参数提取模型名称
   # L1 闲聊 - 默认复用context配置(可改为32B+模型)
   chat:
     base-url: ${CHAT_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}       # 闲聊模型API地址
     api-key: ${CHAT_API_KEY:}                     # 闲聊模型API密钥
-    model: ${CHAT_MODEL:qwen3-14b}                                                   # 闲聊模型名称(可用更快的turbo)
+    model: ${CHAT_MODEL:qwen3.6-27b}                                                   # 闲聊模型名称(可用更快的turbo)
   # L2 理财产品解读 - 流式输出，需要较好的模型生成高质量解读内容
   wealth-interpret:
     base-url: ${WEALTH_INTERPRET_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 理财解读模型API地址
     api-key: ${WEALTH_INTERPRET_API_KEY:}                # 理财解读模型API密钥
-    model: ${WEALTH_INTERPRET_MODEL:qwen3-14b}                                               # 理财解读模型名称
+    model: ${WEALTH_INTERPRET_MODEL:qwen3.6-27b}                                               # 理财解读模型名称
   # L2 理财产品购买 - ReactAgent Skill 节点使用，需要强指令遵循能力（多步工具调用 + l2_ask_user）
   wealth-purchase:
     base-url: ${WEALTH_PURCHASE_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 理财购买模型API地址
     api-key: ${WEALTH_PURCHASE_API_KEY:}                # 理财购买模型API密钥
-    model: ${WEALTH_PURCHASE_MODEL:qwen3-14b}                                             # 理财购买模型名称
+    model: ${WEALTH_PURCHASE_MODEL:qwen3.6-27b}                                             # 理财购买模型名称
   # Orchestration Planner模型 - 多意图规划需要较强的推理能力
   orch-planner:
     base-url: ${ORCH_PLANNER_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 编排规划模型API地址
     api-key: ${ORCH_PLANNER_API_KEY:}                # 编排规划模型API密钥
-    model: ${ORCH_PLANNER_MODEL:qwen3-14b}                                               # 编排规划模型名称
+    model: ${ORCH_PLANNER_MODEL:qwen3.6-27b}                                               # 编排规划模型名称
   # Orchestration Agent模型 - 域Agent和SummaryAgent使用
   orch:
     base-url: ${ORCH_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 编排Agent模型API地址
     api-key: ${ORCH_API_KEY:}                # 编排Agent模型API密钥
-    model: ${ORCH_MODEL:qwen3-14b}                                               # 编排Agent模型名称
+    model: ${ORCH_MODEL:qwen3.6-27b}                                               # 编排Agent模型名称
   # Decompose模型 - WAITING_USER时拆解用户输入为操作列表,需要强理解能力
   decompose:
     base-url: ${DECOMPOSE_BASE_URL:https://ws-et7odty5cdhpdj1l.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 拆解模型API地址
     api-key: ${DECOMPOSE_API_KEY:}                # 拆解模型API密钥
-    model: ${DECOMPOSE_MODEL:qwen3-14b}                                       # 拆解模型名称
+    model: ${DECOMPOSE_MODEL:qwen3.6-27b}                                       # 拆解模型名称
   # RAG 文本嵌入模型 - 理财解读知识检索（设计 v1.1 §4.1）
   # 默认复用理财解读的兼容模式 BASE_URL 与 API Key，可用 RAG_EMBEDDING_* 独立覆盖
   rag-embedding:

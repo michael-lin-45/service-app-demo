@@ -21,6 +21,20 @@ def load_init_db():
 
 
 class WealthProductSeedTest(unittest.TestCase):
+    def test_wanlibao_stable_variant_is_seeded_with_ten_thousand_minimum(self):
+        module = load_init_db()
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp" / "test") as temp_dir:
+            database = Path(temp_dir) / "customer_risk.db"
+            with contextlib.redirect_stdout(io.StringIO()):
+                module.init_db(database)
+            with contextlib.closing(sqlite3.connect(database)) as connection:
+                row = connection.execute(
+                    "SELECT fund_code, min_amount, is_on_sale FROM fund_product WHERE fund_code = ?",
+                    ("WLB-WJ",),
+                ).fetchone()
+
+        self.assertEqual(("WLB-WJ", 10000.0, 1), row)
+
     def test_zhaozhaoying_is_seeded_as_purchasable_product(self):
         module = load_init_db()
         with tempfile.TemporaryDirectory(dir=ROOT / "tmp" / "test") as temp_dir:
