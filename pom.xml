@@ -208,6 +208,18 @@
 
 	<build>
 		<directory>${project.basedir}/tmp/test/maven-targets/root/target-${maven.build.timestamp}</directory>
+		<resources>
+			<!-- 保险：本地配置快照（可能含明文密钥）一律不进构建产物 -->
+			<resource>
+				<directory>src/main/resources</directory>
+				<filtering>false</filtering>
+				<excludes>
+					<exclude>application - *.yml</exclude>
+					<exclude>application--*.yml</exclude>
+					<exclude>application*副本*.yml</exclude>
+				</excludes>
+			</resource>
+		</resources>
 		<plugins>
 			<plugin>
 				<groupId>org.springframework.boot</groupId>

@@ -388,7 +388,8 @@ public class GraphExecutionEngine {
         try {
             var snapshot = graph.getState(config);
             if (snapshot == null) {
-                return StreamChunk.streamingDone(intent);
+                // 结果未知 ≠ 完成（与非流式 checkGraphResult 同口径，不记业务成功）
+                return StreamChunk.error("操作结果暂无法确认，请稍后在历史记录中查询");
             }
 
             String nextNode = snapshot.next();
@@ -418,7 +419,7 @@ public class GraphExecutionEngine {
         } catch (Exception e) {
             log.error("[GraphExec] Failed to build streaming terminal chunk: errorType={}",
                     e.getClass().getSimpleName());
-            return StreamChunk.streamingDone(intent);
+            return StreamChunk.error("操作结果暂无法确认，请稍后在历史记录中查询");
         }
     }
 
@@ -458,8 +459,9 @@ public class GraphExecutionEngine {
             var snapshot = graph.getState(config);
 
             if (snapshot == null) {
-                log.warn("[GraphExec] getState returned null");
-                return WorkflowOutput.completed(intent, "操作完成(无状态)");
+                // 结果未知 ≠ 成功：写操作在 checkpoint 不可读时不能记业务完成
+                log.warn("[GraphExec] getState returned null, result unknown: intent={}", intent);
+                return WorkflowOutput.error("操作结果暂无法确认，请稍后在历史记录中查询");
             }
 
             String nextNode = snapshot.next();
@@ -526,7 +528,7 @@ public class GraphExecutionEngine {
         } catch (Exception e) {
             log.error("[GraphExec] Failed to check graph result: errorType={}",
                     e.getClass().getSimpleName());
-            return WorkflowOutput.completed(intent, "操作完成(状态检查失败)");
+            return WorkflowOutput.error("操作结果暂无法确认，请稍后在历史记录中查询");
         }
     }
 

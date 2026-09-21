@@ -161,6 +161,11 @@ __pycache__/
 docs/specs/New Text Document.txt
 
 ############################################################
+# 本地配置快照归档（含明文密钥，禁止入库；由 resources 移出）
+############################################################
+config/snapshots/
+
+############################################################
 # 文档历史备份目录（已被主目录新版取代的旧版 HTML 副本）
 ############################################################
 docs/specs/backup/
@@ -223,7 +228,8 @@ observability/backend/tmp/
 !.cursor/skills/
 !.cursor/skills/**
 /outputs/
-src/main/resources/application--讯飞.yml
+src/main/resources/application--*.yml
+src/main/resources/application - *.yml
 docs/AI手机银行Agent集成交付清单.xlsx
 docs/.AI手机银行Agent集成交付清单.ref/
 docs/delivery/
