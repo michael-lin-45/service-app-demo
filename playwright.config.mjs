@@ -5,6 +5,9 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './test/observability',
   testMatch: /e2e-.*\.spec\.mjs$/,
+  globalSetup: process.env.OBS_E2E_PREBOOTSTRAP_ADMIN === 'true'
+    ? './test/observability/auth.global-setup.mjs'
+    : undefined,
   timeout: 60000,
   // The suite exercises one shared Demo backend (including the persisted
   // AI-insights switch) and one Vite dev server.  Parallel workers can mutate

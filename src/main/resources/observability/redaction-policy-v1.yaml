@@ -48,13 +48,12 @@ allowed_span_attributes:
   - gen_ai.response.model
   - gen_ai.usage.input_tokens
   - gen_ai.usage.output_tokens
+  - ai.io.prompt
+  - ai.io.response
+  - graph.node.input
+  - graph.node.output
 
 denied_attribute_name_patterns:
-  - "(?i).*prompt.*"
-  - "(?i).*completion.*"
-  - "(?i).*response.*content.*"
-  - "(?i).*rag[._-]?query.*"
-  - "(?i).*graph[._-]?state.*"
   - "(?i).*(password|secret|api[_-]?key|authorization).*"
   - "(?i).*(account|card|phone|mobile|identity|id_card).*"
 
