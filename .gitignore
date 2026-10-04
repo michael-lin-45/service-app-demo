@@ -41,6 +41,7 @@ logs/
 !docs/**/*.txt
 *.ps1
 !scripts/run-full-ui-e2e.ps1
+!scripts/observability/run-b1-task6.ps1
 !tools/verify-observability.ps1
 !tools/verify-observability.tests.ps1
 !tools/observability/*.ps1
@@ -296,3 +297,6 @@ observability/backend/index.js
 observability/backend/package.json
 observability/backend/package-lock.json
 observability/backend/db.json
+
+# JiuwenSwarm runtime file operation logs
+.agent_history/
