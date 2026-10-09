@@ -1,0 +1,186 @@
+app:
+  description: 信用卡商城 Dify Chatflow（Dify 可观测适配载体，三期候选轨）。含检索/条件/工具/LLM 四类节点，用于验证 RETRIEVER/TOOL/TASK/LLM 四类 span kind 与我方 Db 投影。
+  icon: 💳
+  icon_background: '#FFEAD5'
+  mode: chat
+  name: credit-mall-dify
+kind: app
+version: 0.1.5
+workflow:
+  environment_variables: []
+  features:
+    file_upload:
+      allowed_file_extensions: []
+      allowed_file_types: []
+      allowed_file_upload_methods: []
+      enabled: false
+      number_limits: 3
+    opening_statement: 您好，我是信用卡商城助手。可以咨询分期、积分或提额。
+    retriever_resource:
+      enabled: true
+    sensitive_word_avoidance:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    suggested_questions: []
+    suggested_questions_after_answer:
+      enabled: false
+    text_to_speech:
+      enabled: false
+  graph:
+    nodes:
+      - id: start
+        type: custom
+        data:
+          type: start
+          title: 开始
+          desc: 接收用户问题
+          variables: []
+      - id: kb
+        type: custom
+        data:
+          type: knowledge-retrieval
+          title: 检索分期规则
+          desc: 命中则走知识库回答（RETRIEVER span）
+          query_variable_selector:
+            - start
+            - sys.query
+          dataset_ids: []
+          retrieval_mode: multiple
+          multiple_retrieval_config:
+            top_k: 3
+            score_threshold: 0.5
+      - id: branch
+        type: custom
+        data:
+          type: if-else
+          title: 是否命中知识库
+          desc: 条件分支（验证 sourceHandle = case_id）
+          cases:
+            - case_id: case_hit
+              logical_operator: and
+              conditions:
+                - id: c1
+                  comparison_operator: '>'
+                  value: ''
+                  variable_selector:
+                    - kb
+                    - result
+                  varType: array
+            - case_id: case_miss
+              logical_operator: and
+              conditions:
+                - id: c2
+                  comparison_operator: empty
+                  value: ''
+                  variable_selector:
+                    - kb
+                    - result
+                  varType: array
+      - id: llm
+        type: custom
+        data:
+          type: llm
+          title: 生成回答
+          desc: LLM span
+          model:
+            provider: openai
+            name: gpt-4o-mini
+            mode: chat
+            completion_params:
+              temperature: 0.3
+          prompt_template:
+            - role: system
+              text: 你是信用卡商城助手，回答简洁，不承诺任何资金操作。
+            - role: user
+              text: '{{#sys.query#}}'
+          context:
+            enabled: true
+            variable_selector:
+              - kb
+              - result
+          vision:
+            enabled: false
+      - id: tool
+        type: custom
+        data:
+          type: tool
+          title: 查积分
+          desc: TOOL span（只读）
+          provider_id: ''
+          provider_name: ''
+          provider_type: builtin
+          tool_name: ''
+          tool_label: ''
+          tool_parameters: {}
+      - id: answer
+        type: custom
+        data:
+          type: answer
+          title: 回答
+          answer: '{{#llm.text#}}'
+    edges:
+      - id: e-start-kb
+        source: start
+        sourceHandle: source
+        target: kb
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          sourceType: start
+          targetType: knowledge-retrieval
+      - id: e-kb-branch
+        source: kb
+        sourceHandle: source
+        target: branch
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          sourceType: knowledge-retrieval
+          targetType: if-else
+      - id: e-branch-hit
+        source: branch
+        sourceHandle: case_hit
+        target: llm
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          sourceType: if-else
+          targetType: llm
+      - id: e-branch-miss
+        source: branch
+        sourceHandle: case_miss
+        target: tool
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          sourceType: if-else
+          targetType: tool
+      - id: e-llm-answer
+        source: llm
+        sourceHandle: source
+        target: answer
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          sourceType: llm
+          targetType: answer
+      - id: e-tool-answer
+        source: tool
+        sourceHandle: source
+        target: answer
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          sourceType: tool
+          targetType: answer
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.8

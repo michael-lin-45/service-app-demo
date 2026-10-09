@@ -1,0 +1,137 @@
+# Dify CE 1.17.1 载体 —— **最小验证骨架**（三期候选轨）。
+#
+# ⚠️ 本文件是「够跑通 D1 键名/列名实测 + DB 投影」的精简骨架，**不是** Dify 官方
+#    docker-compose。官方 1.17.x 还含 plugin_daemon / sandbox / ssrf_proxy / nginx 等
+#    服务（缺 plugin_daemon 时工具与插件类节点会失败）。要跑完整功能，请以官方
+#    release 的 docker-compose.yaml 为基座，把下面的 OTel 环境变量与 initdb 叠加上去。
+#
+# 起实例前必须确认三项：
+#   ① 镜像 tag 与实例版本（73 §8 DFY8 锁 >=1.17,<1.18）
+#   ② OTel 环境变量名（ENABLE_OTEL / OTEL_SAMPLING_RATE 之外的确切键名以实例为准，DFYD-1）
+#   ③ 只读账号:导出器用 `dify_readonly`,须 default_transaction_read_only 级别 + 最小列
+#
+# ★ 最大坑：Dify CE 的 OTEL_SAMPLING_RATE 默认 0.1 ⇒ 90% trace 直接丢；必须显式设 1.0。
+#   导出器本身读的是 DB，不受采样影响；但 Dify OTel 细节若不设 1.0 会污染交叉核验。
+# ★ Linux 坑（Lighthouse/CVM 都会踩）：`host.docker.internal` 在 Linux Docker Engine 上
+#   **不会自动解析**（那是 Docker Desktop for Mac/Win 的特性）⇒ 必须显式给 extra_hosts。
+services:
+  api:
+    image: langgenius/dify-api:1.17.1
+    restart: always
+    environment:
+      MODE: api
+      # ★★ 必须显式开启。1.17.x 的 /entrypoint.sh 只在 `MIGRATION_ENABLED == "true"`
+      #    时才跑 `flask upgrade-db`。不设它 ⇒ 容器只起 gunicorn、迁移被静默跳过，
+      #    四张表永远不存在（2026-10-05 云端实测：public 表数 0、alembic_version 缺失、
+      #    api 日志零迁移痕迹）。这是本骨架最隐蔽的一个坑。
+      MIGRATION_ENABLED: 'true'
+      SECRET_KEY: ${DIFY_SECRET_KEY:-local-dev-secret-key-change-me}
+      DB_USERNAME: ${DIFY_DB_USER:-dify}
+      DB_PASSWORD: ${DIFY_DB_PASSWORD:-dify}
+      DB_HOST: db
+      DB_PORT: '5432'
+      DB_DATABASE: dify
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      # ---- 可观测（Dify 侧 OTel） ----
+      ENABLE_OTEL: 'true'
+      OTEL_SAMPLING_RATE: '1.0'
+      # 指我方 Collector 的 OTLP/HTTP 入口。Collector 与本栈同宿主机时用
+      # host.docker.internal:4318（下方 extra_hosts 让它可解析）；
+      # Collector 在另一台机器时改填那台的内网/公网地址。
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://host.docker.internal:4318}
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
+      OTEL_SERVICE_NAME: credit-mall-dify
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=credit-mall,app.id=credit-mall
+      # ---- 4C4G（Lighthouse）内存保护：把并发的进程数钉死 ----
+      # Dify 默认按 CPU 数开进程：4 核 ⇒ 4×gunicorn + 4×celery 子进程，
+      # 4GB 内存会被瞬间吃光（典型现象：db 被 OOM killer 干掉、控制台假死）。
+      # 单实例 demo 不需要并发，钉为 1。
+      SERVER_WORKER_AMOUNT: '1'
+      CELERY_WORKER_AMOUNT: '1'
+    # 防止失控容器吃光整机内存（触发 OOM 时优先杀自己，而不是 db）。
+    # 被 OOM 杀就调大：DIFY_API_MEM=2200m docker compose ... up -d api
+    mem_limit: ${DIFY_API_MEM:-1600m}
+    extra_hosts:
+      # ★ Linux 必需：把宿主机映射成 host.docker.internal（Docker 20.10+）。
+      #   Windows/Mac 上该字段无害（那时本就有 Docker Desktop 的内置解析）。
+      - 'host.docker.internal:host-gateway'
+    depends_on:
+      - db
+      - redis
+    ports:
+      - '${DIFY_API_BIND:-127.0.0.1}:5001:5001'
+
+  worker:
+    image: langgenius/dify-api:1.17.1
+    restart: always
+    environment:
+      MODE: worker
+      SECRET_KEY: ${DIFY_SECRET_KEY:-local-dev-secret-key-change-me}
+      DB_USERNAME: ${DIFY_DB_USER:-dify}
+      DB_PASSWORD: ${DIFY_DB_PASSWORD:-dify}
+      DB_HOST: db
+      DB_PORT: '5432'
+      DB_DATABASE: dify
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      ENABLE_OTEL: 'true'
+      OTEL_SAMPLING_RATE: '1.0'
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://host.docker.internal:4318}
+      OTEL_SERVICE_NAME: credit-mall-dify-worker
+      # 同 api：4 核机器上钉死并发，避免内存被吃光。
+      CELERY_WORKER_AMOUNT: '1'
+    mem_limit: ${DIFY_WORKER_MEM:-1200m}
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    depends_on:
+      - db
+      - redis
+
+  web:
+    image: langgenius/dify-web:1.17.1
+    restart: always
+    environment:
+      # ★ 远程访问必改：浏览器里访问的是这两个地址，写 127.0.0.1 会让控制台页面加载失败。
+      #   Lighthouse 上填公网 IP 或域名，见 .env.lighthouse.example。
+      CONSOLE_API_URL: ${DIFY_CONSOLE_API_URL:-http://127.0.0.1:5001}
+      APP_API_URL: ${DIFY_APP_API_URL:-http://127.0.0.1:5001}
+    # 路径 A 里 web 不常驻；要建应用/取 Key 时才临时起。
+    mem_limit: ${DIFY_WEB_MEM:-512m}
+    ports:
+      - '${DIFY_WEB_BIND:-127.0.0.1}:3000:3000'
+    depends_on:
+      - api
+
+  db:
+    image: postgres:15-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: ${DIFY_DB_USER:-dify}
+      POSTGRES_PASSWORD: ${DIFY_DB_PASSWORD:-dify}
+      POSTGRES_DB: dify
+    # 单实例 demo 不需要大缓存；128MB shared_buffers + 上限 512MB 就够。
+    command: ['postgres', '-c', 'shared_buffers=128MB', '-c', 'max_connections=50']
+    mem_limit: ${DIFY_DB_MEM:-512m}
+    volumes:
+      # ★ 初始化脚本建只读账号（导出器专用，默认只读事务 + 仅 SELECT）
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+      - dify_pg:/var/lib/postgresql/data
+    ports:
+      # 默认只绑回环（导出器与 Dify 同机时最安全）。
+      # 导出器在另一台机器（如本机）跑时，改 DIFY_PG_BIND=0.0.0.0，
+      # 并在 Lighthouse 防火墙里只放行你的出口 IP —— 切勿对全网开放 5432。
+      - '${DIFY_PG_BIND:-127.0.0.1}:5433:5432'
+
+  redis:
+    image: redis:6-alpine
+    restart: always
+    # 缓存用，内存上限 256MB，满了按 LRU 淘汰，不落盘。
+    command: ['redis-server', '--maxmemory', '200mb', '--maxmemory-policy', 'allkeys-lru']
+    mem_limit: ${DIFY_REDIS_MEM:-256m}
+    volumes:
+      - dify_redis:/data
+
+volumes:
+  dify_pg:
+  dify_redis:
