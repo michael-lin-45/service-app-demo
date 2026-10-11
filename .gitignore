@@ -43,6 +43,8 @@ logs/
 !scripts/run-full-ui-e2e.ps1
 !scripts/observability/run-b1-task6.ps1
 !scripts/observability/run-native-jiuwen-reconciliation.ps1
+!scripts/observability/wait-jiuwen-backend-ready.ps1
+!test/observability/run-t0-admission.ps1
 !tools/verify-observability.ps1
 !tools/verify-observability.tests.ps1
 !tools/observability/*.ps1
@@ -305,4 +307,5 @@ observability/backend/db.json
 !scripts/observability/restart-jiuwen-manual-stack.ps1
 !scripts/observability/verify-jiuwen-manual-stack.ps1
 !scripts/observability/verify-jiuwen-java-demo.ps1
+!scripts/observability/verify-jiuwen-graph-contract.ps1
 !scripts/observability/check-jiuwen-java-artifact.ps1

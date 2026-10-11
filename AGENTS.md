@@ -72,5 +72,10 @@
 **红线**：用固定目录跑出的结果**不得作为签收证据**；签收前必须回默认（不带 `-D`）重跑一次。
 理由：时间戳目录是"不可能测到上一次旧 class"的防线（`76 §2.3`），复用目录会削弱它。
 
+**栈启动同样已接线**：两个栈启动脚本（`observability/scripts/start-observability-stack.ps1`、
+`scripts/observability/restart-jiuwen-manual-stack.ps1`）新增 `-IncrementalBuild`（默认**关**，不传即全量）。
+开启后复用 `tmp/test/maven-targets/stack-incremental/<module>`，该目录**与 `mvnw test` 的固定目录分开**
+（`spring-boot:run` 会编译 main + test 类，混用会污染 `classes` / `test-classes`）。
+
 **附**：`-Dmaven.build.directory=` / `-Dproject.build.directory=` 对 `<directory>` **无效**
 （2026-10-09 实测证伪，见 `00 §2 R-82`），不要再使用。
