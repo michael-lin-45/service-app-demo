@@ -1,0 +1,16 @@
+# Copy this file to application-intent_local.yml and fill in local credentials.
+# The copied file is ignored by Git and is used by the parent DeepAgent only.
+fast:
+  intent:
+    demo:
+      llm:
+        provider: OpenAI
+        api-key: your-chat-api-key
+        api-base: https://your-chat-endpoint/v1
+        model-name: your-chat-model
+        ssl-verify: true
+        temperature: 0.0
+        top-p: 0.8
+        timeout: 120s
+        completion-timeout: 600s
+        max-iterations: 12

@@ -67,6 +67,11 @@ tmp_body.json
 /observability/*.exe
 /observability/prometheus-*/
 
+### 业务验收载体的构建产物（详设 79 §3.2-4：target/ 与 fat jar 一律不入库）###
+# demo/<载体>/upstream 是上游快照源码，跑打包只会产出 target/ 与 jar；
+# 顶层 target/ 规则已覆盖目录，这里补一条 jar 显式规则，防止有人把 fat jar 拷到快照外层。
+/demo/**/*.jar
+
 ### Observability frontend generated artifacts ###
 /observability/frontend/node_modules/
 /observability/frontend/dist/
@@ -306,6 +311,16 @@ observability/backend/db.json
 !scripts/observability/install-studio-track-a-runtime.ps1
 !scripts/observability/restart-jiuwen-manual-stack.ps1
 !scripts/observability/verify-jiuwen-manual-stack.ps1
+!scripts/observability/verify-jiuwen-identity-native.ps1
+!test/observability/identity_runner_environment_test.ps1
 !scripts/observability/verify-jiuwen-java-demo.ps1
 !scripts/observability/verify-jiuwen-graph-contract.ps1
+!scripts/observability/verify-jiuwen-graph-privacy.ps1
 !scripts/observability/check-jiuwen-java-artifact.ps1
+# 上游快照入库闸门（详设 79 §3.2）：不否定这条，脚本本身会被上面的 *.ps1 吞掉，
+# 于是"可重复执行的入库前检查"只存在于某台机器上。
+!scripts/observability/snapshot-jiuwen-java-carrier.ps1
+# 载体运行脚本（阶段① 场景实跑），同上：被全局 *.ps1 忽略就等于没写。
+!scripts/observability/run-jiuwen-java-carrier.ps1
+# bank 多进程载体脚本，同理必须显式反忽略
+!scripts/observability/run-jiuwen-java-carrier-bank.ps1

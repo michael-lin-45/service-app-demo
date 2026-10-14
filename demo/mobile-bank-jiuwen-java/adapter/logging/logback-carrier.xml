@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  adapter/logging/logback-carrier.xml：载体侧诊断日志配置（我方文件，不动 upstream）
+
+  为什么需要它：上游 demo 自带的 src/main/resources/logback.xml 把 root 设成 OFF，
+  且注释明写 "Existing Core/Runtime logs may contain tool arguments. Keep the demo console
+  metadata-only."（详设 §12 P-12 的脱敏前提与此同源）。于是 `/query` 卡住时服务端零诊断输出；
+  该 demo 用原生 com.sun.net.httpserver.HttpServer（不是 Spring Boot Web），
+  所以 Spring 风格的 logging.level 程序参数对它无效，root 级别只由这份 logback 决定。
+
+  本文件只做一件事：把 root 打开到 INFO，并把落盘指向 gitignore 的 tmp 目录
+  工具入参可能含业务数据，诊断日志一律不入库、不外发、不贴进文档（详设 §12、§13-P-12）。
+
+  用法见 scripts/observability/run-jiuwen-java-carrier.ps1：以 JVM 属性同时传
+  logback.configurationFile（logback 自身初始化用）与 logging.config（Spring Boot 用），
+  两条都覆盖才不会被初始化顺序退回上游的 OFF。
+-->
+<configuration>
+  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder><pattern>%d{HH:mm:ss.SSS} %-5level %logger{42} - %msg%n</pattern></encoder>
+  </appender>
+
+  <appender name="CARRIER_FILE" class="ch.qos.logback.core.FileAppender">
+    <!-- 未传 -Dcarrier.log 时不落盘，只走 console，避免把日志写进仓库可见路径 -->
+    <file>${carrier.log:-logs/carrier-diagnostic.log}</file>
+    <append>true</append>
+    <immediateFlush>true</immediateFlush>
+    <encoder><pattern>%d{HH:mm:ss.SSS} %-5level %logger{42} - %msg%n</pattern></encoder>
+  </appender>
+
+  <!-- 框架与 SDK：诊断 BL-6 需要看见 LLM 调用、A2A handoff 与 L2 runtime 的边界 -->
+  <logger name="com.openjiuwen" level="INFO"/>
+  <logger name="com.openjiuwen.example.fastintent" level="DEBUG"/>
+  <logger name="com.openjiuwen.agents.intent.fast" level="INFO"/>
+  <logger name="com.openjiuwen.core.foundation.llm" level="DEBUG"/>
+  <logger name="com.openjiuwen.runtime" level="INFO"/>
+  <!-- HTTP 客户端：模型端点与 versatile 工作流都走它，卡住时要能看见连接/读取阶段 -->
+  <logger name="okhttp3" level="INFO"/>
+  <logger name="org.springframework" level="INFO"/>
+
+  <root level="INFO">
+    <appender-ref ref="CONSOLE"/>
+    <appender-ref ref="CARRIER_FILE"/>
+  </root>
+</configuration>

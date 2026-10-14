@@ -1,0 +1,17 @@
+# FEAT-043（A2A 安全通信）测试专用 profile：下游业务 Agent 开启入站 TLS。
+# 证书在 acceptance 测试 setUp 时由 TlsMaterialGenerator 生成到 <demo>/target/feat043-tls/。
+# 仅在 SPRING_PROFILES_ACTIVE=feat043 时激活，不影响 FEAT-020 的默认明文链路。
+openjiuwen:
+  service:
+    security:
+      enabled: true
+      tls:
+        enabled: true
+        key-store: file:./target/feat043-tls/server.p12
+        key-store-password: feat043-demo-pass
+        key-store-type: PKCS12
+        client-auth: ${BALANCE_CLIENT_AUTH:none}
+        trust-store: ${BALANCE_TRUST_STORE:}
+        trust-store-password: ${BALANCE_TRUST_STORE_PASSWORD:}
+        trust-store-type: ${BALANCE_TRUST_STORE_TYPE:PKCS12}
+        enabled-protocols: ${BALANCE_SERVER_PROTOCOLS:TLSv1.2,TLSv1.3}

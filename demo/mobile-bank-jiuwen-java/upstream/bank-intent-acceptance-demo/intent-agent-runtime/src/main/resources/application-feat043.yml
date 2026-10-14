@@ -1,0 +1,66 @@
+# FEAT-043（A2A 安全通信）测试专用 profile：入口对下游启用目标 TLS 出站。
+# 出站认证 Header 由 IntentAgentApplication 的 ExternalAuthenticator @Bean 注入。
+# remote-agents[].url 保留环境变量占位符，测试仍可覆盖（如目标不可达注入）。
+openjiuwen:
+  service:
+    a2a:
+      remote-agents:
+        - name: balance-agent
+          url: ${BALANCE_AGENT_URL:https://127.0.0.1:18201}
+          timeout-seconds: 300
+          streaming: true
+          tls:
+            enabled: true
+            ref: inline
+            trust-store: ${FEAT043_TRUST_STORE:file:./target/feat043-tls/client-trust.p12}
+            trust-store-password: feat043-demo-pass
+            trust-store-type: PKCS12
+            verify-hostname: false
+            key-store: ${BALANCE_TLS_KEY_STORE:}
+            key-store-password: ${BALANCE_TLS_KEY_STORE_PASSWORD:feat043-demo-pass}
+            key-store-type: ${BALANCE_TLS_KEY_STORE_TYPE:PKCS12}
+            enabled-protocols: ${BALANCE_TLS_PROTOCOLS:TLSv1.2,TLSv1.3}
+        - name: transfer-agent
+          url: ${TRANSFER_AGENT_URL:https://127.0.0.1:18202}
+          timeout-seconds: 300
+          streaming: true
+          tls:
+            enabled: true
+            ref: inline
+            trust-store: ${FEAT043_TRUST_STORE:file:./target/feat043-tls/client-trust.p12}
+            trust-store-password: feat043-demo-pass
+            trust-store-type: PKCS12
+            verify-hostname: false
+        - name: wealth-advisor-agent
+          url: ${WEALTH_ADVISOR_AGENT_URL:https://127.0.0.1:18203}
+          timeout-seconds: 300
+          streaming: true
+          tls:
+            enabled: true
+            ref: inline
+            trust-store: ${FEAT043_TRUST_STORE:file:./target/feat043-tls/client-trust.p12}
+            trust-store-password: feat043-demo-pass
+            trust-store-type: PKCS12
+            verify-hostname: false
+        - name: wealth-purchase-agent
+          url: ${WEALTH_PURCHASE_AGENT_URL:https://127.0.0.1:18204}
+          timeout-seconds: 300
+          streaming: true
+          tls:
+            enabled: true
+            ref: inline
+            trust-store: ${FEAT043_TRUST_STORE:file:./target/feat043-tls/client-trust.p12}
+            trust-store-password: feat043-demo-pass
+            trust-store-type: PKCS12
+            verify-hostname: false
+        - name: general-assistant-agent
+          url: ${GENERAL_ASSISTANT_AGENT_URL:https://127.0.0.1:18205}
+          timeout-seconds: 300
+          streaming: true
+          tls:
+            enabled: true
+            ref: inline
+            trust-store: ${FEAT043_TRUST_STORE:file:./target/feat043-tls/client-trust.p12}
+            trust-store-password: feat043-demo-pass
+            trust-store-type: PKCS12
+            verify-hostname: false

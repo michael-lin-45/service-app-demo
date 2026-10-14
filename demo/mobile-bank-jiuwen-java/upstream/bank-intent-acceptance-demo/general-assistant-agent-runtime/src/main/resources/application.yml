@@ -1,0 +1,27 @@
+server:
+  port: ${GENERAL_ASSISTANT_PORT:18205}
+
+spring:
+  application:
+    name: general-assistant-agent
+  config:
+    import: optional:file:./application-intent_local.yml
+
+openjiuwen:
+  service:
+    agent-id: general-assistant-agent
+    handler: agentcore
+    query:
+      legacy-path-enabled: true
+      webflux:
+        enabled: false
+    a2a:
+      agent-name: GeneralAssistant
+      agent-description: 通用兜底问答，处理未匹配到任何银行或本地能力的请求
+      provider-organization: OpenJiuwen
+      streaming: true
+      default-input-modes: ["text", "text/plain"]
+      default-output-modes: ["text", "text/plain", "application/json"]
+      # 关键：不声明任何 business Skill，使本 Agent 不进入 intent 匹配候选集合，
+      # 仅可被 fallback 结果函数以 a2a_delegate(agentName=general-assistant-agent) 委托。
+      skills: []

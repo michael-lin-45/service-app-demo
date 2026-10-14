@@ -1,0 +1,6 @@
+<configuration>
+  <!-- Existing Core/Runtime logs may contain tool arguments. Keep the demo console metadata-only. -->
+  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender"><encoder><pattern>%level %logger{36} - %msg%n</pattern></encoder></appender>
+  <logger name="com.openjiuwen.agents.intent.fast" level="INFO"/>
+  <root level="OFF"><appender-ref ref="CONSOLE"/></root>
+</configuration>

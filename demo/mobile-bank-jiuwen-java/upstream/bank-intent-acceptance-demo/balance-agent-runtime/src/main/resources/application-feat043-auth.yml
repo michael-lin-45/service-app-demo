@@ -1,0 +1,9 @@
+# FEAT-043 B 族入站授权变体：下游 balance 启用细粒度授权（auth.enabled=true），
+# 配合 A2aSecurityObservationConfig 的 deny-all authorizer，对所有 @AuthorizedResource
+# 入口（a2a/rpc、agent-card/read、a2a-push-callback/receive）返回 403。
+# 由测试通过 SPRING_PROFILES_ACTIVE=feat043,feat043-auth 激活；不影响 feat043 默认链路。
+openjiuwen:
+  service:
+    security:
+      auth:
+        enabled: true

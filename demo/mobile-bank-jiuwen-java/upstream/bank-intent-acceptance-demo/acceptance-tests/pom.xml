@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.openjiuwen.example</groupId>
+        <artifactId>bank-intent-acceptance-demo</artifactId>
+        <version>0.1.2</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+    <artifactId>bank-intent-acceptance-tests</artifactId>
+    <description>
+        FEAT-020 黑盒验收测试：SutStack 拉起五服务 Jar 后，经 IntentBankRouter 的公开 A2A 面
+        驱动 28 个场景（A1~H1），配合 LogTailProbe 做结构化日志断言。不依赖 Spring 容器。
+    </description>
+    <properties>
+        <example.acceptance.skip>true</example.acceptance.skip>
+    </properties>
+    <dependencies>
+        <!-- 仅用于 reactor 构建顺序：确保五服务 fat jar 在本模块 test 前完成 package -->
+        <dependency><groupId>com.openjiuwen.example</groupId><artifactId>bank-intent-agent-runtime</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>com.openjiuwen.example</groupId><artifactId>bank-balance-agent-runtime</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>com.openjiuwen.example</groupId><artifactId>bank-transfer-agent-runtime</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>com.openjiuwen.example</groupId><artifactId>bank-wealth-advisor-agent-runtime</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>com.openjiuwen.example</groupId><artifactId>bank-wealth-purchase-agent-runtime</artifactId><scope>test</scope></dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <skipTests>${example.acceptance.skip}</skipTests>
+                    <!-- 默认跑 feat-020、跳过 manual（C5 下游故障注入）；-DexcludedGroups= 可放开 -->
+                    <groups>${groups:feat-020}</groups>
+                    <excludedGroups>${excludedGroups:manual}</excludedGroups>
+                    <!-- surefire 3.5.5 的 excludedGroups 参数经 convertGroupParameters 写成全小写
+                         key "excludegroups" 才被 JUnitPlatformProvider 读取；显式兜底一份，确保
+                         -DexcludedGroups=manual 真正生效（否则 @Tag(manual) 的 C5 会在默认模式被跑）。 -->
+                    <properties>
+                        <excludegroups>${excludedGroups:manual}</excludegroups>
+                    </properties>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+    <profiles>
+        <profile>
+            <id>example-acceptance</id>
+            <properties><example.acceptance.skip>false</example.acceptance.skip></properties>
+        </profile>
+    </profiles>
+</project>

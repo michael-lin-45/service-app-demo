@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.openjiuwen.example</groupId>
+        <artifactId>bank-intent-acceptance-demo</artifactId>
+        <version>0.1.2</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+    <artifactId>bank-acceptance-demo-common</artifactId>
+    <description>
+        五服务共享的语义层（agent 包：Agent 定义 / Tool / Rail）与共享 runtime 配置
+        （runtime 包：BankDemoRuntimeProperties，@ConfigurationProperties）。
+    </description>
+    <dependencies>
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>agent-core-java</artifactId>
+            <version>${agent-core-java.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>agent-core-ext-intent-suite</artifactId>
+            <version>${agent-core-ext-intent-suite.version}</version>
+        </dependency>
+        <!-- 仅用于 @ConfigurationProperties 绑定，不放任何 Spring 类型进 agent/ 语义层 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-autoconfigure</artifactId>
+        </dependency>
+        <!-- FEAT-043：下游 A2A 入站认证头观测 filter（runtime 层），仅依赖 spring-web -->
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-web</artifactId>
+        </dependency>
+        <!-- FEAT-043 B 族：下游 deny-all FineGrainedAuthorizer 测试 Bean，依赖安全 SPI 类型 -->
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>agent-service-spec</artifactId>
+            <version>${agent-runtime-java.version}</version>
+        </dependency>
+        <!-- spring-web 对 servlet-api 是 provided 传递，不往下传；common 编译 filter 需显式引入 -->
+        <dependency>
+            <groupId>jakarta.servlet</groupId>
+            <artifactId>jakarta.servlet-api</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

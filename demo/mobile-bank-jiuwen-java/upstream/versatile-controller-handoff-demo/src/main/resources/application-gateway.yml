@@ -1,0 +1,32 @@
+# A2A 网关路由模式示例 profile：与 layer1,mock-controller 组合使用
+#   --spring.profiles.active=layer1,mock-controller,gateway
+# 出站转调不再直连 remote-agents 注册的对端，改经网关
+#   POST {base-url}/a2a/{agentName}
+# 路由（token/userid header）。出站固定走 A2A 流式（SSE），
+# 网关必须支持流式响应。
+# 需先启动真实网关（或任何理解该 URL 约定的转发服务），再设置：
+#   A2A_GATEWAY_BASE_URL=http://{gateway-host}:8080
+#   A2A_GATEWAY_TOKEN=test
+openjiuwen:
+  service:
+    a2a:
+      # 网关模式直连列表整体失效（网关 caller 用临时 AgentCard，不查 registry），
+      # 清空以避免启动时无谓拉取对端 /.well-known/agent-card.json。
+      remote-agents: []
+    a2a-gateway:
+      enabled: true
+      base-url: ${A2A_GATEWAY_BASE_URL:http://127.0.0.1:8080}
+      token: ${A2A_GATEWAY_TOKEN:test}
+      call-timeout-seconds: 300
+      # 出站 userid 取自上游请求 header（runtime ingress 已把上游 header 小写收入
+      # 出站 metadata 的 headers 表）；字段名默认 userid，可按需改：
+      # userid-source-header: userid
+# 说明：
+# - layer1 的 forward.context-id-prefix-target=true 在网关模式继续生效
+#   （网关 caller 被 ForwardContextIdRemoteAgentCaller 装饰，出站 contextId
+#   仍改写为 <目标agentId>-<原contextId>，续调链确定性不变）。
+# - 网关模式超时取 a2a-gateway.call-timeout-seconds（不再用
+#   remote-agents[].timeout-seconds，场景 10 超时语义在网关模式不适用）。
+# - 场景 5/6（dead/forbidden 目标）在网关模式不再由本地 allowlist 之外
+#   的注册缺失触发 unreachable——除 allowed-agents 越权（场景 6）外，
+#   不可达与否取决于网关侧路由。

@@ -1,0 +1,8 @@
+# FEAT-043 D5 协议无交集变体：下游 balance 仅启用 TLSv1.3，与 intent 出站 TLSv1.2 无交集。
+# 由测试通过 SPRING_PROFILES_ACTIVE=feat043,feat043-tls13 激活；不影响 feat043 默认链路。
+openjiuwen:
+  service:
+    security:
+      tls:
+        enabled-protocols:
+          - TLSv1.3

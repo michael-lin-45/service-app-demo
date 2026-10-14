@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>4.0.7</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.openjiuwen.example</groupId>
+    <artifactId>bank-intent-acceptance-demo</artifactId>
+    <version>0.1.2</version>
+    <packaging>pom</packaging>
+
+    <name>bank-intent-acceptance-demo</name>
+    <description>
+        FEAT-020 DeepAgent 意图匹配与下游调用委托 —— 自包含黑盒验收 example。
+        五服务 SUT（IntentBankRouter + 四个业务 Agent）按 SPEC 分层（agent/runtime）落地，
+        acceptance-tests 模块以 SutStack 拉起五个 Jar 后对 FEAT-020 契约做黑盒验证。
+    </description>
+
+    <modules>
+        <module>bank-demo-common</module>
+        <module>intent-agent-runtime</module>
+        <module>balance-agent-runtime</module>
+        <module>transfer-agent-runtime</module>
+        <module>wealth-advisor-agent-runtime</module>
+        <module>wealth-purchase-agent-runtime</module>
+        <module>general-assistant-agent-runtime</module>
+        <module>acceptance-tests</module>
+    </modules>
+
+    <properties>
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <java.version>17</java.version>
+        <maven.compiler.release>17</maven.compiler.release>
+        <agent-core-java.version>0.1.16</agent-core-java.version>
+        <agent-runtime-java.version>0.1.3</agent-runtime-java.version>
+        <agent-runtime-ext-java.version>0.1.2</agent-runtime-ext-java.version>
+        <agent-core-ext-intent-suite.version>0.1.2</agent-core-ext-intent-suite.version>
+        <protobuf.version>4.33.2</protobuf.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>com.openjiuwen.example</groupId>
+                <artifactId>bank-acceptance-demo-common</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen.example</groupId>
+                <artifactId>bank-intent-agent-runtime</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen.example</groupId>
+                <artifactId>bank-balance-agent-runtime</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen.example</groupId>
+                <artifactId>bank-transfer-agent-runtime</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen.example</groupId>
+                <artifactId>bank-wealth-advisor-agent-runtime</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen.example</groupId>
+                <artifactId>bank-wealth-purchase-agent-runtime</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen.example</groupId>
+                <artifactId>bank-general-assistant-agent-runtime</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+</project>

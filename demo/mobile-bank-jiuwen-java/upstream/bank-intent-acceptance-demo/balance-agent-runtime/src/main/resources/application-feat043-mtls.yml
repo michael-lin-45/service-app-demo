@@ -1,0 +1,11 @@
+# FEAT-043 D2/D3 mTLS 变体：下游 balance 要求客户端证书（client-auth=need），并信任
+# TlsMaterialGenerator 运行期生成的意图客户端证书（intent-client-trust.p12）。
+# 由测试通过 SPRING_PROFILES_ACTIVE=feat043,feat043-mtls 激活；不影响 feat043 默认链路。
+openjiuwen:
+  service:
+    security:
+      tls:
+        client-auth: need
+        trust-store: file:./target/feat043-tls/intent-client-trust.p12
+        trust-store-password: feat043-demo-pass
+        trust-store-type: PKCS12

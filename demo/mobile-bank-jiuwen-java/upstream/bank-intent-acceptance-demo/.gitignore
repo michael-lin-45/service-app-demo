@@ -1,0 +1,15 @@
+# 忽略本地密钥配置（由 application-intent_local-example.yml 复制而来）
+application-intent_local.yml
+
+# 构建产物
+target/
+**/target/
+
+# 运行期日志
+*.log
+sut-logs/
+
+# IDE
+.idea/
+*.iml
+.vscode/
