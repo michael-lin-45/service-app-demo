@@ -105,9 +105,34 @@ expect(all(c['source'] == 'server' for e in with_cards for c in e['cards']),
 expect(translate_stream([], done_marker=True)[-1].get('raw') == 'data: [DONE]',
        '必须以 data: [DONE] 收尾')
 
+# 7) 真流式：必须在"读到下一块之前"就把上一块发出去，而不是整段读完再翻
+#    （上一版用 resp.read() 整段缓冲，前端拿不到逐字 CHUNK —— 详设 79 §13-P-38 挂的账）
+from gateway import stream_events                          # noqa: E402
+
+seen_writes = []
+EMITTED = []
+
+
+def spy_chunks():
+    """生成器自带探针：每吐一块之前，先看此刻已经发了几个事件。"""
+    seen_writes.append(len(EMITTED))
+    yield {'type': 'answer', 'payload': {'output': 'A', 'result_type': 'answer', 'stream': True}}
+    seen_writes.append(len(EMITTED))
+    yield {'type': 'answer', 'payload': {'output': 'B', 'result_type': 'answer', 'stream': True}}
+    seen_writes.append(len(EMITTED))
+
+
+stream_events(spy_chunks(), emit=lambda text: EMITTED.append(text))
+expect(len(EMITTED) >= 3, '流式收尾至少要有 CHUNK+CHUNK+COMPLETE，实得 %d 件' % len(EMITTED))
+expect(seen_writes[0] == 0 and seen_writes[1] >= 1,
+       '缓冲式实现（整段读完再发）：第 2 块产出前已发事件数=%d，应 ≥1'
+       % (seen_writes[1] if len(seen_writes) > 1 else -1))
+expect(all(t.startswith('data: ') and t.endswith('\n\n') for t in EMITTED),
+       '每个事件都得是独立 SSE 帧，不能拼成一整块')
+
 if failures:
     for f in failures:
         print('FAIL  ' + f)
     print('合同测试失败 %d 条' % len(failures))
     sys.exit(1)
-print('OK  QueryChunk → 前端事件契约成立（6 组断言）')
+print('OK  QueryChunk → 前端事件契约成立（7 组断言，含真流式时序）')

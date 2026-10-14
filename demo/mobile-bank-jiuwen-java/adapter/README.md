@@ -16,10 +16,13 @@
 
 上游 `QueryChunk` → 前端 `BankEvent` 六类终结态与 cards 直发的适配层（纯标准库，`gateway.py`）。
 
-- 已验证：合同测试 6 组绿（`test/observability/jiuwen_java_bank_chat_gateway_test.py`）；
+- 已验证：合同测试 **7 组**绿（`test/observability/jiuwen_java_bank_chat_gateway_test.py`）；
   上游不可达时只发 `ERROR` + `outcomeReason=UPSTREAM_ERROR` + `[DONE]`，**不发 COMPLETE**（I-4 冒烟实测）。
-- **未通过（已知缺陷，下一轮先修这个）**：真流式没做 —— `_read_sse` 用 `resp.read()` 整段读完再翻译，
-  响应又带 `Content-Length` 一次性写出 ⇒ 前端拿不到逐字 CHUNK，长会话会挂住。
-  改法：逐行迭代上游响应、`Transfer-Encoding: chunked`、每个事件立即 flush；
-  并补一条"边到边发"的断言（首事件到达时间早于末事件），防止再退化成缓冲式。
+- ~~真流式没做~~ **已修并真机复验**：改为逐行消费上游 + 每帧 `write`+`flush` + HTTP/1.0 不带 `Content-Length`；
+  合同测试第 7 组钉住时序（"第 2 块产出前第 1 块必须已发出"，先红 `cannot import name 'stream_events'` 后绿）。
+  真机 E2E（只起 `balance-agent` 过网关）：3.40s 内依次 `CHUNK`（真实余额）→ `COMPLETE` → `[DONE]`。
+  诚实边界：该轮上游只回了一块正文，真机未体现多帧间隔，逐帧时序靠第 7 组断言守住，不宣称"实测到多帧"。
+- **对上游只带 `Content-Type`**。实测：多带 `Accept: text/event-stream` 会让叶子改走另一条要求
+  `query` 字段的入口，回 `IllegalArgumentException: Input must contain 'query'`；
+  去掉该头、与 `scripts/observability/run-jiuwen-java-carrier-bank.ps1` 的传法对齐后才通。
 - 边界（`79 §4` owner 规则）：本层只管**事件形状**，不产 span、不写会话事实。

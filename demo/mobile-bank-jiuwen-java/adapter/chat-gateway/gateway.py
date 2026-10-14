@@ -95,6 +95,32 @@ def translate_stream(chunks, upstream_failed=False, cards_fn=None, done_marker=F
     return events
 
 
+def stream_events(chunk_iter, emit):
+    """边消费边发出：读到一块就立刻翻成 SSE 帧回调 `emit`，**不整段缓冲**。
+
+    上一版把上游 `resp.read()` 整段读完再翻译，前端拿不到逐字 CHUNK、长会话挂住
+    （详设 79 §13-P-38 挂的账）。这里刻意做成"生成器 + 回调"，
+    于是合同测试能直接断言"第 2 块产出之前第 1 块已经发出去了"。
+    """
+    saw_interrupt = False
+    for raw in chunk_iter:
+        payload = raw.get('payload') or {}
+        if raw.get('type') == 'interrupt' and payload.get('_interrupt_kind') == 'ask_user':
+            saw_interrupt = True
+            emit(_sse({'type': 'INTERRUPTED', 'terminal': True,
+                      'question': payload.get('message') or '',
+                      'intent': payload.get('toolName') or None}))
+            emit(DONE)
+            return
+        text = payload.get('output')
+        if text is None:
+            text = payload.get('message') or ''
+        if text:
+            emit(_sse({'type': 'CHUNK', 'content': text, 'terminal': False}))
+    emit(_sse({'type': 'COMPLETE', 'terminal': True, 'streamingComplete': True}))
+    emit(DONE)
+
+
 def _post_upstream(url, body, timeout):
     req = urllib.request.Request(url, data=json.dumps(body).encode('utf-8'), method='POST',
                                  headers={'Content-Type': 'application/json',
@@ -104,22 +130,27 @@ def _post_upstream(url, body, timeout):
 
 
 def _read_sse(resp):
-    out = []
-    for line in resp.read().decode('utf-8', 'replace').splitlines():
-        line = line.strip()
-        if line.startswith('data:'):
-            data = line[5:].strip()
-            if data and data != '[DONE]':
-                try:
-                    out.append(json.loads(data))
-                except ValueError:
-                    out.append({'type': 'answer', 'payload': {'output': data}})
-    return out
+    """逐行产出上游 SSE 块（生成器）：配合 stream_events 才是真流式。"""
+    for raw in resp:
+        line = raw.decode('utf-8', 'replace').strip()
+        if not line.startswith('data:'):
+            continue
+        data = line[5:].strip()
+        if not data or data == '[DONE]':
+            continue
+        try:
+            yield json.loads(data)
+        except ValueError:
+            yield {'type': 'answer', 'payload': {'output': data}}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     upstream = 'http://127.0.0.1:18200/query'
     timeout_sec = 180
+
+    # SSE 走 HTTP/1.0 + 不带 Content-Length：由"连接关闭"界定结束，
+    # 这样每一帧 write+flush 都能立刻到达前端（1.1 的 chunked 要自己编码帧，收益不值）。
+    protocol_version = 'HTTP/1.0'
 
     def _send(self, code, body, ctype='application/json'):
         raw = body.encode('utf-8')
@@ -129,6 +160,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Origin', '*')
         self.end_headers()
         self.wfile.write(raw)
+
+    def _begin_sse(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Cache-Control', 'no-cache')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+
+    def _emit(self, text):
+        self.wfile.write(text.encode('utf-8'))
+        self.wfile.flush()                        # 不 flush 就等于缓冲，等于没流式
 
     def do_OPTIONS(self):                                # 前端跨域预检
         self._send(204, '', 'text/plain')
@@ -147,15 +189,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         payload = {'agent_id': body.get('agentId') or 'intent-bank-router',
                    'conversation_id': sid,
                    'messages': [{'role': 'user', 'content': message}]}
+        self._begin_sse()
         try:
-            chunks = _post_upstream(self.upstream, payload, self.timeout_sec)
-            events = translate_stream(chunks, done_marker=True)
+            with urllib.request.urlopen(
+                    urllib.request.Request(
+                        self.upstream, data=json.dumps(payload).encode('utf-8'), method='POST',
+                        # 对上游**只带 Content-Type**。实测：多带 `Accept: text/event-stream` 会让
+                        # 叶子走另一条要求 `query` 字段的入口，回
+                        # `IllegalArgumentException: Input must contain 'query'`（本轮 E2E 抓到）；
+                        # 载体 runner 那套"只带 Content-Type"的传法能拿到 SSE 正文，本层与它对齐。
+                        headers={'Content-Type': 'application/json'}),
+                    timeout=self.timeout_sec) as resp:
+                stream_events(_read_sse(resp), emit=self._emit)
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
-            # 上游不可达 ⇒ 只发 ERROR；把真实异常留在服务端日志，不外泄给前端
+            # 上游不可达/超时 ⇒ 只发 ERROR + [DONE]，绝不补 COMPLETE（I-4 缺数不伪装）。
+            # 真实异常只进服务端日志，不外泄给前端。
             self.log_message('upstream failed: %r', exc)
-            events = translate_stream([], upstream_failed=True)
-        out = ''.join(_sse({k: v for k, v in e.items() if k != 'raw'}) for e in events) + DONE
-        self._send(200, out, 'text/event-stream')
+            for ev in translate_stream([], upstream_failed=True):
+                self._emit(_sse(ev))
+            self._emit(DONE)
 
     def do_GET(self):
         if self.path.startswith('/healthz'):
