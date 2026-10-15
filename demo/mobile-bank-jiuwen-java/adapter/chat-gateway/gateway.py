@@ -52,6 +52,65 @@ def _sse(obj):
     return 'data: ' + json.dumps(obj, ensure_ascii=False) + '\n\n'
 
 
+def _money(value):
+    """把上游给的数值量按千分位两位小数呈现；不是数就原样返回字符串。"""
+    try:
+        return '{:,.2f}'.format(float(value))
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def cards_from_tool_output(content):
+    """只从上游**结构化结果**出卡：`tool_output.payload.content` 是 dict 字面量时按量出卡。
+
+    边界（刻意的）：不是 dict、或 dict 里没有可展示的量，就一律不出卡。
+    前端 `lib/richParse.ts` 那套按措辞解析文本的逻辑不在这里复制 —— 从展示文案反推结构
+    等于把文案当真值（本仓 I-4 与"禁止从展示文案反推原因"同一条红线）。
+    """
+    parsed = _as_dict(content)
+    if not parsed:
+        return []
+    if 'balance' in parsed:
+        currency = str(parsed.get('currency') or '').strip()
+        label = str(parsed.get('account') or '账户').strip()
+        return [{'kind': 'account', 'source': 'server', 'title': label,
+                 'account': {'total': _money(parsed['balance']),
+                             'totalLabel': '%s%s' % (label, '（%s）' % currency if currency else '')}}]
+    amount = parsed.get('amount')
+    payee = parsed.get('to') or parsed.get('payee') or parsed.get('recipient')
+    if amount is not None and payee:
+        fields = [{'label': '收款人', 'value': str(payee)},
+                  {'label': '金额', 'value': _money(amount)}]
+        for key, name in (('currency', '币种'), ('status', '状态'), ('account', '扣款账户')):
+            if parsed.get(key):
+                fields.append({'label': name, 'value': str(parsed[key])})
+        return [{'kind': 'spec', 'source': 'server', 'title': '交易结果', 'fields': fields}]
+    return []
+
+
+def _as_dict(content):
+    """把 dict 字面量文本解成 dict；解不出或不是 dict 一律给 None（不猜、不半解）。"""
+    if isinstance(content, dict):
+        return content
+    if not isinstance(content, str) or 'tool error' in content.lower():
+        return None
+    try:
+        import ast
+        value = ast.literal_eval(content.strip())
+    except (ValueError, SyntaxError, MemoryError, TypeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _option_card(questions):
+    """真有候选才出 option 卡，文字原样取自上游 `questions`。"""
+    items = [q for q in (questions or []) if isinstance(q, str) and q.strip()]
+    if not items:
+        return None
+    return [{'kind': 'option', 'source': 'server',
+             'options': [{'index': i + 1, 'label': q} for i, q in enumerate(items)]}]
+
+
 def build_payload(body, sid, default_agent_id=DEFAULT_AGENT_ID):
     """把前端请求体组装成上游 `QueryRequest`；正文缺失/全空白 ⇒ **返回 None**。
 
@@ -81,14 +140,16 @@ def _ask_user_interrupt(raw):
         if payload.get('_interrupt_kind') != 'ask_user':
             return None
         return {'question': payload.get('message') or '',
-                'intent': payload.get('toolName') or None}
+                'intent': payload.get('toolName') or None,
+                'questions': payload.get('questions')}
     if raw.get('type') == '__interaction__':
         value = payload.get('value') or {}
         kind = (value.get('context') or raw.get('context') or {}).get('_interrupt_kind')
         if kind != 'ask_user':
             return None                          # 认不出的交互种类不猜语义，交给收尾判 ERROR
         return {'question': value.get('message') or raw.get('message') or '',
-                'intent': value.get('toolName') or raw.get('toolName') or None}
+                'intent': value.get('toolName') or raw.get('toolName') or None,
+                'questions': value.get('questions')}
     return None
 
 
@@ -106,6 +167,7 @@ class _Translator:
         self.cards_fn = cards_fn
         self.saw_delta = False                   # 走过 llm_output 增量 ⇒ answer 全文不再发
         self.saw_text = False
+        self.tool_cards = []                     # 来自 tool_output 结构量的卡（只挂终结事件）
         self.done = False                        # 中断即本轮终点
 
     def _chunk(self, text):
@@ -125,8 +187,18 @@ class _Translator:
         hit = _ask_user_interrupt(raw)
         if hit:
             self.done = True
-            return [{'type': 'INTERRUPTED', 'terminal': True,
-                     'question': hit['question'], 'intent': hit['intent']}]
+            ev = {'type': 'INTERRUPTED', 'terminal': True,
+                  'question': hit['question'], 'intent': hit['intent']}
+            cards = _option_card(hit.get('questions'))
+            if cards:
+                ev['cards'] = cards              # 只在上游真给候选时出 option 卡
+            return [ev]
+        if kind == 'tool_output':
+            # 护栏话术（"tool error: 请确认…"）不是结构量，cards_from_tool_output 会直接给 []
+            for card in cards_from_tool_output(payload.get('content')):
+                if card not in self.tool_cards:
+                    self.tool_cards.append(card)
+            return []
         text = payload.get('content') if kind in ('llm_reasoning', 'llm_output') else None
         if kind == 'llm_reasoning':
             return [{'type': 'THINK', 'content': text, 'terminal': False}] if text else []
@@ -146,7 +218,11 @@ class _Translator:
         if self.done:
             return []
         if self.saw_text:
-            return [{'type': 'COMPLETE', 'terminal': True, 'streamingComplete': True}]
+            ev = {'type': 'COMPLETE', 'terminal': True, 'streamingComplete': True}
+            # 卡片只挂终结事件：逐字增量每帧都带卡会让同一张卡重复出现
+            if self.tool_cards:
+                ev['cards'] = list(self.tool_cards)
+            return [ev]
         # 整轮没拿到任何可展示正文，也没拿到中断：这是"没结果"，不是"结果为空"（I-4）。
         return [{'type': 'ERROR', 'errorMessage': SAFE_ERROR_MESSAGE,
                  'outcomeReason': REASON_NO_ANSWER, 'outcome': 'error', 'terminal': True}]

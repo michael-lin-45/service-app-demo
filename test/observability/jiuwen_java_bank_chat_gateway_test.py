@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 
@@ -239,10 +240,76 @@ expect(bp and bp['agent_id'] == 'balance-agent' and bp['conversation_id'] == 'si
 expect(build_payload({'message': '查我的余额'}, 'sid-3')['agent_id'] == 'intent-bank-router',
        '前端没给 agentId 时默认走入口 agent，不得把默认写死成叶子名')
 
+# 12) 卡片直发的唯一来源是上游给的结构化结果（`tool_output.payload.content` 是 dict 字面量，
+#     实测余额那轮真给：{'handledBy': 'balance-agent', 'balance': 12800.5, 'account': '当前账户',
+#     'currency': 'CNY', 'status': 'COMPLETED'}）。**不许**从正文措辞里解析卡片（那是 richParse 的活，
+#     复制到本层就等于把展示文案当真值）。
+try:
+    from gateway import cards_from_tool_output                  # noqa: E402
+except Exception as exc:                                        # 缺能力时也要"断言失败"而不是整脚本炸
+    expect(False, '网关缺少 cards_from_tool_output（卡片直发还没实现）：%r' % (exc,))
+
+    def cards_from_tool_output(content):
+        return []
+
+BALANCE_TOOL_CONTENT = ("{'handledBy': 'balance-agent', 'balance': 12800.5, "
+                        "'account': '当前账户', 'currency': 'CNY', 'status': 'COMPLETED'}")
+acc = cards_from_tool_output(BALANCE_TOOL_CONTENT)
+expect(len(acc) == 1 and acc[0]['kind'] == 'account',
+       '余额工具的结构化结果必须出一张 account 卡，实得 %r' % (acc,))
+expect(acc and acc[0].get('source') == 'server',
+       '网关直发的卡 source 必须是 server，否则前端解析层不让位')
+blob = json.dumps(acc, ensure_ascii=False)
+expect('12,800.50' in blob and 'CNY' in blob,
+       '卡里必须带真值（千分位与币种），实得 %s' % blob[:200])
+expect(cards_from_tool_output('tool error: 请确认是否向张三转账100元。') == [],
+       '"tool error: …" 是护栏话术，不得据此编出卡片')
+expect(cards_from_tool_output('请帮我转账') == [], '非结构化文本不得出卡')
+expect(cards_from_tool_output("{'status': 'COMPLETED'}") == [],
+       '没有可展示的量（余额/金额/收款人）就不得出卡 —— 空卡比没卡更误导')
+
+# 13) 卡片挂在终结事件上，不污染逐字增量：CHUNK 只带正文，COMPLETE 才带卡
+with_tool = translate_stream([
+    {'type': 'llm_output', 'payload': {'content': '当前账户余额：', 'result_type': 'answer'}},
+    {'type': 'tool_output', 'payload': {'content': BALANCE_TOOL_CONTENT,
+                                        'tool_name': 'query_balance'}},
+    {'type': 'llm_output', 'payload': {'content': '12,800.50 元（CNY）', 'result_type': 'answer'}},
+    {'type': 'answer', 'payload': {'output': '当前账户余额：12,800.50 元（CNY）'}},
+])
+expect(all('cards' not in e for e in with_tool if e['type'] == 'CHUNK'),
+       '逐字增量不得带卡（会把同一张卡重复挂上去）')
+expect(with_tool[-1]['type'] == 'COMPLETE' and with_tool[-1].get('cards'),
+       '有结构化结果时卡片必须挂在 COMPLETE 上，实得 %s' % types_of(with_tool))
+expect(all(c['source'] == 'server' for c in (with_tool[-1].get('cards') or [])),
+       '挂在 COMPLETE 上的卡同样要 source=server')
+plain = translate_stream([
+    {'type': 'answer', 'payload': {'output': '好的，已为您查询'}},
+])
+expect(all(not e.get('cards') for e in plain), '上游没给结构时不得凭空造卡')
+
+# 14) 中断态的选项卡只认真给的 questions：实测转账那轮 `questions` 是 null ⇒ 不出卡，
+#     只出 INTERRUPTED + question；换成真有候选时必须出 option 卡且候选文字来自上游
+with_options = translate_stream([
+    {'type': '__interaction__', 'payload': {'id': 'c1', 'value': {
+        'message': '请选择一个账户：', 'toolName': 'execute_transfer',
+        'context': {'_interrupt_kind': 'ask_user'},
+        'questions': ['储蓄卡(尾号6157)', '信用卡(尾号6799)']}}},
+])
+itr_card = with_options[-1]
+expect(itr_card['type'] == 'INTERRUPTED' and itr_card.get('cards'),
+       '真给候选时必须随 INTERRUPTED 下发 option 卡，实得 %s' % types_of(with_options))
+opts = (itr_card.get('cards') or [{}])[0].get('options') or []
+expect([o['label'] for o in opts] == ['储蓄卡(尾号6157)', '信用卡(尾号6799)'],
+       '卡的选项文字必须原样取自上游 questions，不得自己改写，实得 %r' % (opts,))
+expect(len(opts) == 2 and [o['index'] for o in opts] == [1, 2],
+       '选项序号从 1 起（前端按序号回填后端）')
+expect(not (REAL_INTERACTION and translate_stream([REAL_INTERACTION])[-1].get('cards')),
+       'questions 为 null 的中断轮不得造选项卡 —— 没候选就是没候选')
+
 if failures:
     for f in failures:
         print('FAIL  ' + f)
     print('合同测试失败 %d 条' % len(failures))
     sys.exit(1)
-print('OK  QueryChunk → 前端事件契约成立（11 组断言：真载体 HITL 形状、无正文不得冒充成功、'
-      '增量不翻倍、入站空正文守卫、含真流式时序）')
+print('OK  QueryChunk → 前端事件契约成立（14 组断言：真载体 HITL 形状、无正文不得冒充成功、'
+      '增量不翻倍、入站空正文守卫、卡片只从上游结构量出且只挂终结事件、含真流式时序）')
