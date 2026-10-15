@@ -13,7 +13,7 @@
 * 前端请求：`POST /api/bank/chat?sessionId=…`，体 `{message,userId,turnId?}`，
   `Accept: text/event-stream`（`mobile-ai-bank-ui/src/api.ts:33-66`）；
 * 上游请求：网关只带 `Content-Type`，**不带** `Accept: text/event-stream`
-  （多带会让叶子走另一条要求 `query` 字段的入口，详设 79 §13-P-36）；
+  （多带会让叶子走另一条要求 `query` 字段的入口，详设 79 §13-P-38 里同批记的那条坑）；
 * 出口：HTTP/1.0 + 无 Content-Length，逐帧 `write+flush`，以 `[DONE]` 收尾（P-38）。
 
 跑法：`python test/observability/jiuwen_gateway_http_e2e_test.py`（退出码 0=成立）。
