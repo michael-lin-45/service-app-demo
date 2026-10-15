@@ -43,18 +43,119 @@ DONE = 'data: [DONE]\n\n'
 
 # 前端 outcomeReason 是受控枚举（chat.ts:26），这里只允许这几个值
 REASON_UPSTREAM = 'UPSTREAM_ERROR'
+REASON_NO_ANSWER = 'UNABLE_TO_ANSWER'
 SAFE_ERROR_MESSAGE = '服务暂时不可用，请稍后重试。'
+DEFAULT_AGENT_ID = 'intent-bank-router'      # 前端不填 agentId 时走的入口 agent（叶子名不写死）
 
 
 def _sse(obj):
     return 'data: ' + json.dumps(obj, ensure_ascii=False) + '\n\n'
 
 
+def build_payload(body, sid, default_agent_id=DEFAULT_AGENT_ID):
+    """把前端请求体组装成上游 `QueryRequest`；正文缺失/全空白 ⇒ **返回 None**。
+
+    为什么要有这道守卫（实测）：`message` 缺失时上一版照样打上游，叶子回
+    `Input must contain 'query'`，而这句话又作为 CHUNK 发给前端 ⇒ 界面看到"成功"，
+    实际是本层把请求发坏了（违 I-4 的"失败不得伪装成成功"）。
+    """
+    message = (body.get('message') or '').strip()
+    if not message:
+        return None
+    return {'agent_id': body.get('agentId') or default_agent_id,
+            'conversation_id': sid,
+            'messages': [{'role': 'user', 'content': message}]}
+
+
+def _ask_user_interrupt(raw):
+    """从上游中断块取（问题文案, 工具名, 是否 ask_user）。
+
+    两种形状都要认（实测 Java 高码载体用的是第二种）：
+    * 旧口径：`{'type':'interrupt','payload':{'_interrupt_kind':'ask_user','message','toolName'}}`
+    * 真载体：顶层 `{'type':'__interaction__','payload':{'value':{'message','toolName',
+      'context':{'_interrupt_kind':'ask_user'}}}}`，同一轮里还并排一条 `controller_output`
+      包同一个交互（所以只能发 1 条 INTERRUPTED）
+    """
+    payload = raw.get('payload') or {}
+    if raw.get('type') == 'interrupt':
+        if payload.get('_interrupt_kind') != 'ask_user':
+            return None
+        return {'question': payload.get('message') or '',
+                'intent': payload.get('toolName') or None}
+    if raw.get('type') == '__interaction__':
+        value = payload.get('value') or {}
+        kind = (value.get('context') or raw.get('context') or {}).get('_interrupt_kind')
+        if kind != 'ask_user':
+            return None                          # 认不出的交互种类不猜语义，交给收尾判 ERROR
+        return {'question': value.get('message') or raw.get('message') or '',
+                'intent': value.get('toolName') or raw.get('toolName') or None}
+    return None
+
+
+class _Translator:
+    """逐块翻译，两份出口（纯函数 `translate_stream` / 流式 `stream_events`）共用一套规则。
+
+    上游实测的分块语义（`tmp/test/jiuwen-bank-run/*/turn-balance.json`）：
+    `llm_reasoning.payload.content` = 模型推理、`llm_output.payload.content` = 答案增量、
+    `answer.payload.output` = 答案全文（有时只来这一条）、`__interaction__` = HITL 中断、
+    `tool_output` / `controller_output` / `llm_usage` / `task_output` = 过程件，不给用户看
+    （`tool_output` 里那句 "tool error: 请确认…" 是护栏话术，透出去就是双重误导）。
+    """
+
+    def __init__(self, cards_fn=None):
+        self.cards_fn = cards_fn
+        self.saw_delta = False                   # 走过 llm_output 增量 ⇒ answer 全文不再发
+        self.saw_text = False
+        self.done = False                        # 中断即本轮终点
+
+    def _chunk(self, text):
+        ev = {'type': 'CHUNK', 'content': text, 'terminal': False}
+        if self.cards_fn is not None:
+            cards = self.cards_fn(text)
+            if cards:
+                ev['cards'] = cards              # source 必须是 server，见合同测试第 5 组
+        self.saw_text = True
+        return ev
+
+    def feed(self, raw):
+        if self.done:
+            return []                            # 中断之后同一轮的剩余块不再翻译（防重复 INTERRUPTED）
+        payload = raw.get('payload') or {}
+        kind = raw.get('type')
+        hit = _ask_user_interrupt(raw)
+        if hit:
+            self.done = True
+            return [{'type': 'INTERRUPTED', 'terminal': True,
+                     'question': hit['question'], 'intent': hit['intent']}]
+        text = payload.get('content') if kind in ('llm_reasoning', 'llm_output') else None
+        if kind == 'llm_reasoning':
+            return [{'type': 'THINK', 'content': text, 'terminal': False}] if text else []
+        if kind == 'llm_output':
+            if not text:
+                return []
+            self.saw_delta = True
+            return [self._chunk(text)]
+        if kind == 'answer':
+            out = payload.get('output')
+            if not out or self.saw_delta:        # 增量已经铺过正文，再发全文会翻倍
+                return []
+            return [self._chunk(out)]
+        return []
+
+    def finish(self):
+        if self.done:
+            return []
+        if self.saw_text:
+            return [{'type': 'COMPLETE', 'terminal': True, 'streamingComplete': True}]
+        # 整轮没拿到任何可展示正文，也没拿到中断：这是"没结果"，不是"结果为空"（I-4）。
+        return [{'type': 'ERROR', 'errorMessage': SAFE_ERROR_MESSAGE,
+                 'outcomeReason': REASON_NO_ANSWER, 'outcome': 'error', 'terminal': True}]
+
+
 def translate_stream(chunks, upstream_failed=False, cards_fn=None, done_marker=False):
     """把上游 `QueryChunk` 序列翻译成前端 `BankEvent` 序列（纯函数，便于断言）。
 
-    入参 `chunks` 是已解析的事件 dict 列表，形状与上游实测一致：
-    `{'type': 'answer'|'interrupt', 'payload': {...}}`。
+    入参 `chunks` 是已解析的事件 dict 列表，形状抄自真载体实测样本（见 `_Translator`）。
     """
     events = []
     if upstream_failed:
@@ -64,60 +165,34 @@ def translate_stream(chunks, upstream_failed=False, cards_fn=None, done_marker=F
                        'terminal': True})
         return events
 
-    saw_interrupt = False
+    tr = _Translator(cards_fn)
     for raw in chunks:
-        payload = raw.get('payload') or {}
-        kind = raw.get('type')
-        if kind == 'interrupt' and payload.get('_interrupt_kind') == 'ask_user':
-            saw_interrupt = True
-            # 问题放 question（前端 INTERRUPTED 专属字段），不塞 content 让它去猜
-            events.append({'type': 'INTERRUPTED', 'terminal': True,
-                           'question': payload.get('message') or '',
-                           'intent': payload.get('toolName') or None})
-            continue
-        text = payload.get('output')
-        if text is None:
-            text = payload.get('message') or ''
-        if text:
-            ev = {'type': 'CHUNK', 'content': text, 'terminal': False}
-            if cards_fn is not None:
-                cards = cards_fn(text)
-                if cards:
-                    ev['cards'] = cards                     # source 必须是 server，见合同测试第 5 组
-            events.append(ev)
-
-    if saw_interrupt:
-        return events                                        # 中断即本轮终点，不再补 COMPLETE
-
-    events.append({'type': 'COMPLETE', 'terminal': True, 'streamingComplete': True})
+        events.extend(tr.feed(raw))
+        if tr.done:
+            break
+    if not tr.done:
+        events.extend(tr.finish())
     if done_marker:
         events.append({'raw': 'data: [DONE]'})
     return events
 
 
-def stream_events(chunk_iter, emit):
+def stream_events(chunk_iter, emit, cards_fn=None):
     """边消费边发出：读到一块就立刻翻成 SSE 帧回调 `emit`，**不整段缓冲**。
 
     上一版把上游 `resp.read()` 整段读完再翻译，前端拿不到逐字 CHUNK、长会话挂住
     （详设 79 §13-P-38 挂的账）。这里刻意做成"生成器 + 回调"，
     于是合同测试能直接断言"第 2 块产出之前第 1 块已经发出去了"。
     """
-    saw_interrupt = False
+    tr = _Translator(cards_fn)
     for raw in chunk_iter:
-        payload = raw.get('payload') or {}
-        if raw.get('type') == 'interrupt' and payload.get('_interrupt_kind') == 'ask_user':
-            saw_interrupt = True
-            emit(_sse({'type': 'INTERRUPTED', 'terminal': True,
-                      'question': payload.get('message') or '',
-                      'intent': payload.get('toolName') or None}))
+        for ev in tr.feed(raw):
+            emit(_sse(ev))
+        if tr.done:
             emit(DONE)
             return
-        text = payload.get('output')
-        if text is None:
-            text = payload.get('message') or ''
-        if text:
-            emit(_sse({'type': 'CHUNK', 'content': text, 'terminal': False}))
-    emit(_sse({'type': 'COMPLETE', 'terminal': True, 'streamingComplete': True}))
+    for ev in tr.finish():
+        emit(_sse(ev))
     emit(DONE)
 
 
@@ -147,6 +222,9 @@ def _read_sse(resp):
 class Handler(http.server.BaseHTTPRequestHandler):
     upstream = 'http://127.0.0.1:18200/query'
     timeout_sec = 180
+    # cards 直发（前端 RichCard.source='server'）仍属阶段② 未完成项：
+    # 载体侧没有可直接给前端的结构化卡片来源，先用文本让前端自己解析（lib/richParse.ts）。
+    cards_fn = None
 
     # SSE 走 HTTP/1.0 + 不带 Content-Length：由"连接关闭"界定结束，
     # 这样每一帧 write+flush 都能立刻到达前端（1.1 的 chunked 要自己编码帧，收益不值）。
@@ -182,14 +260,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         sid = urllib.parse.parse_qs(parsed.query).get('sessionId', [''])[0]
         try:
-            body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode('utf-8'))
+            raw_body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode('utf-8'))
         except ValueError:
-            body = {}
-        message = body.get('message') or ''
-        payload = {'agent_id': body.get('agentId') or 'intent-bank-router',
-                   'conversation_id': sid,
-                   'messages': [{'role': 'user', 'content': message}]}
+            raw_body = {}
+        body = raw_body if isinstance(raw_body, dict) else {}
+        payload = build_payload(body, sid)
         self._begin_sse()
+        if payload is None:
+            # 入站没有正文（空 message / 缺字段 / 报文不是合法 JSON）：**不打上游**，直接 ERROR。
+            # 上一版照样打，叶子回 `Input must contain 'query'`，本层再把它当 CHUNK 发出去
+            # ⇒ 前端看到一条"成功"的回答，实际是本层把请求发坏了（I-4）。
+            self.log_message('bad request: empty message (sid=%s)', sid)
+            self._emit(_sse({'type': 'ERROR', 'errorMessage': SAFE_ERROR_MESSAGE,
+                             'outcomeReason': REASON_NO_ANSWER, 'outcome': 'error',
+                             'terminal': True}))
+            self._emit(DONE)
+            return
         try:
             with urllib.request.urlopen(
                     urllib.request.Request(
@@ -200,7 +286,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         # 载体 runner 那套"只带 Content-Type"的传法能拿到 SSE 正文，本层与它对齐。
                         headers={'Content-Type': 'application/json'}),
                     timeout=self.timeout_sec) as resp:
-                stream_events(_read_sse(resp), emit=self._emit)
+                stream_events(_read_sse(resp), emit=self._emit, cards_fn=self.cards_fn)
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             # 上游不可达/超时 ⇒ 只发 ERROR + [DONE]，绝不补 COMPLETE（I-4 缺数不伪装）。
             # 真实异常只进服务端日志，不外泄给前端。
