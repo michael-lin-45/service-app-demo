@@ -334,8 +334,9 @@ def _read_sse(resp):
 class Handler(http.server.BaseHTTPRequestHandler):
     upstream = 'http://127.0.0.1:18200/query'
     timeout_sec = 180
-    # cards 直发（前端 RichCard.source='server'）仍属阶段② 未完成项：
-    # 载体侧没有可直接给前端的结构化卡片来源，先用文本让前端自己解析（lib/richParse.ts）。
+    # cards 直发走的是 `tool_cards`（`_Translator` 从上游结构量出卡、只挂终结事件），
+    # 这里 `cards_fn` 保持 None 是**刻意的**：它是一条"从正文猜卡"的钩子，
+    # 而本层禁止按措辞反推结构（I-4，详设 79 §13-P-47/P-87）。
     cards_fn = None
 
     # SSE 走 HTTP/1.0 + 不带 Content-Length：由"连接关闭"界定结束，
