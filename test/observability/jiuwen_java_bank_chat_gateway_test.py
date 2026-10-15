@@ -306,10 +306,36 @@ expect(len(opts) == 2 and [o['index'] for o in opts] == [1, 2],
 expect(not (REAL_INTERACTION and translate_stream([REAL_INTERACTION])[-1].get('cards')),
        'questions 为 null 的中断轮不得造选项卡 —— 没候选就是没候选')
 
+# 15) 入口这条路的第三种中断形状（实测 `raw-entry-clarify-1`，直连 18200 抓的原始流）：
+#     顶层 `__interaction__` 但**没有 payload**，问题在顶层 `message`，靠 `state=input_required` 认，
+#     候选件在 `items[]`（每项带 message/toolCallId/toolName，这里的 toolName 是 a2a_delegate，
+#     不是业务意图 ⇒ 不拿来填 intent）。上一版只认带 `payload.value` 的那两种，于是入口的澄清轮
+#     被判成"没结果"发 ERROR —— 把一次真的"等用户回答"渲染成失败（同样是假象，只是方向相反）。
+ENTRY_INTERACTION = {
+    'type': '__interaction__', 'state': 'input_required',
+    'message': '请提供收款人姓名和转账金额。',
+    'items': [{'message': '请提供收款人姓名和转账金额。',
+               'toolCallId': 'call_c1c45b7c0afc4459b89f599e', 'toolName': 'a2a_delegate'}],
+}
+ent = translate_stream([
+    {'type': 'llm_reasoning', 'payload': {'content': 'need ask user', 'result_type': 'answer'}},
+    ENTRY_INTERACTION,
+])
+expect([t for t in types_of(ent) if t != 'THINK'] == ['INTERRUPTED'],
+       '入口的 input_required 中断必须映射为 INTERRUPTED（不是 ERROR），实得 %s' % types_of(ent))
+expect(ent and ent[-1].get('question') == '请提供收款人姓名和转账金额。',
+       '问题必须取自顶层 message，实得 %r' % (ent[-1].get('question') if ent else None))
+expect(ent and ent[-1].get('terminal') is True and ent[-1].get('intent') is None,
+       '中断必须 terminal=true；items 里的 toolName 是 a2a_delegate（不是业务意图），不得拿来填 intent')
+expect(not ent[-1].get('cards'), 'items 只有一个回问、没有真候选 ⇒ 不得出 option 卡')
+expect(types_of(translate_stream([{'type': '__interaction__', 'state': 'completed',
+                                   'message': '顺手一句', 'items': []}])) != ['INTERRUPTED'],
+       'state 不是 input_required 的交互块不得当中断（认不出就交给收尾判 ERROR，不猜）')
+
 if failures:
     for f in failures:
         print('FAIL  ' + f)
     print('合同测试失败 %d 条' % len(failures))
     sys.exit(1)
-print('OK  QueryChunk → 前端事件契约成立（14 组断言：真载体 HITL 形状、无正文不得冒充成功、'
+print('OK  QueryChunk → 前端事件契约成立（15 组断言：入口与叶子三种中断形状、无正文不得冒充成功、'
       '增量不翻倍、入站空正文守卫、卡片只从上游结构量出且只挂终结事件、含真流式时序）')

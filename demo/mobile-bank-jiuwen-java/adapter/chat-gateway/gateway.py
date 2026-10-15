@@ -145,11 +145,17 @@ def _ask_user_interrupt(raw):
     if raw.get('type') == '__interaction__':
         value = payload.get('value') or {}
         kind = (value.get('context') or raw.get('context') or {}).get('_interrupt_kind')
-        if kind != 'ask_user':
-            return None                          # 认不出的交互种类不猜语义，交给收尾判 ERROR
-        return {'question': value.get('message') or raw.get('message') or '',
-                'intent': value.get('toolName') or raw.get('toolName') or None,
-                'questions': value.get('questions')}
+        if kind == 'ask_user':
+            return {'question': value.get('message') or raw.get('message') or '',
+                    'intent': value.get('toolName') or raw.get('toolName') or None,
+                    'questions': value.get('questions')}
+        # 入口（intent-bank-router）这条路发的是第三种形状：**没有 payload**，问题在顶层
+        # `message`，靠 `state=input_required` 认，回问件在 `items[]` 里。
+        # `items[].toolName` 实测是 `a2a_delegate`（委托通道名，不是业务意图）⇒ 不填 intent。
+        if raw.get('state') == 'input_required' and (raw.get('message') or '').strip():
+            # `items[]` 实测是同一条回问的按工具副本（不是"给用户挑的候选"）⇒ 不当候选、不出卡
+            return {'question': raw['message'], 'intent': None, 'questions': None}
+        return None                              # 认不出的交互种类不猜语义，交给收尾判 ERROR
     return None
 
 
