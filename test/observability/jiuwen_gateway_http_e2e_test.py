@@ -67,8 +67,12 @@ def make_upstream(chunks, delay_after_frames=0, delay_sec=0.0, marks=None):
     """假上游：按真 `/query` 的写法逐帧吐 SSE，每帧 flush。
 
     `delay_after_frames + delay_sec` 是给第 5 组"真流式"判据用的：上游发够 N 帧后睡一段，
-    睡的前后时刻写进 `marks`。客户端首帧若落在睡眠窗口**之内**，就证明网关是边读边发、
-    没有整段缓冲（P-38 当年挂的就是这一条）。
+    睡的前后时刻写进 `marks`。客户端首帧若**远早于上游恢复**（不晚于窗口起点 + 1/3 时长），
+    才证明网关是边读边发、没有整段缓冲（P-38 当年挂的就是这一条）。
+    ★ 睡眠必须插在"第一帧真能发出东西"之后：判据要用 `_Translator.feed()` 算这一帧，
+      不能用 `translate_stream(chunks[:i])` 非空 —— 后者含 `finish()` 兜底，只喂一帧
+      `task_output` 也会因"整轮没正文"得到一条 ERROR，于是睡眠落在没有可发内容的位置，
+      客户端首帧稳定等于睡眠结束，**判据绿而什么都没测**（10-16 实测，79 §13-P-88 附带记录）。
     """
     state = {'served': 0}
 
@@ -159,13 +163,17 @@ def strip_forwarded_tool_output(chunks):
 
 
 def first_visible_frame_index(chunks):
-    """上游发到第几帧，网关才第一次有**能发给前端**的事件 —— 用翻译层自己算，不靠猜。
+    """上游发到第几帧，翻译层才**第一次真正发出东西** —— 用 `_Translator.feed` 自己算。
 
-    为什么必须算：夹具第 1 帧是 `task_output`，网关对它什么都不发；把睡眠插在它后面，
-    客户端首帧必然晚于睡眠结束 ⇒ 判据**假红**。第一版我就是这么写错的。
+    为什么不能用 `translate_stream(chunks[:i])` 判"非空"（这是我第一版的错）：
+    `translate_stream` 在流结束时还会跑 `finish()`，只喂一帧 `task_output` 也会因为
+    "整轮没正文"得到一条 **ERROR** ⇒ 非空 ⇒ 函数返回 1 ⇒ 睡眠插在"根本还没有可发内容"的那帧后面，
+    客户端首帧必然等于睡眠结束，判据测的是个假象（实测：n=1 时首帧稳定 t=3.00s）。
+    `feed()` 才是"这一帧本身能不能发出东西"的正确口径。
     """
-    for i in range(1, len(chunks) + 1):
-        if translate_stream(chunks[:i]):
+    tr = gateway._Translator(None)
+    for i, raw in enumerate(chunks, 1):
+        if tr.feed(raw):
             return i
     return 0
 
@@ -231,9 +239,15 @@ finally:
     gw2.shutdown()
     up2.shutdown()
 
-# ── 3) 真流式：上游在"网关已经能发第一帧"之后睡 1.2s，客户端首帧必须落在睡眠窗口内 ──
-DELAY_SEC = 1.2
+# ── 3) 真流式：上游在"网关已经能发第一帧"之后睡 3s，客户端首帧必须早早落在窗口里 ──
+# 为什么留 1/3 余量而不是"落在窗口内就行"：10-16 第一次跑这条时窗口取 1.2s，
+# 实测首帧落在 `sleep_ended` 之后 15ms —— 边界判定会被 loopback 调度噪声翻红（同一份件重跑就绿）。
+# 判据要的是"首帧远早于上游恢复"，所以断言 `首帧 ≤ 窗口起点 + 1/3 时长`，
+# 而缓冲版（3′ 组）必然把首帧推到窗口末端之后，两者差距是**秒级**，不会被噪声抹平。
+DELAY_SEC = 3.0
+MARGIN_FRAC = 1.0 / 3.0
 n = first_visible_frame_index(entry)
+expect(n > 1, '夹具第 1 帧就"可发"是假象（只喂一帧会得到收尾 ERROR），n 必须落在真增量上；实得 n=%d' % n)
 expect(n > 0, '夹具里算不出"第几帧才有可发事件"，真流式判据没法做')
 if n:
     marks = {}
@@ -242,11 +256,13 @@ if n:
     try:
         _, _, _, first_at, _ = call_gateway(gw3_port, 'http-e2e-3')
         expect(bool(marks.get('sleep_started_at')), '上游没走到睡眠点，判据空转')
-        expect(first_at is not None
-               and marks.get('sleep_started_at', 0) <= first_at <= marks.get('sleep_ended_at', 0),
-               '★ 首帧必须在上游睡眠窗口内到达（边读边发）。实测：上游 sleep_started %.3f、'
-               '客户端首帧 %.3f、sleep_ended %.3f ⇒ 落在窗口内才算真流式'
-               % (marks.get('sleep_started_at', 0), first_at or 0, marks.get('sleep_ended_at', 0)))
+        deadline = marks.get('sleep_started_at', 0) + DELAY_SEC * MARGIN_FRAC
+        expect(first_at is not None and first_at <= deadline,
+               '★ 首帧必须远早于上游恢复（边读边发）。实测：上游 sleep_started %.3f、'
+               '客户端首帧 %.3f、判定线 %.3f（= 窗口起点 + %.0f%% 时长）、sleep_ended %.3f '
+               '⇒ 首帧晚于窗口末端的就是整段缓冲'
+               % (marks.get('sleep_started_at', 0), first_at or 0, deadline,
+                  MARGIN_FRAC * 100, marks.get('sleep_ended_at', 0)))
     finally:
         gw3.shutdown()
         up3.shutdown()
@@ -301,5 +317,5 @@ if failures:
     sys.exit(1)
 
 print('OK  HTTP 腿成立（5 组 %d 帧夹具：真 socket 逐帧到达且带 server 卡、删结构源不出卡、'
-      '首帧落在上游睡眠窗口内且缓冲版必破该断言、上游不可达只发 ERROR、入站空正文不打上游）'
+      '首帧远早于上游恢复（窗口起点 + 1/3 时长）且整段缓冲版必破该断言、上游不可达只发 ERROR、入站空正文不打上游）'
       % len(entry))

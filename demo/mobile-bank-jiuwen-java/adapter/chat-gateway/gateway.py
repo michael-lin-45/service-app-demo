@@ -126,6 +126,60 @@ def build_payload(body, sid, default_agent_id=DEFAULT_AGENT_ID):
             'messages': [{'role': 'user', 'content': message}]}
 
 
+def _disambiguation(raw):
+    """上游 FEAT-020「多候选消歧」的**结构**识别；不是这个形状就给 None。
+
+    形状逐键抄自上游 `origin/common@ae30d76b4`
+    `agent-core-ext-intent-suite/.../IntentConfirmationHandler.java:225-243`（`ask()`）：
+    `questions = List.of(Map.of("question", 文案, "confirmationId", id,
+                               "candidates", [{intentId, description}, …]))` ——
+    **是 dict 列表，不是字符串列表**，另加 `putExtraField("confirmationId", id)`。
+    上游 `ask()` 自己就要求候选不少于 2 条（少于 2 直接抛），所以"两条以上"是结构前提，不是我方加的门槛。
+
+    回填值必须用 `intentId`：上游只认编号 / 完整 intentId / 中文编号（MC-C2/C3/C4），
+    把 description 当回答发回去会被判"无效自然语言"再追问一次（MC-C5）——
+    所以卡上 `label` 用 description（给人看）、`value` 用 intentId（点击回填）。
+
+    刻意**不看** `_interrupt_kind`：FEAT-020 走的是 `AskUserRequest`，kind 与护栏追问同为 `ask_user`，
+    按 kind 分流会把消歧误判成普通追问；这里按"有没有 candidates 结构"分流。
+    """
+    value = ((raw.get('payload') or {}).get('value')
+             or raw.get('payload') or raw)                      # 两种嵌套都见过（见 _ask_user_interrupt）
+    questions = value.get('questions')
+    if not isinstance(questions, list):
+        return None
+    for item in questions:
+        if not isinstance(item, dict):
+            continue
+        candidates = item.get('candidates')
+        if not isinstance(candidates, list) or len(candidates) < 2:
+            continue
+        pairs = [(str(c.get('intentId') or '').strip(), str(c.get('description') or '').strip())
+                 for c in candidates if isinstance(c, dict)]
+        pairs = [p for p in pairs if p[0] and p[1]]
+        if len(pairs) < 2:
+            continue
+        return {'question': (value.get('message') or item.get('question') or ''),
+                'candidates': pairs,
+                'confirmation_id': (value.get('confirmationId') or item.get('confirmationId'))}
+    return None
+
+
+def _disambiguation_event(hit):
+    """把消歧结构翻成前端 `DISAMBIGUATION`（`chat.ts:8/19`：候选意图走 candidateIntents）。"""
+    options = [{'index': i + 1, 'label': desc, 'value': intent_id}
+               for i, (intent_id, desc) in enumerate(hit['candidates'])]
+    ev = {'type': 'DISAMBIGUATION', 'terminal': True,
+          'candidateIntents': [intent_id for intent_id, _ in hit['candidates']]}
+    if hit['question']:
+        ev['question'] = hit['question']
+    ev['cards'] = [{'kind': 'option', 'source': 'server',
+                    'title': '您指的是哪一类？', 'subtitle': '选一个继续', 'options': options}]
+    if hit.get('confirmation_id'):
+        ev['confirmationId'] = hit['confirmation_id']           # 原样透出，便于前端/排障对齐同一次确认
+    return ev
+
+
 def _ask_user_interrupt(raw):
     """从上游中断块取（问题文案, 工具名, 是否 ask_user）。
 
@@ -212,6 +266,12 @@ class _Translator:
             return []                            # 中断之后同一轮的剩余块不再翻译（防重复 INTERRUPTED）
         payload = raw.get('payload') or {}
         kind = raw.get('type')
+        dis = _disambiguation(raw)
+        if dis is not None:
+            # 必须先于 `_ask_user_interrupt`：上游消歧也走 AskUserRequest，kind 同为 ask_user，
+            # 按 kind 分流会把"两个候选"误判成"一句追问"，候选结构就丢了（EVT-05 判据要求出卡）。
+            self.done = True
+            return [_disambiguation_event(dis)]
         hit = _ask_user_interrupt(raw)
         if hit:
             self.done = True

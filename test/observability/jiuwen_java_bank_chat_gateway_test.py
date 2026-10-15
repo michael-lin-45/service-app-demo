@@ -332,10 +332,89 @@ expect(types_of(translate_stream([{'type': '__interaction__', 'state': 'complete
                                    'message': '顺手一句', 'items': []}])) != ['INTERRUPTED'],
        'state 不是 input_required 的交互块不得当中断（认不出就交给收尾判 ERROR，不猜）')
 
+# 16) 上游 FEAT-020「多候选消歧」的 dict 形态：必须出 DISAMBIGUATION + 候选卡
+# 形状逐键抄自上游 `origin/common@ae30d76b4` 的
+# `common/agent-core-ext-java/agent-core-ext-intent-suite/src/main/java/com/openjiuwen/agents/intent/
+# deepagent/IntentConfirmationHandler.java:225-243`（`ask()`）：
+#   questions = List.of(Map.of("question", 文案, "confirmationId", id,
+#                              "candidates", [{intentId, description}, …]))   ← **dict 列表**
+#   另加 putExtraField("confirmationId", id)；候选回填形态上游接受
+#   编号 / 完整 intentId / 中文编号（同文件的选择解析与 `MultiCandidateDisambiguationAcceptanceTest`
+#   MC-C2/C3/C4），无效自然语言会**重新追问**（MC-C5）⇒ 卡上的 value 必须是 intentId，不是描述文案。
+# 判据出处是用例 `EVT-05`（P0）："出 DISAMBIGUATION，candidateIntents 非空且不少于 2 项，并附 option 卡"。
+# 真机那一轮现在还触发不了（本快照没有 credit/debit 两枚候选叶子、自带 mock_reranker.py 也没有
+# `/set_scores` 钉分，见 79 §13-P-88）⇒ 本组是**适配层合同**，不是 EVT-05 的签收。
+MC_QUESTION = '请选择要办理的业务：\n1. 借记卡换卡\n2. 信用卡换卡\n请回复编号。'
+MC_CANDIDATES = [{'intentId': 'a2a:debit-agent:replace_debit_card', 'description': '借记卡换卡'},
+                 {'intentId': 'a2a:credit-agent:replace_credit_card', 'description': '信用卡换卡'}]
+MC_CHUNK = {'type': '__interaction__',
+            'payload': {'value': {
+                'message': MC_QUESTION,
+                'toolName': 'intent_confirmation',
+                'context': {'_interrupt_kind': 'ask_user', 'confirmationId': 'cf-0001'},
+                'confirmationId': 'cf-0001',
+                'questions': [{'question': MC_QUESTION,
+                               'confirmationId': 'cf-0001',
+                               'candidates': MC_CANDIDATES}]}}}
+mc = translate_stream([MC_CHUNK])
+expect(types_of(mc) == ['DISAMBIGUATION'],
+       '上游 FEAT-020 的 dict 形态候选必须翻成 DISAMBIGUATION，实得 %s' % types_of(mc))
+expect(mc and mc[-1].get('terminal') is True, '消歧轮必须 terminal=true（等用户回答）')
+expect(mc and mc[-1].get('question') == MC_QUESTION,
+       '问题文案要原样取自上游 message，实得 %r' % (mc[-1].get('question') if mc else None))
+cands = (mc[-1].get('candidateIntents') or []) if mc else []
+expect(len(cands) >= 2, 'candidateIntents 不少于 2 项（EVT-05 判据），实得 %s' % cands)
+expect(set(cands) == {c['intentId'] for c in MC_CANDIDATES},
+       'candidateIntents 必须是**上游给的 intentId**（回填要用它），实得 %s' % cands)
+mc_cards = (mc[-1].get('cards') or []) if mc else []
+expect(len(mc_cards) == 1 and mc_cards[0].get('kind') == 'option',
+       '必须附一张 option 卡，实得 %s' % mc_cards)
+opts = (mc_cards[0].get('options') or []) if mc_cards else []
+expect([o.get('value') for o in opts] == [c['intentId'] for c in MC_CANDIDATES],
+       '卡上每一项的 value 必须是 intentId（描述文案点回去会被 MC-C5 判无效再追问），实得 %s'
+       % [o.get('value') for o in opts])
+expect([o.get('label') for o in opts] == [c['description'] for c in MC_CANDIDATES],
+       '卡上展示的 label 用上游 description，实得 %s' % [o.get('label') for o in opts])
+expect([o.get('index') for o in opts] == [1, 2],
+       '序号必须与上游文案里的 1./2. 对齐（回填编号也认），实得 %s' % [o.get('index') for o in opts])
+expect(all(c.get('source') == 'server' for c in mc_cards),
+       '消歧卡 source 必须是 server，实得 %s' % [c.get('source') for c in mc_cards])
+
+# 16b) 反向：candidates 只有一项 ⇒ 不是消歧，不得发 DISAMBIGUATION、不得造候选卡
+one = json.loads(json.dumps(MC_CHUNK))
+one['payload']['value']['questions'][0]['candidates'] = [MC_CANDIDATES[0]]
+types_one = types_of(translate_stream([one]))
+expect('DISAMBIGUATION' not in types_one,
+       '单候选不构成消歧（上游 ask() 自己就要求 candidates 不少于 2），实得 %s' % types_one)
+
+# 16c) 反向：candidates 空/缺 ⇒ 一律不出候选卡（不许把 message 文案里的编号列表当结构用）
+for bad in ([], None):
+    z = json.loads(json.dumps(MC_CHUNK))
+    q0 = z['payload']['value']['questions'][0]
+    if bad is None:
+        q0.pop('candidates')
+    else:
+        q0['candidates'] = bad
+    ev_bad = translate_stream([z])
+    expect(all(not e.get('cards') for e in ev_bad),
+           'candidates 缺失或为空时不得出卡（那是从展示文案反推结构），实得 %s'
+           % [e.get('cards') for e in ev_bad if e.get('cards')])
+
+# 16d) 兼容：字符串形态的 questions（我方既有口径）仍按老规则出卡，别被新分支抢走
+mc_str = translate_stream([{'type': '__interaction__', 'payload': {'value': {
+    'message': MC_QUESTION, 'toolName': 'intent_confirmation',
+    'context': {'_interrupt_kind': 'ask_user'},
+    'questions': ['借记卡换卡', '信用卡换卡']}}}])
+expect(bool(mc_str[-1].get('cards')) and len(mc_str[-1]['cards'][0].get('options') or []) == 2,
+       '字符串形态 questions 必须仍出 2 项 option 卡，实得 %s' % mc_str[-1].get('cards'))
+expect(types_of(mc_str) == ['INTERRUPTED'],
+       '字符串形态不是上游消歧结构，保持 INTERRUPTED 不改判，实得 %s' % types_of(mc_str))
+
+
 if failures:
     for f in failures:
         print('FAIL  ' + f)
     print('合同测试失败 %d 条' % len(failures))
     sys.exit(1)
-print('OK  QueryChunk → 前端事件契约成立（15 组断言：入口与叶子三种中断形状、无正文不得冒充成功、'
+print('OK  QueryChunk → 前端事件契约成立（16 组断言：入口与叶子三种中断形状、上游 FEAT-020 消歧结构、无正文不得冒充成功、'
       '增量不翻倍、入站空正文守卫、卡片只从上游结构量出且只挂终结事件、含真流式时序）')
