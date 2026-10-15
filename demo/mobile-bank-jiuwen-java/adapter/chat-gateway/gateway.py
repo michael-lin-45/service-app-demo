@@ -159,6 +159,28 @@ def _ask_user_interrupt(raw):
     return None
 
 
+def _forwarded_tool_output(raw):
+    """入口（`intent-bank-router`）转发出来的**叶子** `tool_output`；不是这一形状就给 None。
+
+    实测形状（录制夹具 `test/observability/fixtures/jiuwen-upstream-streams/
+    entry-delegated-balance.jsonl`，载体 20261016-053910 那一轮）：入口把叶子每一块包成
+    `{'content': <叶子的 QueryChunk>, 'metadata': {'agentEvent': {'type': 'output', ...}}}`，
+    **顶层没有 `type`**；里面的 `content.type == 'tool_output'` 才是真结构量
+    （`{'balance': 12800.5, 'currency': 'CNY', 'account': '当前账户', 'status': 'COMPLETED'}`）。
+    顶层那条 `tool_output` 是入口自己的委托回执（`"tool error: 查我的余额"`），不是业务结果。
+
+    刻意**只认 `tool_output`**：转发件里的 `llm_output` / `llm_reasoning` 与顶层是同句重复，
+    认了就会把正文铺两遍（回放测试第 3 组钉着）。
+    """
+    agent_event = (raw.get('metadata') or {}).get('agentEvent') or {}
+    if agent_event.get('type') != 'output':
+        return None
+    inner = raw.get('content')
+    if not isinstance(inner, dict) or inner.get('type') != 'tool_output':
+        return None
+    return inner.get('payload') or {}
+
+
 class _Translator:
     """逐块翻译，两份出口（纯函数 `translate_stream` / 流式 `stream_events`）共用一套规则。
 
@@ -202,6 +224,14 @@ class _Translator:
         if kind == 'tool_output':
             # 护栏话术（"tool error: 请确认…"）不是结构量，cards_from_tool_output 会直接给 []
             for card in cards_from_tool_output(payload.get('content')):
+                if card not in self.tool_cards:
+                    self.tool_cards.append(card)
+            return []
+        forwarded = _forwarded_tool_output(raw)
+        if forwarded is not None:
+            # 入口那条路的业务结构量只出现在转发件里（顶层那条 tool_output 是委托回执），
+            # 不认它就等于"上游把卡发到了、我方丢掉"⇒ 前端只能退回 richParse 按措辞猜卡。
+            for card in cards_from_tool_output(forwarded.get('content')):
                 if card not in self.tool_cards:
                     self.tool_cards.append(card)
             return []
