@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './legacy.auth.setup.mjs';
 
 /**
  * Real RAG evidence contract for the WEALTH_INTERPRET path.
@@ -178,7 +178,7 @@ test.describe('E2E-RAG 理财产品解读指标闭环', () => {
     // trigger itself also carries the same title, which makes a bare
     // getByTitle('最近24小时') resolve to two nodes and fail strict mode.
     if (!triggerEnabled) {
-      const selector = page.locator('.app-topbar-select').first();
+      const selector = page.locator('.app-topbar-select:not([data-testid="system-scope-select"])').first();
       await selector.click();
       await page.getByRole('option', { name: '最近24小时' }).click({ timeout: 10000 });
       await expect(qltCard.getByTestId('card-spark')).toHaveCount(1, { timeout: 30000 });
