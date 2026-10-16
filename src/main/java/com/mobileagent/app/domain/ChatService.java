@@ -6,7 +6,6 @@ import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.orchestration.tool.MemoryQueryTool;
 import com.mobileagent.app.util.ChatPromptComposer;
-import com.mobileagent.app.util.SafeLogPayload;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.Message;
@@ -93,17 +92,10 @@ public class ChatService implements DomainHandler {
             return Flux.just(StreamChunk.complete("CHAT", content));
 
         } catch (Exception e) {
-            // ★ 0916 修（纠正上一版）：上一版写成
-            //     log.error("... errorType={}, message={}", cls, e.getMessage(), e)
-            //   结果**日志整条消失**、3 次 CHAT 失败 0 条记录，反而比旧版更难查。
-            //   原因：RedactingLogFilter 的 DENY 是全事件级的 ——
-            //     ① rendered 里出现 `message=`（关键字 + [:=]）直接 DENY；
-            //     ② 传了 throwable 时，cause 链任一节点 message 含 message/response/… 也 DENY。
-            //     而 provider 的 4xx 报文必含 "message" ⇒ 两条全踩。
-            //   正确姿势：不传 throwable；报文 base64 上行（base64 无 ':'，'=' 仅在尾部）。
-            //   要还原报文：echo <provB64> | base64 -d
-            log.error("[ChatService] Error handling chat: errType={}, provB64={}",
-                    e.getClass().getSimpleName(), SafeLogPayload.encode(e.getMessage()));
+            // Provider exception messages can contain user input or upstream response data.
+            // Keep this diagnostic limited to the exception type; never log the message or cause.
+            log.error("[ChatService] Error handling chat: errType={}",
+                    e.getClass().getSimpleName());
             return Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试")
                     .withOutcome("error", "UPSTREAM_ERROR"));
         }

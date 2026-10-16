@@ -8,6 +8,7 @@ import com.mobileagent.app.observability.SessionBridge;
 import com.mobileagent.app.observability.config.ObservabilityProperties;
 import com.mobileagent.app.observability.payload.PayloadStore;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -63,12 +64,14 @@ public class SessionOutboxConfiguration {
     @ConditionalOnMissingBean(SessionEventTransport.class)
     SessionEventTransport sessionEventTransport(
             ObservabilityProperties properties,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            @Value("${OBS_INGEST_TOKEN:}") String ingestToken) {
         ObservabilityProperties.Session session = properties.session();
         return new HttpSessionEventTransport(
                 session.getBackendUrl(),
                 objectMapper,
-                session.getRequestTimeout());
+                session.getRequestTimeout(),
+                ingestToken);
     }
 
     @Bean

@@ -104,26 +104,29 @@ class ObservabilityConfigurationTest {
                 StandardCharsets.UTF_8);
 
         assertThat(yaml).doesNotContain("tail_sampling");
-        assertThat(yaml).contains("processors: [memory_limiter, transform/redact");
-        assertThat(yaml).contains("sending_queue:");
-        assertThat(yaml).contains("retry_on_failure:");
         assertThat(yaml).contains(
-                "delete_key(span.attributes, \"rag.query\")",
-                "delete_key(span.attributes, \"exception.message\")",
-                "delete_key(span.attributes, \"gen_ai.prompt\")",
-                "delete_key(span.attributes, \"gen_ai.input.messages\")");
+                "processors: [memory_limiter, transform/content_mask",
+                "sending_queue:",
+                "retry_on_failure:",
+                "replace_pattern(attributes[\"gen_ai.input.messages\"]",
+                "replace_pattern(attributes[\"ai.io.prompt\"]",
+                "replace_pattern(attributes[\"ai.io.response\"]",
+                "delete_matching_keys(attributes, \"(?i).*(password|authorization).*\")");
 
-        // v1.3 D1（0827）治理通道：DEMO collector 对治理键 ai.io.* 放行
-        // （上游 include-prompt/include-completion 开关控制写入，DEMO 显式 on）；
-        // 日志通道仍全量删除，trace 通道仅治理键例外。
+        // Traces retain governed prompt/response content after value-level masking.
         String traceSection = yaml.substring(
                 yaml.indexOf("trace_statements:"),
                 yaml.indexOf("log_statements:"));
-        assertThat(traceSection).doesNotContain("delete_key(span.attributes, \"ai.io.prompt\")");
-        assertThat(traceSection).doesNotContain("delete_key(span.attributes, \"ai.io.response\")");
-        assertThat(yaml).contains(
-                "delete_key(log.attributes, \"ai.io.prompt\")",
-                "delete_key(log.attributes, \"ai.io.response\")");
+        assertThat(traceSection).doesNotContain(
+                "delete_key(attributes, \"ai.io.prompt\")",
+                "delete_key(attributes, \"ai.io.response\")");
+
+        String logSection = yaml.substring(
+                yaml.indexOf("log_statements:"),
+                yaml.indexOf("metric_statements:"));
+        assertThat(logSection).contains(
+                "delete_key(attributes, \"ai.io.prompt\")",
+                "delete_key(attributes, \"ai.io.response\")");
     }
 
     @Test

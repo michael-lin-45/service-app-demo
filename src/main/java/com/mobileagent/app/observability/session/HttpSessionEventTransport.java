@@ -24,11 +24,20 @@ public class HttpSessionEventTransport implements SessionEventTransport {
     private final String ingestUrl;
     private final ObjectMapper objectMapper;
     private final Duration requestTimeout;
+    private final String ingestToken;
 
     public HttpSessionEventTransport(
             String baseUrl,
             ObjectMapper objectMapper,
             Duration requestTimeout) {
+        this(baseUrl, objectMapper, requestTimeout, null);
+    }
+
+    public HttpSessionEventTransport(
+            String baseUrl,
+            ObjectMapper objectMapper,
+            Duration requestTimeout,
+            String ingestToken) {
         String normalized = baseUrl == null ? "" : baseUrl.trim();
         while (normalized.endsWith("/")) {
             normalized = normalized.substring(0, normalized.length() - 1);
@@ -39,6 +48,11 @@ public class HttpSessionEventTransport implements SessionEventTransport {
         this.ingestUrl = normalized + INGEST_PATH;
         this.objectMapper = objectMapper;
         this.requestTimeout = requestTimeout == null ? Duration.ofSeconds(5) : requestTimeout;
+        String normalizedToken = ingestToken == null ? null : ingestToken.trim();
+        if (normalizedToken != null && (normalizedToken.indexOf('\r') >= 0 || normalizedToken.indexOf('\n') >= 0)) {
+            throw new IllegalArgumentException("Session event ingest token must be a single HTTP header value");
+        }
+        this.ingestToken = normalizedToken == null || normalizedToken.isBlank() ? null : normalizedToken;
     }
 
     @Override
@@ -47,11 +61,15 @@ public class HttpSessionEventTransport implements SessionEventTransport {
         long startMs = System.currentTimeMillis();
         HttpURLConnection conn = (HttpURLConnection) new URL(ingestUrl).openConnection();
         conn.setRequestMethod("POST");
+        conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout((int) Math.min(Integer.MAX_VALUE, requestTimeout.toMillis()));
         conn.setReadTimeout((int) Math.min(Integer.MAX_VALUE, requestTimeout.toMillis()));
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
         conn.setRequestProperty("Idempotency-Key", event.producer() + ":" + event.eventId());
+        if (ingestToken != null) {
+            conn.setRequestProperty("Authorization", "Bearer " + ingestToken);
+        }
         conn.setUseCaches(false);
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         conn.setFixedLengthStreamingMode(bytes.length);
