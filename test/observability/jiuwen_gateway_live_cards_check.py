@@ -30,6 +30,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import re
 import sys
@@ -73,15 +75,22 @@ def read_sse(lines_iter):
     return events, last_marker, first_off, time.monotonic() - start
 
 
-def fetch_live(url, session, message, user, timeout):
+@contextlib.contextmanager
+def open_live(url, session, message, user, timeout):
+    """打开网关出口的 SSE 响应；**必须在 with 块里读完**。
+
+    这里踩过一次自己的坑（10-16 15:39 实跑暴露）：上一版把响应交给一个生成器就 return，
+    `with` 块一结束响应已关闭，调用方拿到的是**空流**（0 条事件）——
+    而 curl 同一条 URL 明明拿到 2 帧 ⇒ 判据把"我的读法坏了"写成"网关没发东西"。
+    读侧必须在连接还开着的时候做完。
+    """
     full = '%s?sessionId=%s' % (url, session)
     body = json.dumps({'message': message, 'userId': user}).encode('utf-8')
     req = urllib.request.Request(full, data=body, method='POST',
                                  headers={'Content-Type': 'application/json',
                                           'Accept': 'text/event-stream'})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.headers.get('Content-Type', ''), (raw.decode('utf-8', 'replace')
-                                                      for raw in resp)
+        yield resp
 
 
 def main() -> int:
@@ -104,12 +113,14 @@ def main() -> int:
         return 2
 
     if a.from_file:
-        source = open(a.from_file, encoding='utf-8')
-        lines = source.read().split('\n')
+        lines = io.open(a.from_file, encoding='utf-8').read().split('\n')
         ctype, (events, last, first_at, wall) = 'text/event-stream（离线复核）', read_sse(lines)
     else:
-        ctype, line_iter = fetch_live(a.gateway_url, a.session, a.message, a.user, a.timeout)
-        events, last, first_at, wall = read_sse(line_iter)
+        with open_live(a.gateway_url, a.session, a.message, a.user, a.timeout) as resp:
+            ctype = resp.headers.get('Content-Type', '')
+            # 必须在 with 块内读完：响应一出块就关闭，之后迭代得到的是空流
+            events, last, first_at, wall = read_sse(
+                raw.decode('utf-8', 'replace') for raw in resp)
 
     kinds = [e.get('type') for e in events]
     chunk_text = ''.join(e.get('content') or '' for e in events if e.get('type') == 'CHUNK')
@@ -123,7 +134,7 @@ def main() -> int:
     print('事件序列    : %s（共 %d 条%s）'
           % (''.join((k[0] if k else '?') for k in kinds), len(events),
              '，时序不适用：离线复核是一次读完' if a.from_file
-             else '，墙钟 %.1fs、首帧 %.2fs' % (wall, first_off if first_off is not None else -1)))
+             else '，墙钟 %.1fs、首帧 %.2fs' % (wall, first_at if first_at is not None else -1)))
     print('终结态      : %s / [DONE]=%s / 不可解析帧 %d 条'
           % (kinds[-1] if kinds else None, last, len(unparsed)))
     print('正文        : %s（%d 字符，%r 出现 %d 次）'
