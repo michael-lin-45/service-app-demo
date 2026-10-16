@@ -72,7 +72,7 @@ mvn -DskipTests package
 pwsh -NoProfile -File scripts/observability/run-jiuwen-java-carrier.ps1 -Scenario balance
 ```
 
-   实测形态（档 B，`qwen3.8-27b`）：turn1 返回 `state=input_required`（"尾号 1234 还是 5678"），
+   实测形态（档 B，当次模型 `qwen3.8-27b`，**10-16 起现行基线换成 `qwen3.7-flash`**，见详设 79 §9 与 §13-P-89）：turn1 返回 `state=input_required`（"尾号 1234 还是 5678"），
    turn2 返回"尾号为5678的卡余额为200元（模拟）"，同 `conversation_id`，11-19s/轮。
 5. 平台侧对账（**这一步才决定能不能签收**）：
 
