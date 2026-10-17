@@ -329,3 +329,12 @@ observability/backend/db.json
 !scripts/observability/run-jiuwen-java-carrier-bank.ps1
 # Selected operator evidence is a deliverable, not a disposable runtime log.
 !docs/tests/observability/evidence/jiuwen-unknown-trace-20261014/operator-tests.log
+
+# ── 顶层垃圾与工具缓存（2026-10-17 补）──────────────────────────
+# 0 字节误建文件：2026-10-12 误把三行句子当成文件名建在仓库根，内容为空。
+# 前两条名字含全角冒号，用 /*：* 覆盖（避免把带私用区字符的怪名写进规则）；
+# 第三条不含冒号，按原名直写（其名字无 * ? [ 等通配符，可安全直写）。
+/*：*
+/本文用于对外答复，结论先行，三个问题逐一作答，末尾给出落地建议与事实依据。
+# MCP 工具产出的资源缓存，不入库
+.mcp-resources/
