@@ -178,3 +178,13 @@ function Assert-JiuwenOwnedPlatformLaunch($RepositoryRoot,$OwnedRoot,[int]$Backe
   return $proof
 }
 
+function Test-JiuwenOwnedProcessLineage([int]$Listener,[int]$Owner,$Parents) {
+  $visited=[Collections.Generic.HashSet[int]]::new()
+  while($Listener -gt 0 -and $visited.Add($Listener)) {
+    if($Listener -eq $Owner){return $true}
+    if(!$Parents.ContainsKey($Listener)){return $false}
+    $Listener=[int]$Parents[$Listener]
+  }
+  return $false
+}
+
