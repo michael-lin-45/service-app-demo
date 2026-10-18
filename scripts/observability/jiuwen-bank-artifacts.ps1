@@ -1,5 +1,34 @@
 #Requires -Version 7.0
 # Run-owned artifact handling only; no installation into a shared Maven repository.
+function Get-JiuwenInputTurnArguments([bool]$Requested,[bool]$IsOwner,$Proof) {
+  if(!$Requested){return}
+  $closure=$Proof.inputTurnClosure
+  if(!$closure -or $closure.schemaVersion -ne 1 -or $closure.runtimeCommit -notmatch '^[0-9a-f]{40}$' -or $closure.solutionCommit -notmatch '^[0-9a-f]{40}$') {
+    throw 'Input-turn mode requires a committed complete closure attestation'
+  }
+  foreach($artifact in @('agent-service-spec','agent-service-app','agent-service-adapters-common','agent-service-adapters-agentcore')) {
+    $row=$closure.runtimeArtifacts.$artifact
+    if(!$row -or $row.bytes -le 0 -or $row.sha256 -notmatch '^[0-9a-f]{64}$'){throw 'Incomplete input-turn Runtime attestation'}
+  }
+  return '--openjiuwen.service.otel.session-events.input-turns.enabled='+$IsOwner.ToString().ToLowerInvariant()
+}
+
+function Assert-JiuwenInputTurnBankJar([string]$Jar,$Proof) {
+  $null=Get-JiuwenInputTurnArguments $true $true $Proof
+  $zip=[IO.Compression.ZipFile]::OpenRead($Jar)
+  try {
+    foreach($artifact in @('agent-service-spec','agent-service-app','agent-service-adapters-common','agent-service-adapters-agentcore')) {
+      $entries=@($zip.Entries | Where-Object {$_.FullName -eq ('BOOT-INF/lib/'+$artifact+'-0.1.3.jar')})
+      if($entries.Count -ne 1){throw 'Missing or duplicate embedded input-turn Runtime artifact'}
+      $expected=$Proof.inputTurnClosure.runtimeArtifacts.$artifact
+      $stream=$entries[0].Open()
+      try {$hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()}
+      finally {$stream.Dispose()}
+      if($entries[0].Length -ne $expected.bytes -or $hash -cne $expected.sha256){throw 'Embedded Runtime differs from input-turn closure'}
+    }
+  } finally {$zip.Dispose()}
+}
+
 function Start-JiuwenIsolatedFixture([string]$Executable, [string[]]$Arguments, [string]$WorkingDirectory) {
   $info=[Diagnostics.ProcessStartInfo]::new()
   $info.FileName=$Executable; $info.WorkingDirectory=$WorkingDirectory
