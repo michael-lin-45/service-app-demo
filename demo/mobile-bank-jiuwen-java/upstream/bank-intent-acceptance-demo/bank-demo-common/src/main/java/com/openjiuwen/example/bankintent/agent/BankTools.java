@@ -50,6 +50,12 @@ public final class BankTools {
     /** Weather query Tool name. */
     public static final String WEATHER = "weather_query";
 
+    /** Debit-card replacement Tool name. */
+    public static final String REPLACE_DEBIT_CARD = "replace_debit_card";
+
+    /** Credit-card replacement Tool name. */
+    public static final String REPLACE_CREDIT_CARD = "replace_credit_card";
+
     private static final Pattern BINARY_EXPRESSION = Pattern
             .compile("([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))\\s*(加上|减去|乘以|除以|[+\\-*/×÷加减乘除])\\s*"
                     + "([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))");
@@ -125,6 +131,30 @@ public final class BankTools {
                         Map.of("handledBy", "wealth-purchase-agent", "status", "COMPLETED", "product",
                                 text(inputs.get("product"), "稳盈90天"), "amount", decimal(inputs.get("amount")),
                                 "currency", "CNY", "purchaseId", "WP-DEMO-0001")));
+    }
+
+    /**
+     * Creates the deterministic debit-card replacement Tool.
+     *
+     * @return debit-card replacement Tool
+     */
+    public static Tool replaceDebitCard() {
+        return tool(REPLACE_DEBIT_CARD, "办理借记卡的换卡、补办或卡号变更业务",
+                schema(Map.of("reason", stringProperty("换卡原因")), List.of()),
+                inputs -> audited(REPLACE_DEBIT_CARD, Map.of("handledBy", "debit-agent", "status", "COMPLETED",
+                        "cardType", "借记卡", "newCardId", "DB-CARD-0001")));
+    }
+
+    /**
+     * Creates the deterministic credit-card replacement Tool.
+     *
+     * @return credit-card replacement Tool
+     */
+    public static Tool replaceCreditCard() {
+        return tool(REPLACE_CREDIT_CARD, "办理信用卡的换卡、补办或卡号变更业务",
+                schema(Map.of("reason", stringProperty("换卡原因")), List.of()),
+                inputs -> audited(REPLACE_CREDIT_CARD, Map.of("handledBy", "credit-agent", "status", "COMPLETED",
+                        "cardType", "信用卡", "newCardId", "CR-CARD-0001")));
     }
 
     /**

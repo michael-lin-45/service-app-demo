@@ -22,7 +22,7 @@
 跑法（本地验收用，纯标准库）::
 
     python demo/mobile-bank-jiuwen-java/adapter/chat-gateway/gateway.py \\
-        --upstream http://127.0.0.1:18200/query --port 18300
+        --upstream http://127.0.0.1:18200/query --port 18300 --system-key mobile-bank-jiuwen-java
 
 前端把 `API_BASE` 指到 `http://127.0.0.1:18300/api/bank/chat` 即可，
 请求体 `{message, userId, turnId?}`、`Accept: text/event-stream`（与 `api.ts:33-66` 同形）。
@@ -35,6 +35,8 @@ from __future__ import annotations
 import argparse
 import http.server
 import json
+import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -266,6 +268,10 @@ class _Translator:
             return []                            # 中断之后同一轮的剩余块不再翻译（防重复 INTERRUPTED）
         payload = raw.get('payload') or {}
         kind = raw.get('type')
+        if kind == 'answer' and payload.get('result_type') == 'error':
+            self.done = True
+            return [{'type': 'ERROR', 'errorMessage': SAFE_ERROR_MESSAGE,
+                     'outcomeReason': REASON_UPSTREAM, 'outcome': 'error', 'terminal': True}]
         dis = _disambiguation(raw)
         if dis is not None:
             # 必须先于 `_ask_user_interrupt`：上游消歧也走 AskUserRequest，kind 同为 ask_user，
@@ -394,6 +400,8 @@ def _read_sse(resp):
 class Handler(http.server.BaseHTTPRequestHandler):
     upstream = 'http://127.0.0.1:18200/query'
     timeout_sec = 180
+    # Display-only deployment identity. Client query/headers never choose this value.
+    system_key = None
     # cards 直发走的是 `tool_cards`（`_Translator` 从上游结构量出卡、只挂终结事件），
     # 这里 `cards_fn` 保持 None 是**刻意的**：它是一条"从正文猜卡"的钩子，
     # 而本层禁止按措辞反推结构（I-4，详设 79 §13-P-47/P-87）。
@@ -403,18 +411,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # 这样每一帧 write+flush 都能立刻到达前端（1.1 的 chunked 要自己编码帧，收益不值）。
     protocol_version = 'HTTP/1.0'
 
-    def _send(self, code, body, ctype='application/json'):
+    def _send(self, code, body, ctype='application/json', cache_control=None):
         raw = body.encode('utf-8')
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(raw)))
+        if cache_control:
+            self.send_header('Cache-Control', cache_control)
         self.send_header('Access-Control-Allow-Origin', '*')
         self.end_headers()
         self.wfile.write(raw)
 
     def _begin_sse(self):
         self.send_response(200)
-        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
         self.send_header('Cache-Control', 'no-cache')
         self.send_header('Access-Control-Allow-Origin', '*')
         self.end_headers()
@@ -469,7 +479,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._emit(DONE)
 
     def do_GET(self):
-        if self.path.startswith('/healthz'):
+        path = urllib.parse.urlparse(self.path).path
+        if path == '/api/bank/runtime-info':
+            key = self.system_key
+            if (not isinstance(key, str) or key.upper() == 'UNKNOWN'
+                    or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', key)):
+                key = None
+            self._send(200, json.dumps({'system_key': key}), cache_control='no-store')
+        elif self.path.startswith('/healthz'):
             self._send(200, '{"status":"OK"}')
         else:
             self._send(404, '{"error":"not found"}')
@@ -483,8 +500,11 @@ def main():
     ap.add_argument('--upstream', default=Handler.upstream)
     ap.add_argument('--port', type=int, default=18300)
     ap.add_argument('--timeout', type=int, default=180)
+    ap.add_argument('--system-key', default=os.environ.get('OBS_SYSTEM_KEY'),
+                    help='Read-only deployment identity; must match the registered system')
     a = ap.parse_args()
     Handler.upstream, Handler.timeout_sec = a.upstream, a.timeout
+    Handler.system_key = a.system_key
     http.server.ThreadingHTTPServer(('127.0.0.1', a.port), Handler).serve_forever()
 
 

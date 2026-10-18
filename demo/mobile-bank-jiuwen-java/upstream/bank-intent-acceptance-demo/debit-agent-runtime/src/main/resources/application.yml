@@ -1,0 +1,32 @@
+server:
+  port: ${DEBIT_AGENT_PORT:18206}
+
+spring:
+  application:
+    name: debit-agent
+  config:
+    import: optional:file:./application-intent_local.yml
+
+openjiuwen:
+  service:
+    agent-id: debit-agent
+    handler: agentcore
+    query:
+      legacy-path-enabled: true
+      webflux:
+        enabled: false
+    a2a:
+      agent-name: DebitAgent
+      agent-description: 办理借记卡换卡、补办或卡号变更
+      provider-organization: OpenJiuwen
+      streaming: true
+      default-input-modes: ["text", "text/plain"]
+      default-output-modes: ["text", "text/plain", "application/json"]
+      skills:
+        - id: replace_debit_card
+          name: Replace debit card
+          description: 借记卡换卡：办理借记卡的换卡、补办或卡号变更业务
+          tags: ["bank", "card", "debit"]
+          examples: ["我的借记卡丢了要补办", "借记卡换卡"]
+          input-modes: ["text", "text/plain"]
+          output-modes: ["text", "text/plain", "application/json"]

@@ -7,7 +7,7 @@
 
 | 仓 | 分支 | 快照 commit | 日期 | 克隆深度 | 获取方式 | 文件数 | 含版权/SPDX 头 | 扫描结论 |
 |---|---|---|---|---|---|---|---|---|
-| agent-solution | common（远端分支引用，未 checkout） | 68fcb1c3186b96042df9db9dbaa2b91eb198c27c | 2026-09-30 | full | git archive 子树导出 | 120 | 76 | 退出码 0（凭据 10 类 + IPv4 2 类规则） |
+| agent-solution | common（远端分支引用，未 checkout） | c2b801fac2eb4f52c4b3b4e46e117cf8e390dd6a | 2026-10-09 | full | git archive 子树导出 | 130 | 82 | 退出码 0（凭据 10 类 + IPv4 2 类规则） |
 
 导出的 demo：
 
@@ -16,6 +16,8 @@
 - common/example/versatile-controller-handoff-demo
 
 ## 2. 依赖版本配对（实测自各 demo 根 pom）
+
+运行分档声明（CAR-13，79 P-164）：档B使用真实模型凭据与模型名；档A仅由我方adapter/testing的回环确定性模型运行件提供，不是本上游快照自带。runner默认B，显式A不读取真实凭据、仅只读余额链路。源快照、版本配对与制品指纹不因换模型档改变，A/B分别记证据，不代签模型质量。
 
 demo 侧属性名是 `agent-core-java.version`，**没有** `agent-core.git.branch` 字段；
 分支配对只存在于 runtime 仓侧 pom。因此"0.1.16 从哪条分支来"必须连 runtime 线一起记，
@@ -54,17 +56,17 @@ runtime 侧配对（我方交付线，详设 §14-Q1 批准的制品线）：
 | jiuwenswarm | 78e161752 | dev-stable | 69A8A56ABEA7504CC6FB4DC5446419EBE7AE61A7A33427CC03B242ECFE50BC8A |
 | openjiuwen-agent-core | 8089b291d | dev-stable | CF5FC0E06E4FAEEC70B6C88550A0EA6E2214591258BA272CBA55AC091768D0CB |
 | agent-runtime | bcc6b66d3 | develop | CLEAN |
-| agent-core-java | f9fc26896 | dev-jiuwen | CD92D38EE7086335FF362DE38063B32FA4889A7C6EA7A471A7C639B0A0124FE8 |
-| agent-runtime-java | 2e8be0d50 | dev-jiuwen | BD5EB4FE4D65E3A4E4352FB45B387F91C87A27B7CE13164EAACDCE6AFC8B24DC |
+| agent-core-java | f9fc26896 | dev-jiuwen | 1FBF2CAD663359271EC18B299AE527D08FA8D8D94A8E45BE1A2BF3EA6D948170 |
+| agent-runtime-java | 2e8be0d50 | dev-jiuwen | 78D11DA8AEC463B51EAF1832864EF55CCC182AB0F3AC120476E81784CE344E57 |
 | agent-studio | ba3826e6e | develop | 58BEBF8CB99FE6DC8B60D39DBB1FFE1390FBE121BD1C374644E92A6D879C2EAC |
-| agent-solution | 95a290504 | dev-jiuwen | 05C2C45C323CE9B9DD2D6A928D38BF63EFEF0E32C4A822CCCF7C078546A4D5BA |
+| agent-solution | ef72956c6 | dev-jiuwen | A085D9FF2469A2980D2EAF3271A2F0B608CA49278B76E0BF07DA2430C8BCBC8F |
 
 快照前后逐仓 HEAD 与工作树状态指纹完全相同；过程未执行任何 `checkout`，未重新 clone。
 
 ## 4. 许可与只读承诺
 
-- 上游版权头/SPDX 声明一律保留（入库副本命中 76 个文件，与参考导出一致）。
-- `upstream/` 只读：与同 commit 二次导出逐文件 SHA256 相同（120 个文件，清单见下）。任何行为差异只写在 `adapter/`。
+- 上游版权头/SPDX 声明一律保留（入库副本命中 82 个文件，与参考导出一致）。
+- `upstream/` 只读：与同 commit 二次导出逐文件 SHA256 相同（130 个文件，清单见下）。任何行为差异只写在 `adapter/`。
 - 升级方式 = 重跑本脚本整目录替换，禁止就地改（详设 §2 归属规则）。
 
 ## 5. 清洗结论
@@ -77,4 +79,4 @@ runtime 侧配对（我方交付线，详设 §14-Q1 批准的制品线）：
 IP 规则的可执行性对照实测（同一扫描器，新旧规则集跑同一批上游文件）：
 `agent-runtime-java@icbc_shanghai 4261937d` 的 10 个含四段点分数字的文件：改动前 5 处命中（0 处 IP），改动后 10 处命中（5 处 IP）。
 
-机械证据：`tmp/test/jiuwen-carrier-snapshot/20261014-031922/upstream-sha256.txt`、`secret-scan.txt`、`snapshot-report.json`
+机械证据：`tmp/test/jiuwen-carrier-snapshot/20261018-085206/upstream-sha256.txt`、`secret-scan.txt`、`snapshot-report.json`

@@ -1,5 +1,7 @@
 # demo/mobile-bank-jiuwen-java —— Jiuwen 高码银行业务验收载体
 
+**1018现行入口**：快照已整体升级到VENDOR登记的c2b801fac；下方68f历史目录文字不是当前版本。平台原生protobuf接收器已按79 P-130～143在owned库验收，Collector仍是默认业务通道；旧“protobuf未实现”作废，RAG/HITL/真实业务图不因此完成。原手机UI及真实模型链可运行，完整银行94案仍以当前测试台账为准。
+
 **业务参照实现与可观测验收载体，不是临时样例**（`AGENTS.md` §2.1）。目录名即身份：
 本载体的 `system_key` 就是 `mobile-bank-jiuwen-java`，两者不允许出现第二种写法。
 
@@ -36,6 +38,12 @@
 
 两档证据分开登记，不得互代签。真凭据只放 gitignore 的 `tmp/`（权限 600），
 本文件与 `VENDOR.md` 内 0 处可用凭据、0 处真实 IP。
+
+档A运行件为`adapter/testing/deterministic_model.py`；runner显式`-ModelMode A`，默认仍B。
+A只起本机回环模型依赖，**不读真实模型凭据**，固定标签bank-fixture-a；当前只支持只读余额场景，
+仅调用已有intent_match/query_balance并以真实工具返回值回答，不模拟Java运行时、工具、业务UI或平台。
+其run-summary必须显示modelInjected=true及realModelQualityEligible=false，不能用它签真实模型效果。
+注入端点不产usage真值，Token缺数不得造数；A不等于关闭上游推理/规划源钩子，不能代签EVT-07。
 
 ## 4. 启动顺序
 

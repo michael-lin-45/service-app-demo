@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "scenarios": [
+    {
+      "id": "balance-read",
+      "caseIds": ["SCT-01", "FE-02", "FE-03", "FE-09"],
+      "systemKeys": ["mbank-demo", "mobile-bank-jiuwen-java"],
+      "mode": "B_REAL_MODEL",
+      "preconditions": ["real model available", "actual banking service ready", "platform producer registered"],
+      "steps": [{"message": "查我的余额", "expected": {"terminal": "COMPLETE", "minContentChunks": 1}}],
+      "expectedTrace": {"agent": true, "model": true, "tool": true, "graphDefinitionRequired": false},
+      "requiredPlatformEvidence": ["same-session replay", "system-scoped trace", "no client-supplied trace identity"],
+      "negativeAssertions": ["ERROR cannot count as COMPLETE", "missing graph cannot be inferred from span order", "demo balance is not a financial receipt"]
+    },
+    {
+      "id": "balance-repeat",
+      "caseIds": ["EVT-10", "EVT-11", "SCT-01"],
+      "systemKeys": ["mbank-demo", "mobile-bank-jiuwen-java"],
+      "mode": "B_REAL_MODEL",
+      "preconditions": ["balance-read succeeds", "one session owner writes reliable events"],
+      "steps": [
+        {"message": "查我的余额", "expected": {"terminal": "COMPLETE", "minContentChunks": 1}},
+        {"message": "再查一次我的余额", "expected": {"terminal": "COMPLETE", "minContentChunks": 1}}
+      ],
+      "expectedTrace": {"agent": true, "model": true, "tool": true, "graphDefinitionRequired": false},
+      "requiredPlatformEvidence": ["one session with two distinct turns", "one terminal reliable fact per input", "span count independent of reliable turn count"],
+      "negativeAssertions": ["no duplicate terminal", "no synthetic spans from gateway", "protocol success alone does not sign platform reconciliation"]
+    },
+    {
+      "id": "card-disambiguation",
+      "caseIds": ["EVT-05", "CAR-11"],
+      "systemKeys": ["mobile-bank-jiuwen-java"],
+      "mode": "B_REAL_MODEL",
+      "preconditions": ["credit and debit agents discovered", "USER ambiguity strategy enabled", "reranker controlled scores for two close candidates"],
+      "steps": [{"message": "我想换卡", "expected": {"terminal": "DISAMBIGUATION", "minCandidates": 2}}],
+      "expectedTrace": {"agent": true, "model": true, "graphDefinitionRequired": false},
+      "requiredPlatformEvidence": ["real candidate ids", "option card sourced from candidates", "correlated replay and trace"],
+      "negativeAssertions": ["single candidate is not ambiguity", "do not inject a fabricated upstream response"]
+    }
+  ]
+}

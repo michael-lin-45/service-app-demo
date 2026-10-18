@@ -1,5 +1,15 @@
 # adapter/ —— 我方代码唯一落点
 
+1018兼容线已选完整c2b801fac，Core0.1.16/Runtime0.1.3不变；构建及来源详施工报告§9。上游只读，不在`upstream/`跑会生成日志/target的验收构建；测试判据补正在`testing/`，仅应用owned构建副本，原版失败证据保留。不是原生业务已全过：当前模型配额不足，成功业务仍待。
+
+本机新兼容制品启动必须显式传`-BankBuildProof`与匹配的`-RerankerSnapshotReport`，否则脚本保留旧target语义，不会自动替你选最新jar。指纹冻结在`docs/tests/observability/evidence/jiuwen-bank-compatible-1018/expected-ext-manifest.json`；旧四枚未覆盖，新组合3旧+1新。当前隔离构建目录仍是本轮本机证据目录，不是可随仓分发的二进制交付。
+
+```powershell
+pwsh -NoProfile -File scripts/observability/run-jiuwen-java-carrier-bank.ps1 -Only balance-agent -PortOffset 400 -RerankerPort 18199 -M2Repo D:/GitHub/mobile-ai-bank-demo/tmp/test/jiuwen-bank-closure-20261017150503/q12-intent-closure/repository -BankBuildProof docs/tests/observability/evidence/jiuwen-bank-compatible-1018/build-proof.json -RerankerSnapshotReport tmp/test/jiuwen-carrier-snapshot/20261018-085206/snapshot-report.json -Keep
+```
+
+本轮临时18601/18199以及手机UI5174/网关18302已回收，统一观测平台9090/8765和旧服务未改。上述直连只证明兼容最小链，不能用于多进程委托：既有`-PortOffset`只偏移监听口，remote-agents目标未同步，后续扩展credit/debit/入口前必须补端口映射并做旧服务不被命中的反向测试。配额恢复后再按新闭包批验，不把ERROR腿记成余额成功。网关现已按上游结构化`result_type=error`发唯一ERROR/UPSTREAM_ERROR，不从文案推断。
+
 `upstream/` 只读（详设 79 §2 归属规则）：需要的任何行为差异都写在这里，以包装、子类、
 配置或前置中间件实现，升级时整目录替换 `upstream/` 不会与本目录冲突。
 
@@ -13,6 +23,12 @@
 | `SessionEventSink` | 会话事件投递（`producer=mobile-bank-jiuwen-java-e2e`） | `79 §8` |
 
 ## chat-gateway（阶段② 第一刀，进行中）
+
+1018运行身份补充：启动`chat-gateway/gateway.py`时显式加`--system-key mobile-bank-jiuwen-java`
+（或服务端`OBS_SYSTEM_KEY`）。`GET /api/bank/runtime-info`仅回部署配置，响应`Cache-Control: no-store`，
+不接受请求头或query覆盖。手机UI只读显示该值；配置缺失、UNKNOWN、非法或请求失败时显示“归属未确认”，
+不假设mbank-demo，不赋予权限，不往原业务POST添加systemKey或traceId。
+现有已启动的旧网关不会自动热更新，须重新部署；18302/5174是本次自有测试入口，不是新增产品端口。
 
 上游 `QueryChunk` → 前端 `BankEvent` 六类终结态与 cards 直发的适配层（纯标准库，`gateway.py`）。
 

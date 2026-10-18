@@ -28,6 +28,8 @@ openjiuwen:
         #   用户请求：     真阳性最低 0.6704（8/8 通过）    真阴性最高 0.0060  ← 采用
         #   请判断该请求应由哪个能力处理：真阳性最低 0.9018，但真阴性升到 0.3201，fallback 余量不足
         query-instruction: "用户请求："
+      disambiguation:
+        strategy: ${INTENT_DISAMBIGUATION_STRATEGY:MODEL}
       prompt:
         tool-description: >
           根据最新用户语义匹配一个银行业务或本地能力，并在同一次调用中执行匹配结果。
@@ -88,6 +90,14 @@ openjiuwen:
           streaming: true
         - name: general-assistant-agent
           url: ${GENERAL_ASSISTANT_AGENT_URL:http://127.0.0.1:18205}
+          timeout-seconds: 300
+          streaming: true
+        - name: debit-agent
+          url: ${DEBIT_AGENT_URL:http://127.0.0.1:18206}
+          timeout-seconds: 300
+          streaming: true
+        - name: credit-agent
+          url: ${CREDIT_AGENT_URL:http://127.0.0.1:18207}
           timeout-seconds: 300
           streaming: true
 

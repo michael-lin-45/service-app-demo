@@ -71,6 +71,16 @@ public final class SutStack implements AutoCloseable {
      */
     public static final String GENERAL_ASSISTANT_PORT = "18205";
 
+    /**
+     * 借记卡换卡 Agent 端口。
+     */
+    public static final String DEBIT_PORT = "18206";
+
+    /**
+     * 信用卡换卡 Agent 端口。
+     */
+    public static final String CREDIT_PORT = "18207";
+
     private static final String INTENT_LABEL = "intent";
 
     private static final Duration HEALTH_TIMEOUT = Duration.ofMinutes(3);
@@ -127,6 +137,8 @@ public final class SutStack implements AutoCloseable {
                 WEALTH_PURCHASE_PORT);
         start("general-assistant", "general-assistant-agent-runtime", "bank-general-assistant-agent-runtime",
                 GENERAL_ASSISTANT_PORT);
+        start("debit", "debit-agent-runtime", "bank-debit-agent-runtime", DEBIT_PORT);
+        start("credit", "credit-agent-runtime", "bank-credit-agent-runtime", CREDIT_PORT);
         start("intent", "intent-agent-runtime", "bank-intent-agent-runtime", INTENT_PORT);
     }
 
@@ -140,7 +152,7 @@ public final class SutStack implements AutoCloseable {
             effectiveEnv.put("SPRING_PROFILES_ACTIVE", "feat043");
         }
         specs.put(label, new ServiceSpec(module, artifactId, port, effectiveEnv));
-        Path jar = root.resolve(module).resolve("target").resolve(artifactId + "-0.1.0.jar");
+        Path jar = root.resolve(module).resolve("target").resolve(artifactId + "-0.1.2.jar");
         if (!Files.exists(jar)) {
             throw new IllegalStateException("missing SUT jar (run `mvn package` first): " + jar);
         }

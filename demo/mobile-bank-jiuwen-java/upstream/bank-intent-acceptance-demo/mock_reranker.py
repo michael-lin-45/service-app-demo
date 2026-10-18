@@ -35,7 +35,24 @@ RULES = [
 ]
 
 
+# 精确分数映射：{意图描述子串: 分数}。通过 POST /set_scores 动态设置，用于钉死多候选场景的
+# 近分/远分/同分/阈值边界分数（如 {"借记卡": 0.90, "信用卡": 0.88}），替代关键词模式的粗粒度 0.9/0.01。
+SCORE_MAP = {}
+
+
 def score_documents(query, documents):
+    if SCORE_MAP:
+        # 精确分数模式：对每个 doc 按命中的第一个子串返回预设分数，未命中默认 0.01（低于阈值→fallback）。
+        results = []
+        for i, doc in enumerate(documents):
+            score = 0.01
+            for key, value in SCORE_MAP.items():
+                if key and key in doc:
+                    score = value
+                    break
+            results.append({"index": i, "relevance_score": score})
+        return results
+    # 默认关键词模式：命中 token 的 doc 得 0.9，其余 0.01。
     hits = set()
     # 购买动作词独占：一旦出现"购买/认购/申购/买入/买"即为购买意图，
     # 避免"购买刚才推荐的第一个产品"这类指代句同时命中"购买"和"推荐"两个意图。
@@ -61,11 +78,28 @@ def _json(body, start_response, code="200 OK"):
 
 
 def application(environ, start_response):
+    global SCORE_MAP
     path = environ.get("PATH_INFO", "").rstrip("/")
     method = environ.get("REQUEST_METHOD", "")
 
     if method == "GET" and path in ("", "/health"):
         return _json({"status": "healthy"}, start_response)
+
+    if method == "POST" and path == "/set_scores":
+        try:
+            length = int(environ.get("CONTENT_LENGTH", 0) or 0)
+            req = json.loads(environ["wsgi.input"].read(length).decode("utf-8"))
+            SCORE_MAP = dict(req.get("scores", {}))
+            logging.info("[mock-rerank] set_scores -> %s", SCORE_MAP)
+            return _json({"status": "ok", "scores": SCORE_MAP}, start_response)
+        except Exception as exc:
+            logging.error("[mock-rerank] set_scores error: %r", exc)
+            return _json({"error": str(exc)}, start_response, "500 Internal Server Error")
+
+    if method == "POST" and path == "/clear_scores":
+        SCORE_MAP = {}
+        logging.info("[mock-rerank] clear_scores")
+        return _json({"status": "ok"}, start_response)
 
     if method == "POST" and path == "/rerank":
         try:

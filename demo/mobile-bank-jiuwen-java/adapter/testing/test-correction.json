@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "kind": "TEST_ASSERTION_CORRECTION_NOT_PRODUCTION_PATCH",
+  "upstreamCommit": "c2b801fac2eb4f52c4b3b4e46e117cf8e390dd6a",
+  "relativePath": "bank-intent-acceptance-demo/bank-demo-common/src/test/java/com/openjiuwen/example/bankintent/FastIntentSecurityTest.java",
+  "originalSha256": "223b3a0669a6cf6ec49336ca0eefbd622f9ba724317cf227f8a0bcacfe1f82c1",
+  "correctionFile": "FastIntentSecurityTest.java",
+  "correctionSha256": "00f25e48f0510db4967c8fe024a2a5f0f128d1a89cef790d09e4ec9b59427f56",
+  "reason": "A maximum of 4000 UTF-16 units and intact surrogate pairs permits 3999 units when an emoji straddles the boundary; exact length 4000 is not a valid invariant.",
+  "originalTestMethodsRetained": 6,
+  "additionalPositiveControls": 2,
+  "skipOrDeleteTests": false,
+  "applyOnlyToOwnedBuildCopy": true
+}

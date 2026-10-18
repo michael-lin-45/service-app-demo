@@ -31,6 +31,8 @@
         <module>wealth-advisor-agent-runtime</module>
         <module>wealth-purchase-agent-runtime</module>
         <module>general-assistant-agent-runtime</module>
+        <module>debit-agent-runtime</module>
+        <module>credit-agent-runtime</module>
         <module>acceptance-tests</module>
     </modules>
 
@@ -80,6 +82,16 @@
             <dependency>
                 <groupId>com.openjiuwen.example</groupId>
                 <artifactId>bank-general-assistant-agent-runtime</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen.example</groupId>
+                <artifactId>bank-debit-agent-runtime</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen.example</groupId>
+                <artifactId>bank-credit-agent-runtime</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>

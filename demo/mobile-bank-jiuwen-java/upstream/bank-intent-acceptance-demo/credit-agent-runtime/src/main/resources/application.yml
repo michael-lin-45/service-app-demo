@@ -1,0 +1,32 @@
+server:
+  port: ${CREDIT_AGENT_PORT:18207}
+
+spring:
+  application:
+    name: credit-agent
+  config:
+    import: optional:file:./application-intent_local.yml
+
+openjiuwen:
+  service:
+    agent-id: credit-agent
+    handler: agentcore
+    query:
+      legacy-path-enabled: true
+      webflux:
+        enabled: false
+    a2a:
+      agent-name: CreditAgent
+      agent-description: 办理信用卡换卡、补办或卡号变更
+      provider-organization: OpenJiuwen
+      streaming: true
+      default-input-modes: ["text", "text/plain"]
+      default-output-modes: ["text", "text/plain", "application/json"]
+      skills:
+        - id: replace_credit_card
+          name: Replace credit card
+          description: 信用卡换卡：办理信用卡的换卡、补办或卡号变更业务
+          tags: ["bank", "card", "credit"]
+          examples: ["我的信用卡丢了要补办", "信用卡换卡"]
+          input-modes: ["text", "text/plain"]
+          output-modes: ["text", "text/plain", "application/json"]
