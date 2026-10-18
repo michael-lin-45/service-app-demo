@@ -38,6 +38,7 @@ build/
 # 应用文件日志落盘目录（logging.file.name = logs/mobile-ai-demo.log）
 logs/
 *.txt
+!test/observability/fixtures/legacy-preprofile-92afed9/OtlpParserService.java.txt
 !docs/**/*.txt
 *.ps1
 !/scripts/observability/backfill-trace-candidates.ps1

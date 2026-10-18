@@ -25,6 +25,10 @@ test/observability/fixtures/otlp-dual/** -text -diff
 *.otlp.pb -text -diff
 *.otlp.json eol=lf
 
+# Historical metric dual-run oracle is compared byte-for-byte to Git 92afed9.
+test/observability/fixtures/legacy-preprofile-92afed9/OtlpParserService.java.txt -text
+observability/backend/src/test/java/com/observability/legacyfixture/LegacyPreProfileOtlpParserService.java text eol=lf
+
 # ★ 1016 补：真上游 SSE 录制回放夹具是逐行 JSON，行尾要稳定（详设 79 §13-P-87）。
 # 本仓库 core.autocrlf=true，缺这条时 checkout 会把夹具写成 CRLF ——
 # 读取端用 splitlines 不会坏，但「这份夹具就是当时那批字节」的口径会失配，换机重放时 sha 对不上又得先怀疑载体。
