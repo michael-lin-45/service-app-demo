@@ -160,3 +160,21 @@ function Copy-JiuwenVendorMock([string]$ReportPath, [string]$CarrierDirectory, [
   if ((Get-FileHash -LiteralPath $Destination).Hash -ne $entries[$mock]) { throw 'Mock snapshot copy verification failed' }
   return @{commit=$report.commit; sha256=$entries[$mock]; files=$entries.Count}
 }
+function Assert-JiuwenOwnedPlatformLaunch($RepositoryRoot,$OwnedRoot,[int]$BackendPort,$Jdbc,$RunId) {
+  $allowed=[IO.Path]::GetFullPath((Join-Path $RepositoryRoot 'tmp/test/jiuwen-task6')).TrimEnd('\')+'\'
+  $full=[IO.Path]::GetFullPath($OwnedRoot)
+  if(!$full.StartsWith($allowed,[StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $full -PathType Container)) {throw 'Foreign owned platform root'}
+  $cursor=Get-Item -LiteralPath $full
+  while($cursor -and $cursor.FullName.Length -ge $allowed.TrimEnd('\').Length) {
+    if($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Owned platform links are forbidden'}
+    $cursor=$cursor.Parent
+  }
+  if((Get-Item -LiteralPath (Join-Path $full 'db')).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Owned database links are forbidden'}
+  $proof=Get-Content -LiteralPath (Join-Path $full 'owned-launch-proof.json') -Raw | ConvertFrom-Json
+  $expectedJdbc='jdbc:h2:file:'+$full.Replace('\','/')+'/db/observability;MODE=MySQL;DATABASE_TO_LOWER=TRUE;AUTO_SERVER=TRUE'
+  if($BackendPort -in @(8080,8765,9090) -or $proof.backendUrl -cne ('http://127.0.0.1:'+$BackendPort) -or $proof.jdbc -cne $expectedJdbc -or $Jdbc -cne $expectedJdbc -or $proof.runId -cne $RunId -or $RunId -cne (Split-Path $full -Leaf) -or [IO.Path]::GetFullPath($proof.runRoot) -ine $full){throw 'Owned platform launch binding mismatch'}
+  $ui=[uri]$proof.uiUrl
+  if($ui.Scheme -cne 'http' -or $ui.Host -cne '127.0.0.1' -or $ui.Port -in @(80,8080,8765,9090,$BackendPort) -or $ui.UserInfo -or $ui.Query -or $ui.Fragment -or $ui.AbsolutePath -cne '/' -or $proof.backendPid -le 0 -or $proof.uiPid -le 0){throw 'Invalid owned UI/process binding'}
+  return $proof
+}
+
