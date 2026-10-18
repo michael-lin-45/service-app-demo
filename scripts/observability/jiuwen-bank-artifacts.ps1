@@ -1,5 +1,12 @@
 #Requires -Version 7.0
 # Run-owned artifact handling only; no installation into a shared Maven repository.
+function Get-JiuwenSessionEventTokenFile([string]$RepositoryRoot,[string]$Requested) {
+  if(!$Requested){return Join-Path $RepositoryRoot 'tmp/test/jiuwen-manual-durable/ingest.local.txt'}
+  $item=Get-Item -LiteralPath $Requested -ErrorAction Stop
+  if($item.PSIsContainer){throw 'Explicit session credential path must be a file'}
+  return $item.FullName
+}
+
 function Get-JiuwenInputTurnArguments([bool]$Requested,[bool]$IsOwner,$Proof) {
   if(!$Requested){return}
   $closure=$Proof.inputTurnClosure
