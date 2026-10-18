@@ -327,6 +327,9 @@ observability/backend/db.json
 !scripts/observability/run-jiuwen-java-carrier.ps1
 # bank 多进程载体脚本，同理必须显式反忽略
 !scripts/observability/run-jiuwen-java-carrier-bank.ps1
+# Compatible bank artifact verification and its rerunnable contract must ship together.
+!scripts/observability/jiuwen-bank-artifacts.ps1
+!test/observability/jiuwen_bank_artifacts_test.ps1
 # Selected operator evidence is a deliverable, not a disposable runtime log.
 !docs/tests/observability/evidence/jiuwen-unknown-trace-20261014/operator-tests.log
 
