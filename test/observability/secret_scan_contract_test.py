@@ -249,5 +249,42 @@ class SecretScanContractTest(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
 
+class WindowsLongPathChecks(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows long-path boundary')
+    def test_long_nested_secret_is_not_silently_skipped_by_directory_scan(self):
+        root = Path(tempfile.mkdtemp(prefix='secret-long-'))
+        access = Path('\\\\?\\' + str(root))
+        try:
+            nested = access
+            for index in range(5):
+                nested = nested / ('nested-' + str(index) + '-' + 'z' * 48)
+            nested.mkdir(parents=True)
+            target = nested / 'canary.txt'
+            target.write_bytes(POSITIVE['bootstrap-env'])
+            self.assertGreater(len(str(target)), 260)
+            findings, scanned = secret_scan.scan_target(root)
+            self.assertEqual(1, scanned)
+            self.assertIn('bootstrap-env', {item.rule for item in findings})
+        finally:
+            shutil.rmtree(access, ignore_errors=True)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows long-path boundary')
+    def test_explicit_long_file_and_exclusion_keep_their_original_semantics(self):
+        root = Path(tempfile.mkdtemp(prefix='secret-long-'))
+        access = Path('\\\\?\\' + str(root))
+        try:
+            nested = access
+            for index in range(5):
+                nested = nested / ('nested-' + str(index) + '-' + 'z' * 48)
+            nested.mkdir(parents=True)
+            target = nested / 'canary.txt'
+            target.write_bytes(POSITIVE['bootstrap-env'])
+            normal = root / target.relative_to(access)
+            self.assertEqual(1, secret_scan.main(['--quiet', str(normal)]))
+            self.assertEqual(0, secret_scan.main(['--quiet', '--exclude', '*canary.txt', str(root)]))
+        finally:
+            shutil.rmtree(access, ignore_errors=True)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

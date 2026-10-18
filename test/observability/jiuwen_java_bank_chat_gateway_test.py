@@ -411,10 +411,27 @@ expect(types_of(mc_str) == ['INTERRUPTED'],
        '字符串形态不是上游消歧结构，保持 INTERRUPTED 不改判，实得 %s' % types_of(mc_str))
 
 
+# 17) Structured upstream result_type=error is a failure even with nonempty output or prior deltas.
+for prefix in ([], [{'type': 'llm_output', 'payload': {'content': 'partial'}}]):
+    typed_error = translate_stream(prefix + [
+        {'type': 'answer', 'payload': {'result_type': 'error', 'output': 'private diagnostic text'}},
+        {'type': 'answer', 'payload': {'result_type': 'answer', 'output': 'late duplicate'}},
+    ], cards_fn=_cards)
+    typed_terminals = [e for e in typed_error if e.get('terminal')]
+    expect(types_of(typed_terminals) == ['ERROR'], '结构化error只能有一个ERROR终态，不得COMPLETE')
+    expect(typed_terminals and typed_terminals[0].get('outcomeReason') == 'UPSTREAM_ERROR',
+           '结构化error使用受控原因，不从output文案推断')
+    expect(not any(e.get('cards') for e in typed_terminals), '失败终态不得携带成功业务卡')
+    expect(all('private diagnostic text' not in json.dumps(e) and 'late duplicate' not in json.dumps(e)
+               for e in typed_error), '不向前端泄漏上游错误正文或终结后的重复消息')
+text_only_error = translate_stream([{'type': 'answer', 'payload': {
+    'result_type': 'answer', 'output': 'Model stream failed after retries, no terminal result'}}])
+expect(types_of(text_only_error) == ['CHUNK', 'COMPLETE'], '正常result_type不可被同样错误措辞反向改判')
+
 if failures:
     for f in failures:
         print('FAIL  ' + f)
     print('合同测试失败 %d 条' % len(failures))
     sys.exit(1)
-print('OK  QueryChunk → 前端事件契约成立（16 组断言：入口与叶子三种中断形状、上游 FEAT-020 消歧结构、无正文不得冒充成功、'
+print('OK  QueryChunk → 前端事件契约成立（17 组断言：结构化错误不能伪装成功、入口与叶子三种中断形状、上游 FEAT-020 消歧结构、无正文不得冒充成功、'
       '增量不翻倍、入站空正文守卫、卡片只从上游结构量出且只挂终结事件、含真流式时序）')

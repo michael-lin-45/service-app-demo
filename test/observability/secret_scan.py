@@ -220,13 +220,27 @@ def apply_waivers(findings: list[Finding],
     return kept, failures, sum(used)
 
 
+def _access_path(path: Path) -> Path:
+    """Windows I/O uses extended paths; reports and waiver matching keep original paths."""
+    if sys.platform != "win32":
+        return path
+    absolute = str(path.absolute())
+    if absolute.startswith("\\\\?\\"):
+        return Path(absolute)
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
+
+
 def iter_files(target: Path, excludes: list[str]):
-    if target.is_file():
+    access_root = _access_path(target)
+    if access_root.is_file():
         yield target
         return
-    for path in sorted(target.rglob("*")):
-        if not path.is_file():
+    for access_file in sorted(access_root.rglob("*")):
+        if not access_file.is_file():
             continue
+        path = target / access_file.relative_to(access_root)
         text = path.as_posix()
         if any(fnmatch.fnmatch(text, pattern) or f"/{pattern}" in text
                for pattern in excludes):
@@ -239,7 +253,7 @@ def scan_target(target: Path, excludes: list[str] | None = None) -> tuple[list[F
     scanned = 0
     try:
         for path in iter_files(target, excludes or []):
-            data = path.read_bytes()
+            data = _access_path(path).read_bytes()
             scanned += 1
             findings.extend(scan_bytes(data, path))
     except OSError as exc:                          # 读不到就是没扫过，不能当零命中
@@ -293,7 +307,7 @@ def main(argv: list[str]) -> int:
     files = 0
     for raw in paths:
         target = Path(raw)
-        if not target.exists():
+        if not _access_path(target).exists():
             print(f"ERR: 路径不存在 {target}", file=sys.stderr)
             return 2
         try:
