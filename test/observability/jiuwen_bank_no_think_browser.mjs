@@ -10,7 +10,7 @@ import { chromium, expect } from '@playwright/test';
 const out=resolve(process.argv[2]);mkdirSync(out,{recursive:true});
 const ui=resolve(process.env.JIUWEN_MOBILE_UI || 'D:/GitHub/mobile-ai-bank-ui');
 const children=[],logs=[];let browser;
-const result={caseId:'EVT-07',fixture:true,nativeModel:false,publicEventsMocked:true,pass:false,legs:[]};
+const result={caseId:'EVT-07',fixture:true,nativeModel:false,publicEventsMocked:true,mockedPublicRequests:0,foreignRequests:[],pass:false,legs:[]};
 let calls=0;
 const upstream=createServer(async (req,res)=>{
   if(req.method!=='POST'){res.writeHead(200);res.end('fixture ready');return;}
@@ -38,13 +38,22 @@ try{
     '--upstream','http://127.0.0.1:'+upstream.address().port+'/query','--port','19612'],process.cwd());
   await ready('http://127.0.0.1:19612/api/bank/runtime-info',gateway);
   const vite=start('mobile-ui',process.execPath,[join(ui,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port','18476','--strictPort','--mode','balance'],ui,
-    {VITE_BACKEND_HOST:'127.0.0.1',VITE_BACKEND_PORT:'19612'});
+    {VITE_BACKEND_HOST:'127.0.0.1',VITE_BACKEND_PORT:'19612',VITE_OBS_BASE:'/obs-api'});
   await ready('http://127.0.0.1:18476/',vite);
   browser=await chromium.launch({headless:true});
   for(const hooked of [false,true]){
     const context=await browser.newContext({viewport:{width:1280,height:900}});
     try{
-      await context.route('**/obs-api/**',route=>route.fulfill({status:202,contentType:'application/json',body:'{"code":0,"data":null}'}));
+      await context.route('**/*',route=>{
+        const url=new URL(route.request().url());
+        if(url.origin!=='http://127.0.0.1:18476'){
+          result.foreignRequests.push({origin:url.origin,path:url.pathname});return route.abort();
+        }
+        if(url.pathname.startsWith('/obs-api/')){
+          result.mockedPublicRequests++;return route.fulfill({status:202,contentType:'application/json',body:'{"code":0,"data":null}'});
+        }
+        return route.continue();
+      });
       const page=await context.newPage();await page.goto('http://127.0.0.1:18476/',{waitUntil:'domcontentloaded'});
       const responsePromise=page.waitForResponse(r=>r.url().includes('/api/bank/chat?')&&r.request().method()==='POST');
       await page.locator('textarea').fill(hooked?'with-hooks':'without-hooks');await page.locator('textarea').press('Enter');
@@ -60,7 +69,7 @@ try{
       result.legs.push({hooked,thinkEvents:hooked?1:0,visibleThinkingBlocks:await thinking.count(),answerVisible:true});
     }finally{await context.close();}
   }
-  assert.equal(calls,2);result.pass=true;
+  assert.equal(calls,2);assert.ok(result.mockedPublicRequests>0);assert.equal(result.foreignRequests.length,0);result.pass=true;
 }finally{
   if(browser)await browser.close();
   for(const child of children.reverse())if(child.exitCode===null){child.kill();await Promise.race([new Promise(done=>child.once('exit',done)),delay(3000)]);}
