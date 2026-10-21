@@ -44,7 +44,10 @@ class BankBusinessResultProjectorTest {
         assertThat(result.resultCode()).isEqualTo("COMPLETED");
         assertThat(result.codeSource()).isEqualTo("TOOL_STATUS");
         assertThat(result.receiptKind()).isEqualTo("DEMO_QUERY_RESULT");
-        assertThat(result.receipt()).containsKeys("balance", "currency", "account");
+        assertThat(result.receipt())
+                .as("receipt 只能含白名单字段，不得携带账号")
+                .containsKeys("balance", "currency")
+                .doesNotContainKey("account");
         assertThat(result.operationId()).isEqualTo("op-1");
         assertThat(result.toolCallId()).isEqualTo("call-1");
         assertThat(result.attempt()).isEqualTo(1);
@@ -132,13 +135,53 @@ class BankBusinessResultProjectorTest {
                 projector.fromExecutedTool("op-t", "call-t", 1, BankTools.TRANSFER, transfer);
         assertThat(transferProjected).isPresent();
         assertThat(transferProjected.get().receipt()).containsEntry("transferId", "TR-DEMO-0001");
-        assertThat(transferProjected.get().receiptKind()).isEqualTo("DEMO_TRANSFER_RECEIPT");
+        assertThat(transferProjected.get().receipt())
+                .as("receipt 不得携带收款人")
+                .doesNotContainKey("recipient");
+        assertThat(transferProjected.get().receiptKind())
+                .as("演示资金操作只用合同批准的 kind")
+                .isEqualTo("DEMO_SIMULATION_RESULT");
 
         Object purchase = invoke(BankTools.wealthPurchase(), Map.of("product", "稳盈90天", "amount", 1000));
         Optional<BusinessOperationResult> purchaseProjected =
                 projector.fromExecutedTool("op-p", "call-p", 1, BankTools.WEALTH_PURCHASE, purchase);
         assertThat(purchaseProjected).isPresent();
         assertThat(purchaseProjected.get().receipt()).containsEntry("purchaseId", "WP-DEMO-0001");
+    }
+
+    @Test
+    @DisplayName("字符串金额 / NaN / Infinity 一律不投影")
+    void malformedNumbersAreNotProjected() {
+        Map<String, Object> stringAmount = new LinkedHashMap<>();
+        stringAmount.put("status", "COMPLETED");
+        stringAmount.put("recipient", "张三");
+        stringAmount.put("amount", "100");
+        stringAmount.put("currency", "CNY");
+        stringAmount.put("transferId", "TR-DEMO-0001");
+        assertThat(projector.fromExecutedTool("op", "call", 1, BankTools.TRANSFER, stringAmount)).isEmpty();
+
+        Map<String, Object> nan = new LinkedHashMap<>();
+        nan.put("status", "COMPLETED");
+        nan.put("account", "工资卡");
+        nan.put("balance", Double.NaN);
+        nan.put("currency", "CNY");
+        assertThat(projector.fromExecutedTool("op", "call", 1, BankTools.BALANCE, nan)).isEmpty();
+
+        Map<String, Object> infinity = new LinkedHashMap<>();
+        infinity.put("status", "COMPLETED");
+        infinity.put("account", "工资卡");
+        infinity.put("balance", Double.POSITIVE_INFINITY);
+        infinity.put("currency", "CNY");
+        assertThat(projector.fromExecutedTool("op", "call", 1, BankTools.BALANCE, infinity)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("推荐类无合同批准的 receiptKind，不投影")
+    void recommendationIsNotProjected() {
+        Object recommendation = invoke(BankTools.wealthRecommendation(), Map.of("query", "推荐理财"));
+        assertThat(projector.fromExecutedTool("op", "call", 1, BankTools.WEALTH_RECOMMEND, recommendation))
+                .as("没有获批的 receiptKind 就不产出投影，而不是临时造一个")
+                .isEmpty();
     }
 
     /** Invoke a real BankTools tool through its public invoke path. */

@@ -10,17 +10,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Registry of bank tools that may produce a trusted business projection.
  *
- * <p>Only tools listed here can ever become {@code AVAILABLE}. An unregistered
- * tool is never guessed: the projector returns empty and the caller records
- * {@code WAITING_SOURCE}.</p>
+ * <p>Only tools listed here can ever become {@code AVAILABLE}. Receipts are built from a
+ * <b>field whitelist</b>: the raw tool result is never copied wholesale, so account names,
+ * recipients and other raw fields cannot leak into a receipt (79 §7.1).</p>
  *
- * <p>Required fields are <b>return-field</b> requirements (what the tool must
- * return), not operation requirements — the operation itself is implied by the
- * tool call.</p>
+ * <p>Receipt kinds are restricted to the two approved values. A tool that has no approved
+ * kind simply does not produce a projection rather than inventing a new kind.</p>
  *
  * @since 0.1.17
  */
@@ -32,20 +32,46 @@ public final class BankBusinessResultBindings {
     /** Tool-reported completion status. */
     public static final String STATUS_COMPLETED = "COMPLETED";
 
+    /** Approved receipt kind for read-only balance results. */
+    public static final String RECEIPT_DEMO_QUERY_RESULT = "DEMO_QUERY_RESULT";
+
+    /** Approved receipt kind for simulated funds operations (transfer / purchase). */
+    public static final String RECEIPT_DEMO_SIMULATION_RESULT = "DEMO_SIMULATION_RESULT";
+
     /**
      * One tool binding.
      *
      * @param toolName       registered tool name
-     * @param receiptKind    receipt kind recorded in the projection
+     * @param receiptKind    one of the approved {@code RECEIPT_*} constants
      * @param requiredFields return fields that must be present and non-null
+     * @param numericFields  subset of required fields that must be finite numbers
+     * @param receiptFields  whitelist copied into the receipt (never the whole result)
      */
-    public record OperationBinding(String toolName, String receiptKind, List<String> requiredFields) {
+    public record OperationBinding(
+            String toolName,
+            String receiptKind,
+            List<String> requiredFields,
+            List<String> numericFields,
+            List<String> receiptFields
+    ) {
 
         public OperationBinding {
             if (toolName == null || toolName.isBlank()) {
                 throw new IllegalArgumentException("toolName must not be blank");
             }
+            if (!RECEIPT_DEMO_QUERY_RESULT.equals(receiptKind)
+                    && !RECEIPT_DEMO_SIMULATION_RESULT.equals(receiptKind)) {
+                throw new IllegalArgumentException("receiptKind is not an approved value: " + receiptKind);
+            }
             requiredFields = requiredFields == null ? List.of() : List.copyOf(requiredFields);
+            numericFields = numericFields == null ? List.of() : List.copyOf(numericFields);
+            receiptFields = receiptFields == null ? List.of() : List.copyOf(receiptFields);
+            if (!requiredFields.containsAll(numericFields)) {
+                throw new IllegalArgumentException("numeric fields must also be required: " + toolName);
+            }
+            if (!requiredFields.containsAll(receiptFields)) {
+                throw new IllegalArgumentException("receipt fields must also be required: " + toolName);
+            }
         }
     }
 
@@ -53,18 +79,24 @@ public final class BankBusinessResultBindings {
 
     static {
         Map<String, OperationBinding> map = new LinkedHashMap<>();
+        // Balance: receipt carries only balance + currency — never the account name.
         map.put(BankTools.BALANCE, new OperationBinding(
-                BankTools.BALANCE, "DEMO_QUERY_RESULT",
-                List.of("account", "balance", "currency")));
+                BankTools.BALANCE, RECEIPT_DEMO_QUERY_RESULT,
+                List.of("balance", "currency"),
+                List.of("balance"),
+                List.of("balance", "currency")));
+        // Transfer: receipt carries only amount + currency + transferId — never the recipient.
         map.put(BankTools.TRANSFER, new OperationBinding(
-                BankTools.TRANSFER, "DEMO_TRANSFER_RECEIPT",
-                List.of("recipient", "amount", "currency", "transferId")));
+                BankTools.TRANSFER, RECEIPT_DEMO_SIMULATION_RESULT,
+                List.of("amount", "currency", "transferId"),
+                List.of("amount"),
+                List.of("amount", "currency", "transferId")));
+        // Purchase: receipt carries only amount + currency + purchaseId — never the product text.
         map.put(BankTools.WEALTH_PURCHASE, new OperationBinding(
-                BankTools.WEALTH_PURCHASE, "DEMO_PURCHASE_RECEIPT",
-                List.of("product", "amount", "currency", "purchaseId")));
-        map.put(BankTools.WEALTH_RECOMMEND, new OperationBinding(
-                BankTools.WEALTH_RECOMMEND, "DEMO_RECOMMENDATION",
-                List.of("recommendations")));
+                BankTools.WEALTH_PURCHASE, RECEIPT_DEMO_SIMULATION_RESULT,
+                List.of("amount", "currency", "purchaseId"),
+                List.of("amount"),
+                List.of("amount", "currency", "purchaseId")));
         BINDINGS = Map.copyOf(map);
     }
 
@@ -93,7 +125,7 @@ public final class BankBusinessResultBindings {
     }
 
     /** @return all registered tool names (read-only) */
-    public static java.util.Set<String> registeredTools() {
+    public static Set<String> registeredTools() {
         return BINDINGS.keySet();
     }
 }
