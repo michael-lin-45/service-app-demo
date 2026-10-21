@@ -1,0 +1,78 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
+package com.bankdemo.jiuwen.result;
+
+import com.openjiuwen.service.spec.dto.BusinessOperationResult;
+import com.openjiuwen.service.spec.dto.BusinessResultProjection;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * Accumulates verified operations for one request and produces an immutable projection.
+ *
+ * <p>Request-scoped: created by the trusted request boundary (alongside
+ * {@link BusinessOperationRegistry}) and shared by every tool callback of that request.
+ * It never consults a global registry or looks up by session id.</p>
+ *
+ * <p>Projection rules:</p>
+ * <ul>
+ *   <li>no accepted operation ⇒ {@code WAITING_SOURCE} (nothing to show);</li>
+ *   <li>at least one ⇒ {@code AVAILABLE} with a snapshot copy, so later mutation of the
+ *       accumulator cannot change an already-read projection.</li>
+ * </ul>
+ *
+ * @since 0.1.17
+ */
+public final class BusinessResultAccumulator {
+
+    /** Extra key used to share the accumulator inside one request. */
+    public static final String EXTRA_KEY = "com.bankdemo.businessResult.accumulator";
+
+    private final String scope;
+
+    private final List<BusinessOperationResult> operations = new ArrayList<>();
+
+    /**
+     * @param scope {@code LIVE} or {@code DEMO}; required for an AVAILABLE projection
+     */
+    public BusinessResultAccumulator(String scope) {
+        this.scope = Objects.requireNonNull(scope, "scope");
+    }
+
+    /**
+     * Accept one verified operation. Duplicate operation ids are ignored so a repeated
+     * callback cannot inflate the projection.
+     *
+     * @param operation verified operation
+     */
+    public synchronized void accept(BusinessOperationResult operation) {
+        if (operation == null) {
+            return;
+        }
+        for (BusinessOperationResult existing : operations) {
+            if (existing.operationId().equals(operation.operationId())) {
+                return;
+            }
+        }
+        operations.add(operation);
+    }
+
+    /**
+     * @return immutable snapshot of the current projection
+     */
+    public synchronized BusinessResultProjection snapshot() {
+        if (operations.isEmpty()) {
+            return BusinessResultProjection.waitingSource(BusinessResultProjection.REASON_NO_EXTENSION);
+        }
+        return BusinessResultProjection.available(scope, List.copyOf(operations));
+    }
+
+    /** @return number of accepted operations */
+    public synchronized int size() {
+        return operations.size();
+    }
+}
