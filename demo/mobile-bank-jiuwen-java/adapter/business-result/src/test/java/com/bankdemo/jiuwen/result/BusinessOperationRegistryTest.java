@@ -6,102 +6,100 @@ package com.bankdemo.jiuwen.result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.openjiuwen.service.spec.dto.BusinessOperationResult;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Map;
+
 /**
- * R4/R5 返修：操作身份与等待时间。
+ * R4/R5 返修：执行身份与幂等。
  *
- * <p>要点：确认与执行复用同一 operation；重复回调不增尝试；真实重试才增；
- * 等待起点首次写入后不被恢复回调覆盖；缺起点或时钟倒退返回 null。</p>
+ * <p>执行身份用 kernel 分配的 executionOrdinal；重复回调由 claimExecution 原子拒绝；
+ * 空白 toolCallId 不建哨兵；等待起点只在真实中断时写入且不覆盖。</p>
  */
 class BusinessOperationRegistryTest {
 
     private final BusinessOperationRegistry registry = new BusinessOperationRegistry();
 
+    private static BusinessOperationResult result(String operationId) {
+        return new BusinessOperationResult(operationId, "call-1", 1, "query_balance",
+                "COMPLETED", "COMPLETED", "TOOL_STATUS", null, null, "DEMO_QUERY_RESULT",
+                Map.of("balance", 1, "currency", "CNY"));
+    }
+
     @Test
     @DisplayName("确认与执行复用同一 operationId")
-    void confirmAndExecuteReuseOperation() {
-        String first = registry.registerOrReuse("call-1", "execute_transfer");
-        String second = registry.registerOrReuse("call-1", "execute_transfer");
+    void registerIsIdempotent() {
+        String first = registry.registerAtStart("call-1", "execute_transfer");
+        String second = registry.registerAtStart("call-1", "execute_transfer");
 
         assertThat(second).isEqualTo(first);
         assertThat(registry.size()).isEqualTo(1);
     }
 
     @Test
-    @DisplayName("不同 toolCallId 得到不同 operationId")
-    void differentCallsGetDifferentOperations() {
-        String a = registry.registerOrReuse("call-a", "execute_transfer");
-        String b = registry.registerOrReuse("call-b", "execute_transfer");
-
-        assertThat(a).isNotEqualTo(b);
-        assertThat(registry.size()).isEqualTo(2);
+    @DisplayName("空白 toolCallId 不建哨兵，返回 null")
+    void blankToolCallIdIsRejected() {
+        assertThat(registry.registerAtStart(null, "query_balance")).isNull();
+        assertThat(registry.registerAtStart("  ", "query_balance")).isNull();
+        assertThat(registry.size()).as("不得共用 <unknown> 桶").isZero();
     }
 
     @Test
-    @DisplayName("重复回调（同一结果对象）不增尝试")
-    void repeatedCallbackDoesNotBumpAttempt() {
-        registry.registerOrReuse("call-1", "query_balance");
-        Object result = new Object();
-
-        assertThat(registry.markFirstProjectionFor("call-1", result)).isTrue();
-        registry.beginAttempt("call-1");
-        assertThat(registry.markFirstProjectionFor("call-1", result)).isFalse();
-
-        assertThat(registry.attemptOf("call-1")).isEqualTo(1);
+    @DisplayName("同一 executionOrdinal 只能认领一次")
+    void claimIsAtomicAndOneShot() {
+        assertThat(registry.claimExecution(7)).isTrue();
+        assertThat(registry.claimExecution(7)).as("重复回调必须被拒绝").isFalse();
+        assertThat(registry.claimExecution(8)).isTrue();
     }
 
     @Test
-    @DisplayName("真实重试（新结果对象）得到新的尝试号")
-    void realRetryGetsNewAttempt() {
-        registry.registerOrReuse("call-1", "query_balance");
-        Object firstResult = new Object();
-        Object retryResult = new Object();
-
-        registry.markFirstProjectionFor("call-1", firstResult);
-        registry.beginAttempt("call-1");
-        registry.markFirstProjectionFor("call-1", retryResult);
-        registry.beginAttempt("call-1");
-
-        assertThat(registry.attemptOf("call-1")).isEqualTo(2);
-        assertThat(registry.operationIdOf("call-1"))
-                .as("重试仍属同一业务操作")
-                .isNotBlank();
+    @DisplayName("每次真实执行递增尝试号")
+    void attemptsCountRealExecutions() {
+        registry.registerAtStart("call-1", "query_balance");
+        assertThat(registry.beginAttempt("call-1")).isEqualTo(1);
+        assertThat(registry.beginAttempt("call-1")).isEqualTo(2);
     }
 
     @Test
-    @DisplayName("等待起点首次写入，恢复回调不覆盖")
-    void waitStartIsNotOverwrittenOnResume() {
-        registry.registerOrReuse("call-1", "execute_transfer");
+    @DisplayName("冻结结果首次写入后不被覆盖")
+    void freezeKeepsFirstValue() {
+        registry.registerAtStart("call-1", "query_balance");
+        BusinessOperationResult first = result("op-1");
+        BusinessOperationResult second = result("op-2");
+
+        assertThat(registry.freeze(3, first)).isSameAs(first);
+        assertThat(registry.freeze(3, second)).as("同一执行只能冻一条").isSameAs(first);
+        assertThat(registry.frozenOf(3)).isSameAs(first);
+    }
+
+    @Test
+    @DisplayName("等待起点首次写入不被恢复回调覆盖")
+    void waitStartIsNotOverwritten() {
+        registry.registerAtStart("call-1", "execute_transfer");
         registry.markWaitStart("call-1", 0L);
-        // 恢复时的回调又写一次：必须无效，否则等待会被算成近 0
         registry.markWaitStart("call-1", 900_000_000L);
 
-        assertThat(registry.waitMillis("call-1", 1_500_000_000L))
-                .as("应从首次起点计算真实等待")
-                .isEqualTo(1500L);
+        assertThat(registry.waitMillis("call-1", 1_500_000_000L)).isEqualTo(1500L);
     }
 
     @Test
     @DisplayName("缺起点或时钟倒退返回 null，不造 0")
     void missingOrBackwardsStartYieldsNull() {
-        registry.registerOrReuse("call-1", "execute_transfer");
+        registry.registerAtStart("call-1", "execute_transfer");
         assertThat(registry.waitMillis("call-1", 1_000L)).isNull();
 
         registry.markWaitStart("call-1", 5_000_000L);
-        assertThat(registry.waitMillis("call-1", 1_000L))
-                .as("时钟倒退不得返回 0")
-                .isNull();
+        assertThat(registry.waitMillis("call-1", 1_000L)).isNull();
     }
 
     @Test
-    @DisplayName("给出决定后清除起点，下一操作重新计时")
-    void clearWaitStartResetsForNextOperation() {
-        registry.registerOrReuse("call-1", "execute_transfer");
-        registry.markWaitStart("call-1", 0L);
-        registry.clearWaitStart("call-1");
-
-        assertThat(registry.waitMillis("call-1", 1_000_000_000L)).isNull();
+    @DisplayName("未登记的工具调用不产生等待起点")
+    void unregisteredCallHasNoWaitStart() {
+        registry.markWaitStart("call-missing", 0L);
+        assertThat(registry.waitMillis("call-missing", 1_000_000L)).isNull();
     }
 }

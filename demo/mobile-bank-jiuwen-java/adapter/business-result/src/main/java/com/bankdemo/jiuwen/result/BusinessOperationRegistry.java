@@ -5,198 +5,66 @@
 package com.bankdemo.jiuwen.result;
 
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
+import com.openjiuwen.service.spec.dto.BusinessOperationResult;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Request-scoped registry of business operations.
+ * Request-scoped registry of business operations, keyed by <b>real execution identity</b>.
  *
- * <p>Design constraints from the 1021 review:</p>
+ * <p>1021 review corrections applied here:</p>
  * <ul>
- *   <li>an operation id is allocated <b>before</b> the real execution, at the first
- *       confirmation interrupt, and reused by confirm / cancel / execution / replay;</li>
- *   <li>a real retry (same tool-call id executed again) keeps the same operation id but
- *       gets a <b>new attempt</b>; callback repetition alone never increases the attempt;</li>
- *   <li>the wait start is bound to the operation, so a resumed callback reads the original
- *       instant instead of re-initializing it; a missing start yields {@code null}, never a
- *       near-zero fake;</li>
- *   <li>instances are request-scoped (held by the callback context), never a global
- *       singleton and never looked up by bare session id.</li>
+ *   <li>execution identity is the kernel-allocated {@code executionOrdinal}, never an object
+ *       address or a callback count;</li>
+ *   <li>{@link #claimExecution(int)} is the atomic gate: a repeated callback for the same
+ *       execution returns {@code false} and the caller must <b>not</b> project or emit again;</li>
+ *   <li>an operation is registered <b>before</b> the real tool call (also for tools without
+ *       confirmation), not only in {@code afterToolCall};</li>
+ *   <li>the wait start is written only when a real interrupt happens, and only once;</li>
+ *   <li>a missing execution ordinal means "no trustworthy identity" — callers must skip
+ *       rather than invent one, and there is no sentinel bucket.</li>
  * </ul>
+ *
+ * <p>Scope: one registry per request/invocation. {@code executionOrdinal} is unique inside an
+ * invocation; a new invocation must use a new registry.</p>
  *
  * @since 0.1.17
  */
 public final class BusinessOperationRegistry {
 
-    /** Key under which the registry travels on {@link com.openjiuwen.core.singleagent.rail.AgentCallbackContext#getExtra()}. */
+    /** Key under which the registry travels on {@code AgentCallbackContext#getExtra()}. */
     public static final String EXTRA_KEY = "com.bankdemo.businessResult.operationRegistry";
 
-    /**
-     * One tracked operation.
-     *
-     * @param operationId   stable server-generated id
-     * @param toolName      actual tool name
-     * @param attempt       attempt number of the real execution
-     * @param waitStartNanos original wait start (monotonic, same JVM only), or {@code null}
-     */
-    private static final class Entry {
+    private static final class Operation {
         private final String operationId;
         private final String toolName;
-        private final AtomicInteger attempt = new AtomicInteger(0);
+        private final AtomicInteger attempts = new AtomicInteger();
         private volatile Long waitStartNanos;
 
-        /** Last projected result identity, used to ignore repeated callbacks. */
-        private volatile Object lastResult;
-
-        private Entry(String operationId, String toolName) {
+        private Operation(String operationId, String toolName) {
             this.operationId = operationId;
             this.toolName = toolName;
         }
     }
 
-    private final Map<String, Entry> byToolCallId = new ConcurrentHashMap<>();
+    private final Map<String, Operation> byToolCallId = new ConcurrentHashMap<>();
+
+    /** Execution ordinals already claimed; the atomic idempotency gate. */
+    private final Set<Integer> claimedExecutions = ConcurrentHashMap.newKeySet();
+
+    /** Frozen projection per execution ordinal; first write wins. */
+    private final Map<Integer, BusinessOperationResult> frozenByOrdinal = new ConcurrentHashMap<>();
 
     private long sequence;
 
     /**
-     * Register (or reuse) the operation for a tool call.
-     *
-     * <p>Idempotent: confirm / cancel / execution / replay for the same tool-call id get the
-     * same operation id, so one business operation is never split into two.</p>
-     *
-     * @param toolCallId actual tool-call id
-     * @param toolName   actual tool name
-     * @return stable operation id
-     */
-    public String registerOrReuse(String toolCallId, String toolName) {
-        Entry entry = byToolCallId.computeIfAbsent(key(toolCallId),
-                id -> new Entry(nextOperationId(), toolName));
-        return entry.operationId;
-    }
-
-    /**
-     * @param toolCallId actual tool-call id
-     * @return registered operation id, or {@code null} when unknown
-     */
-    public String operationIdOf(String toolCallId) {
-        Entry entry = byToolCallId.get(key(toolCallId));
-        return entry == null ? null : entry.operationId;
-    }
-
-    /**
-     * Start a real execution attempt for the operation.
-     *
-     * <p>Called once per <b>real</b> execution. A retry gets attempt 2, 3, …; repeated
-     * callbacks for the same execution do not.</p>
-     *
-     * @param toolCallId actual tool-call id
-     * @return 1-based attempt number
-     */
-    public int beginAttempt(String toolCallId) {
-        Entry entry = byToolCallId.get(key(toolCallId));
-        return entry == null ? 1 : entry.attempt.incrementAndGet();
-    }
-
-    /**
-     * Record the wait start at the first real interrupt. Later calls are ignored so a resumed
-     * callback cannot overwrite the original instant.
-     *
-     * @param toolCallId   actual tool-call id
-     * @param nanoTime     monotonic clock reading
-     */
-    public void markWaitStart(String toolCallId, long nanoTime) {
-        Entry entry = byToolCallId.get(key(toolCallId));
-        if (entry == null) {
-            return;
-        }
-        synchronized (entry) {
-            if (entry.waitStartNanos == null) {
-                entry.waitStartNanos = nanoTime;
-            }
-        }
-    }
-
-    /**
-     * @param toolCallId actual tool-call id
-     * @param nowNanos   current monotonic reading
-     * @return real wait in milliseconds, or {@code null} when no trustworthy start exists or
-     *         the clock moved backwards
-     */
-    public Long waitMillis(String toolCallId, long nowNanos) {
-        Entry entry = byToolCallId.get(key(toolCallId));
-        if (entry == null || entry.waitStartNanos == null) {
-            return null;
-        }
-        long delta = nowNanos - entry.waitStartNanos;
-        if (delta < 0) {
-            return null;
-        }
-        return delta / 1_000_000L;
-    }
-
-    /**
-     * Clear the wait start once a verdict is reached, so a later operation on the same
-     * tool-call id starts fresh.
-     *
-     * @param toolCallId actual tool-call id
-     */
-    public void clearWaitStart(String toolCallId) {
-        Entry entry = byToolCallId.get(key(toolCallId));
-        if (entry != null) {
-            synchronized (entry) {
-                entry.waitStartNanos = null;
-            }
-        }
-    }
-
-    /**
-     * @param toolCallId actual tool-call id
-     * @return current attempt number (0 before any real execution)
-     */
-    public int attemptOf(String toolCallId) {
-        Entry entry = byToolCallId.get(key(toolCallId));
-        return entry == null ? 0 : entry.attempt.get();
-    }
-
-    /**
-     * Whether this result is the first projection for the operation.
-     *
-     * <p>Repeated callbacks carry the <b>same</b> result object, so they are ignored;
-     * a real retry produces a new object and counts as a new attempt.</p>
-     *
-     * @param toolCallId actual tool-call id
-     * @param result     the result object about to be projected
-     * @return {@code true} the first time, {@code false} for repeated callbacks
-     */
-    public boolean markFirstProjectionFor(String toolCallId, Object result) {
-        Entry entry = byToolCallId.get(key(toolCallId));
-        if (entry == null) {
-            return true;
-        }
-        synchronized (entry) {
-            if (entry.lastResult == result) {
-                return false;
-            }
-            entry.lastResult = result;
-            return true;
-        }
-    }
-
-    /** @return number of tracked operations (for tests and diagnostics) */
-    public int size() {
-        return byToolCallId.size();
-    }
-
-    /**
-     * Obtain the request-scoped registry from a callback context, creating it on first use.
-     *
-     * <p>The instance travels on {@code ctx.getExtra()}, so it is bound to the request
-     * rather than to a global singleton, and it is never looked up by session id.</p>
+     * Obtain the registry for this request, creating it on first use.
      *
      * @param ctx callback context
-     * @return registry for this request
+     * @return registry
      */
     public static BusinessOperationRegistry of(AgentCallbackContext ctx) {
         Object existing = ctx.getExtra().get(EXTRA_KEY);
@@ -208,8 +76,122 @@ public final class BusinessOperationRegistry {
         return created;
     }
 
-    private static String key(String toolCallId) {
-        return toolCallId == null || toolCallId.isBlank() ? "<unknown>" : toolCallId;
+    /**
+     * Register the operation before the real tool call.
+     *
+     * @param toolCallId actual tool-call id; blank is rejected by returning {@code null}
+     * @param toolName   actual tool name
+     * @return stable operation id, or {@code null} when the identity is unusable
+     */
+    public String registerAtStart(String toolCallId, String toolName) {
+        if (toolCallId == null || toolCallId.isBlank()) {
+            return null;
+        }
+        Operation operation = byToolCallId.computeIfAbsent(toolCallId,
+                id -> new Operation(nextOperationId(), toolName));
+        return operation.operationId;
+    }
+
+    /**
+     * Atomically claim one real execution.
+     *
+     * @param executionOrdinal kernel-allocated ordinal, unique inside this invocation
+     * @return {@code true} only for the first claim; the caller must skip projection otherwise
+     */
+    public boolean claimExecution(int executionOrdinal) {
+        return claimedExecutions.add(executionOrdinal);
+    }
+
+    /**
+     * Count a real attempt for the operation and return its number.
+     *
+     * @param toolCallId actual tool-call id
+     * @return 1-based attempt number
+     */
+    public int beginAttempt(String toolCallId) {
+        Operation operation = byToolCallId.get(toolCallId);
+        return operation == null ? 1 : operation.attempts.incrementAndGet();
+    }
+
+    /**
+     * @param toolCallId actual tool-call id
+     * @return registered operation id, or {@code null}
+     */
+    public String operationIdOf(String toolCallId) {
+        Operation operation = byToolCallId.get(toolCallId);
+        return operation == null ? null : operation.operationId;
+    }
+
+    /**
+     * Freeze the projection for an execution; only the first value is kept.
+     *
+     * @param executionOrdinal execution ordinal
+     * @param result           projected operation
+     * @return the frozen value (the existing one when already frozen)
+     */
+    public BusinessOperationResult freeze(int executionOrdinal, BusinessOperationResult result) {
+        BusinessOperationResult existing = frozenByOrdinal.putIfAbsent(executionOrdinal, result);
+        return existing != null ? existing : result;
+    }
+
+    /**
+     * @param executionOrdinal execution ordinal
+     * @return frozen projection, or {@code null}
+     */
+    public BusinessOperationResult frozenOf(int executionOrdinal) {
+        return frozenByOrdinal.get(executionOrdinal);
+    }
+
+    /**
+     * Record the wait start at a <b>real interrupt</b>; later calls are ignored.
+     *
+     * @param toolCallId actual tool-call id
+     * @param nanoTime   monotonic reading
+     */
+    public void markWaitStart(String toolCallId, long nanoTime) {
+        Operation operation = byToolCallId.get(toolCallId);
+        if (operation == null) {
+            return;
+        }
+        synchronized (operation) {
+            if (operation.waitStartNanos == null) {
+                operation.waitStartNanos = nanoTime;
+            }
+        }
+    }
+
+    /**
+     * @param toolCallId actual tool-call id
+     * @param nowNanos   current monotonic reading
+     * @return real wait in ms, or {@code null} when no trustworthy start exists or the clock
+     *         moved backwards
+     */
+    public Long waitMillis(String toolCallId, long nowNanos) {
+        Operation operation = byToolCallId.get(toolCallId);
+        if (operation == null || operation.waitStartNanos == null) {
+            return null;
+        }
+        long delta = nowNanos - operation.waitStartNanos;
+        return delta < 0 ? null : delta / 1_000_000L;
+    }
+
+    /**
+     * Clear the wait start once a verdict is reached.
+     *
+     * @param toolCallId actual tool-call id
+     */
+    public void clearWaitStart(String toolCallId) {
+        Operation operation = byToolCallId.get(toolCallId);
+        if (operation != null) {
+            synchronized (operation) {
+                operation.waitStartNanos = null;
+            }
+        }
+    }
+
+    /** @return number of tracked operations */
+    public int size() {
+        return byToolCallId.size();
     }
 
     private synchronized String nextOperationId() {
