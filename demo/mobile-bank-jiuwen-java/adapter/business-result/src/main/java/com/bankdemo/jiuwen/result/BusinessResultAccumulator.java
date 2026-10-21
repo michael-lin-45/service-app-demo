@@ -4,6 +4,7 @@
 
 package com.bankdemo.jiuwen.result;
 
+import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.service.spec.dto.BusinessOperationResult;
 import com.openjiuwen.service.spec.dto.BusinessResultProjection;
 
@@ -41,6 +42,22 @@ public final class BusinessResultAccumulator {
      */
     public BusinessResultAccumulator(String scope) {
         this.scope = Objects.requireNonNull(scope, "scope");
+    }
+
+    /**
+     * Obtain the accumulator bound to this request, or {@code null} when the trusted
+     * boundary did not create one.
+     *
+     * <p>Deliberately does <b>not</b> create a fallback instance: a lazily created singleton
+     * would collect operations across requests and leak one user's business results into
+     * another's projection.</p>
+     *
+     * @param ctx callback context
+     * @return request-scoped accumulator, or {@code null}
+     */
+    public static BusinessResultAccumulator of(AgentCallbackContext ctx) {
+        Object existing = ctx.getExtra().get(EXTRA_KEY);
+        return existing instanceof BusinessResultAccumulator accumulator ? accumulator : null;
     }
 
     /**
