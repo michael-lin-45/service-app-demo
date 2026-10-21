@@ -52,11 +52,17 @@ public final class BusinessOperationRegistry {
 
     private final Map<String, Operation> byToolCallId = new ConcurrentHashMap<>();
 
-    /** Execution ordinals already claimed; the atomic idempotency gate. */
-    private final Set<Integer> claimedExecutions = ConcurrentHashMap.newKeySet();
+    /**
+     * Execution identities already claimed; the atomic idempotency gate.
+     *
+     * <p>Key is {@code ordinal:retryAttempt}: the kernel keeps the same ordinal across its
+     * internal {@code RetryRequest} loop and only bumps {@code retryAttempt}, so a real retry
+     * must be a new identity while a repeated callback keeps the old one.</p>
+     */
+    private final Set<String> claimedExecutions = ConcurrentHashMap.newKeySet();
 
     /** Frozen projection per execution ordinal; first write wins. */
-    private final Map<Integer, BusinessOperationResult> frozenByOrdinal = new ConcurrentHashMap<>();
+    private final Map<String, BusinessOperationResult> frozenByOrdinal = new ConcurrentHashMap<>();
 
     private long sequence;
 
@@ -98,8 +104,16 @@ public final class BusinessOperationRegistry {
      * @param executionOrdinal kernel-allocated ordinal, unique inside this invocation
      * @return {@code true} only for the first claim; the caller must skip projection otherwise
      */
+    public boolean claimExecution(int executionOrdinal, int retryAttempt) {
+        return claimedExecutions.add(executionOrdinal + ":" + retryAttempt);
+    }
+
+    /**
+     * @param executionOrdinal execution ordinal
+     * @return whether the first attempt of this execution may be claimed
+     */
     public boolean claimExecution(int executionOrdinal) {
-        return claimedExecutions.add(executionOrdinal);
+        return claimExecution(executionOrdinal, 0);
     }
 
     /**
@@ -129,17 +143,36 @@ public final class BusinessOperationRegistry {
      * @param result           projected operation
      * @return the frozen value (the existing one when already frozen)
      */
-    public BusinessOperationResult freeze(int executionOrdinal, BusinessOperationResult result) {
-        BusinessOperationResult existing = frozenByOrdinal.putIfAbsent(executionOrdinal, result);
+    public BusinessOperationResult freeze(int executionOrdinal, int retryAttempt,
+            BusinessOperationResult result) {
+        String key = executionOrdinal + ":" + retryAttempt;
+        BusinessOperationResult existing = frozenByOrdinal.putIfAbsent(key, result);
         return existing != null ? existing : result;
+    }
+
+    /**
+     * @param executionOrdinal execution ordinal
+     * @param result           projected operation
+     * @return frozen value for the first attempt
+     */
+    public BusinessOperationResult freeze(int executionOrdinal, BusinessOperationResult result) {
+        return freeze(executionOrdinal, 0, result);
     }
 
     /**
      * @param executionOrdinal execution ordinal
      * @return frozen projection, or {@code null}
      */
+    public BusinessOperationResult frozenOf(int executionOrdinal, int retryAttempt) {
+        return frozenByOrdinal.get(executionOrdinal + ":" + retryAttempt);
+    }
+
+    /**
+     * @param executionOrdinal execution ordinal
+     * @return frozen value for the first attempt
+     */
     public BusinessOperationResult frozenOf(int executionOrdinal) {
-        return frozenByOrdinal.get(executionOrdinal);
+        return frozenOf(executionOrdinal, 0);
     }
 
     /**

@@ -57,6 +57,18 @@ class BusinessOperationRegistryTest {
     }
 
     @Test
+    @DisplayName("内核 RetryRequest 重试得到新身份（同 ordinal、不同 retryAttempt）")
+    void kernelRetryGetsNewIdentity() {
+        assertThat(registry.claimExecution(7, 0)).as("首次执行").isTrue();
+        assertThat(registry.claimExecution(7, 1))
+                .as("内核重试必须能再次认领，不能被旧 claim 拦掉")
+                .isTrue();
+        assertThat(registry.claimExecution(7, 1))
+                .as("同一 retryAttempt 的重复回调仍要拒绝")
+                .isFalse();
+    }
+
+    @Test
     @DisplayName("每次真实执行递增尝试号")
     void attemptsCountRealExecutions() {
         registry.registerAtStart("call-1", "query_balance");
