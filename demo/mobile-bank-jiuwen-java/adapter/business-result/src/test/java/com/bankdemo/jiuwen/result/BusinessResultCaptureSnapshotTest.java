@@ -14,6 +14,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
+import java.util.LinkedList;
+import java.util.List;
 import java.util.Map;
 
 /** Snapshot/restore of the request-scoped capture through the trusted factory. */
@@ -62,5 +64,34 @@ class BusinessResultCaptureSnapshotTest {
         foreign.put("scope", "LIVE");
         assertThatThrownBy(() -> factory.restore(foreign)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> factory.restore(Map.of("scope", "DEMO"))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("严格拒绝额外字段、重复操作与错误类型，并保留超 int 的等待值")
+    void strictSnapshotValidation() {
+        BankBusinessResultCaptureFactory factory = new BankBusinessResultCaptureFactory("DEMO");
+        BankBusinessResultCapture capture = (BankBusinessResultCapture) factory.create("c-3");
+        String operationId = capture.registry().registerAtStart("call-1", "query_balance");
+        capture.registry().beginAttempt("call-1");
+        capture.registry().recordConfirmation("call-1", "CONFIRMED", 5_000_000_000L);
+        Map<String, Object> snapshot = capture.snapshot();
+
+        Map<String, Object> extra = new LinkedHashMap<>(snapshot);
+        extra.put("extra", "x");
+        assertThatThrownBy(() -> factory.restore(extra)).isInstanceOf(IllegalArgumentException.class);
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> registry = new LinkedHashMap<>((Map<String, Object>) snapshot.get("registry"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> operations = new LinkedList<>((List<Map<String, Object>>) registry.get("operations"));
+        operations.add(new LinkedHashMap<>(operations.get(0)));
+        registry.put("operations", operations);
+        Map<String, Object> duplicated = new LinkedHashMap<>(snapshot);
+        duplicated.put("registry", registry);
+        assertThatThrownBy(() -> factory.restore(duplicated)).isInstanceOf(IllegalArgumentException.class);
+
+        BankBusinessResultCapture restored = factory.restore(snapshot);
+        assertThat(restored.registry().confirmationWaitOf("call-1")).isEqualTo(5_000_000_000L);
+        assertThat(restored.registry().operationIdOf("call-1")).isEqualTo(operationId);
     }
 }

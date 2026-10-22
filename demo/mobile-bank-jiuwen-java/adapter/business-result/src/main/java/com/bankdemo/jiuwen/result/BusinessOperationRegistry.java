@@ -378,18 +378,25 @@ public final class BusinessOperationRegistry {
             Object decision = value.get("confirmationDecision");
             if (decision != null) operation.confirmationDecision = text(decision);
             Object wait = value.get("confirmationWaitMs");
-            if (wait != null) operation.confirmationWaitMs = (long) integer(wait);
-            registry.byToolCallId.put(toolCallId, operation);
+            if (wait != null) operation.confirmationWaitMs = longValue(wait);
+            if (registry.byToolCallId.putIfAbsent(toolCallId, operation) != null) {
+                throw new IllegalArgumentException("DUPLICATE_OPERATION_ID");
+            }
         }
         Object claimed = raw.get("claimed");
-        if (claimed instanceof List<?> keys) {
-            for (Object key : keys) registry.claimedExecutions.add(text(key));
+        if (!(claimed instanceof List<?> keys)) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        for (Object key : keys) {
+            String executionKey = text(key);
+            if (!registry.claimedExecutions.add(executionKey)) {
+                throw new IllegalArgumentException("DUPLICATE_EXECUTION_KEY");
+            }
         }
         Object frozen = raw.get("frozen");
-        if (frozen instanceof List<?> entries) {
-            for (Object item : entries) {
-                if (!(item instanceof Map<?, ?> entry)) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
-                registry.frozenByExecution.put(text(entry.get("key")), decodeResult(entry.get("result")));
+        if (!(frozen instanceof List<?> entries)) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        for (Object item : entries) {
+            if (!(item instanceof Map<?, ?> entry)) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+            if (registry.frozenByExecution.putIfAbsent(text(entry.get("key")), decodeResult(entry.get("result"))) != null) {
+                throw new IllegalArgumentException("DUPLICATE_EXECUTION_KEY");
             }
         }
         return registry;
@@ -413,6 +420,11 @@ public final class BusinessOperationRegistry {
 
     static BusinessOperationResult decodeResult(Object raw) {
         if (!(raw instanceof Map<?, ?> value)) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        if (!value.keySet().stream().allMatch(key -> Set.of("operationId", "toolCallId", "attempt", "toolName",
+                "outcome", "resultCode", "codeSource", "confirmationDecision", "confirmationWaitMs",
+                "receiptKind", "receipt").contains(String.valueOf(key)))) {
+            throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        }
         int attempt = integer(value.get("attempt"));
         @SuppressWarnings("unchecked")
         Map<String, Object> receipt = value.get("receipt") instanceof Map<?, ?> map
@@ -421,7 +433,7 @@ public final class BusinessOperationRegistry {
         return new BusinessOperationResult(text(value.get("operationId")), text(value.get("toolCallId")), attempt,
                 text(value.get("toolName")), text(value.get("outcome")),
                 optionalText(value.get("resultCode")), optionalText(value.get("codeSource")),
-                optionalText(value.get("confirmationDecision")), wait == null ? null : (long) integer(wait),
+                optionalText(value.get("confirmationDecision")), wait == null ? null : longValue(wait),
                 optionalText(value.get("receiptKind")), receipt);
     }
 
@@ -438,6 +450,15 @@ public final class BusinessOperationRegistry {
 
     private static String optionalText(Object value) {
         return value == null ? null : text(value);
+    }
+
+    private static long longValue(Object value) {
+        if (!(value instanceof Number number)) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        try {
+            return new java.math.BigDecimal(String.valueOf(number)).longValueExact();
+        } catch (RuntimeException invalid) {
+            throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        }
     }
 
     private static int integer(Object value) {

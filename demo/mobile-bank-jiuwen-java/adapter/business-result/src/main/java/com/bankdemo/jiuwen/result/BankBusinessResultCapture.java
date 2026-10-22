@@ -79,6 +79,7 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
     @Override
     public java.util.Map<String, Object> snapshot() {
         java.util.Map<String, Object> value = new java.util.LinkedHashMap<>();
+        value.put("version", "1");
         value.put("scope", scope);
         value.put("registry", registry.snapshot());
         value.put("accumulator", accumulator.persistedOperations());
@@ -87,7 +88,10 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
 
     static BankBusinessResultCapture restore(String scope, BusinessOperationProfile profile,
             java.util.Map<?, ?> snapshot) {
-        if (snapshot == null || !scope.equals(snapshot.get("scope"))
+        if (snapshot == null || !"1".equals(snapshot.get("version"))
+                || !snapshot.keySet().stream().allMatch(key ->
+                        java.util.Set.of("version", "scope", "registry", "accumulator").contains(String.valueOf(key)))
+                || !scope.equals(snapshot.get("scope"))
                 || !(snapshot.get("registry") instanceof java.util.Map<?, ?> registrySnapshot)
                 || !(snapshot.get("accumulator") instanceof java.util.List<?> operations)) {
             throw new IllegalArgumentException("INVALID_CAPTURE_SNAPSHOT");
