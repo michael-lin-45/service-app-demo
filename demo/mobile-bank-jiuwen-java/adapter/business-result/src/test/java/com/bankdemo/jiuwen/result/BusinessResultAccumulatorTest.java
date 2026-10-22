@@ -5,6 +5,7 @@
 package com.bankdemo.jiuwen.result;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.openjiuwen.service.spec.dto.BusinessOperationResult;
 import com.openjiuwen.service.spec.dto.BusinessResultProjection;
@@ -18,6 +19,13 @@ import java.util.Map;
  * D2 起点：请求级结果累积与投影快照。
  */
 class BusinessResultAccumulatorTest {
+
+    private static BusinessOperationResult attempt(String id, String toolCallId, int attempt,
+            String outcome, String codeSource) {
+        return new BusinessOperationResult(id, toolCallId, attempt, "query_balance",
+                "COMPLETED", outcome, codeSource, null, null,
+                "DEMO_QUERY_RESULT", Map.of("balance", 1.0, "currency", "CNY"));
+    }
 
     private static BusinessOperationResult op(String id, String toolCallId) {
         return new BusinessOperationResult(id, toolCallId, 1, "query_balance",
@@ -49,14 +57,37 @@ class BusinessResultAccumulatorTest {
     }
 
     @Test
-    @DisplayName("重复 operationId 不重复计数")
-    void duplicateOperationIdIsIgnored() {
+    @DisplayName("完全相同的尝试被精确去重")
+    void identicalAttemptIsDeduplicated() {
         BusinessResultAccumulator accumulator = new BusinessResultAccumulator("DEMO");
         accumulator.accept(op("op-1", "call-1"));
         accumulator.accept(op("op-1", "call-1"));
 
         assertThat(accumulator.size()).isEqualTo(1);
-        assertThat(accumulator.snapshot().operations()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("同一操作的失败尝试与后续成功尝试都保留（不得 first-write-wins）")
+    void retryAttemptsOfOneOperationAreRetained() {
+        BusinessResultAccumulator accumulator = new BusinessResultAccumulator("DEMO");
+        accumulator.accept(attempt("op-1", "call-1", 1, "FAILED", "REMOTE_UNAVAILABLE"));
+        accumulator.accept(attempt("op-1", "call-1", 2, "COMPLETED", "TOOL_STATUS"));
+
+        assertThat(accumulator.size()).as("两次尝试都要留").isEqualTo(2);
+        assertThat(accumulator.snapshot().operations())
+                .extracting(BusinessOperationResult::attempt)
+                .containsExactlyInAnyOrder(1, 2);
+    }
+
+    @Test
+    @DisplayName("同键异内容是受控冲突，不静默丢弃")
+    void sameKeyDifferentContentIsConflict() {
+        BusinessResultAccumulator accumulator = new BusinessResultAccumulator("DEMO");
+        accumulator.accept(attempt("op-1", "call-1", 1, "FAILED", "REMOTE_UNAVAILABLE"));
+
+        assertThatThrownBy(() -> accumulator.accept(attempt("op-1", "call-1", 1, "COMPLETED", "TOOL_STATUS")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("conflicting content");
     }
 
     @Test

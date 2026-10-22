@@ -21,7 +21,7 @@ import java.util.Objects;
  *
  * <p>Projection rules:</p>
  * <ul>
- *   <li>no accepted operation ⇒ {@code WAITING_SOURCE} (nothing to show);</li>
+ *   <li>no accepted attempt ⇒ {@code WAITING_SOURCE} (nothing to show);</li>
  *   <li>at least one ⇒ {@code AVAILABLE} with a snapshot copy, so later mutation of the
  *       accumulator cannot change an already-read projection.</li>
  * </ul>
@@ -61,18 +61,30 @@ public final class BusinessResultAccumulator {
     }
 
     /**
-     * Accept one verified operation. Duplicate operation ids are ignored so a repeated
-     * callback cannot inflate the projection.
+     * Accept one verified attempt.
      *
-     * @param operation verified operation
+     * <p>Identity is {@code operationId + attempt}, not {@code operationId}: contract §7.1 says
+     * one entry is an <b>attempt</b>, so a failed attempt followed by a successful retry must
+     * both survive — the root policy decides from the trusted recovery relationship, not from
+     * "first write wins". A repeated callback for the same attempt is dropped; the same key with
+     * different content is a controlled conflict, never a silent overwrite.</p>
+     *
+     * @param operation verified attempt
+     * @throws IllegalStateException when the same {@code operationId + attempt} arrives with
+     *                               different content
      */
     public synchronized void accept(BusinessOperationResult operation) {
         if (operation == null) {
             return;
         }
         for (BusinessOperationResult existing : operations) {
-            if (existing.operationId().equals(operation.operationId())) {
-                return;
+            if (existing.operationId().equals(operation.operationId())
+                    && existing.attempt() == operation.attempt()) {
+                if (existing.equals(operation)) {
+                    return;
+                }
+                throw new IllegalStateException("conflicting content for attempt "
+                        + operation.operationId() + "#" + operation.attempt());
             }
         }
         operations.add(operation);
