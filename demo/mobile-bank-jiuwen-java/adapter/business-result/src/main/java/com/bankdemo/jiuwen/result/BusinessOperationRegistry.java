@@ -63,14 +63,21 @@ public final class BusinessOperationRegistry {
     /**
      * Execution identities already claimed; the atomic idempotency gate.
      *
-     * <p>Key is {@code ordinal:retryAttempt}: the kernel keeps the same ordinal across its
+     * <p>Key is {@code invocationId|ordinal}: the kernel keeps the same ordinal across its
      * internal {@code RetryRequest} loop and only bumps {@code retryAttempt}, so a real retry
-     * must be a new identity while a repeated callback keeps the old one.</p>
+     * is a new identity while a repeated callback keeps the old one. A resumed capture can
+     * span several internal invocations, and <b>each invocation restarts its ordinals at 0</b>
+     * — keying on the ordinal alone would treat the second invocation's first execution as
+     * "already frozen" and silently drop its result.</p>
      */
-    private final Set<Integer> claimedExecutions = ConcurrentHashMap.newKeySet();
+    private final Set<String> claimedExecutions = ConcurrentHashMap.newKeySet();
 
-    /** Frozen projection per execution ordinal; first write wins. */
-    private final Map<Integer, BusinessOperationResult> frozenByOrdinal = new ConcurrentHashMap<>();
+    /** Frozen projection per {@code invocationId|ordinal}; first write wins. */
+    private final Map<String, BusinessOperationResult> frozenByExecution = new ConcurrentHashMap<>();
+
+    private static String executionKey(String invocationId, int executionOrdinal) {
+        return (invocationId == null ? "" : invocationId) + "|" + executionOrdinal;
+    }
 
     private long sequence;
 
@@ -91,13 +98,24 @@ public final class BusinessOperationRegistry {
     }
 
     /**
-     * Atomically claim one real execution.
+     * Atomically claim one real execution of one invocation.
      *
-     * @param executionOrdinal kernel-allocated ordinal, unique inside this invocation
+     * @param invocationId     kernel invocation id; {@code null} only for legacy component use
+     * @param executionOrdinal kernel-allocated ordinal, unique inside that invocation
      * @return {@code true} only for the first claim; the caller must skip projection otherwise
      */
+    public boolean claimExecution(String invocationId, int executionOrdinal) {
+        return claimedExecutions.add(executionKey(invocationId, executionOrdinal));
+    }
+
+    /**
+     * Claim one execution without an invocation scope (component tests only).
+     *
+     * @param executionOrdinal execution ordinal
+     * @return {@code true} only for the first claim
+     */
     public boolean claimExecution(int executionOrdinal) {
-        return claimedExecutions.add(executionOrdinal);
+        return claimExecution(null, executionOrdinal);
     }
 
     /**
@@ -186,15 +204,29 @@ public final class BusinessOperationRegistry {
     }
 
     /**
-     * Freeze the projection for an execution; only the first value is kept.
+     * Freeze the projection of one execution; only the first value is kept.
      *
+     * @param invocationId     kernel invocation id
      * @param executionOrdinal execution ordinal
      * @param result           projected operation
      * @return the frozen value (the existing one when already frozen)
      */
-    public BusinessOperationResult freeze(int executionOrdinal, BusinessOperationResult result) {
-        BusinessOperationResult existing = frozenByOrdinal.putIfAbsent(executionOrdinal, result);
+    public BusinessOperationResult freeze(String invocationId, int executionOrdinal,
+            BusinessOperationResult result) {
+        String key = executionKey(invocationId, executionOrdinal);
+        BusinessOperationResult existing = frozenByExecution.putIfAbsent(key, result);
         return existing != null ? existing : result;
+    }
+
+    /**
+     * Freeze without an invocation scope (component tests only).
+     *
+     * @param executionOrdinal execution ordinal
+     * @param result           projected operation
+     * @return the frozen value
+     */
+    public BusinessOperationResult freeze(int executionOrdinal, BusinessOperationResult result) {
+        return freeze(null, executionOrdinal, result);
     }
 
     /**
@@ -205,11 +237,20 @@ public final class BusinessOperationRegistry {
 
 
     /**
+     * @param invocationId     kernel invocation id
      * @param executionOrdinal execution ordinal
      * @return frozen projection, or {@code null}
      */
+    public BusinessOperationResult frozenOf(String invocationId, int executionOrdinal) {
+        return frozenByExecution.get(executionKey(invocationId, executionOrdinal));
+    }
+
+    /**
+     * @param executionOrdinal execution ordinal
+     * @return frozen projection without an invocation scope, or {@code null}
+     */
     public BusinessOperationResult frozenOf(int executionOrdinal) {
-        return frozenByOrdinal.get(executionOrdinal);
+        return frozenOf(null, executionOrdinal);
     }
 
     /**

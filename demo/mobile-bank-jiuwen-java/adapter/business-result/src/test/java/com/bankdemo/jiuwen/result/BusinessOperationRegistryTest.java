@@ -57,6 +57,29 @@ class BusinessOperationRegistryTest {
     }
 
     @Test
+    @DisplayName("不同 invocation 的同号执行互不冲突")
+    void sameOrdinalInDifferentInvocationsIsIndependent() {
+        assertThat(registry.claimExecution("inv-1", 0)).isTrue();
+        assertThat(registry.claimExecution("inv-1", 0)).as("同 invocation 重复回调仍拒绝").isFalse();
+        assertThat(registry.claimExecution("inv-2", 0))
+                .as("第二个 invocation 的 0 号是新执行，不能被第一个 invocation 拦掉")
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("冻结按 invocation+ordinal 隔离")
+    void freezeIsScopedByInvocation() {
+        BusinessOperationResult first = result("op-inv1");
+        BusinessOperationResult second = result("op-inv2");
+        registry.freeze("inv-1", 0, first);
+
+        assertThat(registry.frozenOf("inv-1", 0)).isSameAs(first);
+        assertThat(registry.frozenOf("inv-2", 0)).as("别的 invocation 同号未冻结").isNull();
+        registry.freeze("inv-2", 0, second);
+        assertThat(registry.frozenOf("inv-2", 0)).isSameAs(second);
+    }
+
+    @Test
     @DisplayName("每次真实执行递增尝试号")
     void attemptsCountRealExecutions() {
         registry.registerAtStart("call-1", "query_balance");
