@@ -29,8 +29,20 @@ public final class BankBusinessResultBindings {
     /** Result code source when the code is the tool's own {@code status} value. */
     public static final String CODE_SOURCE_TOOL_STATUS = "TOOL_STATUS";
 
+    /** Result code source when the code is the tool's own failure {@code code}. */
+    public static final String CODE_SOURCE_TOOL_CODE = "TOOL_CODE";
+
+    /** Result code source when the code is the original confirmation status. */
+    public static final String CODE_SOURCE_CONFIRMATION_STATUS = "CONFIRMATION_STATUS";
+
     /** Tool-reported completion status. */
     public static final String STATUS_COMPLETED = "COMPLETED";
+
+    /** Business outcome of a real tool failure. */
+    public static final String OUTCOME_FAILED = "FAILED";
+
+    /** Business outcome of a real confirmation cancellation (never a runtime cancel). */
+    public static final String OUTCOME_CANCELLED = "CANCELLED";
 
     /** Approved receipt kind for read-only balance results. */
     public static final String RECEIPT_DEMO_QUERY_RESULT = "DEMO_QUERY_RESULT";

@@ -50,6 +50,14 @@
             <version>${agent-runtime-java.version}</version>
         </dependency>
 
+        <!-- 测试专用：真实 handler → session → 单参 rail 的产物回读，不进入生产装配 -->
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>agent-service-adapters-agentcore</artifactId>
+            <version>${agent-runtime-java.version}</version>
+            <scope>test</scope>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-autoconfigure</artifactId>

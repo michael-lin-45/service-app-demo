@@ -51,6 +51,33 @@ public final class BankBusinessResultProjector {
             int attempt,
             String toolName,
             Object actualToolResult) {
+        return fromExecutedTool(operationId, toolCallId, attempt, toolName, actualToolResult, null, null);
+    }
+
+    /**
+     * Project one real tool execution, attaching the confirmation metadata observed for the
+     * same operation.
+     *
+     * <p>A confirmed decision is metadata, not a success: the outcome still comes from the
+     * actual tool result. A rejection never reaches this method because the tool did not run.</p>
+     *
+     * @param operationId           server-generated operation id
+     * @param toolCallId            actual tool-call id
+     * @param attempt               real attempt number from the execution record
+     * @param toolName              actual tool name
+     * @param actualToolResult      the object the tool actually returned
+     * @param confirmationDecision  observed confirmation decision, or {@code null}
+     * @param confirmationWaitMs    real confirmation wait, or {@code null}
+     * @return projection when the result is trustworthy and complete
+     */
+    public Optional<BusinessOperationResult> fromExecutedTool(
+            String operationId,
+            String toolCallId,
+            int attempt,
+            String toolName,
+            Object actualToolResult,
+            String confirmationDecision,
+            Long confirmationWaitMs) {
 
         Optional<BankBusinessResultBindings.OperationBinding> binding =
                 BankBusinessResultBindings.find(toolName);
@@ -61,6 +88,23 @@ public final class BankBusinessResultProjector {
             return Optional.empty();
         }
         if (Boolean.FALSE.equals(result.get("ok"))) {
+            // 真实工具失败的合法形状：精确 Boolean.FALSE + 非空 String code。
+            // 失败不产生成功回执，用合同允许的空回执表示；码来源是工具自身的 code。
+            Object code = result.get("code");
+            if (code instanceof String text && !text.isBlank()) {
+                return Optional.of(new BusinessOperationResult(
+                        operationId,
+                        toolCallId,
+                        attempt,
+                        toolName,
+                        BankBusinessResultBindings.OUTCOME_FAILED,
+                        text,
+                        BankBusinessResultBindings.CODE_SOURCE_TOOL_CODE,
+                        confirmationDecision,
+                        confirmationWaitMs,
+                        null,
+                        Map.of()));
+            }
             return Optional.empty();
         }
         Object status = result.get("status");
@@ -93,8 +137,8 @@ public final class BankBusinessResultProjector {
                 BankBusinessResultBindings.STATUS_COMPLETED,
                 String.valueOf(status),
                 BankBusinessResultBindings.CODE_SOURCE_TOOL_STATUS,
-                null,
-                null,
+                confirmationDecision,
+                confirmationWaitMs,
                 bound.receiptKind(),
                 receipt));
     }

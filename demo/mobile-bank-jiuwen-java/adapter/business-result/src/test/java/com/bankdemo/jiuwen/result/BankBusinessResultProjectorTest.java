@@ -80,8 +80,8 @@ class BankBusinessResultProjectorTest {
     }
 
     @Test
-    @DisplayName("ok=false 冲突不投影（失败不能看起来像成功）")
-    void failureConflictIsNotProjected() {
+    @DisplayName("ok=false 冲突投影为 FAILED（失败不能看起来像成功，也不能被丢弃）")
+    void failureConflictIsProjectedAsFailure() {
         Map<String, Object> conflicting = new LinkedHashMap<>();
         conflicting.put("status", "COMPLETED");
         conflicting.put("ok", false);
@@ -89,7 +89,13 @@ class BankBusinessResultProjectorTest {
         conflicting.put("account", "工资卡");
         conflicting.put("balance", 100.0);
         conflicting.put("currency", "CNY");
-        assertThat(projector.fromExecutedTool("op", "call", 1, BankTools.BALANCE, conflicting)).isEmpty();
+        BusinessOperationResult projected = projector
+                .fromExecutedTool("op", "call", 1, BankTools.BALANCE, conflicting)
+                .orElseThrow();
+        assertThat(projected.outcome()).as("精确 ok=false + 非空 code 是可证明的失败").isEqualTo("FAILED");
+        assertThat(projected.resultCode()).isEqualTo("REMOTE_UNAVAILABLE");
+        assertThat(projected.codeSource()).isEqualTo("TOOL_CODE");
+        assertThat(projected.receiptKind()).as("失败没有成功回执").isNull();
     }
 
     @Test

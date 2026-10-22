@@ -4,7 +4,6 @@
 
 package com.bankdemo.jiuwen.result;
 
-import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.service.spec.dto.BusinessOperationResult;
 
 import java.util.Map;
@@ -41,8 +40,17 @@ public final class BusinessOperationRegistry {
     private static final class Operation {
         private final String operationId;
         private final String toolName;
-        private final AtomicInteger attempts = new AtomicInteger();
+        /**
+         * 已登记操作当前所处的业务尝试号。
+         *
+         * <p>登记即处于第 1 次尝试：取消引用的是"这次被否定的尝试"，它<b>不是</b>一次工具执行，
+         * 所以不能为它调用 beginAttempt 冒一次执行计数，也不能返回 0。
+         * {@link #beginAttempt} 以 getAndIncrement 语义把下一个真实执行记到当前号上。</p>
+         */
+        private final AtomicInteger attempts = new AtomicInteger(1);
         private volatile Long waitStartNanos;
+        private volatile String confirmationDecision;
+        private volatile Long confirmationWaitMs;
 
         private Operation(String operationId, String toolName) {
             this.operationId = operationId;
@@ -65,22 +73,6 @@ public final class BusinessOperationRegistry {
     private final Map<Integer, BusinessOperationResult> frozenByOrdinal = new ConcurrentHashMap<>();
 
     private long sequence;
-
-    /**
-     * Obtain the registry for this request, creating it on first use.
-     *
-     * @param ctx callback context
-     * @return registry
-     */
-    public static BusinessOperationRegistry of(AgentCallbackContext ctx) {
-        Object existing = ctx.getExtra().get(EXTRA_KEY);
-        if (existing instanceof BusinessOperationRegistry registry) {
-            return registry;
-        }
-        BusinessOperationRegistry created = new BusinessOperationRegistry();
-        ctx.getExtra().put(EXTRA_KEY, created);
-        return created;
-    }
 
     /**
      * Register the operation before the real tool call.
@@ -117,25 +109,71 @@ public final class BusinessOperationRegistry {
     /**
      * Count a real attempt for the operation and return its number.
      *
+     * <p>Only real tool executions may call this. A registered-but-not-executed operation is
+     * already on attempt 1, so a cancellation can reference a legal attempt without ever
+     * counting a fake execution.</p>
+     *
      * @param toolCallId actual tool-call id
      * @return 1-based attempt number
      */
     public int beginAttempt(String toolCallId) {
         Operation operation = byToolCallId.get(toolCallId);
-        return operation == null ? 1 : operation.attempts.incrementAndGet();
+        return operation == null ? 1 : operation.attempts.getAndIncrement();
     }
 
     /**
-     * Current attempt number of the operation without counting a new one.
+     * Current (planned or executing) attempt of the operation without counting a new one.
      *
      * <p>取消是对"当前这次尝试"的否定，必须与工具执行共用同一 attempt 号；</p>
      *
      * @param toolCallId actual tool-call id
-     * @return 1-based attempt number, 1 when unknown
+     * @return 1-based attempt number, never 0
      */
     public int attemptOf(String toolCallId) {
         Operation operation = byToolCallId.get(toolCallId);
         return operation == null ? 1 : operation.attempts.get();
+    }
+
+    /**
+     * Freeze the confirmation decision and wait of one operation.
+     *
+     * <p>CONFIRMED does not mean the tool succeeded: the decision and the wait are metadata
+     * of the operation, carried to the later real execution result. The first write wins, so
+     * a replay of the same confirmation cannot change the recorded facts.</p>
+     *
+     * @param toolCallId actual tool-call id
+     * @param decision   observed decision
+     * @param waitMs     real wait in milliseconds, {@code null} when unmeasured
+     */
+    public void recordConfirmation(String toolCallId, String decision, Long waitMs) {
+        Operation operation = byToolCallId.get(toolCallId);
+        if (operation == null || decision == null) {
+            return;
+        }
+        synchronized (operation) {
+            if (operation.confirmationDecision == null) {
+                operation.confirmationDecision = decision;
+                operation.confirmationWaitMs = waitMs;
+            }
+        }
+    }
+
+    /**
+     * @param toolCallId actual tool-call id
+     * @return recorded confirmation decision, or {@code null}
+     */
+    public String confirmationDecisionOf(String toolCallId) {
+        Operation operation = byToolCallId.get(toolCallId);
+        return operation == null ? null : operation.confirmationDecision;
+    }
+
+    /**
+     * @param toolCallId actual tool-call id
+     * @return recorded confirmation wait in ms, or {@code null}
+     */
+    public Long confirmationWaitOf(String toolCallId) {
+        Operation operation = byToolCallId.get(toolCallId);
+        return operation == null ? null : operation.confirmationWaitMs;
     }
 
     /**
