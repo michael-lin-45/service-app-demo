@@ -126,6 +126,19 @@ public final class BusinessOperationRegistry {
     }
 
     /**
+     * Current attempt number of the operation without counting a new one.
+     *
+     * <p>取消是对"当前这次尝试"的否定，必须与工具执行共用同一 attempt 号；</p>
+     *
+     * @param toolCallId actual tool-call id
+     * @return 1-based attempt number, 1 when unknown
+     */
+    public int attemptOf(String toolCallId) {
+        Operation operation = byToolCallId.get(toolCallId);
+        return operation == null ? 1 : operation.attempts.get();
+    }
+
+    /**
      * @param toolCallId actual tool-call id
      * @return registered operation id, or {@code null}
      */
