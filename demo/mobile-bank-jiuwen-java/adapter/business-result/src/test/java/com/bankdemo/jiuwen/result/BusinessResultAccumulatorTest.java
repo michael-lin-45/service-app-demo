@@ -13,6 +13,7 @@ import com.openjiuwen.service.spec.dto.BusinessResultProjection;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -20,10 +21,15 @@ import java.util.Map;
  */
 class BusinessResultAccumulatorTest {
 
+    /**
+     * 真实字段顺序：operationId, toolCallId, attempt, toolName, outcome, resultCode,
+     * codeSource, confirmationDecision, confirmationWaitMs, receiptKind, receipt。
+     * 五个业务字段全部由调用方给出，不得在这里硬编码。
+     */
     private static BusinessOperationResult attempt(String id, String toolCallId, int attempt,
-            String outcome, String codeSource) {
+            String outcome, String resultCode, String codeSource) {
         return new BusinessOperationResult(id, toolCallId, attempt, "query_balance",
-                "COMPLETED", outcome, codeSource, null, null,
+                outcome, resultCode, codeSource, null, null,
                 "DEMO_QUERY_RESULT", Map.of("balance", 1.0, "currency", "CNY"));
     }
 
@@ -70,22 +76,32 @@ class BusinessResultAccumulatorTest {
     @DisplayName("同一操作的失败尝试与后续成功尝试都保留（不得 first-write-wins）")
     void retryAttemptsOfOneOperationAreRetained() {
         BusinessResultAccumulator accumulator = new BusinessResultAccumulator("DEMO");
-        accumulator.accept(attempt("op-1", "call-1", 1, "FAILED", "REMOTE_UNAVAILABLE"));
-        accumulator.accept(attempt("op-1", "call-1", 2, "COMPLETED", "TOOL_STATUS"));
+        accumulator.accept(attempt("op-1", "call-1", 1, "FAILED", "REMOTE_UNAVAILABLE", "TOOL_STATUS"));
+        accumulator.accept(attempt("op-1", "call-1", 2, "COMPLETED", "OK", "TOOL_STATUS"));
 
         assertThat(accumulator.size()).as("两次尝试都要留").isEqualTo(2);
-        assertThat(accumulator.snapshot().operations())
-                .extracting(BusinessOperationResult::attempt)
-                .containsExactlyInAnyOrder(1, 2);
+
+        List<BusinessOperationResult> ops = accumulator.snapshot().operations();
+        BusinessOperationResult failed = ops.stream().filter(o -> o.attempt() == 1).findFirst().orElseThrow();
+        BusinessOperationResult completed = ops.stream().filter(o -> o.attempt() == 2).findFirst().orElseThrow();
+
+        // 逐字段：失败那条必须真的是 FAILED + 真实失败码，不能被 helper 改写成 COMPLETED
+        assertThat(failed.outcome()).isEqualTo("FAILED");
+        assertThat(failed.resultCode()).isEqualTo("REMOTE_UNAVAILABLE");
+        assertThat(failed.codeSource()).isEqualTo("TOOL_STATUS");
+        assertThat(completed.outcome()).isEqualTo("COMPLETED");
+        assertThat(completed.resultCode()).isEqualTo("OK");
+        assertThat(completed.codeSource()).isEqualTo("TOOL_STATUS");
     }
 
     @Test
     @DisplayName("同键异内容是受控冲突，不静默丢弃")
     void sameKeyDifferentContentIsConflict() {
         BusinessResultAccumulator accumulator = new BusinessResultAccumulator("DEMO");
-        accumulator.accept(attempt("op-1", "call-1", 1, "FAILED", "REMOTE_UNAVAILABLE"));
+        accumulator.accept(attempt("op-1", "call-1", 1, "FAILED", "REMOTE_UNAVAILABLE", "TOOL_STATUS"));
 
-        assertThatThrownBy(() -> accumulator.accept(attempt("op-1", "call-1", 1, "COMPLETED", "TOOL_STATUS")))
+        assertThatThrownBy(() -> accumulator.accept(
+                attempt("op-1", "call-1", 1, "COMPLETED", "OK", "TOOL_STATUS")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("conflicting content");
     }
