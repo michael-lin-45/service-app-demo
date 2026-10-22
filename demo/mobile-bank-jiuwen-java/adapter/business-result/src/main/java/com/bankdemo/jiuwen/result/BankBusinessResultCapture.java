@@ -25,19 +25,31 @@ import java.util.Objects;
  */
 public final class BankBusinessResultCapture implements BusinessResultCapture {
 
-    private final BusinessOperationRegistry registry = new BusinessOperationRegistry();
+    private final BusinessOperationRegistry registry;
 
     private final BusinessResultAccumulator accumulator;
 
     private final BusinessOperationProfile profile;
+
+    private final String scope;
 
     /**
      * @param scope   projection scope ({@code DEMO} or {@code LIVE})
      * @param profile execution profile injected by the adapter
      */
     public BankBusinessResultCapture(String scope, BusinessOperationProfile profile) {
+        this.registry = new BusinessOperationRegistry();
         this.accumulator = new BusinessResultAccumulator(scope);
         this.profile = Objects.requireNonNull(profile, "profile");
+        this.scope = scope;
+    }
+
+    BankBusinessResultCapture(String scope, BusinessOperationProfile profile,
+            BusinessOperationRegistry registry, BusinessResultAccumulator accumulator) {
+        this.scope = Objects.requireNonNull(scope, "scope");
+        this.profile = Objects.requireNonNull(profile, "profile");
+        this.registry = Objects.requireNonNull(registry, "registry");
+        this.accumulator = Objects.requireNonNull(accumulator, "accumulator");
     }
 
     /** @return the request-scoped operation registry */
@@ -53,6 +65,37 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
     @Override
     public BusinessResultProjection projection() {
         return accumulator.snapshot();
+    }
+
+    /**
+     * Serializable snapshot of the whole request state: registry (operations, attempts,
+     * confirmation, frozen entries, claimed executions) plus accepted projections.
+     *
+     * <p>No monotonic nanos are included. The profile is not stored here either: restore
+     * must re-inject it from the deployment factory, never trust a Task field.</p>
+     *
+     * @return detached snapshot
+     */
+    @Override
+    public java.util.Map<String, Object> snapshot() {
+        java.util.Map<String, Object> value = new java.util.LinkedHashMap<>();
+        value.put("scope", scope);
+        value.put("registry", registry.snapshot());
+        value.put("accumulator", accumulator.persistedOperations());
+        return value;
+    }
+
+    static BankBusinessResultCapture restore(String scope, BusinessOperationProfile profile,
+            java.util.Map<?, ?> snapshot) {
+        if (snapshot == null || !scope.equals(snapshot.get("scope"))
+                || !(snapshot.get("registry") instanceof java.util.Map<?, ?> registrySnapshot)
+                || !(snapshot.get("accumulator") instanceof java.util.List<?> operations)) {
+            throw new IllegalArgumentException("INVALID_CAPTURE_SNAPSHOT");
+        }
+        BusinessOperationRegistry restoredRegistry = BusinessOperationRegistry.restore(registrySnapshot);
+        BusinessResultAccumulator restoredAccumulator = new BusinessResultAccumulator(scope);
+        restoredAccumulator.restore(operations);
+        return new BankBusinessResultCapture(scope, profile, restoredRegistry, restoredAccumulator);
     }
 
     @Override

@@ -41,6 +41,22 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
         return new BankBusinessResultCapture(scope, profile);
     }
 
+    @Override
+    public BankBusinessResultCapture restore(String conversationId, Map<String, Object> snapshot) {
+        return restore(snapshot);
+    }
+
+    /**
+     * Restore a capture from a detached Task/shadow snapshot. The profile always comes from
+     * this deployment factory; a snapshot field can never inject or widen the profile.
+     *
+     * @param snapshot trusted snapshot produced by {@link BankBusinessResultCapture#snapshot()}
+     * @return restored capture
+     */
+    public BankBusinessResultCapture restore(Map<?, ?> snapshot) {
+        return BankBusinessResultCapture.restore(scope, profile, snapshot);
+    }
+
     /** @return the adapter-injected execution profile */
     public BusinessOperationProfile profile() {
         return profile;

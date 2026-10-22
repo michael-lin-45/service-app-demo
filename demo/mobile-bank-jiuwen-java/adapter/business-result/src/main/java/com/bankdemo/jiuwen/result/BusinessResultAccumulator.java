@@ -10,6 +10,7 @@ import com.openjiuwen.service.spec.dto.BusinessResultProjection;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -98,6 +99,23 @@ public final class BusinessResultAccumulator {
             return BusinessResultProjection.waitingSource(BusinessResultProjection.REASON_NO_EXTENSION);
         }
         return BusinessResultProjection.available(scope, List.copyOf(operations));
+    }
+
+    /** @return detached list of accepted attempts for Task/shadow persistence */
+    public synchronized List<Map<String, Object>> persistedOperations() {
+        List<Map<String, Object>> value = new ArrayList<>();
+        for (BusinessOperationResult operation : operations) {
+            value.add(BusinessOperationRegistry.encodeResult(operation));
+        }
+        return value;
+    }
+
+    /** Restore accepted attempts from a trusted snapshot; duplicate identities are rejected. */
+    public synchronized void restore(List<?> raw) {
+        if (raw == null) return;
+        for (Object item : raw) {
+            accept(BusinessOperationRegistry.decodeResult(item));
+        }
     }
 
     /** @return number of accepted operations */

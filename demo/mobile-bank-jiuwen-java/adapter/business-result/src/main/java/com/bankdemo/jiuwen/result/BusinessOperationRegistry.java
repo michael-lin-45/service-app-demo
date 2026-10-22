@@ -6,6 +6,9 @@ package com.bankdemo.jiuwen.result;
 
 import com.openjiuwen.service.spec.dto.BusinessOperationResult;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -309,6 +312,141 @@ public final class BusinessOperationRegistry {
     /** @return number of tracked operations */
     public int size() {
         return byToolCallId.size();
+    }
+
+    /**
+     * Serializable snapshot of the request-scoped registry.
+     *
+     * <p>Monotonic wait nanos are intentionally absent: they are process-local and must
+     * never be replayed after a restart. Frozen wait milliseconds are persisted because
+     * they were already a trusted, wall-clock fact.</p>
+     *
+     * @return detached map suitable for Task metadata
+     */
+    public synchronized Map<String, Object> snapshot() {
+        List<Map<String, Object>> operations = new ArrayList<>();
+        byToolCallId.forEach((toolCallId, operation) -> {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("toolCallId", toolCallId);
+            value.put("operationId", operation.operationId);
+            value.put("toolName", operation.toolName);
+            value.put("attempt", operation.attempts.get());
+            if (operation.confirmationDecision != null) {
+                value.put("confirmationDecision", operation.confirmationDecision);
+            }
+            if (operation.confirmationWaitMs != null) {
+                value.put("confirmationWaitMs", operation.confirmationWaitMs);
+            }
+            operations.add(value);
+        });
+        List<Map<String, Object>> frozen = new ArrayList<>();
+        frozenByExecution.forEach((key, result) -> {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("key", key);
+            value.put("result", encodeResult(result));
+            frozen.add(value);
+        });
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("operations", operations);
+        snapshot.put("claimed", List.copyOf(claimedExecutions));
+        snapshot.put("frozen", frozen);
+        return snapshot;
+    }
+
+    /**
+     * Restore a registry from a trusted Task/shadow snapshot.
+     *
+     * @param raw detached snapshot
+     * @return restored registry
+     */
+    public static BusinessOperationRegistry restore(Map<?, ?> raw) {
+        if (raw == null || !raw.keySet().stream().allMatch(key -> Set.of("operations", "claimed", "frozen").contains(String.valueOf(key)))) {
+            throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        }
+        BusinessOperationRegistry registry = new BusinessOperationRegistry();
+        Object operations = raw.get("operations");
+        if (!(operations instanceof List<?> list)) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> value)) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+            String toolCallId = text(value.get("toolCallId"));
+            String operationId = text(value.get("operationId"));
+            String toolName = text(value.get("toolName"));
+            int attempt = integer(value.get("attempt"));
+            if (attempt < 1) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+            Operation operation = new Operation(operationId, toolName);
+            operation.attempts.set(attempt);
+            Object decision = value.get("confirmationDecision");
+            if (decision != null) operation.confirmationDecision = text(decision);
+            Object wait = value.get("confirmationWaitMs");
+            if (wait != null) operation.confirmationWaitMs = (long) integer(wait);
+            registry.byToolCallId.put(toolCallId, operation);
+        }
+        Object claimed = raw.get("claimed");
+        if (claimed instanceof List<?> keys) {
+            for (Object key : keys) registry.claimedExecutions.add(text(key));
+        }
+        Object frozen = raw.get("frozen");
+        if (frozen instanceof List<?> entries) {
+            for (Object item : entries) {
+                if (!(item instanceof Map<?, ?> entry)) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+                registry.frozenByExecution.put(text(entry.get("key")), decodeResult(entry.get("result")));
+            }
+        }
+        return registry;
+    }
+
+    static Map<String, Object> encodeResult(BusinessOperationResult result) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("operationId", result.operationId());
+        value.put("toolCallId", result.toolCallId());
+        value.put("attempt", result.attempt());
+        value.put("toolName", result.toolName());
+        value.put("outcome", result.outcome());
+        putIfNotNull(value, "resultCode", result.resultCode());
+        putIfNotNull(value, "codeSource", result.codeSource());
+        putIfNotNull(value, "confirmationDecision", result.confirmationDecision());
+        putIfNotNull(value, "confirmationWaitMs", result.confirmationWaitMs());
+        putIfNotNull(value, "receiptKind", result.receiptKind());
+        value.put("receipt", new LinkedHashMap<>(result.receipt()));
+        return value;
+    }
+
+    static BusinessOperationResult decodeResult(Object raw) {
+        if (!(raw instanceof Map<?, ?> value)) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        int attempt = integer(value.get("attempt"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> receipt = value.get("receipt") instanceof Map<?, ?> map
+                ? new LinkedHashMap<>((Map<String, Object>) map) : new LinkedHashMap<>();
+        Object wait = value.get("confirmationWaitMs");
+        return new BusinessOperationResult(text(value.get("operationId")), text(value.get("toolCallId")), attempt,
+                text(value.get("toolName")), text(value.get("outcome")),
+                optionalText(value.get("resultCode")), optionalText(value.get("codeSource")),
+                optionalText(value.get("confirmationDecision")), wait == null ? null : (long) integer(wait),
+                optionalText(value.get("receiptKind")), receipt);
+    }
+
+    private static void putIfNotNull(Map<String, Object> map, String key, Object value) {
+        if (value != null) map.put(key, value);
+    }
+
+    private static String text(Object value) {
+        if (!(value instanceof String text) || text.isBlank() || text.length() > 256) {
+            throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        }
+        return text;
+    }
+
+    private static String optionalText(Object value) {
+        return value == null ? null : text(value);
+    }
+
+    private static int integer(Object value) {
+        if (!(value instanceof Number number)) throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        try {
+            return new java.math.BigDecimal(String.valueOf(number)).intValueExact();
+        } catch (RuntimeException invalid) {
+            throw new IllegalArgumentException("INVALID_REGISTRY_SNAPSHOT");
+        }
     }
 
     private synchronized String nextOperationId() {
