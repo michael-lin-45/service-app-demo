@@ -24,6 +24,7 @@
     </description>
 
     <properties>
+        <opentelemetry.version>1.64.0</opentelemetry.version>
         <java.version>17</java.version>
         <bank-acceptance-demo-common.version>0.1.2</bank-acceptance-demo-common.version>
         <agent-core-java.version>0.1.17-obs-bank-consumer-1</agent-core-java.version>
@@ -88,6 +89,23 @@
         <dependency>
             <groupId>org.mockito</groupId>
             <artifactId>mockito-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+            <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-api</artifactId>
+            <version>${opentelemetry.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk</artifactId>
+            <version>${opentelemetry.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
+            <version>${opentelemetry.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
