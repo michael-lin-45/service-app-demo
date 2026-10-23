@@ -9,6 +9,16 @@
 |---|---|---|---|---|---|---|---|---|
 | agent-solution | common（远端分支引用，未 checkout） | c2b801fac2eb4f52c4b3b4e46e117cf8e390dd6a | 2026-10-09 | full | git archive 子树导出 | 130 | 82 | 退出码 0（凭据 10 类 + IPv4 2 类规则） |
 
+## 0. CAR-11 升级案例核验（2026-10-24，零增量裁决）
+
+在独立验收 worktree（不触碰本 release_base）对 agent-solution@origin/common 最新提交
+`089822db38f23f2458abc804e0818d2194414ca4`（2026-10-23，`c2b801fac` 的 fast-forward 后代，
+间隔 947 提交）整目录重跑 `snapshot-jiuwen-java-carrier.ps1` 七闸门：130 文件导出、字节级双
+导出一致、版权头 82/82、凭据/IP 扫描 0 命中，全部通过。**载体三 demo 子树源文件相对本基线
+零增零删零改，pom 版本配对不变**——上游漂移不含载体升级增量。裁决：release_base 维持
+`c2b801fac` 不换版；字节一致+版本 pin 不变 ⇒ 阶段①编译回归由恒等性蕴含。证据：
+`tmp/test/jiuwen-car11-20261024/parity-report.json`（含逐文件 SHA256 对照）。
+
 导出的 demo：
 
 - common/example/fast-intent-versatile-routing-demo
