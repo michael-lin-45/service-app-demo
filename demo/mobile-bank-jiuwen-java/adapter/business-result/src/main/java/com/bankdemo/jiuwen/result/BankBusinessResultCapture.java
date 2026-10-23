@@ -67,6 +67,12 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
         return accumulator.snapshot();
     }
 
+    /** Deployment scope for runtime-synthesized remote failures (REMOTE_ERROR_CODE). */
+    @Override
+    public String scope() {
+        return scope;
+    }
+
     /**
      * Serializable snapshot of the whole request state: registry (operations, attempts,
      * confirmation, frozen entries, claimed executions) plus accepted projections.
