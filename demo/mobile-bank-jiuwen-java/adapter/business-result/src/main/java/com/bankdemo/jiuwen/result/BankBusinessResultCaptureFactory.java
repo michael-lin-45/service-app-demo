@@ -68,7 +68,7 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
             BankBusinessResultBindings.OperationBinding binding =
                     BankBusinessResultBindings.find(toolName).orElseThrow();
             entries.put(toolName, new BusinessOperationProfile.Entry(
-                    List.of(),
+                    List.of(toolName),
                     List.of(),
                     binding.requiredFields(),
                     binding.receiptFields(),

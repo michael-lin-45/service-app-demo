@@ -98,7 +98,20 @@ public final class BusinessResultAccumulator {
         if (operations.isEmpty()) {
             return BusinessResultProjection.waitingSource(BusinessResultProjection.REASON_NO_EXTENSION);
         }
-        return BusinessResultProjection.available(scope, List.copyOf(operations));
+        // The registry assigns attempts to one real operation. A retry of that same
+        // operation can recover it; another operation's success cannot hide its failure.
+        Map<String,BusinessOperationResult> finalAttempts = new java.util.LinkedHashMap<>();
+        for (BusinessOperationResult operation : operations) {
+            finalAttempts.merge(operation.operationId(), operation,
+                    (left, right) -> right.attempt() > left.attempt() ? right : left);
+        }
+        var outcomes = new java.util.HashSet<String>();
+        finalAttempts.values().forEach(value -> outcomes.add(value.outcome()));
+        if (!java.util.Set.of("COMPLETED", "FAILED", "CANCELLED").containsAll(outcomes))
+            throw new IllegalArgumentException("BUSINESS_RESULT_INVALID");
+        String summary = outcomes.size() == 1 ? outcomes.iterator().next() : "MIXED";
+        return new BusinessResultProjection(scope, summary, BusinessResultProjection.STATE_AVAILABLE, null,
+                List.copyOf(operations));
     }
 
     /** @return detached list of accepted attempts for Task/shadow persistence */

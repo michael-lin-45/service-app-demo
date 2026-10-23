@@ -21,6 +21,21 @@ import java.util.Map;
  */
 class BusinessResultAccumulatorTest {
 
+    @Test void summaryUsesTheActualLatestAttemptOfEachOperationEvenWhenCallbacksAreOutOfOrder() {
+        var accumulator = new BusinessResultAccumulator("DEMO");
+        accumulator.accept(attempt("op-1", "call-1", 2, "COMPLETED", "COMPLETED", "TOOL_STATUS"));
+        accumulator.accept(attempt("op-1", "call-1", 1, "FAILED", "BANK_UNAVAILABLE", "TOOL_CODE"));
+        assertThat(accumulator.snapshot().summary()).isEqualTo("COMPLETED");
+        assertThat(accumulator.snapshot().operations()).hasSize(2);
+    }
+
+    @Test void differentFinalOperationOutcomesRemainMixed() {
+        var accumulator = new BusinessResultAccumulator("DEMO");
+        accumulator.accept(attempt("op-1", "call-1", 1, "COMPLETED", "COMPLETED", "TOOL_STATUS"));
+        accumulator.accept(attempt("op-2", "call-2", 1, "CANCELLED", "CANCELLED", "CONFIRMATION_STATUS"));
+        assertThat(accumulator.snapshot().summary()).isEqualTo("MIXED");
+    }
+
     /**
      * 真实字段顺序：operationId, toolCallId, attempt, toolName, outcome, resultCode,
      * codeSource, confirmationDecision, confirmationWaitMs, receiptKind, receipt。

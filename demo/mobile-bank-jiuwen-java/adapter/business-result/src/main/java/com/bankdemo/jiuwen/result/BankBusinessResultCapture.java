@@ -106,4 +106,9 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
     public BusinessOperationProfile profile() {
         return profile;
     }
+
+    @Override
+    public com.openjiuwen.service.spec.dto.AgentFailureDescriptor failureCandidate(BusinessResultProjection projection) {
+        return new BankBusinessSettlementPolicy(profile).failureCandidate(projection);
+    }
 }
