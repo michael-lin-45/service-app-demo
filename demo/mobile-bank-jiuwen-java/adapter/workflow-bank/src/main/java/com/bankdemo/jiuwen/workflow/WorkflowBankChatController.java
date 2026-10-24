@@ -85,7 +85,7 @@ public class WorkflowBankChatController {
             createdPipeline = WorkflowBankPipeline.openManaged(baseUrl, token,
                     WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER, createdTracer, data, this.ownerRegistered);
             createdOutbox = this.ownerRegistered ? new SessionEventOutbox(data.resolve("wf-session-events.db"),
-                    WorkflowBankApplication.PRODUCER, new HttpSessionEventTransport(java.net.URI.create(baseUrl + "/api/v1/session-events"),
+                    WorkflowBankApplication.PRODUCER, new HttpSessionEventTransport(java.net.URI.create(baseUrl + "/api/v1/sessions/events"),
                             token, java.time.Duration.ofSeconds(10), true), java.time.Clock.systemUTC(),
                     java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(30), true, java.time.Duration.ofSeconds(1)) : null;
             createdHost = this.executionMode.equals("agent") ? WorkflowAgentHost.configured(createdPipeline, compiler,

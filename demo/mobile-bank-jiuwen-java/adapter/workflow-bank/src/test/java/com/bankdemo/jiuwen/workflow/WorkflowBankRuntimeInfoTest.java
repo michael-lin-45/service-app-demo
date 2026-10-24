@@ -29,6 +29,7 @@ class WorkflowBankRuntimeInfoTest {
     @TempDir java.nio.file.Path data;
     private com.sun.net.httpserver.HttpServer peer;
     private final java.util.concurrent.atomic.AtomicInteger modelCalls = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger acceptedEvents = new java.util.concurrent.atomic.AtomicInteger();
 
     @AfterEach
     void tearDown() {
@@ -54,8 +55,9 @@ class WorkflowBankRuntimeInfoTest {
                 response = mapper.writeValueAsString(Map.of("id", "local-model", "object", "chat.completion", "model", "owned-model", "created", 1,
                         "choices", java.util.List.of(Map.of("index", 0, "message", message, "finish_reason", first ? "tool_calls" : "stop")),
                         "usage", Map.of("prompt_tokens", 1, "completion_tokens", 1, "total_tokens", 2)));
-            } else if (path.endsWith("session-events")) {
-                response = "{\"data\":{\"event_id\":\"" + mapper.readTree(body).path("event_id").asText() + "\",\"ingest_status\":\"ACCEPTED\"}}";
+            } else if (path.equals("/api/v1/sessions/events")) {
+                acceptedEvents.incrementAndGet();
+                response = "{\"code\":\"SESSION_EVENT_ACCEPTED\",\"data\":{\"event_id\":\"" + mapper.readTree(body).path("event_id").asText() + "\",\"ingest_status\":\"ACCEPTED\"}}";
             } else {
                 try { response = GraphReplies.reply(path, body, 200).body(); }
                 catch (Exception invalid) { throw new java.io.IOException(invalid); }
@@ -106,6 +108,9 @@ class WorkflowBankRuntimeInfoTest {
         var response = post(port, "/api/jiuwen/workflow-bank/chat?sessionId=accepted-http-session",
                 "{\"message\":\"查询余额\",\"turnId\":\"untrusted-turn\"}");
         assertThat(response.body()).contains("\"type\":\"COMPLETE\"");
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(3).toNanos();
+        while (acceptedEvents.get() == 0 && System.nanoTime() < deadline) Thread.sleep(10);
+        assertThat(acceptedEvents.get()).as("existing platform machine event route must receive the durable terminal").isEqualTo(1);
         var database = data.resolve("wf-session-events.db");
         assertThat(database).exists();
         try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database);
