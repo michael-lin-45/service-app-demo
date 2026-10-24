@@ -25,15 +25,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 class Grf07OtlpArchiveIT {
 
     @Test
-    void boundaryDefinitionReallyExecutesAndExportsBeyondTheArchiveBoundary() {
-        WorkflowPlan plan = GraphDefinitionBoundaryTest.boundaryPlanForArchive(50);
+    void boundaryDefinitionReallyExecutesAndExportsBeyondTheArchiveBoundary() throws Exception {
+        String namespace = System.getProperty("grf07.namespace");
+        WorkflowPlan plan = namespace == null ? GraphDefinitionBoundaryTest.boundaryPlanForArchive(50)
+                : GraphDefinitionBoundaryTest.boundaryPlanForArchive(50, namespace);
         String canonical = new String(WorkflowDefinitionExporter.canonicalBytes(plan),
                 java.nio.charset.StandardCharsets.UTF_8);
         assertThat(canonical.length()).isGreaterThan(8192);
         assertThat(plan.sampleOrigin()).isEqualTo("EXECUTABLE_BOUNDARY_FIXTURE");
 
         String runId = "wfrun-grf07-" + java.util.UUID.randomUUID();
-        WorkflowRunScope scope = WorkflowRunScope.minimal(runId);
 
         SdkTracerProvider provider = SdkTracerProvider.builder()
                 .setResource(io.opentelemetry.sdk.resources.Resource.getDefault().merge(
@@ -55,7 +56,20 @@ class Grf07OtlpArchiveIT {
                     // Full body on the wire: >8192 chars, CJK literal, emoji intact.
                     .setAttribute("graph.definition", canonical)
                     .setAttribute("sample.origin", "EXECUTABLE_BOUNDARY_FIXTURE")
+                    .setAttribute("fixture.long_control", "x".repeat(12000) + "GRF07_CONTROL_END")
                     .startSpan());
+            String outputDirectory = System.getProperty("grf07.evidence.dir");
+            if (outputDirectory != null) {
+                var directory = java.nio.file.Path.of(outputDirectory);
+                java.nio.file.Files.createDirectories(directory);
+                java.nio.file.Files.writeString(directory.resolve("definition.json"), canonical, java.nio.charset.StandardCharsets.UTF_8);
+                var metadata = Map.of("graphId", plan.graphId(), "runId", runId,
+                        "traceId", span.underlying().getSpanContext().getTraceId(),
+                        "contentHash", WorkflowDefinitionExporter.planHash(plan),
+                        "sampleOrigin", plan.sampleOrigin(), "definitionBytes", canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+                java.nio.file.Files.writeString(directory.resolve("export.json"),
+                        new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(metadata));
+            }
             WorkflowPlanCompiler compiler = new WorkflowPlanCompiler(
                     toolName -> "audit_step".equals(toolName)
                             ? GraphDefinitionBoundaryTest.auditToolForArchive() : null,
@@ -66,7 +80,7 @@ class Grf07OtlpArchiveIT {
             assertThat(output.getState().name()).isEqualTo("COMPLETED");
             span.underlying().setAttribute("graph.run.state", "COMPLETED");
             span.underlying().end();
-            provider.forceFlush().join(15, TimeUnit.SECONDS);
+            assertThat(provider.forceFlush().join(15, TimeUnit.SECONDS).isSuccess()).isTrue();
         } finally {
             provider.shutdown().join(10, TimeUnit.SECONDS);
         }

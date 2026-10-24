@@ -32,6 +32,18 @@ class GraphDefinitionBoundaryTest {
         return boundaryPlan(nodes);
     }
 
+    static WorkflowPlan boundaryPlanForArchive(int nodes, String namespace) {
+        if (namespace == null || !namespace.matches("[A-Za-z0-9_-]{1,48}")) {
+            throw new IllegalArgumentException("BOUNDARY_NAMESPACE_INVALID");
+        }
+        WorkflowPlan base = boundaryPlan(nodes);
+        var builder = WorkflowPlan.builder().graphId(base.graphId() + "." + namespace)
+                .sampleOrigin(base.sampleOrigin());
+        base.nodes().forEach(builder::node);
+        base.edges().forEach(edge -> builder.edge(edge.from(), edge.to()));
+        return builder.build();
+    }
+
     static Tool auditToolForArchive() {
         return auditTool();
     }
