@@ -1,0 +1,194 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+package com.bankdemo.jiuwen.workflow;
+
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
+import java.util.concurrent.TimeUnit;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.api.trace.StatusCode;
+
+/**
+ * Real OTLP trace export of one workflow run (GRF-01/05/07 archive leg).
+ *
+ * <p>The GRAPH_RUN span carries the full canonical definition in the
+ * {@code graph.definition} attribute exactly as the platform's OTLP parser archives
+ * it - no truncation on this side, UTF-8 intact. When no endpoint is configured the
+ * tracer stays absent and nothing is exported (an off SDK is reported, never faked).</p>
+ */
+public final class ObservedGraphTracer implements AutoCloseable {
+
+    private final SdkTracerProvider provider;
+    private final Tracer tracer;
+    private WorkflowAgentTelemetry agentTelemetry;
+
+    private ObservedGraphTracer(SdkTracerProvider provider, Tracer tracer) {
+        this.provider = provider;
+        this.tracer = tracer;
+    }
+
+    static ObservedGraphTracer forProvider(SdkTracerProvider provider) {
+        return new ObservedGraphTracer(provider, provider.get("bank-workflow"));
+    }
+
+    Span inputSpan(String sessionId) {
+        return tracer.spanBuilder("workflow.input").setParent(Context.root())
+                .setAttribute("session.id", sessionId).setAttribute("system.key", WorkflowBankApplication.SYSTEM_KEY)
+                .startSpan();
+    }
+
+    synchronized WorkflowAgentTelemetry agentTelemetry() {
+        if (agentTelemetry == null) agentTelemetry = new WorkflowAgentTelemetry(tracer);
+        return agentTelemetry;
+    }
+
+    ExecutionTrace executionTrace(WorkflowRequestContext request, Map<String, WorkflowPlanCompiler.RunDefinition> runs) {
+        return new ExecutionTrace(request, runs);
+    }
+
+    final class ExecutionTrace implements WorkflowExecutionObserver {
+        private final WorkflowRequestContext request;
+        private final Map<String, WorkflowPlanCompiler.RunDefinition> definitions;
+        private final Map<String, Span> runSpans = new ConcurrentHashMap<>();
+        private final Map<String, Span> nodeSpans = new ConcurrentHashMap<>();
+        private final Map<String, String> nodeExecutions = new ConcurrentHashMap<>();
+        ExecutionTrace(WorkflowRequestContext request, Map<String, WorkflowPlanCompiler.RunDefinition> definitions) {
+            this.request = request;
+            this.definitions = definitions;
+        }
+        private Span run(WorkflowRunScope scope) {
+            return runSpans.computeIfAbsent(scope.runId(), ignored -> {
+                var definition = definitions.get(scope.runId());
+                Context parent = request.observationContext();
+                if (scope.parentRunId() != null) {
+                    Span actualParent = nodeSpans.get(scope.parentRunId() + ":" + definition.parentNodeId());
+                    if (actualParent == null) throw new IllegalStateException("CHILD_PARENT_EXECUTION_MISSING");
+                    parent = parent.with(actualParent);
+                }
+                var builder = tracer.spanBuilder("graph.run").setParent(parent)
+                        .setAttribute("ai.span.kind", "GRAPH_RUN")
+                        .setAttribute("graph.id", definition.plan().graphId())
+                        .setAttribute("graph.run.id", scope.runId())
+                        .setAttribute("graph.definition", new String(WorkflowDefinitionExporter.canonicalBytes(definition.plan()), java.nio.charset.StandardCharsets.UTF_8))
+                        .setAttribute("system.key", scope.systemKey()).setAttribute("session.id", scope.sessionId())
+                        .setAttribute("input.turn.id", scope.inputTurnId());
+                if (scope.parentRunId() != null) {
+                    builder.setAttribute("graph.parent.run.id", scope.parentRunId());
+                    builder.setAttribute("graph.parent.node.execution.id", nodeExecutions.get(scope.parentRunId() + ":" + definition.parentNodeId()));
+                }
+                if (definition.plan().sampleOrigin() != null) builder.setAttribute("sample.origin", definition.plan().sampleOrigin());
+                return builder.startSpan();
+            });
+        }
+        public Observation start(WorkflowRunScope scope, String nodeId, String executionId) {
+            Span span = tracer.spanBuilder("graph.node." + nodeId).setParent(request.observationContext().with(run(scope)))
+                    .setAttribute("ai.span.kind", "GRAPH_NODE").setAttribute("graph.id", definitions.get(scope.runId()).plan().graphId())
+                    .setAttribute("graph.run.id", scope.runId()).setAttribute("graph.node.id", nodeId)
+                    .setAttribute("graph.node.execution.id", executionId).setAttribute("session.id", scope.sessionId())
+                    .setAttribute("input.turn.id", scope.inputTurnId()).startSpan();
+            nodeSpans.put(scope.runId() + ":" + nodeId, span);
+            nodeExecutions.put(scope.runId() + ":" + nodeId, executionId);
+            var current = span.makeCurrent();
+            return new Observation() {
+                public void finish(boolean success) { span.setStatus(success ? StatusCode.OK : StatusCode.ERROR); }
+                public void close() { current.close(); span.end(); }
+            };
+        }
+        String traceId(String runId) { return runSpans.containsKey(runId) ? runSpans.get(runId).getSpanContext().getTraceId() : null; }
+        void finish(Map<String,Boolean> outcomes) {
+            runSpans.forEach((runId, span) -> {
+                boolean success = Boolean.TRUE.equals(outcomes.get(runId));
+                span.setAttribute("graph.run.state", success ? "COMPLETED" : "FAILED");
+                span.setStatus(success ? StatusCode.OK : StatusCode.ERROR);
+                span.end();
+            });
+        }
+    }
+
+    /** @return a tracer exporting to the collector, or {@code null} when unconfigured */
+    public static ObservedGraphTracer open(String otlpEndpoint, String serviceName) {
+        return open(otlpEndpoint, serviceName, 1.0);
+    }
+
+    public static ObservedGraphTracer open(String otlpEndpoint, String serviceName, double sampleRate) {
+        requireSampleRate(sampleRate);
+        if (otlpEndpoint == null || otlpEndpoint.isBlank()) {
+            return null;
+        }
+        return withExporter(OtlpGrpcSpanExporter.builder().setEndpoint(otlpEndpoint)
+                .setTimeout(10, TimeUnit.SECONDS).build(), serviceName, sampleRate);
+    }
+
+    static ObservedGraphTracer withExporter(io.opentelemetry.sdk.trace.export.SpanExporter exporter,
+            String serviceName, double sampleRate) {
+        requireSampleRate(sampleRate);
+        SdkTracerProvider provider = SdkTracerProvider.builder()
+                .setSampler(io.opentelemetry.sdk.trace.samplers.Sampler.parentBased(
+                        io.opentelemetry.sdk.trace.samplers.Sampler.traceIdRatioBased(sampleRate)))
+                .setResource(io.opentelemetry.sdk.resources.Resource.getDefault().merge(
+                        io.opentelemetry.sdk.resources.Resource.builder()
+                                .put("service.name", serviceName).build()))
+                .addSpanProcessor(BatchSpanProcessor.builder(exporter)
+                        .setMaxExportBatchSize(64)
+                        .build())
+                .build();
+        return new ObservedGraphTracer(provider, provider.get("bank-workflow"));
+    }
+
+    private static void requireSampleRate(double value) {
+        if (!Double.isFinite(value) || value < 0.0 || value > 1.0) throw new IllegalArgumentException("WORKFLOW_SAMPLE_RATE_INVALID");
+    }
+
+    /** Open handle of one GRAPH_RUN archive span. */
+    public final class ArchiveSpan {
+        private final Span span;
+
+        private ArchiveSpan(WorkflowBankHandler.ResultBlueprint blueprint) {
+            this.span = tracer.spanBuilder("graph.run")
+                    .setAttribute("ai.span.kind", "GRAPH_RUN")
+                    .setAttribute("graph.id", blueprint.graphId())
+                    .setAttribute("graph.run.id", blueprint.runId())
+                    // The full canonical definition leaves this JVM untruncated; the
+                    // platform archive persists it for restart read-back.
+                    .setAttribute("graph.definition", blueprint.canonicalDefinition())
+                    .setAttribute("sample.origin",
+                            blueprint.sampleOrigin() == null ? "" : blueprint.sampleOrigin())
+                    .startSpan();
+        }
+
+        public void completed() {
+            span.setAttribute("graph.run.state", "COMPLETED");
+        }
+
+        public void failed(RuntimeException failure) {
+            span.setAttribute("graph.run.state", "FAILED");
+            span.setStatus(StatusCode.ERROR);
+        }
+
+        public void endSpan() {
+            span.end();
+        }
+    }
+
+    /** Starts one GRAPH_RUN archive span; call endSpan on every path. */
+    public ArchiveSpan archiveSpan(WorkflowBankHandler.ResultBlueprint blueprint) {
+        return new ArchiveSpan(blueprint);
+    }
+
+    /** Flushes and shuts the provider down. */
+    @Override
+    public void close() {
+        if (agentTelemetry != null) agentTelemetry.close();
+        if (provider != null) {
+            provider.forceFlush().join(10, TimeUnit.SECONDS);
+            provider.shutdown().join(10, TimeUnit.SECONDS);
+        }
+    }
+
+}

@@ -1,0 +1,206 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+package com.bankdemo.jiuwen.workflow;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * WF-05/WF-16 module contract (deterministic leg): fixed server identity, badge field
+ * exactly system_key, client identity overrides ignored, unregistered owner refuses
+ * readiness and serving, clean shutdown.
+ */
+class WorkflowBankRuntimeInfoTest {
+
+    private ConfigurableApplicationContext app;
+    @TempDir java.nio.file.Path data;
+    private com.sun.net.httpserver.HttpServer peer;
+    private final java.util.concurrent.atomic.AtomicInteger modelCalls = new java.util.concurrent.atomic.AtomicInteger();
+
+    @AfterEach
+    void tearDown() {
+        if (app != null) {
+            app.close();
+        }
+        if (peer != null) peer.stop(0);
+    }
+
+    private int boot(boolean ownerRegistered, String... extra) throws Exception {
+        peer = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        peer.createContext("/", exchange -> {
+            byte[] body = exchange.getRequestBody().readAllBytes();
+            var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            String path = exchange.getRequestURI().getPath();
+            String response;
+            if (path.endsWith("chat/completions")) {
+                boolean first = modelCalls.incrementAndGet() == 1;
+                var message = first ? Map.of("role", "assistant", "content", "", "tool_calls", java.util.List.of(
+                        Map.of("id", "b1", "type", "function", "function", Map.of("name", "run_balance_workflow", "arguments", "{}")),
+                        Map.of("id", "w1", "type", "function", "function", Map.of("name", "run_wealth_workflow", "arguments", "{\"query\":\"低风险\"}"))))
+                        : Map.of("role", "assistant", "content", "invented 999999");
+                response = mapper.writeValueAsString(Map.of("id", "local-model", "object", "chat.completion", "model", "owned-model", "created", 1,
+                        "choices", java.util.List.of(Map.of("index", 0, "message", message, "finish_reason", first ? "tool_calls" : "stop")),
+                        "usage", Map.of("prompt_tokens", 1, "completion_tokens", 1, "total_tokens", 2)));
+            } else if (path.endsWith("session-events")) {
+                response = "{\"data\":{\"event_id\":\"" + mapper.readTree(body).path("event_id").asText() + "\",\"ingest_status\":\"ACCEPTED\"}}";
+            } else {
+                try { response = GraphReplies.reply(path, body, 200).body(); }
+                catch (Exception invalid) { throw new java.io.IOException(invalid); }
+            }
+            byte[] bytes = response.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        peer.start();
+        var arguments = new java.util.ArrayList<>(java.util.List.of("--server.port=0", "--server.address=127.0.0.1",
+                        "--spring.main.banner-mode=off", "--logging.level.root=WARN",
+                        "--workflow.bank.owner-registered=" + ownerRegistered,
+                        "--workflow.bank.data-dir=" + data,
+                        "--workflow.bank.platform-base-url=http://127.0.0.1:" + peer.getAddress().getPort(),
+                        "--workflow.bank.ingest-token=local-test-token",
+                        "--workflow.bank.model.api-base=http://127.0.0.1:" + peer.getAddress().getPort() + "/v1",
+                        "--workflow.bank.model.api-key=local-model-fixture",
+                        "--workflow.bank.model.name=owned-model",
+                        "--workflow.bank.closure-fingerprint=wfdemo-0001"));
+        arguments.addAll(java.util.List.of(extra));
+        app = new SpringApplicationBuilder(WorkflowBankApplication.class).run(arguments.toArray(String[]::new));
+        return ((WebServerApplicationContext) app).getWebServer().getPort();
+    }
+
+    @Test void serverConfiguredAgentModeUsesActualModelHttpAndTwoWorkflowTools() throws Exception {
+        int port = boot(true, "--workflow.bank.execution-mode=agent");
+        assertThat(get(port, "/api/jiuwen/workflow-bank/runtime-info").body()).contains("\"execution_mode\":\"agent\"");
+        var response = post(port, "/api/jiuwen/workflow-bank/chat?sessionId=agent-http-session",
+                "{\"message\":\"查余额和低风险理财\",\"mode\":\"deterministic\"}");
+        assertThat(response.body()).contains("12800.5", "R2", "DEMO", "\"type\":\"COMPLETE\"").doesNotContain("999999", "R3");
+        assertThat(modelCalls.get()).isEqualTo(2);
+        try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + data.resolve("wf-graph-journal.db"));
+             var statement = connection.createStatement(); var rows = statement.executeQuery("SELECT COUNT(*) FROM wf_graph_journal")) {
+            assertThat(rows.next()).isTrue();
+            assertThat(rows.getInt(1)).isEqualTo(3);
+        }
+    }
+
+    @Test void invalidServerExecutionModeRefusesStartup() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> boot(true, "--workflow.bank.execution-mode=arbitrary"))
+                .hasRootCauseMessage("WORKFLOW_EXECUTION_MODE_INVALID");
+    }
+
+    @Test
+    void publicChatSettlesTheAdmittedInputIntoTheExistingOutbox() throws Exception {
+        int port = boot(true);
+        var response = post(port, "/api/jiuwen/workflow-bank/chat?sessionId=accepted-http-session",
+                "{\"message\":\"查询余额\",\"turnId\":\"untrusted-turn\"}");
+        assertThat(response.body()).contains("\"type\":\"COMPLETE\"");
+        var database = data.resolve("wf-session-events.db");
+        assertThat(database).exists();
+        try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database);
+             var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT event_json FROM session_event_outbox")) {
+            assertThat(rows.next()).isTrue();
+            var event = new com.fasterxml.jackson.databind.ObjectMapper().readTree(rows.getString(1));
+            assertThat(event.path("session_id").asText()).isEqualTo("accepted-http-session");
+            assertThat(event.path("turn_id").asText()).isNotBlank().isNotEqualTo("untrusted-turn");
+            assertThat(event.path("event_type").asText()).isEqualTo("TURN_COMPLETED");
+            assertThat(rows.next()).isFalse();
+        }
+    }
+
+    @Test void missingMessageIsRejectedBeforeOpeningInputBoundary() throws Exception {
+        int port = boot(true);
+        assertThat(post(port, "/api/jiuwen/workflow-bank/chat", "{}").statusCode()).isEqualTo(400);
+        try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + data.resolve("wf-session-events.db"));
+             var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT COUNT(*) FROM session_event_outbox")) {
+            assertThat(rows.next()).isTrue();
+            assertThat(rows.getInt(1)).isZero();
+        }
+    }
+
+    private static HttpResponse<String> get(int port, String path) throws Exception {
+        return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + port + path)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HttpResponse<String> post(int port, String path, String body) throws Exception {
+        return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + port + path))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void runtimeInfoReturnsFixedServerIdentityWithSystemKeyBadge() throws Exception {
+        int port = boot(true);
+        HttpResponse<String> response = get(port, "/api/jiuwen/workflow-bank/runtime-info");
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).contains("\"system_key\":\"mobile-bank-jiuwen-java\"");
+        assertThat(response.body()).contains("\"mode\":\"WORKFLOW_BANK_READ_ONLY\"");
+        assertThat(response.body()).contains("\"producer\":\"mobile-bank-jiuwen-java-workflow\"");
+        assertThat(response.body()).contains("\"closure_fingerprint\":\"wfdemo-0001\"");
+        assertThat(response.body()).contains("\"ready\":true");
+        assertThat(response.body()).contains("\"execution_mode\":\"deterministic\"");
+        // The badge contract of the original UI: exactly this key, no synonyms.
+        assertThat(response.body()).doesNotContain("systemKey");
+    }
+
+    @Test
+    void unregisteredOwnerRefusesReadinessAndServing() throws Exception {
+        int port = boot(false);
+        HttpResponse<String> info = get(port, "/api/jiuwen/workflow-bank/runtime-info");
+        assertThat(info.body()).contains("\"ready\":false").contains("OWNER_NOT_REGISTERED");
+
+        HttpResponse<String> chat = post(port, "/api/jiuwen/workflow-bank/chat",
+                "{\"message\":\"查询余额\"}");
+        assertThat(chat.statusCode()).isEqualTo(503);
+        assertThat(chat.body()).contains("OWNER_NOT_REGISTERED");
+    }
+
+    @Test
+    void clientIdentityOverridesAreIgnoredNotHonored() throws Exception {
+        int port = boot(true);
+        HttpResponse<String> chat = post(port, "/api/jiuwen/workflow-bank/chat",
+                "{\"message\":\"查询余额\",\"mode\":\"DEEPAGENT\",\"system\":\"evil\",\"producer\":\"evil\",\"runId\":\"r-1\"}");
+        assertThat(chat.statusCode()).isEqualTo(200);
+        // Task 7: chat streams SSE; the real balance value proves the real graph ran.
+        assertThat(chat.body()).contains("12800.5").contains("CNY");
+        assertThat(chat.body()).contains("\"type\":\"COMPLETE\"").contains("[DONE]");
+        assertThat(chat.body()).doesNotContain("evil").doesNotContain("DEEPAGENT").doesNotContain("r-1");
+    }
+
+    @Test
+    void deepAgentEntryStaysSeparateAndShutdownIsClean() throws Exception {
+        int port = boot(true);
+        // The original DeepAgent entry lives on another process/port; this service
+        // must not expose it.
+        HttpResponse<String> legacy = get(port, "/api/bank/chat");
+        assertThat(legacy.statusCode()).isEqualTo(404);
+
+        app.close();
+        app = null;
+        // After a clean close nothing listens on the port anymore.
+        HttpResponse<String> after;
+        try {
+            after = get(port, "/api/jiuwen/workflow-bank/runtime-info");
+        } catch (java.io.IOException expected) {
+            after = null;
+        }
+        assertThat(after).isNull();
+    }
+}
