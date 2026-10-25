@@ -21,6 +21,8 @@ public final class BankBusinessSettlementPolicy {
                 (left,right) -> right.attempt() > left.attempt() ? right : left);
         }
         for (var operation : finalAttempts.values()) {
+            if (BankBusinessResultCaptureFactory.RUNTIME_DELEGATE_TOOL.equals(operation.toolName())
+                    && !"REMOTE_ERROR_CODE".equals(operation.codeSource())) continue;
             var requirement = BusinessOperationProfile.resolve(profile, operation.toolName());
             if (!BusinessResultProjection.STATE_AVAILABLE.equals(requirement.state())
                 || !requirement.requiredOperations().contains(operation.toolName())) continue;

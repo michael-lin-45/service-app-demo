@@ -7,6 +7,15 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 
 class BankBusinessSettlementPolicyTest {
+    @Test void actualDelegateTransportFailureIsRequiredButUnknownToolsRemainUntrusted() {
+        var capture = new BankBusinessResultCaptureFactory("DEMO").create("sid");
+        var failure = new BusinessOperationResult("dispatch-op","delegate-call",1,"a2a_delegate",
+                "FAILED","REMOTE_UNAVAILABLE","REMOTE_ERROR_CODE",null,null,null,Map.of());
+        assertThat(capture.failureCandidate(projection(failure))).isNotNull();
+        assertThat(capture.failureCandidate(projection(failure)).code()).isEqualTo("REMOTE_UNAVAILABLE");
+        assertThat(BankBusinessResultBindings.find("a2a_delegate")).isEmpty();
+        assertThat(capture.failureCandidate(projection(op("local-fake",1,"a2a_delegate","FAILED","LOCAL_FAKE")))).isNull();
+    }
     @Test void selectedBankOperationIsRequiredAndRealCodeSurvives() {
         var capture = new BankBusinessResultCaptureFactory("DEMO").create("sid");
         var projection = projection(op("balance", 1, "query_balance", "FAILED", "BANK_UNAVAILABLE"));

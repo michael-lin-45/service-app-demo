@@ -23,6 +23,7 @@ import java.util.Objects;
  * @since 0.1.17
  */
 public final class BankBusinessResultCaptureFactory implements BusinessResultCaptureFactory {
+    static final String RUNTIME_DELEGATE_TOOL = "a2a_delegate";
 
     private final String scope;
 
@@ -74,6 +75,10 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
                     binding.receiptFields(),
                     Map.of()));
         }
+        // Runtime emits this name for a required registered dispatch that could not reach
+        // its leaf. This policy entry grants no local projection binding or success receipt.
+        entries.put(RUNTIME_DELEGATE_TOOL, new BusinessOperationProfile.Entry(
+                List.of(RUNTIME_DELEGATE_TOOL), List.of(), List.of(), List.of(), Map.of()));
         return BusinessOperationProfile.of(entries);
     }
 }
