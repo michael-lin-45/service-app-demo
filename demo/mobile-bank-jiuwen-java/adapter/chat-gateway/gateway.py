@@ -282,11 +282,24 @@ class _Translator:
         if kind == 'error':
             # 上游业务失败的终止事件（`{"type":"error","failure":{"code":…}}`）：
             # UI 必须收到 ERROR 且带同一业务码，不能把兜底话术当成功补 COMPLETE（EVT-06）。
+            # RV26-04：码必须是通过的类型校验的真实业务码；畸形/缺失一律降级为受控
+            # UPSTREAM_ERROR 且不携带 businessResultCode，不发明码、不外泄原始文本。
+            # outcomeReason 保持前端受控枚举（chat.ts），真实码只走 businessResultCode。
             self.done = True
-            failure = raw.get('failure') or {}
-            code = failure.get('code') or raw.get('error') or 'REMOTE_ERROR'
-            return [{'type': 'ERROR', 'errorMessage': _failure_message(code),
-                     'businessResultCode': code, 'outcomeReason': code,
+            failure = raw.get('failure')
+            failure = failure if isinstance(failure, dict) else {}
+            candidate = failure.get('code')
+            if not isinstance(candidate, str) or not candidate.strip():
+                candidate = raw.get('error')
+            code = None
+            if isinstance(candidate, str):
+                text = candidate.strip()
+                if re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}', text):
+                    code = text
+            return [{'type': 'ERROR',
+                     'errorMessage': _failure_message(code) if code else SAFE_ERROR_MESSAGE,
+                     'businessResultCode': code,
+                     'outcomeReason': REASON_UPSTREAM,
                      'outcome': 'error', 'terminal': True}]
         if kind == 'answer' and payload.get('result_type') == 'error':
             self.done = True
