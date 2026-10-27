@@ -62,11 +62,16 @@ public class IntentAgentApplication {
                         当结果 status 为 INTENT_CHANGED 且包含 latestSemantic 时，必须使用 latestSemantic 再次调用
                         intent_match，不能结束本轮会话。
                         """, WORKSPACE, true);
-        return new JiuwenCoreAgentExtHandler(BankDemoAgentFactory.create(definition,
+        var handler = new JiuwenCoreAgentExtHandler(BankDemoAgentFactory.create(definition,
                 List.of(BankTools.calculator(), BankTools.currentDate(), BankTools.weather()),
                 List.of(new BankToolAuditRail(), new IntentOnlyToolVisibilityRail(), taskPlanningRail,
                         new BankPlanProgressRail(taskPlanningRail)),
                 properties.toRuntimeOptions()));
+        // 直接入口 ExtHandler 的策略接线：不依赖自动配置装饰（RV31-06），
+        // 从部署属性注入 businessTerminalEnabled，确保确认/失败路径 Tool Span 可标 ERROR。
+        handler.setObservationProfile(new com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.ObservationProfile(
+                properties.getBusinessTerminalEnabled()));
+        return handler;
     }
 
     @Bean
