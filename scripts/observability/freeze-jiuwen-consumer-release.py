@@ -9,9 +9,12 @@ import subprocess
 import zipfile
 
 ROLES = ("intent", "balance", "transfer", "wealth-advisor", "wealth-purchase", "general-assistant")
+A1_ROLES = frozenset(("intent", "balance", "transfer", "wealth-purchase"))
 LIBRARIES = {"core": ("agent-core-java", "0.1.17-obs-bank-consumer-1"),
              "app": ("agent-service-app", "0.1.3"),
-             "ext": ("agent-service-adapters-agentcore-ext", "0.1.2")}
+             "ext": ("agent-service-adapters-agentcore-ext", "0.1.2"),
+             "agentcore": ("agent-service-adapters-agentcore", "0.1.3"),
+             "business_result": ("business-result", "0.1.2")}
 
 
 def digest(path):
@@ -27,11 +30,21 @@ def freeze(demo, destination, libraries, baseline):
         jar = demo / (role + "-agent-runtime") / "target" / (module + "-0.1.2.jar")
         embedded = {}
         with zipfile.ZipFile(jar) as archive:
-            for kind, (artifact, _) in LIBRARIES.items():
+            for kind, (artifact, version) in LIBRARIES.items():
+                # The ext artifact shares the agentcore prefix: assign the longest known owner.
                 names = [n for n in archive.namelist()
-                         if n.startswith("BOOT-INF/lib/" + artifact + "-") and n.endswith(".jar")]
+                         if n.startswith("BOOT-INF/lib/" + artifact + "-") and n.endswith(".jar")
+                         and not any(len(other)>len(artifact) and n.startswith("BOOT-INF/lib/"+other+"-")
+                                     for other,_ in LIBRARIES.values())]
+                if kind=="business_result" and role not in A1_ROLES:
+                    if names:
+                        raise ValueError("UNEXPECTED_BUSINESS_RESULT_ROLE_"+role)
+                    embedded[kind]=None
+                    continue
                 if len(names) != 1:
                     raise ValueError("EMBEDDED_LIBRARY_CARDINALITY_" + kind)
+                if names[0] != "BOOT-INF/lib/"+artifact+"-"+version+".jar":
+                    raise ValueError("EMBEDDED_LIBRARY_COORDINATE_" + kind)
                 embedded[kind] = hashlib.sha256(archive.read(names[0])).hexdigest()
                 if embedded[kind] != digest(libraries[kind]):
                     raise ValueError("STALE_EMBEDDED_LIBRARY_" + kind)
@@ -68,7 +81,13 @@ def main():
             raise ValueError("SOURCE_TREE_DIRTY_" + tree)
         baseline[tree + "Commit"] = subprocess.check_output(
             ["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
-    libraries = {kind: closure / "repository/com/openjiuwen" / artifact / version / (artifact + "-" + version + ".jar")
+    worktree = Path(__file__).resolve().parents[2]
+    if subprocess.check_output(["git", "-C", str(worktree), "status", "--porcelain"]).strip():
+        raise ValueError("SOURCE_TREE_DIRTY_worktree")
+    baseline["worktreeCommit"] = subprocess.check_output(
+        ["git", "-C", str(worktree), "rev-parse", "HEAD"], text=True).strip()
+    libraries = {kind: closure / ("repository/com/bankdemo/jiuwen" if kind=="business_result" else "repository/com/openjiuwen")
+                 / artifact / version / (artifact + "-" + version + ".jar")
                  for kind, (artifact, version) in LIBRARIES.items()}
     baseline["coreSha256"] = digest(libraries["core"])
     manifest = freeze(closure / "solution/common/example/bank-intent-acceptance-demo",
