@@ -27,6 +27,7 @@ IPv4 形态 2 条（`ipv4-private-or-cgnat` 内网/CGNAT/链路本地无条件�
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import re
 import sys
 from dataclasses import dataclass
@@ -141,6 +142,9 @@ class Finding:
     line: int
     rule: str
     preview: str
+    # 该行去除首尾空白后的 sha256 前 16 位：用于把豁免绑定到「具体代码片段」，
+    # 而不是只绑定「这个文件这条规则命中了几次」。
+    code_sha: str = ''
 
 
 def mask(raw: bytes, label: str | None = None) -> str:
@@ -157,16 +161,17 @@ def scan_bytes(data: bytes, path: Path) -> list[Finding]:
     for index, line in enumerate(data.splitlines(), start=1):
         if BENIGN.search(line):
             continue
+        code_sha = hashlib.sha256(line.strip()).hexdigest()[:16]
         for rule, pattern in RULES:
             match = pattern.search(line)
             if match:
-                findings.append(Finding(path, index, rule, mask(match.group(0))))
+                findings.append(Finding(path, index, rule, mask(match.group(0)), code_sha))
         for rule, raw in _ipv4_hits(line):
-            findings.append(Finding(path, index, rule, mask(raw, label="ipv4")))
+            findings.append(Finding(path, index, rule, mask(raw, label="ipv4"), code_sha))
     return findings
 
 
-def load_waivers(path: Path) -> list[tuple[str, str, str, int | None]]:
+def load_waivers(path: Path) -> list[tuple[str, str, str, int | None, str]]:
     """读豁免台账：每行 `路径glob<TAB>规则<TAB>理由[<TAB>预期命中数]`，`#` 起头为注释。
 
     缺理由即用法错误（退出码 2）——台账的价值全在"每一条都有人写过为什么"，
@@ -174,7 +179,7 @@ def load_waivers(path: Path) -> list[tuple[str, str, str, int | None]]:
     第四列可选：写上预期命中数后，本次实际豁免数与之不等即阻断（升级快照时同一文件
     多出一条真凭据，就是靠这一列把"静默放过"变成"必须重新判定"）。
     """
-    rows: list[tuple[str, str, str, int | None]] = []
+    rows: list[tuple[str, str, str, int | None, str]] = []
     for lineno, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith('#'):
@@ -187,20 +192,38 @@ def load_waivers(path: Path) -> list[tuple[str, str, str, int | None]]:
             if not parts[3].strip().isdigit():
                 raise ValueError(f'豁免台账第 {lineno} 行的预期命中数不是非负整数：{parts[3]!r}')
             expected = int(parts[3].strip())
-        rows.append((parts[0].strip(), parts[1].strip(), parts[2].strip(), expected))
+        # 第五列（可选）是行片段指纹：填了就必须与实到命中的 code_sha 一致，
+        # 从而把「同命中数被替换成字面量」变成可检出的失败。
+        sha = parts[4].strip().lower() if len(parts) >= 5 else ''
+        if sha and not re.fullmatch(r'[0-9a-f]{16}', sha):
+            raise ValueError(f'豁免台账第 {lineno} 行的片段指纹必须是 16 位十六进制：{parts[4]!r}')
+        rows.append((parts[0].strip(), parts[1].strip(), parts[2].strip(), expected, sha))
     return rows
 
 
+def group_fingerprint(items: list[Finding]) -> str:
+    """一条豁免对应多行命中时的组指纹：行指纹排序拼接后再取 sha256 前 16 位。
+
+    这样「命中数不变、内容被替换」会改变组指纹，而「同一组内容重排」不会误报。
+    """
+    shas = sorted(f.code_sha for f in items if f.code_sha)
+    if not shas:
+        return ''
+    return hashlib.sha256('|'.join(shas).encode('ascii')).hexdigest()[:16]
+
+
 def apply_waivers(findings: list[Finding],
-                  waivers: list[tuple[str, str, str, int | None]]
+                  waivers: list[tuple[str, str, str, int | None, str]]
                   ) -> tuple[list[Finding], list[str], int]:
     """只压"登记过的那一条"；失效项（一处没命中）与数量不符项反过来阻断闸门。"""
+    # 先按豁免分组：一条豁免可能覆盖同文件同规则的多行命中，
+    # 因此指纹用「组指纹」——该组所有命中行 code_sha 排序拼接后再取 sha256 前 16 位。
+    groups: dict[int, list[Finding]] = {i: [] for i in range(len(waivers))}
     kept: list[Finding] = []
-    used = [0] * len(waivers)
     for f in findings:
         text = f.path.as_posix()
         matched = None
-        for i, (glob, rule, _reason, _expected) in enumerate(waivers):
+        for i, (glob, rule, _reason, _expected, _sha) in enumerate(waivers):
             if rule not in ('*', f.rule):
                 continue
             if fnmatch.fnmatch(text, glob) or fnmatch.fnmatch(text, f'*{glob}'):
@@ -209,15 +232,27 @@ def apply_waivers(findings: list[Finding],
         if matched is None:
             kept.append(f)
         else:
-            used[matched] += 1
+            groups[matched].append(f)
+
     failures: list[str] = []
-    for i, n in enumerate(used):
-        glob, rule, _reason, expected = waivers[i]
+    used_total = 0
+    for i, items in groups.items():
+        glob, rule, _reason, expected, registered = waivers[i]
+        n = len(items)
+        used_total += n
         if n == 0:
             failures.append(f'{glob}|{rule}  本次扫描一处都没命中，台账已失效')
-        elif expected is not None and n != expected:
+            continue
+        if expected is not None and n != expected:
             failures.append(f'{glob}|{rule}  预期豁免 {expected} 处，实到 {n} 处，须重新逐条判定')
-    return kept, failures, sum(used)
+            continue
+        if registered:
+            actual = group_fingerprint(items)
+            if actual != registered:
+                # 命中数没变但内容被换掉：典型是「把表达式换成字面量假令牌」
+                failures.append(f'{glob}|{rule}  组指纹不符（登记 {registered}，实到 {actual}），内容已被替换')
+                kept.extend(items)
+    return kept, failures, used_total
 
 
 def _access_path(path: Path) -> Path:
