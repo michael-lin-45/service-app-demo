@@ -26,6 +26,7 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
     static final String RUNTIME_DELEGATE_TOOL = "a2a_delegate";
 
     private final String scope;
+    private final BankMoneyExecutionPolicy moneyPolicy;
 
     private final BusinessOperationProfile profile;
 
@@ -33,13 +34,19 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
      * @param scope projection scope ({@code DEMO} or {@code LIVE})
      */
     public BankBusinessResultCaptureFactory(String scope) {
+        this(scope, null);
+    }
+
+    public BankBusinessResultCaptureFactory(String scope, BankMoneyExecutionPolicy moneyPolicy) {
+        if (moneyPolicy != null && !"DEMO".equals(scope)) throw new IllegalArgumentException("BANK_MONEY_SCOPE_INVALID");
+        this.moneyPolicy = moneyPolicy;
         this.scope = Objects.requireNonNull(scope, "scope");
         this.profile = buildProfile();
     }
 
     @Override
     public BusinessResultCapture create(String conversationId) {
-        return new BankBusinessResultCapture(scope, profile);
+        return new BankBusinessResultCapture(scope, profile, moneyPolicy);
     }
 
     @Override
@@ -55,13 +62,15 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
      * @return restored capture
      */
     public BankBusinessResultCapture restore(Map<?, ?> snapshot) {
-        return BankBusinessResultCapture.restore(scope, profile, snapshot);
+        return BankBusinessResultCapture.restore(scope, profile, snapshot, moneyPolicy);
     }
 
     /** @return the adapter-injected execution profile */
     public BusinessOperationProfile profile() {
         return profile;
     }
+
+    BankMoneyExecutionPolicy moneyPolicy() { return moneyPolicy; }
 
     private static BusinessOperationProfile buildProfile() {
         Map<String, BusinessOperationProfile.Entry> entries = new LinkedHashMap<>();

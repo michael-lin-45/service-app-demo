@@ -51,12 +51,11 @@
             <version>${agent-runtime-java.version}</version>
         </dependency>
 
-        <!-- 测试专用：真实 handler → session → 单参 rail 的产物回读，不进入生产装配 -->
+        <!-- Typed handler validation for the opt-in money admission deployment. -->
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-service-adapters-agentcore</artifactId>
             <version>${agent-runtime-java.version}</version>
-            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>com.openjiuwen</groupId>

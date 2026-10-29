@@ -32,12 +32,22 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
     private final BusinessOperationProfile profile;
 
     private final String scope;
+    private final BankMoneyExecutionPolicy moneyPolicy;
+    private final boolean restored;
+    private final java.util.concurrent.atomic.AtomicReference<com.openjiuwen.service.spec.dto.AgentFailureDescriptor>
+            moneyFailure = new java.util.concurrent.atomic.AtomicReference<>();
 
     /**
      * @param scope   projection scope ({@code DEMO} or {@code LIVE})
      * @param profile execution profile injected by the adapter
      */
     public BankBusinessResultCapture(String scope, BusinessOperationProfile profile) {
+        this(scope, profile, null);
+    }
+
+    BankBusinessResultCapture(String scope, BusinessOperationProfile profile, BankMoneyExecutionPolicy moneyPolicy) {
+        this.moneyPolicy = moneyPolicy;
+        this.restored = false;
         this.registry = new BusinessOperationRegistry();
         this.accumulator = new BusinessResultAccumulator(scope);
         this.profile = Objects.requireNonNull(profile, "profile");
@@ -46,6 +56,14 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
 
     BankBusinessResultCapture(String scope, BusinessOperationProfile profile,
             BusinessOperationRegistry registry, BusinessResultAccumulator accumulator) {
+        this(scope, profile, registry, accumulator, null);
+    }
+
+    BankBusinessResultCapture(String scope, BusinessOperationProfile profile,
+            BusinessOperationRegistry registry, BusinessResultAccumulator accumulator,
+            BankMoneyExecutionPolicy moneyPolicy) {
+        this.moneyPolicy = moneyPolicy;
+        this.restored = true;
         this.scope = Objects.requireNonNull(scope, "scope");
         this.profile = Objects.requireNonNull(profile, "profile");
         this.registry = Objects.requireNonNull(registry, "registry");
@@ -93,7 +111,7 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
     }
 
     static BankBusinessResultCapture restore(String scope, BusinessOperationProfile profile,
-            java.util.Map<?, ?> snapshot) {
+            java.util.Map<?, ?> snapshot, BankMoneyExecutionPolicy moneyPolicy) {
         if (snapshot == null || !"1".equals(snapshot.get("version"))
                 || !snapshot.keySet().stream().allMatch(key ->
                         java.util.Set.of("version", "scope", "registry", "accumulator").contains(String.valueOf(key)))
@@ -105,7 +123,13 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
         BusinessOperationRegistry restoredRegistry = BusinessOperationRegistry.restore(registrySnapshot);
         BusinessResultAccumulator restoredAccumulator = new BusinessResultAccumulator(scope);
         restoredAccumulator.restore(operations);
-        return new BankBusinessResultCapture(scope, profile, restoredRegistry, restoredAccumulator);
+        return new BankBusinessResultCapture(scope, profile, restoredRegistry, restoredAccumulator, moneyPolicy);
+    }
+
+    BankMoneyExecutionPolicy moneyPolicy() { return moneyPolicy; }
+    boolean restored() { return restored; }
+    void recordMoneyFailure(String code) {
+        moneyFailure.compareAndSet(null, new com.openjiuwen.service.spec.dto.AgentFailureDescriptor(code, null, false));
     }
 
     @Override
@@ -115,6 +139,7 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
 
     @Override
     public com.openjiuwen.service.spec.dto.AgentFailureDescriptor failureCandidate(BusinessResultProjection projection) {
-        return new BankBusinessSettlementPolicy(profile).failureCandidate(projection);
+        var failure = moneyFailure.get();
+        return failure != null ? failure : new BankBusinessSettlementPolicy(profile).failureCandidate(projection);
     }
 }

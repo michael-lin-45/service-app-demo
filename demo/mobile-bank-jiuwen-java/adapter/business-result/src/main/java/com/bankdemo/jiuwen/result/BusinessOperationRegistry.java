@@ -197,10 +197,13 @@ public final class BusinessOperationRegistry {
         return operation == null ? null : operation.confirmationWaitMs;
     }
 
-    /**
-     * @param toolCallId actual tool-call id
-     * @return registered operation id, or {@code null}
-     */
+    /** Registered original tool name; used to reject a reused call with another tool. */
+    String toolNameOf(String toolCallId) {
+        Operation operation = byToolCallId.get(toolCallId);
+        return operation == null ? null : operation.toolName;
+    }
+
+    /** @return registered operation id, or {@code null} */
     public String operationIdOf(String toolCallId) {
         Operation operation = byToolCallId.get(toolCallId);
         return operation == null ? null : operation.operationId;
