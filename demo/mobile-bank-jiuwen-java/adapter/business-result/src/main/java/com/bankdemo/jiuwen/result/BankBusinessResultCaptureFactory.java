@@ -70,6 +70,25 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
         return profile;
     }
 
+    /** A current-request refusal, never a replacement for the lost operation history. */
+    @Override
+    public BusinessResultCapture onRestoreRejected(String conversationId) {
+        if (moneyPolicy == null) return null;
+        var failure = new com.openjiuwen.service.spec.dto.AgentFailureDescriptor(
+                "BANK_MONEY_CAPTURE_REQUIRED", null, false);
+        return new BusinessResultCapture() {
+            public com.openjiuwen.service.spec.dto.BusinessResultProjection projection() {
+                return com.openjiuwen.service.spec.dto.BusinessResultProjection.waitingSource("NO_EXTENSION");
+            }
+            public BusinessOperationProfile profile() { return profile; }
+            public String scope() { return scope; }
+            public com.openjiuwen.service.spec.dto.AgentFailureDescriptor beforeExecutionFailure() { return failure; }
+            public com.openjiuwen.service.spec.dto.AgentFailureDescriptor failureCandidate(
+                    com.openjiuwen.service.spec.dto.BusinessResultProjection ignored) { return failure; }
+            // Default snapshot() is null: refusals are not persisted or restored.
+        };
+    }
+
     BankMoneyExecutionPolicy moneyPolicy() { return moneyPolicy; }
 
     private static BusinessOperationProfile buildProfile() {
