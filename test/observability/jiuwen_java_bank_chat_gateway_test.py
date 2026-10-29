@@ -89,6 +89,20 @@ last = remote_err[-1]
 expect(last.get('businessResultCode') == 'REMOTE_UNAVAILABLE', '12b.3 真实业务码必须透传')
 expect(last.get('outcomeReason') == 'UPSTREAM_ERROR', '12b.4 outcomeReason必须受控枚举')
 expect(last.get('terminal') is True, '12b.5 终态标记')
+expect(not any(field in last for field in ('numericCode', 'isRetryable', 'failure', 'metadata')),
+       '12b.6 SSE面不得泄露descriptor其余字段（真实码只走businessResultCode）')
+
+# 12b-full) 上游携带numericCode/isRetryable：SSE面仍只透传businessResultCode，其余字段不外泄
+full_desc = translate_stream([
+    {'type': 'error', 'error': 'Business operation failed',
+     'failure': {'code': 'BANK_MONEY_EXECUTION_UNCERTAIN', 'numericCode': 32001, 'isRetryable': True}},
+])
+expect(types_of(full_desc)[-1] == 'ERROR' and not any(e['type'] == 'COMPLETE' for e in full_desc),
+       '12b-full.1 全字段descriptor失败必须仍单终态ERROR')
+last_full = full_desc[-1]
+expect(last_full.get('businessResultCode') == 'BANK_MONEY_EXECUTION_UNCERTAIN', '12b-full.2 码透传')
+expect(not any(field in last_full for field in ('numericCode', 'isRetryable', 'failure')),
+       '12b-full.3 numericCode/isRetryable不得上SSE面（受控面=owned-state/A2A metadata）')
 
 # 12c) 畸形 failure/code：降级受控 UPSTREAM_ERROR，不发明码、不外泄原文
 for name, raw in [
