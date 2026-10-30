@@ -34,6 +34,7 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
     private final String scope;
     private final BankMoneyExecutionPolicy moneyPolicy;
     private final boolean restored;
+    private final BankModelFailures modelFailures = new BankModelFailures();
     private final java.util.concurrent.atomic.AtomicReference<com.openjiuwen.service.spec.dto.AgentFailureDescriptor>
             moneyFailure = new java.util.concurrent.atomic.AtomicReference<>();
 
@@ -128,6 +129,7 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
 
     BankMoneyExecutionPolicy moneyPolicy() { return moneyPolicy; }
     boolean restored() { return restored; }
+    BankModelFailures modelFailures() { return modelFailures; }
     void recordMoneyFailure(String code) {
         moneyFailure.compareAndSet(null, new com.openjiuwen.service.spec.dto.AgentFailureDescriptor(code, null, false));
     }
@@ -140,6 +142,8 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
     @Override
     public com.openjiuwen.service.spec.dto.AgentFailureDescriptor failureCandidate(BusinessResultProjection projection) {
         var failure = moneyFailure.get();
-        return failure != null ? failure : new BankBusinessSettlementPolicy(profile).failureCandidate(projection);
+        if (failure != null) return failure;
+        failure = new BankBusinessSettlementPolicy(profile).failureCandidate(projection);
+        return failure != null ? failure : modelFailures.candidate();
     }
 }
