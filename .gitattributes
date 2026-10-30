@@ -33,3 +33,6 @@ observability/backend/src/test/java/com/observability/legacyfixture/LegacyPrePro
 # 本仓库 core.autocrlf=true，缺这条时 checkout 会把夹具写成 CRLF ——
 # 读取端用 splitlines 不会坏，但「这份夹具就是当时那批字节」的口径会失配，换机重放时 sha 对不上又得先怀疑载体。
 test/observability/fixtures/jiuwen-upstream-streams/*.jsonl text eol=lf
+
+# Keep archived R37 source patches portable across Windows checkouts.
+docs/tests/observability/evidence/jiuwen-r37-sp-*/*.patch text eol=lf
