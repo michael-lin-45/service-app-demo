@@ -31,8 +31,21 @@ def table_evidence(db):
             data = row.encode("utf-8")
             digest.update(len(data).to_bytes(8, "big"))
             digest.update(data)
+        objects = [dict(type=kind, name=name, sql=sql) for kind, name, sql in db.execute(
+            "SELECT type,name,sql FROM sqlite_master WHERE tbl_name=? "
+            "AND type IN ('table','index','trigger') ORDER BY type,name", (table,)).fetchall()]
+        indexes = []
+        for index in db.execute('PRAGMA index_list("' + table + '")').fetchall():
+            # Index names originate in the database; quote identifiers even for an owned seal.
+            quoted_name = '"' + index[1].replace('"', '""') + '"'
+            indexes.append({"properties": list(index), "columns": [list(row) for row in
+                            db.execute('PRAGMA index_xinfo(' + quoted_name + ')').fetchall()]})
+        indexes.sort(key=lambda row: row['properties'][1])
         evidence[table] = {"rows": len(rows), "rows_sha256": digest.hexdigest(),
-                           "schema_sha256": hashlib.sha256(schema[0].encode("utf-8")).hexdigest()}
+                           "schema_sha256": hashlib.sha256(schema[0].encode("utf-8")).hexdigest(),
+                           "columns": [list(row) for row in db.execute('PRAGMA table_xinfo("' + table + '")')],
+                           "foreign_keys": [list(row) for row in db.execute('PRAGMA foreign_key_list("' + table + '")')],
+                           "indexes": indexes, "schema_objects": objects}
     return evidence
 
 
@@ -53,7 +66,7 @@ def seal(source, destination):
         actual = table_evidence(reopened)
     if actual != expected:
         raise ValueError("OUTBOX_BACKUP_MISMATCH")
-    manifest = {"version": 1, "tables": actual,
+    manifest = {"version": 2, "tables": actual,
                 "database_sha256": hashlib.sha256(database.read_bytes()).hexdigest()}
     with (destination / "backup-manifest.json").open("x", encoding="utf-8") as output:
         json.dump(manifest, output, ensure_ascii=False, indent=2)
