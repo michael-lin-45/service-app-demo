@@ -33,6 +33,22 @@ class MoneyWriteFaultTest(unittest.TestCase):
             self.assertTrue(script.startswith(b'local action = ARGV[1]\n'))
             self.assertTrue(script.endswith(b'return 1\n'))
             self.assertTrue(self.verify(value,mode,script,binding))
+
+    def test_prepare_must_precede_consume_even_when_every_phase_is_healthy(self):
+        for mode in ['before','after','healthy']:
+            for mutation in ['reverse','late-prepare','late-verify','late-handshake']:
+                value,script,binding=sample(mode)
+                if mutation=='reverse':value['events'].reverse()
+                elif mutation=='late-handshake':
+                    if mode=='healthy':continue
+                    value['events'].append(dict(phase='HEALTHY',kind='OTHER',command='PING',handshake='PING',forwarded=True,clientReply=True,dropped=False))
+                else:
+                    event=copy.deepcopy(value['events'][0]);event['action']='VERIFY' if mutation=='late-verify' else 'PREPARE'
+                    value['events'].append(event)
+                with self.subTest(mode=mode,mutation=mutation),self.assertRaises(ContractFailure):self.verify(value,mode,script,binding)
+        value,script,binding=sample('healthy');verify=copy.deepcopy(value['events'][0]);verify['action']='VERIFY'
+        value['events'].insert(1,verify)
+        self.assertTrue(self.verify(value,'healthy',script,binding),'healthy verify before consume remains legal')
     def test_no_target_or_duplicate_target_never_proves_window(self):
         for duplicate in [False,True]:
             value,script,binding=sample('after');value['events']=value['events']*2 if duplicate else value['events'][:1]
