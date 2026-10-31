@@ -36,3 +36,6 @@ test/observability/fixtures/jiuwen-upstream-streams/*.jsonl text eol=lf
 
 # Keep archived R37 source patches portable across Windows checkouts.
 docs/tests/observability/evidence/jiuwen-r37-sp-*/*.patch text eol=lf
+
+# Preserve archived HTTP/SSE separators, JSONL and their recorded SHA bytes exactly.
+docs/tests/observability/evidence/jiuwen-r37-sp-explicit-bridge-1031/** -text -diff
