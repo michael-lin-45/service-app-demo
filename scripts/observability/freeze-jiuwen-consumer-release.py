@@ -22,7 +22,19 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def business_result_roles(baseline):
+    legacy = [role for role in ROLES if role in A1_ROLES]
+    current = [role for role in ROLES if role != 'general-assistant']
+    if 'businessResultRoles' not in baseline:
+        return frozenset(legacy)
+    declared = baseline['businessResultRoles']
+    if type(declared) is not list or (declared != legacy and declared != current):
+        raise ValueError('BUSINESS_RESULT_ROLE_PROFILE_INVALID')
+    return frozenset(declared)
+
+
 def freeze(demo, destination, libraries, baseline):
+    a1_roles = business_result_roles(baseline)
     # Validate every input before reserving the create-only output directory.
     artifacts = {}
     for role in ROLES:
@@ -36,7 +48,7 @@ def freeze(demo, destination, libraries, baseline):
                          if n.startswith("BOOT-INF/lib/" + artifact + "-") and n.endswith(".jar")
                          and not any(len(other)>len(artifact) and n.startswith("BOOT-INF/lib/"+other+"-")
                                      for other,_ in LIBRARIES.values())]
-                if kind=="business_result" and role not in A1_ROLES:
+                if kind=="business_result" and role not in a1_roles:
                     if names:
                         raise ValueError("UNEXPECTED_BUSINESS_RESULT_ROLE_"+role)
                     embedded[kind]=None
