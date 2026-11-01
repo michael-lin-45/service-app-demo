@@ -64,3 +64,5 @@ docs/tests/observability/evidence/r37-p02-producer-queue-1102/** -text -diff
 docs/tests/observability/evidence/r37-p02-sdk-processing-source-1102/** -text -diff
 
 docs/tests/observability/evidence/r37-p02-sdk-history-source-1102/** -text -diff
+
+docs/tests/observability/evidence/r37-p02-sdk-input-resume-1102/** -text -diff
