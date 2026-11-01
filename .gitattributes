@@ -46,3 +46,5 @@ observability/frontend/src/components/__tests__/fixtures/readiness-four-state/*.
 # Preserve selected raw evidence bytes (including original XML whitespace and line endings).
 docs/tests/observability/evidence/r37-m38-native-1102/** -text -diff
 docs/tests/observability/evidence/r37-p02-cache-1102/** -text -diff
+
+docs/tests/observability/evidence/r37-p03-body-terminal-1102/** -text -diff
