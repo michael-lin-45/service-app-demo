@@ -48,3 +48,5 @@ docs/tests/observability/evidence/r37-m38-native-1102/** -text -diff
 docs/tests/observability/evidence/r37-p02-cache-1102/** -text -diff
 
 docs/tests/observability/evidence/r37-p03-body-terminal-1102/** -text -diff
+
+docs/tests/observability/evidence/r37-p02-journal-1102/** -text -diff
