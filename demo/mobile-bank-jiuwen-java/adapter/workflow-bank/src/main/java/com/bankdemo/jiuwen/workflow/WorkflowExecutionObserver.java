@@ -1,0 +1,14 @@
+package com.bankdemo.jiuwen.workflow;
+
+/** Server-side observation of a real node entry, independent of private handoff tokens. */
+interface WorkflowExecutionObserver {
+    Observation start(WorkflowRunScope scope, String nodeId, String executionId);
+    interface Observation extends AutoCloseable {
+        void finish(boolean success);
+        void close();
+    }
+    WorkflowExecutionObserver NONE = (scope, node, execution) -> new Observation() {
+        public void finish(boolean success) { }
+        public void close() { }
+    };
+}

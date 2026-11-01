@@ -38,39 +38,15 @@ build/
 # 应用文件日志落盘目录（logging.file.name = logs/mobile-ai-demo.log）
 logs/
 *.txt
+!test/observability/fixtures/legacy-preprofile-92afed9/OtlpParserService.java.txt
 !docs/**/*.txt
 *.ps1
-!/scripts/observability/backfill-trace-candidates.ps1
-!scripts/run-full-ui-e2e.ps1
-!scripts/observability/run-b1-task6.ps1
-!scripts/observability/run-jiuwen-java-reliability-task6.ps1
-!scripts/observability/run-native-jiuwen-reconciliation.ps1
-!scripts/observability/wait-jiuwen-backend-ready.ps1
-!test/observability/run-t0-admission.ps1
-!tools/verify-observability.ps1
-!tools/verify-observability.tests.ps1
-!tools/observability/*.ps1
-!observability/scripts/*.ps1
-# 10-22 ingest token 统一包：必需源码与测试入口（精确例外，不放开目录）
-!scripts/observability/Resolve-IngestToken.ps1
-!scripts/observability/IngestLaunchPreflight.ps1
-!scripts/observability/initialize-ingest-token.ps1
-!scripts/observability/IngestStopDecision.ps1
-# 1030 五轮复核 §7：正式 runner 与共享 lib 属于交付面，按**精确文件**放行
-# （不使用 scripts/observability/*.ps1 这类整目录例外，避免把临时试验脚本一起带进库）
-!scripts/observability/run-ai-insight-closure.ps1
-!scripts/observability/ai-insight-closure-lib.ps1
-!test/observability/run-jiuwen-local46-native.ps1
-!test/observability/run-jiuwen-local46-governance.ps1
-!test/observability/ingest-token-rework.tests.ps1
-!test/observability/run-ingest-token-contracts.ps1
-!test/observability/run-ingest-token-e2e.ps1
-!test/observability/ingest-token-contracts.tests.ps1
-!test/observability/fixtures/ingest-token/fake-backend.ps1
-!test/observability/fixtures/ingest-token/fake-stop.ps1
-!test/observability/fixtures/ingest-token/fake-start.ps1
-!test/observability/fixtures/ingest-token/fake-child-init.ps1
-!test/observability/fixtures/ingest-token/fake-lock-holder.ps1
+# Maintained PowerShell source directories; scratch scripts remain ignored.
+!/scripts/**/*.ps1
+!/test/**/*.ps1
+!/tools/**/*.ps1
+!/observability/scripts/**/*.ps1
+# One-off scripts belong in ignored tmp/debug, not maintained source directories.
 tmp_body.json
 .omo/
 
@@ -128,10 +104,11 @@ config/application-local.yml
 # 由 SQLite / H2 / RocksDB 在本地运行代码时生成的数据文件、
 # WAL、锁、查询缓存与分片索引，属于运行过程临时状态，不入库。
 ############################################################
-data/
-observability/data/
-observability/**/data/
+/data/
+/observability/data/
+/observability/backend/data/
 *.trace.db
+*.mv.db
 *.h2.db
 
 ############################################################
@@ -339,26 +316,6 @@ observability/backend/db.json
 
 # JiuwenSwarm runtime file operation logs
 .agent_history/
-!scripts/observability/install-studio-track-a-runtime.ps1
-!scripts/observability/restart-jiuwen-manual-stack.ps1
-!scripts/observability/verify-jiuwen-manual-stack.ps1
-!scripts/observability/verify-jiuwen-identity-native.ps1
-!test/observability/identity_runner_environment_test.ps1
-!scripts/observability/verify-jiuwen-java-demo.ps1
-!scripts/observability/verify-jiuwen-graph-contract.ps1
-!scripts/observability/verify-jiuwen-graph-privacy.ps1
-!scripts/observability/check-jiuwen-java-artifact.ps1
-!test/observability/fixtures/spring-native-model-override.ps1
-# 上游快照入库闸门（详设 79 §3.2）：不否定这条，脚本本身会被上面的 *.ps1 吞掉，
-# 于是"可重复执行的入库前检查"只存在于某台机器上。
-!scripts/observability/snapshot-jiuwen-java-carrier.ps1
-# 载体运行脚本（阶段① 场景实跑），同上：被全局 *.ps1 忽略就等于没写。
-!scripts/observability/run-jiuwen-java-carrier.ps1
-# bank 多进程载体脚本，同理必须显式反忽略
-!scripts/observability/run-jiuwen-java-carrier-bank.ps1
-# Compatible bank artifact verification and its rerunnable contract must ship together.
-!scripts/observability/jiuwen-bank-artifacts.ps1
-!test/observability/jiuwen_bank_artifacts_test.ps1
 # Selected operator evidence is a deliverable, not a disposable runtime log.
 !docs/tests/observability/evidence/jiuwen-unknown-trace-20261014/operator-tests.log
 

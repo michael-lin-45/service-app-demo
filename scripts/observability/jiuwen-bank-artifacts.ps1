@@ -1,5 +1,41 @@
 #Requires -Version 7.0
 # Run-owned artifact handling only; no installation into a shared Maven repository.
+function Get-JiuwenSessionEventTokenFile([string]$RepositoryRoot,[string]$Requested) {
+  if(!$Requested){return Join-Path $RepositoryRoot 'tmp/test/jiuwen-manual-durable/ingest.local.txt'}
+  $item=Get-Item -LiteralPath $Requested -ErrorAction Stop
+  if($item.PSIsContainer){throw 'Explicit session credential path must be a file'}
+  return $item.FullName
+}
+
+function Get-JiuwenInputTurnArguments([bool]$Requested,[bool]$IsOwner,$Proof) {
+  if(!$Requested){return}
+  $closure=$Proof.inputTurnClosure
+  if(!$closure -or $closure.schemaVersion -ne 1 -or $closure.runtimeCommit -notmatch '^[0-9a-f]{40}$' -or $closure.solutionCommit -notmatch '^[0-9a-f]{40}$') {
+    throw 'Input-turn mode requires a committed complete closure attestation'
+  }
+  foreach($artifact in @('agent-service-spec','agent-service-app','agent-service-adapters-common','agent-service-adapters-agentcore')) {
+    $row=$closure.runtimeArtifacts.$artifact
+    if(!$row -or $row.bytes -le 0 -or $row.sha256 -notmatch '^[0-9a-f]{64}$'){throw 'Incomplete input-turn Runtime attestation'}
+  }
+  return '--openjiuwen.service.otel.session-events.input-turns.enabled='+$IsOwner.ToString().ToLowerInvariant()
+}
+
+function Assert-JiuwenInputTurnBankJar([string]$Jar,$Proof) {
+  $null=Get-JiuwenInputTurnArguments $true $true $Proof
+  $zip=[IO.Compression.ZipFile]::OpenRead($Jar)
+  try {
+    foreach($artifact in @('agent-service-spec','agent-service-app','agent-service-adapters-common','agent-service-adapters-agentcore')) {
+      $entries=@($zip.Entries | Where-Object {$_.FullName -eq ('BOOT-INF/lib/'+$artifact+'-0.1.3.jar')})
+      if($entries.Count -ne 1){throw 'Missing or duplicate embedded input-turn Runtime artifact'}
+      $expected=$Proof.inputTurnClosure.runtimeArtifacts.$artifact
+      $stream=$entries[0].Open()
+      try {$hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()}
+      finally {$stream.Dispose()}
+      if($entries[0].Length -ne $expected.bytes -or $hash -cne $expected.sha256){throw 'Embedded Runtime differs from input-turn closure'}
+    }
+  } finally {$zip.Dispose()}
+}
+
 function Start-JiuwenIsolatedFixture([string]$Executable, [string[]]$Arguments, [string]$WorkingDirectory) {
   $info=[Diagnostics.ProcessStartInfo]::new()
   $info.FileName=$Executable; $info.WorkingDirectory=$WorkingDirectory
@@ -124,3 +160,31 @@ function Copy-JiuwenVendorMock([string]$ReportPath, [string]$CarrierDirectory, [
   if ((Get-FileHash -LiteralPath $Destination).Hash -ne $entries[$mock]) { throw 'Mock snapshot copy verification failed' }
   return @{commit=$report.commit; sha256=$entries[$mock]; files=$entries.Count}
 }
+function Assert-JiuwenOwnedPlatformLaunch($RepositoryRoot,$OwnedRoot,[int]$BackendPort,$Jdbc,$RunId) {
+  $allowed=[IO.Path]::GetFullPath((Join-Path $RepositoryRoot 'tmp/test/jiuwen-task6')).TrimEnd('\')+'\'
+  $full=[IO.Path]::GetFullPath($OwnedRoot)
+  if(!$full.StartsWith($allowed,[StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $full -PathType Container)) {throw 'Foreign owned platform root'}
+  $cursor=Get-Item -LiteralPath $full
+  while($cursor -and $cursor.FullName.Length -ge $allowed.TrimEnd('\').Length) {
+    if($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Owned platform links are forbidden'}
+    $cursor=$cursor.Parent
+  }
+  if((Get-Item -LiteralPath (Join-Path $full 'db')).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Owned database links are forbidden'}
+  $proof=Get-Content -LiteralPath (Join-Path $full 'owned-launch-proof.json') -Raw | ConvertFrom-Json
+  $expectedJdbc='jdbc:h2:file:'+$full.Replace('\','/')+'/db/observability;MODE=MySQL;DATABASE_TO_LOWER=TRUE;AUTO_SERVER=TRUE'
+  if($BackendPort -in @(8080,8765,9090) -or $proof.backendUrl -cne ('http://127.0.0.1:'+$BackendPort) -or $proof.jdbc -cne $expectedJdbc -or $Jdbc -cne $expectedJdbc -or $proof.runId -cne $RunId -or $RunId -cne (Split-Path $full -Leaf) -or [IO.Path]::GetFullPath($proof.runRoot) -ine $full){throw 'Owned platform launch binding mismatch'}
+  $ui=[uri]$proof.uiUrl
+  if($ui.Scheme -cne 'http' -or $ui.Host -cne '127.0.0.1' -or $ui.Port -in @(80,8080,8765,9090,$BackendPort) -or $ui.UserInfo -or $ui.Query -or $ui.Fragment -or $ui.AbsolutePath -cne '/' -or $proof.backendPid -le 0 -or $proof.uiPid -le 0){throw 'Invalid owned UI/process binding'}
+  return $proof
+}
+
+function Test-JiuwenOwnedProcessLineage([int]$Listener,[int]$Owner,$Parents) {
+  $visited=[Collections.Generic.HashSet[int]]::new()
+  while($Listener -gt 0 -and $visited.Add($Listener)) {
+    if($Listener -eq $Owner){return $true}
+    if(!$Parents.ContainsKey($Listener)){return $false}
+    $Listener=[int]$Parents[$Listener]
+  }
+  return $false
+}
+

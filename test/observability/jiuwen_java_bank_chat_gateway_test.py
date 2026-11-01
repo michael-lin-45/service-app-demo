@@ -77,6 +77,64 @@ expect(itr and itr[0].get('question') == '请确认是否向张三转账100元�
        '中断问题必须放进 question，不得塞进 content 让前端去猜')
 
 # 3) 下游失败：必须 ERROR + 受控原因，**禁止**转成"成功但空"（I-4）
+# 12b) 上游 {type:error} 终止：真实码透传 businessResultCode，outcomeReason 受控
+remote_err = translate_stream([
+    {'type': 'llm_reasoning', 'payload': {'content': 'x'}},
+    {'type': 'error', 'error': 'Business operation failed',
+     'failure': {'code': 'REMOTE_UNAVAILABLE', 'numericCode': None, 'isRetryable': False}},
+])
+expect(types_of(remote_err)[-1] == 'ERROR', '12b.1 上游error必须终态ERROR')
+expect(not any(e['type'] == 'COMPLETE' for e in remote_err), '12b.2 error后不得补COMPLETE')
+last = remote_err[-1]
+expect(last.get('businessResultCode') == 'REMOTE_UNAVAILABLE', '12b.3 真实业务码必须透传')
+expect(last.get('outcomeReason') == 'UPSTREAM_ERROR', '12b.4 outcomeReason必须受控枚举')
+expect(last.get('terminal') is True, '12b.5 终态标记')
+expect(not any(field in last for field in ('numericCode', 'isRetryable', 'failure', 'metadata')),
+       '12b.6 SSE面不得泄露descriptor其余字段（真实码只走businessResultCode）')
+
+# 12b-full) 上游携带numericCode/isRetryable：SSE面仍只透传businessResultCode，其余字段不外泄
+full_desc = translate_stream([
+    {'type': 'error', 'error': 'Business operation failed',
+     'failure': {'code': 'BANK_MONEY_EXECUTION_UNCERTAIN', 'numericCode': 32001, 'isRetryable': True}},
+])
+expect(types_of(full_desc)[-1] == 'ERROR' and not any(e['type'] == 'COMPLETE' for e in full_desc),
+       '12b-full.1 全字段descriptor失败必须仍单终态ERROR')
+last_full = full_desc[-1]
+expect(last_full.get('businessResultCode') == 'BANK_MONEY_EXECUTION_UNCERTAIN', '12b-full.2 码透传')
+expect(not any(field in last_full for field in ('numericCode', 'isRetryable', 'failure')),
+       '12b-full.3 numericCode/isRetryable不得上SSE面（受控面=owned-state/A2A metadata）')
+
+# 12c) 畸形 failure/code：降级受控 UPSTREAM_ERROR，不发明码、不外泄原文
+for name, raw in [
+    ('failure非dict', {'type': 'error', 'failure': 'REMOTE_UNAVAILABLE'}),
+    ('code非字符串', {'type': 'error', 'failure': {'code': 123}}),
+    ('code含小写/特殊字符', {'type': 'error', 'failure': {'code': 'remote<unavailable>'}}),
+    ('code超长', {'type': 'error', 'failure': {'code': 'A' * 65}}),
+    ('error字段非字符串', {'type': 'error', 'error': 42}),
+]:
+    ev = translate_stream([raw])
+    last = ev[-1]
+    expect(types_of(ev)[-1] == 'ERROR', '12c.%s 必须终态ERROR' % name)
+    expect(last.get('businessResultCode') is None, '12c.%s 畸形码不得外泄' % name)
+    expect(last.get('outcomeReason') == 'UPSTREAM_ERROR', '12c.%s 受控原因码' % name)
+    expect(not any(e['type'] == 'COMPLETE' for e in ev), '12c.%s 不得补COMPLETE' % name)
+
+# 12d) 重复终态 error：第一块后 done，后续块不再产生事件
+dup = translate_stream([
+    {'type': 'error', 'failure': {'code': 'REMOTE_UNAVAILABLE'}},
+    {'type': 'error', 'failure': {'code': 'REMOTE_TIMEOUT'}},
+    {'type': 'answer', 'payload': {'output': 'x'}},
+])
+expect(types_of(dup).count('ERROR') == 1, '12d.1 重复终态只发一次ERROR')
+expect(not any(e['type'] == 'COMPLETE' for e in dup), '12d.2 不得补COMPLETE')
+
+# 12e) 任意 error 文案（非字符串/空）：同样受控
+for raw in [{'type': 'error'}, {'type': 'error', 'error': ''}, {'type': 'error', 'failure': {}}]:
+    ev = translate_stream([raw])
+    expect(types_of(ev)[-1] == 'ERROR', '12e 必须终态ERROR')
+    expect(ev[-1].get('businessResultCode') is None, '12e 无码不携带')
+    expect(ev[-1].get('outcomeReason') == 'UPSTREAM_ERROR', '12e 受控原因')
+
 err = translate_stream([], upstream_failed=True)
 expect(types_of(err) == ['ERROR'], '上游失败必须发 ERROR，实得 %s' % types_of(err))
 expect(err and err[0].get('outcomeReason') == 'UPSTREAM_ERROR',
