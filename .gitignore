@@ -51,8 +51,37 @@ logs/
 !tools/verify-observability.tests.ps1
 !tools/observability/*.ps1
 !observability/scripts/*.ps1
+# 10-22 ingest token 统一包：必需源码与测试入口（精确例外，不放开目录）
+!scripts/observability/Resolve-IngestToken.ps1
+!scripts/observability/IngestLaunchPreflight.ps1
+!scripts/observability/initialize-ingest-token.ps1
+!scripts/observability/IngestStopDecision.ps1
+# 1030 五轮复核 §7：正式 runner 与共享 lib 属于交付面，按**精确文件**放行
+# （不使用 scripts/observability/*.ps1 这类整目录例外，避免把临时试验脚本一起带进库）
+!scripts/observability/run-ai-insight-closure.ps1
+!scripts/observability/ai-insight-closure-lib.ps1
+!test/observability/run-jiuwen-local46-native.ps1
+!test/observability/run-jiuwen-local46-governance.ps1
+!test/observability/ingest-token-rework.tests.ps1
+!test/observability/run-ingest-token-contracts.ps1
+!test/observability/run-ingest-token-e2e.ps1
+!test/observability/ingest-token-contracts.tests.ps1
+!test/observability/fixtures/ingest-token/fake-backend.ps1
+!test/observability/fixtures/ingest-token/fake-stop.ps1
+!test/observability/fixtures/ingest-token/fake-start.ps1
+!test/observability/fixtures/ingest-token/fake-child-init.ps1
+!test/observability/fixtures/ingest-token/fake-lock-holder.ps1
 tmp_body.json
 .omo/
+
+### PPT / slide 制作工具运行时产物（1101 补）###
+# `.slidep/commands.jsonl` 是工具每次生成的命令流水，`.cache/media/` 是提取出的
+# 媒体缓存 —— 均属运行时中间件，重跑即再生，不进库。
+# 汇报稿的 .pptx 成品与 build-*.js 源码照常入库。
+.slidep/
+**/.cache/media/
+# 编辑器/工具生成的带后缀备份（如 t13v2-lib.mjs.bak-07e）
+*.bak-*
 
 ### Local analysis and Codex working artifacts ###
 # Reproducible source/spec files remain versioned; these directories contain
