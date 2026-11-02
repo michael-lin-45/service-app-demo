@@ -80,3 +80,5 @@ docs/tests/observability/evidence/r37-p02-sdk-callback-cas-1102/** -text -diff
 docs/tests/observability/evidence/r37-p02-sdk-root-history-1102/** -text -diff
 
 docs/tests/observability/evidence/r37-p02-sdk-global-factory-1102/** -text -diff
+
+docs/tests/observability/evidence/r37-e01-e03-integration-1102/** -text -diff
