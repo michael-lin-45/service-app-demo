@@ -70,3 +70,5 @@ docs/tests/observability/evidence/r37-p02-sdk-input-resume-1102/** -text -diff
 docs/tests/observability/evidence/r37-p02-sdk-prefix-completion-1102/** -text -diff
 
 docs/tests/observability/evidence/r37-p02-sdk-task-birth-1102/** -text -diff
+
+docs/tests/observability/evidence/r37-p02-sdk-leaf-identity-1102/** -text -diff
