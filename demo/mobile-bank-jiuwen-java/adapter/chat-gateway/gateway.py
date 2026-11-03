@@ -73,22 +73,29 @@ def _money(value):
         return str(value)
 
 
-def cards_from_tool_output(content):
+def cards_from_tool_output(content, interaction=None):
     """只从上游**结构化结果**出卡：`tool_output.payload.content` 是 dict 字面量时按量出卡。
 
     边界（刻意的）：不是 dict、或 dict 里没有可展示的量，就一律不出卡。
     前端 `lib/richParse.ts` 那套按措辞解析文本的逻辑不在这里复制 —— 从展示文案反推结构
     等于把文案当真值（本仓 I-4 与"禁止从展示文案反推原因"同一条红线）。
+
+    `interaction` 是**后端签发的 opaque 绑定**，网关只搬运、不签名、不补身份：
+    它由 bank 组合边界按受信 turn 签发并挂在同一个 tool_output payload 上。
     """
+
     parsed = _as_dict(content)
     if not parsed:
         return []
     if 'balance' in parsed:
         currency = str(parsed.get('currency') or '').strip()
         label = str(parsed.get('account') or '账户').strip()
-        return [{'kind': 'account', 'source': 'server', 'title': label,
+        return [_with_interaction({'kind': 'account', 'source': 'server', 'title': label,
                  'account': {'total': _money(parsed['balance']),
-                             'totalLabel': '%s%s' % (label, '（%s）' % currency if currency else '')}}]
+                             'totalLabel': '%s%s' % (label, '（%s）' % currency if currency else '')},
+                 # 查询卡的只读动作。send 复用已有余额问法，不办理、不确认、不转账。
+                 'actions': [{'label': '刷新余额', 'send': '查我的余额'}]},
+                interaction)]
     amount = parsed.get('amount')
     payee = parsed.get('to') or parsed.get('payee') or parsed.get('recipient')
     if amount is not None and payee:
@@ -97,8 +104,41 @@ def cards_from_tool_output(content):
         for key, name in (('currency', '币种'), ('status', '状态'), ('account', '扣款账户')):
             if parsed.get(key):
                 fields.append({'label': name, 'value': str(parsed[key])})
-        return [{'kind': 'spec', 'source': 'server', 'title': '交易结果', 'fields': fields}]
+        return [_with_interaction({'kind': 'spec', 'source': 'server', 'title': '交易结果',
+                                   'fields': fields}, interaction)]
     return []
+
+
+def _with_interaction(card, interaction):
+    """把后端签发的 opaque 绑定原样挂到卡上；没有绑定就保持旧形状（向后兼容）。
+
+    网关不生成、不校验、不改写这个 token —— 签名与身份只属于 bank 组合边界。
+    """
+    if not interaction:
+        return card
+    bound = dict(card)
+    bound['interaction'] = interaction
+    return bound
+
+
+def _card_identity(card):
+    """同一张卡的展示身份：去掉 opaque 绑定后的结构量。
+
+    绑定是**观测侧**的凭证，不是卡片内容的一部分。两张卡只在 `interaction` 上不同，
+    对用户就是同一张卡；把它算进身份，一旦上游对同一结果重复出卡（实测同一轮里
+    `query_balance` 被执行 48 次），前端就会并排渲染 48 张同款卡、平台收 48 条曝光，
+    漏斗转化率被系统性压低。
+    """
+    return {key: value for key, value in card.items() if key != 'interaction'}
+
+
+def _remember_card(cards, card):
+    """同一张卡只留第一张（连同它自己的绑定），后续同款丢弃。"""
+    identity = _card_identity(card)
+    for existing in cards:
+        if _card_identity(existing) == identity:
+            return
+    cards.append(card)
 
 
 def _as_dict(content):
@@ -322,17 +362,15 @@ class _Translator:
             return [ev]
         if kind == 'tool_output':
             # 护栏话术（"tool error: 请确认…"）不是结构量，cards_from_tool_output 会直接给 []
-            for card in cards_from_tool_output(payload.get('content')):
-                if card not in self.tool_cards:
-                    self.tool_cards.append(card)
+            for card in cards_from_tool_output(payload.get('content'), payload.get('interaction')):
+                _remember_card(self.tool_cards, card)
             return []
         forwarded = _forwarded_tool_output(raw)
         if forwarded is not None:
             # 入口那条路的业务结构量只出现在转发件里（顶层那条 tool_output 是委托回执），
             # 不认它就等于"上游把卡发到了、我方丢掉"⇒ 前端只能退回 richParse 按措辞猜卡。
-            for card in cards_from_tool_output(forwarded.get('content')):
-                if card not in self.tool_cards:
-                    self.tool_cards.append(card)
+            for card in cards_from_tool_output(forwarded.get('content'), forwarded.get('interaction')):
+                _remember_card(self.tool_cards, card)
             return []
         text = payload.get('content') if kind in ('llm_reasoning', 'llm_output') else None
         if kind == 'llm_reasoning':

@@ -320,6 +320,8 @@ expect(acc and acc[0].get('source') == 'server',
 blob = json.dumps(acc, ensure_ascii=False)
 expect('12,800.50' in blob and 'CNY' in blob,
        '卡里必须带真值（千分位与币种），实得 %s' % blob[:200])
+expect(acc and acc[0].get('actions') == [{'label': '刷新余额', 'send': '查我的余额'}],
+       '余额查询卡必须带一个只读动作，实得 %r' % (acc[0].get('actions') if acc else None,))
 expect(cards_from_tool_output('tool error: 请确认是否向张三转账100元。') == [],
        '"tool error: …" 是护栏话术，不得据此编出卡片')
 expect(cards_from_tool_output('请帮我转账') == [], '非结构化文本不得出卡')
@@ -486,10 +488,45 @@ text_only_error = translate_stream([{'type': 'answer', 'payload': {
     'result_type': 'answer', 'output': 'Model stream failed after retries, no terminal result'}}])
 expect(types_of(text_only_error) == ['CHUNK', 'COMPLETE'], '正常result_type不可被同样错误措辞反向改判')
 
+
+# 18) 同一轮同一张卡被上游重复投递（实测：一次消息里 query_balance 被执行 48 次，
+#     每次一个不同的 tool_call_id、各自一个不同的绑定）⇒ 前端只能看到 1 张卡。
+#     绑定是观测凭证，不是卡片内容：它不同不代表卡不同。
+def _bound_tool_output(token, content=BALANCE_TOOL_CONTENT):
+    payload = {'content': content, 'tool_name': 'query_balance', 'interaction': token}
+    return {'type': 'tool_output', 'payload': payload}
+
+
+dupes = [_bound_tool_output('OBS_INTERACTION_BINDING_V1.bulk%d.sig%d' % (i, i)) for i in range(48)]
+many = translate_stream([{'type': 'llm_output', 'payload': {'content': '当前账户余额：', 'result_type': 'answer'}}]
+                        + dupes)
+many_cards = (many[-1].get('cards') or []) if many else []
+expect(len(many_cards) == 1,
+       '同一张卡被投递 48 次只能出 1 张（否则页面并排 48 张、平台收 48 条曝光），实得 %d'
+       % len(many_cards))
+expect(many_cards and many_cards[0].get('interaction') == 'OBS_INTERACTION_BINDING_V1.bulk0.sig0',
+       '留下的是第一张卡自己的绑定，不得改写成后续某次的 token')
+
+two_kinds = translate_stream([
+    {'type': 'llm_output', 'payload': {'content': '已办理：', 'result_type': 'answer'}},
+    _bound_tool_output('OBS_INTERACTION_BINDING_V1.a.sig'),
+    _bound_tool_output('OBS_INTERACTION_BINDING_V1.b.sig',
+                       "{'amount': 100, 'recipient': '张三', 'currency': 'CNY', 'status': 'COMPLETED'}"),
+])
+two_cards = (two_kinds[-1].get('cards') or []) if two_kinds else []
+expect(len(two_cards) == 2,
+       '内容不同的两张卡（账户+交易结果）必须都保留，不得被去重压成一张，实得 %d' % len(two_cards))
+account_card = next((card for card in two_cards if card.get('kind') == 'account'), None)
+transfer_card = next((card for card in two_cards if card.get('kind') == 'spec'), None)
+expect(account_card and account_card.get('actions') == [{'label': '刷新余额', 'send': '查我的余额'}],
+       '同轮里的余额卡仍要有只读动作')
+expect(transfer_card and 'actions' not in transfer_card,
+       '交易结果卡不得塞入刷新余额，实得 %r' % (transfer_card,))
+
 if failures:
     for f in failures:
         print('FAIL  ' + f)
     print('合同测试失败 %d 条' % len(failures))
     sys.exit(1)
-print('OK  QueryChunk → 前端事件契约成立（17 组断言：结构化错误不能伪装成功、入口与叶子三种中断形状、上游 FEAT-020 消歧结构、无正文不得冒充成功、'
-      '增量不翻倍、入站空正文守卫、卡片只从上游结构量出且只挂终结事件、含真流式时序）')
+print('OK  QueryChunk → 前端事件契约成立（18 组断言：结构化错误不能伪装成功、入口与叶子三种中断形状、上游 FEAT-020 消歧结构、无正文不得冒充成功、'
+      '增量不翻倍、入站空正文守卫、卡片只从上游结构量出且只挂终结事件、同一张卡被重复投递只出一次、含真流式时序）')
