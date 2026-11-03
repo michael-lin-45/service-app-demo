@@ -257,7 +257,7 @@ def case(args, name, java_args, module):
     folder = args.evidence/name; folder.mkdir()
     nodes = []; relay = server = None
     started = time.monotonic()
-    report = dict(case=name, status='NOT_RUN', cleanupErrors=[])
+    report = dict(case=name, status='NOT_RUN', cleanupErrors=[], startedAtUtc=datetime.datetime.now(datetime.timezone.utc).isoformat())
     failure = None
     try:
         server = AofRedis(folder, args.redis)
@@ -393,6 +393,7 @@ def case(args, name, java_args, module):
             try: server.stop()
             except BaseException as error: report['cleanupErrors'].append(str(error))
         report['elapsedSeconds'] = time.monotonic()-started
+        report['endedAtUtc'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         save(folder/'case.json', report)
     if failure: raise failure
     require(not report['cleanupErrors'], 'BANK_CLEANUP')
@@ -423,7 +424,9 @@ def build(args):
            '-Dbank.business-result.vertical.enabled=true',
            '-Dr37.root.closure.evidence='+(args.evidence/'root-stream-evidence').as_posix(),
            '-Dtest='+','.join(SELECTORS), 'clean', 'test']
-    save(args.evidence/'build-command.json', dict(cwd=str(module), argv=cmd, environmentReferences=['JAVA_HOME', 'TEMP', 'TMP', 'MAVEN_OPTS']))
+    save(args.evidence/'build-command.json', dict(cwd=str(module), argv=cmd,
+         startedAtUtc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+         environmentReferences=['JAVA_HOME', 'TEMP', 'TMP', 'MAVEN_OPTS']))
     started = time.monotonic()
     with (args.evidence/'maven.log').open('xb') as log:
         result = subprocess.run(cmd, cwd=module, env=env, shell=os.name == 'nt', stdout=log, stderr=subprocess.STDOUT)
@@ -431,7 +434,8 @@ def build(args):
     for xml in sorted((module/'target/surefire-reports').glob('TEST-*.xml')):
         root = ET.parse(xml).getroot()
         rows.append(dict(path=str(xml), **{k: root.attrib[k] for k in ['name', 'tests', 'failures', 'errors', 'skipped']}))
-    save(args.evidence/'build-result.json', dict(actualExit=result.returncode, elapsedSeconds=time.monotonic()-started, tests=rows))
+    save(args.evidence/'build-result.json', dict(actualExit=result.returncode, elapsedSeconds=time.monotonic()-started,
+         endedAtUtc=datetime.datetime.now(datetime.timezone.utc).isoformat(), tests=rows))
     require(result.returncode == 0 and rows and all(int(r['failures'])+int(r['errors'])+int(r['skipped']) == 0 for r in rows), 'BANK_FRESH_BUILD')
     xml = ET.parse(rows[0]['path']).getroot()
     cp = next(p.attrib['value'] for p in xml.find('properties') if p.attrib['name'] == 'java.class.path').split(os.pathsep)
@@ -502,7 +506,22 @@ def main():
         save(args.evidence/'driver-source-after.json', python_after)
         report['driverSourcesStable'] = python_inputs == python_after
         report['complete'] = report['complete'] and report['driverSourcesStable']
+        auxiliary_path = args.evidence/'auxiliary-source-before.json'
+        if auxiliary_path.exists():
+            auxiliary_before = strict_json(auxiliary_path.read_bytes())
+            auxiliary_after = {p:sha(Path(p).read_bytes()) for p in auxiliary_before}
+            save(args.evidence/'auxiliary-source-after.json', auxiliary_after)
+            report['auxiliarySourcesStable'] = auxiliary_before == auxiliary_after
+            report['complete'] = report['complete'] and report['auxiliarySourcesStable']
+        probe_path = args.evidence/'probe-compile.json'
+        if probe_path.exists():
+            probe = strict_json(probe_path.read_bytes())
+            probe_after = sha(Path(probe['source']).read_bytes())
+            save(args.evidence/'probe-source-after.json', dict(source=probe['source'], sourceSha256=probe_after))
+            report['probeSourceStable'] = probe['sourceSha256'] == probe_after
+            report['complete'] = report['complete'] and report['probeSourceStable']
         report['elapsedSeconds'] = time.monotonic()-started
+        report['endedAtUtc'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         save(args.evidence/'result.json', report)
     return 0 if report['complete'] else 1
 
