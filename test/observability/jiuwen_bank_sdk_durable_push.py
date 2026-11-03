@@ -181,7 +181,13 @@ class AofRedis:
         self.folder, self.exe, self.port, self.stage = folder, exe, free_port(), 0
         self.directory = folder/'redis'; self.directory.mkdir()
         self.process = None
-        self.start()
+        try: self.start()
+        except BaseException:
+            if self.process is not None:
+                if self.process.poll() is None: self.process.terminate()
+                self.process.wait(timeout=15)
+            self.log.close()
+            raise
 
     def start(self):
         self.stage += 1
@@ -192,7 +198,12 @@ class AofRedis:
         def ready():
             require(self.process.poll() is None, 'OWNED_REDIS_EXITED')
             try:
-                if redis(self.port, 'PING') != 'PONG': return False
+                # AOF startup may answer LOADING before INFO is available; do not swallow other Redis errors.
+                with socket.create_connection(('127.0.0.1', self.port), timeout=2) as connection:
+                    connection.sendall(b'*1\r\n$4\r\nPING\r\n')
+                    with connection.makefile('rb') as response: reply = response.readline(2048)
+                if reply.startswith(b'-LOADING '): return False
+                require(reply == b'+PONG\r\n', 'REDIS_UNEXPECTED_READY_REPLY')
                 require(b'process_id:'+str(self.process.pid).encode() in redis(self.port, 'INFO', 'server').splitlines(), 'REDIS_PID')
                 require(redis(self.port, 'CONFIG', 'GET', 'appendonly') == [b'appendonly', b'yes'], 'REDIS_AOF')
                 require(redis(self.port, 'CONFIG', 'GET', 'appendfsync') == [b'appendfsync', b'always'], 'REDIS_FSYNC')
@@ -411,7 +422,7 @@ def build(args):
            '-Djava.io.tmpdir='+temp.as_posix(), '-Dfeat037.redis.executable='+str(args.redis),
            '-Dbank.business-result.vertical.enabled=true',
            '-Dr37.root.closure.evidence='+(args.evidence/'root-stream-evidence').as_posix(),
-           '-Dtest='+','.join(SELECTORS), 'test']
+           '-Dtest='+','.join(SELECTORS), 'clean', 'test']
     save(args.evidence/'build-command.json', dict(cwd=str(module), argv=cmd, environmentReferences=['JAVA_HOME', 'TEMP', 'TMP', 'MAVEN_OPTS']))
     started = time.monotonic()
     with (args.evidence/'maven.log').open('xb') as log:
