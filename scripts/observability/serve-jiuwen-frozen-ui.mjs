@@ -29,20 +29,25 @@ export async function serveFrozenUi({ root, viteModule, role, port, gateway = 'h
     build: { outDir: root }, preview: { host: '127.0.0.1', port, strictPort: true, open: false, proxy } });
 }
 
+export function parseFrozenUiArguments(args) {
+  const flags = Object.create(null);
+  const required = ['--root', '--vite-module', '--role', '--port'];
+  const allowed = new Set([...required, '--gateway', '--observability']);
+  for (let i = 0; i < args.length; i += 2) {
+    const key = args[i];
+    if (!allowed.has(key) || flags[key] !== undefined || !args[i + 1]) throw new Error('FROZEN_UI_ARGUMENTS');
+    flags[key] = args[i + 1];
+  }
+  if (required.some((key) => !flags[key]) || !/^[1-9][0-9]{0,4}$/.test(flags['--port'])
+      || Number(flags['--port']) > 65535) throw new Error('FROZEN_UI_ARGUMENTS');
+  return { root: flags['--root'], viteModule: flags['--vite-module'], role: flags['--role'], port: Number(flags['--port']),
+    ...(flags['--gateway'] ? { gateway: flags['--gateway'] } : {}),
+    ...(flags['--observability'] ? { observability: flags['--observability'] } : {}) };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    const flags = Object.create(null);
-    const allowed = new Set(['--root', '--vite-module', '--role', '--port']);
-    for (let i = 2; i < process.argv.length; i += 2) {
-      const key = process.argv[i];
-      if (!allowed.has(key) || flags[key] !== undefined || !process.argv[i + 1]) throw new Error('FROZEN_UI_ARGUMENTS');
-      flags[key] = process.argv[i + 1];
-    }
-    if (Object.keys(flags).length !== allowed.size || !/^[1-9][0-9]{0,4}$/.test(flags['--port'])) {
-      throw new Error('FROZEN_UI_ARGUMENTS');
-    }
-    const server = await serveFrozenUi({ root: flags['--root'], viteModule: flags['--vite-module'],
-      role: flags['--role'], port: Number(flags['--port']) });
+    const server = await serveFrozenUi(parseFrozenUiArguments(process.argv.slice(2)));
     let closing = false;
     const close = async () => { if (!closing) { closing = true; await server.close(); } };
     process.once('SIGINT', close);
