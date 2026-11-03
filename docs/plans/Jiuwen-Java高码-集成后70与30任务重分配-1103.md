@@ -1,6 +1,6 @@
 # 集成后剩余任务70/30重分配（1103）
 
-状态：本轮接收后的任务合同；本轮未建新70包工作树，待用户启动新任务后按外包提示词准备。按用户要求重分完整模块；70/30是剩余工程容量的计划估算，不是正式案比例、缺陷数、完成率或已测工时。每个完整模块收官后复核余量；若新失败显著改变投入，先更新估算，不为凑比例拆紧密模块。
+状态：本轮接收后的任务合同；按用户最新要求复用旧W/S/U目录，只准备新包分支与基线；R不预建。当前尚未切换，准备步骤以更新后的外包提示词为准。按用户要求重分完整模块；70/30是剩余工程容量的计划估算，不是正式案比例、缺陷数、完成率或已测工时。每个完整模块收官后复核余量；若新失败显著改变投入，先更新估算，不为凑比例拆紧密模块。
 
 ## 1. 来源、接收边界与已知差异
 
@@ -36,20 +36,22 @@ P05/P05a本次整体移交外包，旧“P05留主线、等外包后再改共享
 
 主线换新聊天即可，继续原integration工作树和codex/jiuwen-mainline-1101；不得因新聊天另起仓或退回旧HEAD。
 
-外包使用新的70包工作树/分支，保留旧W/S/U和其报告/dirty不动：
+外包复用既有三处工作树目录，旧分支与原交付保留；本次不新增工作树。新70包只建立新的工作分支，先保全dirty与运行引用再切换：
 
-| 树 | 目录 | 分支 |
+| 树 | 复用目录 | 当前状态与新包分支 |
 | --- | --- | --- |
-| W | D:/GitHub/worktrees/mobile-ai-bank-demo-closure70-1103 | codex/jiuwen-closure70-1103 |
-| S | D:/GitHub/closures/r37-closure70-solution-1103 | codex/jiuwen-closure70-solution-1103 |
-| U | D:/GitHub/worktrees/mobile-ai-bank-ui-closure70-1103 | codex/jiuwen-closure70-ui-1103 |
-| R测试 | D:/GitHub/closures/r37-closure70-runtime-1103 | codex/jiuwen-closure70-runtime-1103 |
+| W | D:/GitHub/worktrees/mobile-ai-bank-demo-observation-1102 | 当前f393fc4，两份进度/移交文档dirty；保全后新分支codex/jiuwen-closure70-1103，源0d3b5f9 |
+| S | D:/GitHub/closures/r37-observation-solution-1102 | 当前b48a90a，clean；新分支codex/jiuwen-closure70-solution-1103，源0ce0e55 |
+| U | D:/GitHub/worktrees/mobile-ai-bank-ui-observation-1102 | 当前e1b446f，clean；新分支codex/jiuwen-closure70-ui-1103，源a62187c |
+| R | D:/GitHub/closures/r37-sp-runtime-1030 | 本阶段只读；不提前创建第四个外包工作树，不在主线R写外包测试 |
 
-实际是否已创建、起点和状态以本轮preparation-receipt.json为准，不能凭目录名或本表猜。若已建不重复建；任何已有目录都拒绝覆盖。W编译pin为0d3b5f9b1794386fe7473334a070e62187bd7d41，准备文档提交可在其上，不将文档HEAD当另一次制品构建。
+以上为核查快照，不代表已完成分支切换/基线更新。旧分支不得reset或覆盖；原作者的未提交文档先真实备份、diff及SHA，明确归属后由拥有者处理。不把旧dirty悄悄带进新包，不停未知进程。过程见《外包70旧工作区复用核对-1103》及更新后的外包提示词。本节取代旧的四新目录/worktree add安排；上轮preparation-receipt.json不改，仍只证明上轮未创建。
 
-私有缓存/输出为D:/GitHub/closures/r37-closure70-1103-cache；主线本轮D:/GitHub/closures/r37-halfpack-integration-1103是只读依赖来源，外包不得写。缓存真实复制后逐SHA核对，是否完成看准备回执，不凭mkdir宣称依赖就绪。新U依赖未安装时先按本包私有npm cache/lock初始化，不复用共享可写node_modules。
+W/S/U是三个不同Git仓库中的工作目录，不能合成一个分支；已有三处隔离可直接复用。R只有零星测试覆盖需求，不是当前三条功能链必须预备的第四套环境，进入M36独立单元再按实际需要判断。
 
-端口/服务/PID不是永久分配，先只读核当前owner、birth、启动路径、DB/data/profile和输入；不根据旧“空闲”或ready=200认领。新run目录create-only；拒绝按端口kill、清旧证据或kill未知PID。窗口要列所需服务/依赖/辅助进程、launcher参数、完整冻结/实际启动集合；共享窗口顺序使用，主线P02资金native与外包观测/P10不并发占同库/端口。
+新包输出/私仓放既有父目录D:/GitHub/closures/r37-observation-1102-cache下独立子区closure70-1103。旧依赖/旧原件保留；从合格只读来源真实复制后核SHA，不原地升级旧107闭包。现有UI依赖按lock/版本/实际路径核适用性，可复用时不无故重装。
+
+工作区复用不隔离端口/DB/全局配置；每次只读核owner/birth/路径/data/profile，按本轮资源表使用。新run仍create-only，只停本轮持有的Popen/PID+birth，不根据旧空闲快照操作，不删旧证据。主线资金native与外包窗口不并发占同库/端口。
 
 ## 4. 顺序、约定与停止点
 
