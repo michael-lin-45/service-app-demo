@@ -49,7 +49,7 @@ def freeze(demo, destination, libraries, baseline):
                 names = [n for n in archive.namelist()
                          if n.startswith("BOOT-INF/lib/" + artifact + "-") and n.endswith(".jar")
                          and not any(len(other)>len(artifact) and n.startswith("BOOT-INF/lib/"+other+"-")
-                                     for other,_ in LIBRARIES.values())]
+                                      for other in [*(name for name,_ in LIBRARIES.values()), 'agent-service-spec-ext'])]
                 if kind=="business_result" and role not in a1_roles:
                     if names:
                         raise ValueError("UNEXPECTED_BUSINESS_RESULT_ROLE_"+role)
