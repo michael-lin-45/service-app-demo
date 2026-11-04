@@ -166,7 +166,11 @@ public class WorkflowBankChatController {
                 if (root != null) root.setAttribute("input.turn.id", input.request().inputTurnId());
                 var result = executeRequest(message, input.request());
                 input.complete(result.summary()); // local durable commit precedes the terminal sent to the client
-                emit(emitter, event("CHUNK", result.intent(), result.summary(), null, null));
+                Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
+                if (!result.cards().isEmpty()) {
+                    chunk.put("cards", result.cards());
+                }
+                emit(emitter, chunk);
                 Map<String, Object> complete = event("COMPLETE", result.intent(), null, null, null);
                 complete.put("streamingComplete", true);
                 complete.put("terminal", true);
@@ -206,12 +210,13 @@ public class WorkflowBankChatController {
         return ResponseEntity.ok(emitter);
     }
 
-    private record Execution(String intent, String summary, String businessType) { }
+    private record Execution(String intent, String summary, String businessType, List<Map<String, Object>> cards) { }
 
     private Execution executeRequest(String message, WorkflowRequestContext request) throws Exception {
         if (agentHost != null) {
             var result = agentHost.execute(message, request);
-            return new Execution("workflow_readonly", result.summary(), "readonly_workflows");
+            return new Execution("workflow_readonly", result.summary(), "readonly_workflows",
+                    cardsFrom(result.runs().stream().map(run -> run.output() == null ? null : run.output().getResult()).toList()));
         }
         String planId = route(message);
         if (planId == null) throw new WorkflowAgentHost.Failure("OUT_OF_SCOPE");
@@ -219,7 +224,8 @@ public class WorkflowBankChatController {
         if (result.output() == null || result.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
             throw new WorkflowAgentHost.Failure("WORKFLOW_NOT_COMPLETED");
         }
-        return new Execution(planId, render(result), planId.equals(BankWorkflowPlans.WEALTH) ? "recommend_wealth" : "query_balance");
+        return new Execution(planId, render(result), planId.equals(BankWorkflowPlans.WEALTH) ? "recommend_wealth" : "query_balance",
+                cardsFrom(result.output() == null ? null : result.output().getResult()));
     }
 
     /** Fixed server-side routing; no client-supplied intent is honored. */
@@ -242,6 +248,10 @@ public class WorkflowBankChatController {
         String account = message.contains("信用卡") || message.contains("未登记") ? "UNSUPPORTED"
                 : message.contains("储蓄卡") ? "储蓄卡" : message.contains("工资卡") ? "工资卡" : "当前账户";
         return Map.of("account", account);
+    }
+
+    private static List<Map<String, Object>> cardsFrom(Object node) {
+        return WorkflowToolCards.from(node);
     }
 
     /** Human-readable summary built ONLY from the real workflow output values. */
