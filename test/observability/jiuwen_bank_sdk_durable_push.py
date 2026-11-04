@@ -16,6 +16,20 @@ MODULE = Path('demo/mobile-bank-jiuwen-java/adapter/business-result')
 SELECTORS = ('BankSdkConfirmationDeliveryTest', 'BankConfirmationShadowRestartTest',
              'BankCaptureContinuationOrderingTest', 'BankBusinessResultHttpVerticalTest',
              'BankRootStreamClosureProcessTest', 'BankConfirmationContractTest')
+ARCHIVE_V1 = 'ALL_ARTIFACTS_V1'
+ARCHIVE_V2 = 'BUSINESS_ARTIFACTS_V2'
+PROGRESS_KEY = 'openjiuwen.stream.progress.v1'
+
+
+def require_archive_ready(expected, ready):
+    require(ready.get('streamArchiveVersion') == expected, 'BANK_ARCHIVE_PROFILE_NOT_LOADED')
+
+
+def require_archive_terminal(version, task):
+    if version == ARCHIVE_V2:
+        require((task.get('metadata') or {}).get(PROGRESS_KEY) ==
+                dict(version='business-artifacts-v2', state='CLOSED'), 'BANK_ARCHIVE_TERMINAL_NOT_CLOSED')
+    return dict(taskId=task.get('id'), version=version, progress=(task.get('metadata') or {}).get(PROGRESS_KEY))
 
 
 def sha(raw): return hashlib.sha256(raw).hexdigest()
@@ -67,13 +81,14 @@ def assert_loaded(args, ready):
 
 class DurableNode(Node):
     """Only process deployment; inherited stop owns exactly this Popen."""
-    def __init__(self, folder, role, stage, port, leaf_port, root_port, relay_port, redis_port, java_args, module, java):
+    def __init__(self, folder, role, stage, port, leaf_port, root_port, relay_port, redis_port, java_args, module, java,
+                 stream_archive_version=ARCHIVE_V1):
         self.root, self.role, self.stage, self.port = folder, role, stage, port
         self.ready = folder / f'{role}-{stage}-ready.json'
         workspace = folder / role
         workspace.mkdir(exist_ok=True)
         config = folder / f'{role}-{stage}-config.json'
-        save(config, dict(durablePush=True, strictDelivery=True, role=role, port=port,
+        save(config, dict(durablePush=True, strictDelivery=True, streamArchiveVersion=stream_archive_version, role=role, port=port,
              leafPort=leaf_port, rootPort=root_port, relayPort=relay_port, redisPort=redis_port,
              enableEpoch='owned-bank-133', restored=stage >= 2, moneyEnabled=role == 'leaf',
              workspace=str(workspace), checkpoint=str(workspace/'core.db'),
@@ -266,8 +281,9 @@ def case(args, name, java_args, module):
         sid = 'durable-bank-'+uuid.uuid4().hex[:12]; report['sid'] = sid
         def node(role, stage, port):
             n = DurableNode(folder, role, stage, port, lp, rp, relay.port, server.port,
-                            java_args, module, args.java)
+                            java_args, module, args.java, args.stream_archive_version)
             nodes.append(n); report[f'{role}{stage}Ready'] = n.await_ready()
+            require_archive_ready(args.stream_archive_version, report[f'{role}{stage}Ready'])
             if hasattr(args, 'repository'):
                 report[f'{role}{stage}LoadedBindings'] = assert_loaded(args, report[f'{role}{stage}Ready'])
             return n
@@ -371,7 +387,10 @@ def case(args, name, java_args, module):
         require(strict_json(redis(server.port, 'GET', mk)) == consumed and
                 redis(server.port, 'KEYS', 'bank:money-execution:v1:*') == money_keys and redis(server.port, 'TTL', mk) == -1, 'BANK_MONEY_CHANGED')
         retained_event_payloads(original, frozen_event_payloads(folder/'root/outbox.db', sid), 1)
-        report.update(status='PASS', money=consumed, finalRootTask=raw_task(server.port, rt), finalLeafTask=raw_task(server.port, lt))
+        root_after, leaf_after = raw_task(server.port, rt), raw_task(server.port, lt)
+        report['archiveTerminals'] = dict(root=require_archive_terminal(args.stream_archive_version, root_after),
+                leaf=require_archive_terminal(args.stream_archive_version, leaf_after))
+        report.update(status='PASS', money=consumed, finalRootTask=root_after, finalLeafTask=leaf_after)
     except BaseException as error:
         failure = error; report.update(status='FAIL', error=str(error), errorType=type(error).__name__)
         # Observe originals before stopping this case's own processes; never dispatch a callback here.
@@ -461,6 +480,7 @@ def main():
     for k in ('runtime', 'solution', 'core', 'repository', 'java', 'maven', 'redis', 'evidence'):
         p.add_argument('--'+k, type=Path, required=True)
     p.add_argument('--cases', choices=['all'], default='all')
+    p.add_argument('--stream-archive-version', choices=[ARCHIVE_V1, ARCHIVE_V2], default=ARCHIVE_V1)
     args = p.parse_args()
     for k in ('runtime', 'solution', 'core', 'repository', 'java', 'maven', 'redis'):
         require(getattr(args, k).exists(), 'BANK_INPUT_'+k)
