@@ -59,6 +59,7 @@ def agent_properties(profile, ports, role):
     target = {'local': domain(role), 'pairs': pairs, 'key-environment-by-reference-and-id': key_env,
               'active-key-id-by-reference': active, 'credential-environment-by-reference': credentials}
     return {'openjiuwen': {'service': {'a2a': {
+        'callback-allowed-hosts': ['127.0.0.1'],
         'terminal-delivery': {'enabled': True, 'system-key': SYSTEM, 'agent-id': AGENTS[role],
                               'owner': OWNER, 'profile': 'ROOT' if role == 'intent' else 'SDK_ONLY',
                               'timeout-millis': 5000, 'recovery': {'enabled': True}},
@@ -101,7 +102,8 @@ def validate_collector_configuration(config, ports):
 def prepare_agent_environment(profile, ports, role, command, environment):
     properties = agent_properties(profile, ports, role)
     normalize = lambda name: ''.join(c.lower() for c in name if c.isalnum())
-    prefixes = ('openjiuwenservicea2adurablepush', 'openjiuwenservicea2aterminaldelivery')
+    prefixes = ('openjiuwenservicea2adurablepush', 'openjiuwenservicea2aterminaldelivery',
+                'openjiuwenservicea2acallbackallowedhosts')
     if any(normalize(key) == 'springapplicationjson' for key in environment):
         raise RuntimeError('DURABLE_APPLICATION_JSON_CONFLICT')
     for arg in command:
