@@ -24,7 +24,8 @@ def endpoint_digest(ports):
     return hashlib.sha256(json.dumps(ports, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
-def public_profile(ports, epoch, stream_archive_version=None, input_source_mode=None, diagnostic_budget_millis=None):
+def public_profile(ports, epoch, stream_archive_version=None, input_source_mode=None, diagnostic_budget_millis=None,
+                   restricted_recovery_version=None):
     if not isinstance(epoch, str) or not re.fullmatch('[0-9a-f]{64}', epoch):
         raise RuntimeError('DURABLE_ENABLE_EPOCH_INVALID')
     profile = {'schema': 1, 'profileId': 'jiuwen-p02-137-no-money', 'systemKey': SYSTEM,
@@ -43,6 +44,11 @@ def public_profile(ports, epoch, stream_archive_version=None, input_source_mode=
             raise RuntimeError('DURABLE_INPUT_SOURCE_PROFILE_INVALID')
         profile.update(schema=3, profileId='jiuwen-p02-141-no-money', realm='jiuwen-p02-141',
                        inputSourceMode=input_source_mode, diagnosticBudgetMillis=diagnostic_budget_millis)
+    if restricted_recovery_version is not None:
+        if restricted_recovery_version != 'BANK_PREPARED_V1' or profile['schema'] != 3:
+            raise RuntimeError('DURABLE_RESTRICTED_RECOVERY_PROFILE_INVALID')
+        profile.update(schema=4, profileId='jiuwen-p02-142-restricted-transfer', realm='jiuwen-p02-142',
+                       restrictedRecoveryVersion=restricted_recovery_version)
     return profile
 
 
@@ -51,7 +57,8 @@ def agent_properties(profile, ports, role):
             or type(profile.get('schema')) is not int
             or type(profile.get('terminalBudgetMillis')) is not int
             or profile != public_profile(ports, profile.get('enableEpoch'), profile.get('streamArchiveVersion'),
-                                         profile.get('inputSourceMode'), profile.get('diagnosticBudgetMillis'))):
+                                         profile.get('inputSourceMode'), profile.get('diagnosticBudgetMillis'),
+                                         profile.get('restrictedRecoveryVersion'))):
         raise RuntimeError('DURABLE_PROFILE_INVALID')
 
     def domain(agent_role):
@@ -60,14 +67,16 @@ def agent_properties(profile, ports, role):
 
     pairs, key_env, active, credentials = [], {}, {}, {}
     for leaf in (ROLES[1:] if role == 'intent' else (role,)):
-        prefix = {1: 'JIUWEN_PUSH_137_', 2: 'JIUWEN_PUSH_139_', 3: 'JIUWEN_PUSH_141_'}[profile['schema']] + leaf.upper().replace('-', '_')
+        prefix = {1: 'JIUWEN_PUSH_137_', 2: 'JIUWEN_PUSH_139_', 3: 'JIUWEN_PUSH_141_',
+                  4: 'JIUWEN_PUSH_142_'}[profile['schema']] + leaf.upper().replace('-', '_')
         request, receipt, credential = (leaf + '-' + suffix for suffix in ('request', 'receipt', 'authorization'))
         for reference, suffix in ((request, 'REQUEST'), (receipt, 'RECEIPT')):
             key_env[reference] = {'k1': prefix + '_' + suffix + '_K1'}
             active[reference] = 'k1'
         credentials[credential] = prefix + '_AUTHORIZATION'
         peer = {'realm': profile['realm'], 'agent': AGENTS['intent'], 'route-id': leaf + '-to-intent',
-                'config-version': {1: 'p137-v1', 2: 'p139-v2', 3: 'p141-source-v2'}[profile['schema']],
+                'config-version': {1: 'p137-v1', 2: 'p139-v2', 3: 'p141-source-v2',
+                                   4: 'p142-restricted-v1'}[profile['schema']],
                 'callback-uri': 'http://127.0.0.1:' + str(ports['intent']) + '/a2a/push-notifications/callback',
                 'credential-ref': credential, 'request-key-ref': request, 'receipt-key-ref': receipt}
         pairs.append({'sender': domain(leaf), 'receiver': peer, 'protocol': 1})
@@ -85,10 +94,17 @@ def agent_properties(profile, ports, role):
     }}}}
     if profile['schema'] >= 2:
         result['openjiuwen']['service']['a2a']['stream-archive-version'] = profile['streamArchiveVersion']
-    if profile['schema'] == 3 and role == 'intent':
+    if profile['schema'] >= 3 and role == 'intent':
         result['openjiuwen']['service']['otel'] = {'session-events': {'input-turns': {
             'source-mode': profile['inputSourceMode'],
             'diagnostic-budget': str(profile['diagnosticBudgetMillis']) + 'ms'}}}
+    if profile['schema'] == 4:
+        enabled = role == 'intent'
+        result['bank'] = {'restricted-recovery': {'enabled': enabled}}
+        original_wait = {'enabled': enabled}
+        if enabled:
+            original_wait.update({'system-key': SYSTEM, 'producer': OWNER})
+        result['openjiuwen']['service']['a2a']['original-wait'] = original_wait
     return result
 
 
@@ -127,7 +143,8 @@ def prepare_agent_environment(profile, ports, role, command, environment):
     prefixes = ('openjiuwenservicea2adurablepush', 'openjiuwenservicea2aterminaldelivery',
                 'openjiuwenservicea2acallbackallowedhosts', 'openjiuwenservicea2astreamarchiveversion',
                 'openjiuwenserviceotelsessioneventsinputturnssourcemode',
-                'openjiuwenserviceotelsessioneventsinputturnsdiagnosticbudget')
+                 'openjiuwenserviceotelsessioneventsinputturnsdiagnosticbudget',
+                 'bankrestrictedrecovery', 'openjiuwenservicea2aoriginalwait')
     if any(normalize(key) == 'springapplicationjson' for key in environment):
         raise RuntimeError('DURABLE_APPLICATION_JSON_CONFLICT')
     for arg in command:
