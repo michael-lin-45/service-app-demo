@@ -24,41 +24,47 @@ def endpoint_digest(ports):
     return hashlib.sha256(json.dumps(ports, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
-def public_profile(ports, epoch):
+def public_profile(ports, epoch, stream_archive_version=None):
     if not isinstance(epoch, str) or not re.fullmatch('[0-9a-f]{64}', epoch):
         raise RuntimeError('DURABLE_ENABLE_EPOCH_INVALID')
-    return {'schema': 1, 'profileId': 'jiuwen-p02-137-no-money', 'systemKey': SYSTEM,
+    profile = {'schema': 1, 'profileId': 'jiuwen-p02-137-no-money', 'systemKey': SYSTEM,
             'owner': OWNER, 'realm': REALM, 'enableEpoch': epoch, 'terminalBudgetMillis': 5000,
             'endpointProfileSha256': endpoint_digest(ports)}
+    if stream_archive_version is not None:
+        if stream_archive_version != 'BUSINESS_ARTIFACTS_V2':
+            raise RuntimeError('DURABLE_ARCHIVE_VERSION_INVALID')
+        profile.update(schema=2, profileId='jiuwen-p02-139-no-money', realm='jiuwen-p02-139',
+                       streamArchiveVersion=stream_archive_version)
+    return profile
 
 
 def agent_properties(profile, ports, role):
     if (not isinstance(profile, dict) or role not in ROLES
             or type(profile.get('schema')) is not int
             or type(profile.get('terminalBudgetMillis')) is not int
-            or profile != public_profile(ports, profile.get('enableEpoch'))):
+            or profile != public_profile(ports, profile.get('enableEpoch'), profile.get('streamArchiveVersion'))):
         raise RuntimeError('DURABLE_PROFILE_INVALID')
 
     def domain(agent_role):
-        return {'realm': REALM, 'system': SYSTEM, 'agent': AGENTS[agent_role],
+        return {'realm': profile['realm'], 'system': SYSTEM, 'agent': AGENTS[agent_role],
                 'owner': OWNER, 'enable-epoch': profile['enableEpoch']}
 
     pairs, key_env, active, credentials = [], {}, {}, {}
     for leaf in (ROLES[1:] if role == 'intent' else (role,)):
-        prefix = 'JIUWEN_PUSH_137_' + leaf.upper().replace('-', '_')
+        prefix = ('JIUWEN_PUSH_139_' if profile['schema'] == 2 else 'JIUWEN_PUSH_137_') + leaf.upper().replace('-', '_')
         request, receipt, credential = (leaf + '-' + suffix for suffix in ('request', 'receipt', 'authorization'))
         for reference, suffix in ((request, 'REQUEST'), (receipt, 'RECEIPT')):
             key_env[reference] = {'k1': prefix + '_' + suffix + '_K1'}
             active[reference] = 'k1'
         credentials[credential] = prefix + '_AUTHORIZATION'
-        peer = {'realm': REALM, 'agent': AGENTS['intent'], 'route-id': leaf + '-to-intent',
-                'config-version': 'p137-v1',
+        peer = {'realm': profile['realm'], 'agent': AGENTS['intent'], 'route-id': leaf + '-to-intent',
+                'config-version': 'p139-v2' if profile['schema'] == 2 else 'p137-v1',
                 'callback-uri': 'http://127.0.0.1:' + str(ports['intent']) + '/a2a/push-notifications/callback',
                 'credential-ref': credential, 'request-key-ref': request, 'receipt-key-ref': receipt}
         pairs.append({'sender': domain(leaf), 'receiver': peer, 'protocol': 1})
     target = {'local': domain(role), 'pairs': pairs, 'key-environment-by-reference-and-id': key_env,
               'active-key-id-by-reference': active, 'credential-environment-by-reference': credentials}
-    return {'openjiuwen': {'service': {'a2a': {
+    result = {'openjiuwen': {'service': {'a2a': {
         'callback-allowed-hosts': ['127.0.0.1'],
         'terminal-delivery': {'enabled': True, 'system-key': SYSTEM, 'agent-id': AGENTS[role],
                               'owner': OWNER, 'profile': 'ROOT' if role == 'intent' else 'SDK_ONLY',
@@ -68,6 +74,9 @@ def agent_properties(profile, ports, role):
                          'require-callback': role != 'intent',
                          'deployment': {'enabled': True, 'targets': [target]}}
     }}}}
+    if profile['schema'] == 2:
+        result['openjiuwen']['service']['a2a']['stream-archive-version'] = profile['streamArchiveVersion']
+    return result
 
 
 def required_environment(profile, ports, role):
@@ -103,7 +112,7 @@ def prepare_agent_environment(profile, ports, role, command, environment):
     properties = agent_properties(profile, ports, role)
     normalize = lambda name: ''.join(c.lower() for c in name if c.isalnum())
     prefixes = ('openjiuwenservicea2adurablepush', 'openjiuwenservicea2aterminaldelivery',
-                'openjiuwenservicea2acallbackallowedhosts')
+                'openjiuwenservicea2acallbackallowedhosts', 'openjiuwenservicea2astreamarchiveversion')
     if any(normalize(key) == 'springapplicationjson' for key in environment):
         raise RuntimeError('DURABLE_APPLICATION_JSON_CONFLICT')
     for arg in command:

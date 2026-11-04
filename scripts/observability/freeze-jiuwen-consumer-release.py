@@ -11,6 +11,8 @@ import zipfile
 ROLES = ("intent", "balance", "transfer", "wealth-advisor", "wealth-purchase", "general-assistant")
 A1_ROLES = frozenset(("intent", "balance", "transfer", "wealth-purchase"))
 LIBRARIES = {"core": ("agent-core-java", "0.1.17-obs-bank-consumer-1"),
+             "spec": ("agent-service-spec", "0.1.3"),
+             "common": ("agent-service-adapters-common", "0.1.3"),
              "app": ("agent-service-app", "0.1.3"),
              "ext": ("agent-service-adapters-agentcore-ext", "0.1.2"),
              "agentcore": ("agent-service-adapters-agentcore", "0.1.3"),
