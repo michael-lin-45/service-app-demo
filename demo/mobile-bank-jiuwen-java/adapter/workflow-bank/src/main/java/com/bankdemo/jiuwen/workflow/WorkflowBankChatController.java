@@ -43,6 +43,7 @@ public class WorkflowBankChatController {
     private final String executionMode;
     private final WorkflowAgentHost agentHost;
     private final double traceSampleRate;
+    private final P05EvidenceJournal p05Journal;
     private final java.util.concurrent.ThreadPoolExecutor workers = new java.util.concurrent.ThreadPoolExecutor(
             2, 2, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(32),
             task -> { var thread = new Thread(task, "workflow-bank-chat"); thread.setDaemon(true); return thread; },
@@ -59,7 +60,8 @@ public class WorkflowBankChatController {
             @Value("${workflow.bank.execution-mode:deterministic}") String executionMode,
             @Value("${workflow.bank.model.api-base:${MODEL_API_BASE:}}") String modelApiBase,
             @Value("${workflow.bank.model.api-key:${MODEL_API_KEY:}}") String modelApiKey,
-            @Value("${workflow.bank.model.name:${MODEL_NAME:qwen3.7-flash-2026-07-15}}") String modelName) throws Exception {
+            @Value("${workflow.bank.model.name:${MODEL_NAME:sensenova-6.8-flash-lite}}") String modelName,
+            @Value("${workflow.bank.p05-evidence-dir:}") String p05EvidenceDirectory) throws Exception {
         this.executionMode = executionMode == null ? "" : executionMode.trim().toLowerCase(java.util.Locale.ROOT);
         this.traceSampleRate = traceSampleRate;
         if (!java.util.Set.of("agent", "deterministic").contains(this.executionMode)) throw new IllegalArgumentException("WORKFLOW_EXECUTION_MODE_INVALID");
@@ -102,6 +104,9 @@ public class WorkflowBankChatController {
         this.agentHost = createdHost;
         this.inputFactory = sessionOutbox == null ? null : new InputTurnBoundaryFactory(WorkflowBankApplication.PRODUCER,
                 sessionOutbox, java.time.Clock.systemUTC());
+        this.p05Journal = p05EvidenceDirectory == null || p05EvidenceDirectory.isBlank()
+                ? P05EvidenceJournal.disabled()
+                : P05EvidenceJournal.of(java.nio.file.Path.of(p05EvidenceDirectory));
     }
 
     private final ObservedGraphTracer graphTracer;
@@ -154,33 +159,47 @@ public class WorkflowBankChatController {
         if (message.isBlank() || message.length() > 4096 || sid.length() > 128 || sid.chars().anyMatch(Character::isISOControl)) {
             return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", "INPUT_INVALID"));
         }
+        String requestId = java.util.UUID.randomUUID().toString();
         SseEmitter emitter = new SseEmitter(executionMode.equals("agent") ? 180_000L : 60_000L);
         Runnable worker = () -> {
             WorkflowInputBoundary input = null;
             var root = graphTracer == null ? null : graphTracer.inputSpan(sid);
+            boolean traceSampled = root != null && root.getSpanContext().isSampled();
+            String traceId = traceSampled ? root.getSpanContext().getTraceId() : null;
+            // 五个身份键：turn 由服务端签发，attempt 只在真实重试方下发时存在；缺省即缺省。
+            P05WireIdentity identity = P05WireIdentity.of(sid, null, requestId, traceId, null, traceSampled);
+            java.util.concurrent.atomic.AtomicInteger eventSeq = new java.util.concurrent.atomic.AtomicInteger();
             try {
                 var observation = root == null ? io.opentelemetry.context.Context.root()
                         : io.opentelemetry.context.Context.root().with(root);
                 input = WorkflowInputBoundary.open(inputFactory, WorkflowBankApplication.SYSTEM_KEY,
                         WorkflowBankApplication.PRODUCER, sid, message, observation);
+                identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
+                        traceId, null, traceSampled);
                 if (root != null) root.setAttribute("input.turn.id", input.request().inputTurnId());
                 var result = executeRequest(message, input.request());
+                long rootDecisionAtMs = System.currentTimeMillis();
                 input.complete(result.summary()); // local durable commit precedes the terminal sent to the client
                 Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
                 if (!result.cards().isEmpty()) {
                     chunk.put("cards", result.cards());
                 }
-                emit(emitter, chunk);
+                emit(emitter, identity.attach(chunk, eventSeq.incrementAndGet()));
                 Map<String, Object> complete = event("COMPLETE", result.intent(), null, null, null);
                 complete.put("streamingComplete", true);
                 complete.put("terminal", true);
                 complete.put("outcome", "completed");
                 complete.put("businessType", result.businessType());
-                emit(emitter, complete);
+                long gatewayWriteAtMs = System.currentTimeMillis();
+                emit(emitter, identity.attach(complete, eventSeq.incrementAndGet()));
+                p05Journal.recordTurn(new P05EvidenceJournal.Turn(sid, identity.turnId(), requestId,
+                        traceId, null, "completed", rootDecisionAtMs, gatewayWriteAtMs, null));
                 if (root != null) root.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
                 emitter.send(SseEmitter.event().data("[DONE]"));
                 emitter.complete();
             } catch (Exception failure) {
+                long rootDecisionAtMs = System.currentTimeMillis();
+                boolean settled = input != null;
                 if (input != null) {
                     try { input.fail(); }
                     catch (RuntimeException persistenceFailure) {
@@ -193,7 +212,12 @@ public class WorkflowBankChatController {
                     Map<String, Object> failureEvent = event("ERROR", null, null, null, code);
                     failureEvent.put("errorMessage", "OUT_OF_SCOPE".equals(code)
                             ? "该能力不在只读 Workflow 模式范围内（仅支持余额查询与理财推荐）" : "工作流执行失败，请稍后重试");
-                    emit(emitter, failureEvent);
+                    long gatewayWriteAtMs = System.currentTimeMillis();
+                    emit(emitter, identity.attach(failureEvent, eventSeq.incrementAndGet()));
+                    if (settled) {
+                        p05Journal.recordTurn(new P05EvidenceJournal.Turn(sid, identity.turnId(), requestId,
+                                traceId, null, "failed", rootDecisionAtMs, gatewayWriteAtMs, null));
+                    }
                     emitter.send(SseEmitter.event().data("[DONE]"));
                     emitter.complete();
                 } catch (Exception ignored) {
