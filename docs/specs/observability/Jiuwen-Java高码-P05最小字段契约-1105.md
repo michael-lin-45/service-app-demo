@@ -37,9 +37,17 @@
 | `trace_id` | OpenTelemetry 观测边界（`root` span context） | 每个 SSE 事件与三处证据文件 | SSE 事件 `trace_id`，存入 `ChatMessage.traceId` | `missing_key` → `UNDECIDED` |
 | `attempt_id` | **新增**：模型/agent attempt 边界生成的稳定 attempt 标识，首次为 `a1`，fallback 递增；同一 attempt 内不变 | 每个 SSE 事件与三处证据文件 | SSE 事件 `attempt_id`，存入 `ChatMessage.attemptId` | `missing_key` → `UNDECIDED` |
 | `trace_sampled` | 观测边界（随 `trace_id`） | 每个 SSE 事件与三处证据文件 | SSE 事件 `trace_sampled` | 缺失按 `missing_source`；不得用 `trace_id` 非空推断已采样 |
-| `event_seq` | gateway 写出边界，单调递增 | 仅 `gateway_write` 记录 | 不需要 UI 消费 | 缺失按 `missing_source`，不按时间排序 |
+| `event_seq` | gateway 写出边界生成，**按请求**单调递增（一次请求一份计数器，fallback 不重置） | 每个 SSE 事件体与 `gateway_write` | SSE 事件 `event_seq`；UI **去重前**核验并原样记录 | 缺失按 `missing_source`；有值按请求作用域校验，重复/倒序记 `event_seq_duplicate` / `event_seq_regressed`（`UNDECIDED`） |
 
 `trace_id` 若本轮没有采样，允许写 `null` 并同时写 `trace_sampled=false`；这会被判 `missing_key/UNDECIDED`，不得伪造 trace 字符串。
+
+### 2.1 `event_seq` 的计数作用域与采集纪律
+
+- **计数作用域是请求，不是全局序列，也不是 attempt**：分组键为四个父键 `session_id` + `turn_id` + `request_id` + `trace_id`；同一请求 fallback 换 attempt 后序号继续递增，不重置。
+- **先分组后校验**：不得先按 `event_seq` 排序再宣称单调。同一份快照里两个独立请求各自 `1→2` 时，全局序列 `1→2→1→2` 是正常形态，不得判 `event_seq_regressed`。
+- **UI 消费序号**：`bindP05Event` 在按身份签名去重**之前**读 `lastSeq` 核验；`event_seq <= 上一条` 时保留原始异常记录，不被 `arrivals` / `renders` 去重集合吞掉。采集记录原样带 `eventSeq`，由 `ui_snapshot_to_events()` 原样映射为 `event_seq`。
+- **同事件跨层同号是正常形态**：一个 SSE 事件会同时产出 `ui_arrival` 与 `ui_render` 两条记录，二者 `event_seq` 相同；跨层校验只查倒序，不把同号判 `event_seq_duplicate`。`event_seq_duplicate` 只在**同层**重复时成立。
+- **异常只记原始序列**：所有序号异常（同层重复/倒序、跨层倒序）都保留原始采集顺序与原始 `event_seq`，判 `UNDECIDED`，不重排、不去重后再判。
 
 ## 3. 三处证据写入点
 
@@ -73,7 +81,7 @@
 | `data-trace-id` | 同上 | UI 消息组件 owner | 与 SSE `trace_id` 比对 | 缺失按 `missing_key` |
 | `data-attempt-id` | 同上 | UI 消息组件 owner | 与终态 attempt 比对，fallback 时取成功 attempt | 缺失按 `missing_key` |
 
-`data-turn-id` 只取服务端签发的 `ChatMessage.turnId`；缺它时只用 `data-message-id=<本地消息 id>` 作页面定位，并标记 `turnBinding='locator'`，**不得把本地 ID 写进 `data-turn-id`**。`data-request-id` / `data-trace-id` / `data-attempt-id` 取 SSE 落到 `ChatMessage` 的同名字段。渲染记录必须在**真实 DOM 节点存在且拿到绘制证据（rAF 双回调）后**写 `rendered_at`；`document.hidden` 期间不得计 `rendered`，只有到达没有 DOM 节点不得写成完成。
+`data-turn-id` 只取服务端签发的 `ChatMessage.turnId`；缺它时只用 `data-message-id=<本地消息 id>` 作页面定位，并标记 `turnBinding='locator'`，**不得把本地 ID 写进 `data-turn-id`**。`data-request-id` / `data-trace-id` / `data-attempt-id` 取 SSE 落到 `ChatMessage` 的同名字段。渲染记录必须在**真实 DOM 节点存在且拿到绘制证据（rAF 双回调）后**写 `rendered_at`；`document.hidden` 期间不得计 `rendered`（`rendered=false`，`unrenderedReason='page_hidden'`），只有到达没有 DOM 节点不得写成完成。
 
 UI 原生记录使用 camelCase 身份与 `sse_received_at` / `rendered_at`；求值器读 snake_case 身份与 `*_at_ms`。两者之间只有**一个转换入口**：`ui_snapshot_to_events()`（`test/observability/p05_timeline.py`），调用方通过 `evaluate_run(..., ui_snapshot=...)` 消费，禁止另写第二份映射。
 
