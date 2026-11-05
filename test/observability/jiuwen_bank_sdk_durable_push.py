@@ -82,7 +82,7 @@ def assert_loaded(args, ready):
 class DurableNode(Node):
     """Only process deployment; inherited stop owns exactly this Popen."""
     def __init__(self, folder, role, stage, port, leaf_port, root_port, relay_port, redis_port, java_args, module, java,
-                 stream_archive_version=ARCHIVE_V1, pending_projection=False):
+                 stream_archive_version=ARCHIVE_V1, pending_projection=False, decisions=False):
         self.root, self.role, self.stage, self.port = folder, role, stage, port
         self.ready = folder / f'{role}-{stage}-ready.json'
         workspace = folder / role
@@ -90,7 +90,7 @@ class DurableNode(Node):
         config = folder / f'{role}-{stage}-config.json'
         save(config, dict(durablePush=True, strictDelivery=True, streamArchiveVersion=stream_archive_version, role=role, port=port,
              leafPort=leaf_port, rootPort=root_port, relayPort=relay_port, redisPort=redis_port,
-             enableEpoch='owned-bank-133', restored=stage >= 2, moneyEnabled=role == 'leaf', pendingProjection=pending_projection,
+             enableEpoch='owned-bank-133', restored=stage >= 2, moneyEnabled=role == 'leaf', pendingProjection=pending_projection, decisions=decisions,
              workspace=str(workspace), checkpoint=str(workspace/'core.db'),
              outbox=str(workspace/'outbox.db'), ready=str(self.ready),
              identities=str(folder/'identities.json'), counter=str(folder/'body.jsonl')))
@@ -268,6 +268,18 @@ def receipts(port):
     return rows
 
 
+def submit_owned_decision(port, view, choice, request_id):
+    """Test fixture calls production Java admission. This is not a C11 public credential test."""
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=20)
+    try:
+        body = json.dumps(dict(projection=view, choice=choice)).encode()
+        connection.request('POST', '/owned/decisions', body, {'Content-Type': 'application/json', 'X-Owned-Probe-Id': request_id})
+        reply = connection.getresponse()
+        return dict(status=reply.status, payload=strict_json(reply.read()))
+    finally:
+        connection.close()
+
+
 def case(args, name, java_args, module):
     folder = args.evidence/name; folder.mkdir()
     nodes = []; relay = server = None
@@ -283,11 +295,13 @@ def case(args, name, java_args, module):
         def node(role, stage, port):
             stage = max(stage, stages.get(role, 0)+1); stages[role] = stage
             n = DurableNode(folder, role, stage, port, lp, rp, relay.port, server.port,
-                            java_args, module, args.java, args.stream_archive_version, getattr(args, 'pending_projection', False))
+                            java_args, module, args.java, args.stream_archive_version, getattr(args, 'pending_projection', False), getattr(args, 'decisions', False))
             nodes.append(n); report[f'{role}{stage}Ready'] = n.await_ready()
             require_archive_ready(args.stream_archive_version, report[f'{role}{stage}Ready'])
             require(report[f'{role}{stage}Ready'].get('pendingProjectionEnabled') ==
                     (role == 'leaf' and getattr(args, 'pending_projection', False)), 'BANK_PENDING_PROFILE_NOT_LOADED')
+            require(report[f'{role}{stage}Ready'].get('decisionsEnabled') ==
+                    (role == 'leaf' and getattr(args, 'decisions', False)), 'BANK_DECISION_PROFILE_NOT_LOADED')
             if hasattr(args, 'repository'):
                 report[f'{role}{stage}LoadedBindings'] = assert_loaded(args, report[f'{role}{stage}Ready'])
             return n
@@ -333,6 +347,21 @@ def case(args, name, java_args, module):
                 report['pendingProjectionCold'] = pending_view()
                 require(report['pendingProjectionCold'] == initial_projection, 'BANK_PENDING_COLD_IDENTITY_CHANGED')
         require(not any(r['event'] in ('BODY_ENTER', 'BODY_RETURN') for r in body_records(folder)), 'BANK_PREMATURE_BODY')
+        if getattr(args, 'decisions', False):
+            view = initial_projection['view']
+            report['decisionAdmission'] = submit_owned_decision(lp, view, 'CONFIRM', uuid.uuid4().hex)
+            admission = report['decisionAdmission']
+            require(admission['status'] == 200 and admission['payload']['replayed'] is False and
+                    admission['payload']['receipt']['state'] == 'ACCEPTED', 'BANK_DECISION_NOT_PERSISTED')
+            changed_view = dict(view, projectionVersion=2)
+            report['decisionVersionReplay'] = submit_owned_decision(lp, changed_view, 'CONFIRM', uuid.uuid4().hex)
+            replay = report['decisionVersionReplay']
+            require(replay['status'] == 200 and replay['payload']['replayed'] is True and
+                    replay['payload']['receipt'] == admission['payload']['receipt'], 'BANK_DECISION_REPLAY_REFRESHED')
+            report['decisionConflict'] = submit_owned_decision(lp, view, 'CANCEL', uuid.uuid4().hex)
+            require(report['decisionConflict']['status'] == 409, 'BANK_DECISION_CONFLICT_ALLOWED')
+            require(strict_json(redis(server.port, 'GET', mk)) == prepared, 'BANK_ADMISSION_CONSUMED_MONEY')
+            report['decisionExecutingPid'] = leaf.process.pid
         confirmation = dict(jsonrpc='2.0', id=uuid.uuid4().hex, method='SendMessage', params=dict(
             message=dict(role='ROLE_USER', taskId=rt, contextId=sid, messageId=uuid.uuid4().hex,
                          parts=[dict(kind='text', text='确认')]), configuration=dict(returnImmediately=False)))
@@ -426,6 +455,25 @@ def case(args, name, java_args, module):
         root_after, leaf_after = raw_task(server.port, rt), raw_task(server.port, lt)
         report['archiveTerminals'] = dict(root=require_archive_terminal(args.stream_archive_version, root_after),
                 leaf=require_archive_terminal(args.stream_archive_version, leaf_after))
+        if getattr(args, 'decisions', False):
+            rows = redis(server.port, 'KEYS', 'bank:transfer-decision:v1:*')
+            executions = redis(server.port, 'KEYS', 'bank:transfer-decision-execution:v1:*')
+            require(len(rows) == len(executions) == 1, 'BANK_DECISION_IDENTITY_COUNT')
+            decision_raw = redis(server.port, 'GET', rows[0].decode())
+            execution = strict_json(redis(server.port, 'GET', executions[0].decode()))
+            report['persistedDecision'] = strict_json(decision_raw)
+            report['persistedDecisionExecution'] = execution
+            require(execution['pid'] == report['decisionExecutingPid'] and execution['fence'] == 1 and
+                    execution['state'] == 'CONSUMED_UNRESOLVED' and execution['choice'] == 'CONFIRM' and
+                    execution['claimId'] == consumed['owner'], 'BANK_ORIGINAL_MONEY_CLAIM_NOT_BOUND')
+            report['decisionResolvedReplay'] = submit_owned_decision(lp, view, 'CONFIRM', uuid.uuid4().hex)
+            replay = report['decisionResolvedReplay']
+            require(replay['status'] == 200 and replay['payload']['replayed'] is True and
+                    replay['payload']['receipt'] == admission['payload']['receipt'] and
+                    redis(server.port, 'GET', rows[0].decode()) == decision_raw, 'BANK_RESOLVED_REPLAY_CHANGED')
+            require(redis(server.port, 'TTL', rows[0].decode()) == redis(server.port, 'TTL', executions[0].decode()) == -1,
+                    'BANK_DECISION_TTL')
+            body_once(folder)
         report.update(status='PASS', money=consumed, finalRootTask=root_after, finalLeafTask=leaf_after)
     except BaseException as error:
         failure = error; report.update(status='FAIL', error=str(error), errorType=type(error).__name__)
@@ -518,7 +566,9 @@ def main():
     p.add_argument('--cases', choices=['all'], default='all')
     p.add_argument('--stream-archive-version', choices=[ARCHIVE_V1, ARCHIVE_V2], default=ARCHIVE_V1)
     p.add_argument('--pending-projection', action='store_true', help='Explicit new bank pending projection capability; owned fixture only.')
+    p.add_argument('--decisions', action='store_true', help='Explicit C13 Java admission and original claim; C11 owned fixture only.')
     args = p.parse_args()
+    require(not args.decisions or args.pending_projection, 'BANK_DECISIONS_REQUIRE_PROJECTION')
     for k in ('runtime', 'solution', 'core', 'repository', 'java', 'maven', 'redis'):
         require(getattr(args, k).exists(), 'BANK_INPUT_'+k)
     args.module = Path(__file__).resolve().parents[2]/MODULE
