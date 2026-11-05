@@ -178,50 +178,64 @@ public class WorkflowBankChatController {
                         traceId, null, traceSampled);
                 if (root != null) root.setAttribute("input.turn.id", input.request().inputTurnId());
                 var result = executeRequest(message, input.request());
-                long rootDecisionAtMs = System.currentTimeMillis();
-                input.complete(result.summary()); // local durable commit precedes the terminal sent to the client
-                Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
-                if (!result.cards().isEmpty()) {
-                    chunk.put("cards", result.cards());
+                P05WireIdentity wire = identity;
+                // 顺序：持久结算拿回执 → 采裁定时间 → 写出终态 → 采写出时间。
+                var delivery = P05RootDelivery.deliver(input::settleDurably,
+                        WorkflowInputBoundary.completed(sid, result.summary()),
+                        () -> {
+                            Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
+                            if (!result.cards().isEmpty()) {
+                                chunk.put("cards", result.cards());
+                            }
+                            emit(emitter, wire.attach(chunk, eventSeq.incrementAndGet()));
+                            Map<String, Object> complete = event("COMPLETE", result.intent(), null, null, null);
+                            complete.put("streamingComplete", true);
+                            complete.put("terminal", true);
+                            complete.put("outcome", "completed");
+                            complete.put("businessType", result.businessType());
+                            emit(emitter, wire.attach(complete, eventSeq.incrementAndGet()));
+                            emitter.send(SseEmitter.event().data("[DONE]"));
+                            emitter.complete();
+                        });
+                P05RootDelivery.record(p05Journal,
+                        journalTurn(wire, sid, requestId, traceId, "completed"), delivery);
+                if (root != null) {
+                    root.setStatus(delivery.stage() == P05RootDelivery.Stage.DELIVERED
+                            ? io.opentelemetry.api.trace.StatusCode.OK
+                            : io.opentelemetry.api.trace.StatusCode.ERROR);
                 }
-                emit(emitter, identity.attach(chunk, eventSeq.incrementAndGet()));
-                Map<String, Object> complete = event("COMPLETE", result.intent(), null, null, null);
-                complete.put("streamingComplete", true);
-                complete.put("terminal", true);
-                complete.put("outcome", "completed");
-                complete.put("businessType", result.businessType());
-                long gatewayWriteAtMs = System.currentTimeMillis();
-                emit(emitter, identity.attach(complete, eventSeq.incrementAndGet()));
-                p05Journal.recordTurn(new P05EvidenceJournal.Turn(sid, identity.turnId(), requestId,
-                        traceId, null, "completed", rootDecisionAtMs, gatewayWriteAtMs, null));
-                if (root != null) root.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
-                emitter.send(SseEmitter.event().data("[DONE]"));
-                emitter.complete();
+                if (delivery.transportFailure() != null) {
+                    emitter.completeWithError(delivery.transportFailure());
+                }
             } catch (Exception failure) {
-                long rootDecisionAtMs = System.currentTimeMillis();
-                boolean settled = input != null;
+                P05WireIdentity wire = identity;
+                String code = failure instanceof WorkflowAgentHost.Failure ? failure.getMessage() : "UPSTREAM_ERROR";
+                Map<String, Object> failureEvent = event("ERROR", null, null, null, code);
+                failureEvent.put("errorMessage", "OUT_OF_SCOPE".equals(code)
+                        ? "该能力不在只读 Workflow 模式范围内（仅支持余额查询与理财推荐）" : "工作流执行失败，请稍后重试");
+                P05RootDelivery.Result delivery = null;
                 if (input != null) {
-                    try { input.fail(); }
-                    catch (RuntimeException persistenceFailure) {
-                        org.slf4j.LoggerFactory.getLogger(WorkflowBankChatController.class).error("WORKFLOW_INPUT_SETTLEMENT_FAILED");
+                    delivery = P05RootDelivery.deliver(input::settleDurably,
+                            WorkflowInputBoundary.failed(sid),
+                            () -> {
+                                emit(emitter, wire.attach(failureEvent, eventSeq.incrementAndGet()));
+                                emitter.send(SseEmitter.event().data("[DONE]"));
+                                emitter.complete();
+                            });
+                    P05RootDelivery.record(p05Journal,
+                            journalTurn(wire, sid, requestId, traceId, "failed"), delivery);
+                } else {
+                    try {
+                        emit(emitter, wire.attach(failureEvent, eventSeq.incrementAndGet()));
+                        emitter.send(SseEmitter.event().data("[DONE]"));
+                        emitter.complete();
+                    } catch (Exception ignored) {
+                        emitter.completeWithError(failure);
                     }
                 }
                 if (root != null) root.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
-                try {
-                    String code = failure instanceof WorkflowAgentHost.Failure ? failure.getMessage() : "UPSTREAM_ERROR";
-                    Map<String, Object> failureEvent = event("ERROR", null, null, null, code);
-                    failureEvent.put("errorMessage", "OUT_OF_SCOPE".equals(code)
-                            ? "该能力不在只读 Workflow 模式范围内（仅支持余额查询与理财推荐）" : "工作流执行失败，请稍后重试");
-                    long gatewayWriteAtMs = System.currentTimeMillis();
-                    emit(emitter, identity.attach(failureEvent, eventSeq.incrementAndGet()));
-                    if (settled) {
-                        p05Journal.recordTurn(new P05EvidenceJournal.Turn(sid, identity.turnId(), requestId,
-                                traceId, null, "failed", rootDecisionAtMs, gatewayWriteAtMs, null));
-                    }
-                    emitter.send(SseEmitter.event().data("[DONE]"));
-                    emitter.complete();
-                } catch (Exception ignored) {
-                    emitter.completeWithError(failure);
+                if (delivery != null && delivery.transportFailure() != null) {
+                    emitter.completeWithError(delivery.transportFailure());
                 }
             } finally {
                 if (root != null) root.end();
@@ -356,6 +370,16 @@ public class WorkflowBankChatController {
         if (question != null) value.put("question", question);
         if (outcomeReason != null) value.put("outcomeReason", outcomeReason);
         return value;
+    }
+
+    /**
+     * 本轮证据基座：身份取服务端已签发值；attempt 只由真实重试方下发，本地没有重试循环就留空，
+     * 模型结束时序同样没有真实来源，保持缺省（不写占位）。
+     */
+    private static P05EvidenceJournal.Turn journalTurn(P05WireIdentity identity, String sessionId,
+            String requestId, String traceId, String rootStatus) {
+        return new P05EvidenceJournal.Turn(sessionId, identity.turnId(), requestId, traceId,
+                null, rootStatus, null, 0L, null, null, null);
     }
 
     private static void emit(SseEmitter emitter, Map<String, Object> event) throws Exception {

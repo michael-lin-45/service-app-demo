@@ -4,6 +4,7 @@ import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.Inp
 import com.openjiuwen.service.spec.dto.QueryResponse;
 import com.openjiuwen.service.spec.dto.ServeRequest;
 import com.openjiuwen.service.spec.spi.ServeInputBoundary;
+import com.openjiuwen.service.spec.spi.ServeInputSettlementReceipt;
 import com.openjiuwen.service.spec.spi.ServeRootResult;
 import com.openjiuwen.service.spec.spi.ServeRootState;
 import io.opentelemetry.context.Context;
@@ -34,13 +35,26 @@ final class WorkflowInputBoundary {
 
     WorkflowRequestContext request() { return request; }
 
-    void complete(String visibleSummary) {
-        boundary.finish(new ServeRootResult(ServeRootState.COMPLETED,
-                new QueryResponse(Map.of("role", "assistant", "content", visibleSummary), request.sessionId()), null));
+    static ServeRootResult completed(String sessionId, String visibleSummary) {
+        return new ServeRootResult(ServeRootState.COMPLETED,
+                new QueryResponse(Map.of("role", "assistant", "content", visibleSummary), sessionId), null);
     }
 
-    void fail() {
-        boundary.finish(new ServeRootResult(ServeRootState.FAILED,
-                new QueryResponse(Map.of("role", "assistant", "content", "只读工作流未完成"), request.sessionId()), null));
+    static ServeRootResult failed(String sessionId) {
+        return new ServeRootResult(ServeRootState.FAILED,
+                new QueryResponse(Map.of("role", "assistant", "content", "只读工作流未完成"), sessionId), null);
+    }
+
+    /** 非证据路径的结算入口（保持 P161 冻结复用的既有语义）。 */
+    void complete(String visibleSummary) {
+        boundary.finish(completed(request.sessionId(), visibleSummary));
+    }
+
+    /**
+     * 持久结算并返回真实回执；只有拿到回执才能记“已消费原裁定”。
+     * 持久化失败以异常上抛，由调用方区分裁定失败与持久化/传输失败。
+     */
+    ServeInputSettlementReceipt settleDurably(ServeRootResult result) {
+        return boundary.finishDurably(result);
     }
 }
