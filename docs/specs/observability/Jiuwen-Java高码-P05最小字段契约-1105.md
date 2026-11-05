@@ -81,7 +81,7 @@
 | `data-trace-id` | 同上 | UI 消息组件 owner | 与 SSE `trace_id` 比对 | 缺失按 `missing_key` |
 | `data-attempt-id` | 同上 | UI 消息组件 owner | 与终态 attempt 比对，fallback 时取成功 attempt | 缺失按 `missing_key` |
 
-`data-turn-id` 只取服务端签发的 `ChatMessage.turnId`；缺它时只用 `data-message-id=<本地消息 id>` 作页面定位，并标记 `turnBinding='locator'`，**不得把本地 ID 写进 `data-turn-id`**。`data-request-id` / `data-trace-id` / `data-attempt-id` 取 SSE 落到 `ChatMessage` 的同名字段。渲染记录必须在**真实 DOM 节点存在且拿到绘制证据（rAF 双回调）后**写 `rendered_at`；`document.hidden` 期间不得计 `rendered`（`rendered=false`，`unrenderedReason='page_hidden'`），只有到达没有 DOM 节点不得写成完成。
+`data-turn-id` 只取服务端签发的 `ChatMessage.turnId`；缺它时只用 `data-message-id=<本地消息 id>` 作页面定位，并标记 `turnBinding='locator'`，**不得把本地 ID 写进 `data-turn-id`**。`data-request-id` / `data-trace-id` / `data-attempt-id` 取 SSE 落到 `ChatMessage` 的同名字段。渲染记录必须在**真实 DOM 节点存在且拿到绘制证据（rAF 双回调）后**写 `rendered_at`；`document.hidden` 期间不得计 `rendered`（`rendered=false`，`paintEvidence=false`，`unrenderedReason='no_paint_evidence'`；`page_hidden` 为预留码，当前实现未写出，原始 `visibilityState` 由采集记录另存），只有到达没有 DOM 节点不得写成完成。
 
 UI 原生记录使用 camelCase 身份与 `sse_received_at` / `rendered_at`；求值器读 snake_case 身份与 `*_at_ms`。两者之间只有**一个转换入口**：`ui_snapshot_to_events()`（`test/observability/p05_timeline.py`），调用方通过 `evaluate_run(..., ui_snapshot=...)` 消费，禁止另写第二份映射。
 
