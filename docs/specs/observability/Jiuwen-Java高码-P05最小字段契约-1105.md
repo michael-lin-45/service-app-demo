@@ -54,9 +54,9 @@
 
 ### 3.2 `root_decision`
 
-- 触发时机：`WorkflowInputBoundary.complete/fail` 的 Root settlement 返回后写；取消路径在 Root 取消边界写。
+- 触发时机：消费 `WorkflowInputBoundary.complete/fail` 的 Root 原裁定后写（只读引用原裁定，不新增结算行）；取消路径在 Root 取消边界写。模型重试 attempt 不等于 Root 结算周期，缺结算不得当 Root 失败。
 - 必填字段：`layer=root_decision`、五个身份键、`status`（`completed` / `failed` / `cancelled` / `rejected` / `missing`）、`at_ms`、`monotonic_ms`、`source=root_settlement`。
-- 次数：每个 attempt **恰好一条**；重复出现按 `terminal_conflict` 判红。缺失且本轮已发起并等满期限按 `root_terminal_missing` 判 `FAIL`（未闭），不是 `NOT_RUN`。
+- 次数：每个 attempt 记录一次裁定消费；同轮出现多条 Root 终态仍按 `terminal_conflict` 判红。缺失且本轮已发起并等满期限按 `root_terminal_missing` 判 `FAIL`（未闭），不是 `NOT_RUN`。
 
 ### 3.3 `ctrl-signal`
 
