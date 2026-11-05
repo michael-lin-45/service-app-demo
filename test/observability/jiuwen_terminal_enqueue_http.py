@@ -18,7 +18,7 @@ from jiuwen_restricted_recovery import require, frozen_event_payloads, body_obse
 from jiuwen_sdk_terminal_store_fault import validate_stream_diagnostic
 from jiuwen_sdk_terminal_store_http import current_journal, wire_call
 from jiuwen_shadow_first_create import argfile, dependency_snapshot, normalize_classpath, strict_json
-from jiuwen_terminal_enqueue_fault import validate_trace, validate_at_fault, validate_final
+from jiuwen_terminal_enqueue_fault import validate_trace, validate_at_fault, validate_final, validate_source_receipts
 from jiuwen_terminal_response_fault import require_qualified_inputs, terminal_frame
 
 CASES = ('before-query','before-stream','after-query','after-stream',
@@ -26,10 +26,71 @@ CASES = ('before-query','before-stream','after-query','after-stream',
 MODULE = Path('demo/mobile-bank-jiuwen-java/adapter/business-result')
 CARRIER = 'src/test/java/bankjoint/testsupport/BankJointRecoveryProcess.java'
 HELPER = 'test/observability/fixtures/OwnedTerminalEnqueueFault.java'
+JDK17_APP_SKIPS = {
+    ('com.openjiuwen.service.app.autoconfigure.A2AExecutionResourcesCapacityTest',name)
+    for name in ('virtualCapacityDoesNotDependOnPlatformPoolSize(int)[1]',
+                 'virtualCapacityDoesNotDependOnPlatformPoolSize(int)[2]',
+                 'virtualExecutorAllowsAdmissionLimitAbovePlatformPoolSize',
+                 'virtualExecutorsStartTasksBeyondPlatformPoolSize')}
 
 
 def save(path, value): build.write(path, value)
 def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def current_build_inputs(args, lock, current):
+    """Explicit new-closure mode; old 149 qualification remains immutable below."""
+    qualification=args.current_build_qualification
+    q=strict_json(qualification.read_bytes())
+    require(q['scope']=='149-R01-current-closure','ENQUEUE_CURRENT_SCOPE')
+    resolved={}
+    for name in ('appFull','appArtifact','bankResult','bankActual'):
+        ref=q[name];path=Path(ref['path'])
+        require(build.sha(path)==ref['sha256'],'ENQUEUE_CURRENT_RECEIPT_DRIFT')
+        resolved[name]=strict_json(path.read_bytes())
+    app=resolved['appFull'];bank=resolved['bankResult'];actual=resolved['bankActual']
+    artifact=resolved['appArtifact'];installed=Path(artifact['installed']['path'])
+    require(artifact['sourceMatchesBuild'] and artifact['sourceCommit']==lock['sources']['runtime']['head']
+            and artifact['freshResult']==q['appFull'] and installed.resolve().is_relative_to(args.repository.resolve())
+            and build.sha(installed)==artifact['installed']['sha256']==artifact['artifact']['sha256']
+            and lock['jars'].get(installed.resolve().relative_to(args.repository.resolve()).as_posix())==build.sha(installed),
+            'ENQUEUE_CURRENT_APP_ARTIFACT')
+    require(app['actual']['actual_exit']==0 and app['sourceStable'] and app['originStable'] and app['parentStable']
+            and not app['actual']['cleanupErrors'] and not app['actual']['ownedStillRunning']
+            and app['xml'] and all(not (r['failures'] or r['errors']) for r in app['xml']),
+            'ENQUEUE_CURRENT_APP_FULL')
+    # Existing Java-21 virtual-thread cases remain SKIP under this Java-17 closure.
+    # They never count as PASS, and a new/missing skip cannot silently replace them.
+    require({(r['suite'],name) for r in app['xml'] for name in r['skipCases']}==JDK17_APP_SKIPS,
+            'ENQUEUE_CURRENT_APP_SKIP_DRIFT')
+    command=app['actual']['command']
+    require('clean' in command and 'install' in command and 'service/agent-service-app/pom.xml' in command
+            and not any(x.startswith('-Dtest=') for x in command),'ENQUEUE_CURRENT_APP_NOT_FULL')
+    require(bank['complete'] and bank['sourceStable'] and bank['dependenciesStable'] and bank['dependencySourcesStable']
+            and actual['actual_exit']==0 and not actual['cleanupErrors'] and not actual['ownedStillRunning']
+            and all(v['status']=='PASS' for v in bank['cases'].values()) and len(bank['cases'])==6,
+            'ENQUEUE_CURRENT_BANK_MATRIX')
+    require(Path(q['module']).resolve()==args.module.resolve(),'ENQUEUE_CURRENT_MODULE')
+    expected=strict_json((args.module.parent/'source-before.json').read_bytes())
+    require(current==expected==build.source_manifest(args.module),'ENQUEUE_CURRENT_SOURCE_DRIFT')
+    main=q['mainClassSha256']
+    from jiuwen_bank_sdk_durable_push import hashes
+    require(main=={n:d for n,d in hashes(args.module/'target/classes').items() if n.endswith('.class')},'ENQUEUE_CURRENT_MAIN_CLASS_DRIFT')
+    xml=args.module/'target/surefire-reports/TEST-com.bankdemo.jiuwen.result.BankSdkConfirmationDeliveryTest.xml'
+    reports=list((args.module/'target/surefire-reports').glob('TEST-*.xml'))
+    require(reports and all(not any(build.inspect_report('bank',p)[k] for k in ('failures','errors','skipped')) for p in reports),
+            'ENQUEUE_CURRENT_BANK_XML')
+    props={p.get('name'):p.get('value') for p in ET.parse(xml).getroot().find('properties')}
+    cp=normalize_classpath(props.get('surefire.test.class.path') or props['java.class.path'],args.module)
+    for path in cp:
+        if path.suffix=='.jar':
+            require(path.resolve().is_relative_to(args.repository.resolve()),'ENQUEUE_CURRENT_FOREIGN_JAR')
+            relative=path.resolve().relative_to(args.repository.resolve()).as_posix()
+            require(lock['jars'].get(relative)==build.sha(path),'ENQUEUE_CURRENT_UNLOCKED_JAR')
+        else:require(path.resolve() in {(args.module/'target/classes').resolve(),(args.module/'target/test-classes').resolve()},
+                     'ENQUEUE_CURRENT_FOREIGN_CLASSES')
+    inputs=[*cp,xml,qualification,*[Path(q[k]['path']) for k in resolved],*reports]
+    return expected,[],main,xml,cp,qualification,dependency_snapshot(inputs)
 
 
 def prepare(args):
@@ -39,24 +100,27 @@ def prepare(args):
     for name, entry in lock['sources'].items():
         require(build.git(getattr(args,name),'rev-parse','HEAD') == entry['head']
                 and not build.git(getattr(args,name),'status','--porcelain'), 'ENQUEUE_SOURCE_ROOT_DRIFT')
-    parent = strict_json((args.repository.parent/'evidence/final-app-fresh-v3/result.json').read_bytes())
-    require(parent['actual']['actual_exit'] == 0 and parent['sourceStable']
-            and strict_json((bank/'result.json').read_bytes())['complete'], 'ENQUEUE_PARENT_QUALIFICATION')
-    expected = strict_json((bank/'source-before.json').read_bytes())
-    require(build.source_manifest(args.module) == expected, 'ENQUEUE_PARENT_MODULE_DRIFT')
     current = build.source_manifest(root/MODULE)
-    diff = sorted(n for n in set(current) | set(expected) if current.get(n) != expected.get(n))
-    require(diff == [CARRIER], 'ENQUEUE_CARRIER_ONLY_DELTA_REQUIRED')
-    qualification = root/'docs/tests/observability/evidence/jiuwen-p03-body-144-1105/source-class-closure.json'
-    main = strict_json(qualification.read_bytes())['mainClassSha256']
-    require(all(build.sha(args.module/'target/classes'/n)==d for n,d in main.items()), 'ENQUEUE_MAIN_CLASS_DRIFT')
-    xml = args.module/'target/surefire-reports/TEST-com.bankdemo.jiuwen.result.BankSdkConfirmationDeliveryTest.xml'
-    props = {p.get('name'):p.get('value') for p in ET.parse(xml).getroot().find('properties')}
-    cp = normalize_classpath(props.get('surefire.test.class.path') or props['java.class.path'],args.module)
-    old = strict_json((args.repository.parent/'fault-five/summary.json').read_bytes())
-    qualified_roots = [*cp, xml, qualification]
-    baseline = dependency_snapshot(qualified_roots)
-    require_qualified_inputs(baseline,old['inputSha256'],qualified_roots)
+    if getattr(args,'current_build_qualification',None):
+        expected,diff,main,xml,cp,qualification,baseline=current_build_inputs(args,lock,current)
+    else:
+        parent = strict_json((args.repository.parent/'evidence/final-app-fresh-v3/result.json').read_bytes())
+        require(parent['actual']['actual_exit'] == 0 and parent['sourceStable']
+                and strict_json((bank/'result.json').read_bytes())['complete'], 'ENQUEUE_PARENT_QUALIFICATION')
+        expected = strict_json((bank/'source-before.json').read_bytes())
+        require(build.source_manifest(args.module) == expected, 'ENQUEUE_PARENT_MODULE_DRIFT')
+        diff = sorted(n for n in set(current) | set(expected) if current.get(n) != expected.get(n))
+        require(diff == [CARRIER], 'ENQUEUE_CARRIER_ONLY_DELTA_REQUIRED')
+        qualification = root/'docs/tests/observability/evidence/jiuwen-p03-body-144-1105/source-class-closure.json'
+        main = strict_json(qualification.read_bytes())['mainClassSha256']
+        require(all(build.sha(args.module/'target/classes'/n)==d for n,d in main.items()), 'ENQUEUE_MAIN_CLASS_DRIFT')
+        xml = args.module/'target/surefire-reports/TEST-com.bankdemo.jiuwen.result.BankSdkConfirmationDeliveryTest.xml'
+        props = {p.get('name'):p.get('value') for p in ET.parse(xml).getroot().find('properties')}
+        cp = normalize_classpath(props.get('surefire.test.class.path') or props['java.class.path'],args.module)
+        old = strict_json((args.repository.parent/'fault-five/summary.json').read_bytes())
+        qualified_roots = [*cp, xml, qualification]
+        baseline = dependency_snapshot(qualified_roots)
+        require_qualified_inputs(baseline,old['inputSha256'],qualified_roots)
     source = args.evidence/'source'; source.mkdir()
     for name, origin in [('BankJointRecoveryProcess.java',root/MODULE/CARRIER),
                          ('OwnedTerminalEnqueueFault.java',root/HELPER)]:
@@ -99,6 +163,10 @@ def prepare(args):
          currentA1Source=current,parentA1Source=expected,sourceHeads={k:v['head'] for k,v in lock['sources'].items()}))
     inputs = [*cp,xml,qualification,source,*args.classes.values(),*args.java_args.values(),
               root/MODULE/CARRIER,root/HELPER,args.java,args.redis]
+    if getattr(args,'current_build_qualification',None):
+        q=strict_json(qualification.read_bytes())
+        inputs += [Path(q[k]['path']) for k in ('appFull','appArtifact','bankResult','bankActual')]
+        inputs += list((args.module/'target/surefire-reports').glob('TEST-*.xml'))
     inputs += [Path(m.__file__).resolve() for n,m in sys.modules.copy().items()
                if n.startswith('jiuwen_') and getattr(m,'__file__',None)]
     inputs.append(Path(__file__).resolve())
@@ -140,6 +208,7 @@ class QueueNode(DurableNode):
                       identities=str(folder/'identities.json'),counter=str(folder/'body.jsonl'))
         if role=='root':
             settings.update(sdkWriteFault='healthy',sdkWriteFaultSid=sid)
+            if getattr(args,'current_build_qualification',None):settings['sourceSettlementObservation']=True
             if mode!='default':settings.update(sdkEnqueueFault=mode,sdkEnqueueFaultSid=sid)
         save(config,settings)
         save(folder/f'{role}-1-launch.json',dict(configSha256=build.sha(config),variant=variant,
@@ -234,8 +303,12 @@ def run_case(args,name):
         d['observedEventBytes']=frozen_event_payloads(folder/'root/outbox.db',sid)
         save(folder/'source-observed.json',dict(rootState=d['rootAfterRecovery'],eventBytes=d['observedEventBytes'],
              permitBefore=d['permitBefore'],permitAfter=d['permitAfter'],permitTtl=redis(server.port,'TTL',key),counts=d['counts']))
-        await_events(folder/'root/outbox.db',sid,2);events=frozen_event_payloads(folder/'root/outbox.db',sid)
+        facts=await_events(folder/'root/outbox.db',sid,2);events=frozen_event_payloads(folder/'root/outbox.db',sid)
         require(len(events)==2 and all(events.get(k)==v for k,v in d['waitingBytes'].items()),'ENQUEUE_ORIGINAL_FACTS_CHANGED')
+        if getattr(args,'current_build_qualification',None):
+            observed=records(folder/'root/source-settlement-observed.jsonl')
+            matching=validate_source_receipts(facts,observed,snapshot['journal']['entry'],d['rootReady']['pid'],sid,rt)
+            d['sourceReceiptObservations']=matching;d['sourceFacts']=facts
         d['counts']=body_observation(records(folder/'body.jsonl'),[d['leafReady']['pid']],0)
         d.update(finalTask=snapshot['task'],finalJournal=snapshot['journal'],finalSdkWrites=snapshot['writes'],
                  permitAfter=redis(server.port,'GET',key).decode(),finalEventBytes=events,complete=True)
@@ -259,6 +332,7 @@ def run_case(args,name):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ('runtime','solution','core','module','repository','evidence','java','redis'):p.add_argument('--'+name,type=Path,required=True)
+    p.add_argument('--current-build-qualification',type=Path,help='Explicit qualified current App Full and six-bank-matrix receipts; preserves historical mode.')
     p.add_argument('--case',choices=('all',*CASES),default='all');args=p.parse_args();args.evidence.mkdir(parents=True)
     report=dict(complete=False,startedAtUtc=now(),cases={n:dict(status='NOT_RUN') for n in CASES});started=time.monotonic();inputs=before=None
     save(args.evidence/'command.json',dict(argv=[sys.executable,*sys.argv],cwd=str(Path.cwd())))
