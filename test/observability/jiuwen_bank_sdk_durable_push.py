@@ -82,7 +82,7 @@ def assert_loaded(args, ready):
 class DurableNode(Node):
     """Only process deployment; inherited stop owns exactly this Popen."""
     def __init__(self, folder, role, stage, port, leaf_port, root_port, relay_port, redis_port, java_args, module, java,
-                 stream_archive_version=ARCHIVE_V1):
+                 stream_archive_version=ARCHIVE_V1, pending_projection=False):
         self.root, self.role, self.stage, self.port = folder, role, stage, port
         self.ready = folder / f'{role}-{stage}-ready.json'
         workspace = folder / role
@@ -90,7 +90,7 @@ class DurableNode(Node):
         config = folder / f'{role}-{stage}-config.json'
         save(config, dict(durablePush=True, strictDelivery=True, streamArchiveVersion=stream_archive_version, role=role, port=port,
              leafPort=leaf_port, rootPort=root_port, relayPort=relay_port, redisPort=redis_port,
-             enableEpoch='owned-bank-133', restored=stage >= 2, moneyEnabled=role == 'leaf',
+             enableEpoch='owned-bank-133', restored=stage >= 2, moneyEnabled=role == 'leaf', pendingProjection=pending_projection,
              workspace=str(workspace), checkpoint=str(workspace/'core.db'),
              outbox=str(workspace/'outbox.db'), ready=str(self.ready),
              identities=str(folder/'identities.json'), counter=str(folder/'body.jsonl')))
@@ -279,11 +279,15 @@ def case(args, name, java_args, module):
         rp, lp = free_port(), free_port()
         relay = Relay(rp, folder, server.port)
         sid = 'durable-bank-'+uuid.uuid4().hex[:12]; report['sid'] = sid
+        stages = {}
         def node(role, stage, port):
+            stage = max(stage, stages.get(role, 0)+1); stages[role] = stage
             n = DurableNode(folder, role, stage, port, lp, rp, relay.port, server.port,
-                            java_args, module, args.java, args.stream_archive_version)
+                            java_args, module, args.java, args.stream_archive_version, getattr(args, 'pending_projection', False))
             nodes.append(n); report[f'{role}{stage}Ready'] = n.await_ready()
             require_archive_ready(args.stream_archive_version, report[f'{role}{stage}Ready'])
+            require(report[f'{role}{stage}Ready'].get('pendingProjectionEnabled') ==
+                    (role == 'leaf' and getattr(args, 'pending_projection', False)), 'BANK_PENDING_PROFILE_NOT_LOADED')
             if hasattr(args, 'repository'):
                 report[f'{role}{stage}LoadedBindings'] = assert_loaded(args, report[f'{role}{stage}Ready'])
             return n
@@ -307,6 +311,27 @@ def case(args, name, java_args, module):
         require(len(money_keys) == 1, 'BANK_MONEY_COUNT')
         mk = money_keys[0].decode(); prepared = strict_json(redis(server.port, 'GET', mk))
         require(prepared['state'] == 'PREPARED', 'BANK_NOT_PREPARED')
+        if getattr(args, 'pending_projection', False):
+            def pending_view():
+                state = request(f'http://127.0.0.1:{lp}/owned/state?task={lt}')
+                observation = state.get('pendingProjectionObservation') or {}
+                view = observation.get('view')
+                require(observation.get('issueCode') is None and view is not None, 'BANK_PENDING_VIEW_MISSING')
+                binding = strict_json(prepared['binding'].encode())
+                require(len(binding) == 8 and binding[2] == sid and binding[3] == lt, 'BANK_PENDING_MONEY_BINDING')
+                require(view == dict(sessionId=sid, leafTaskId=lt, operationId=binding[5],
+                        attempt=binding[6], projectionVersion=1, state='PENDING'), 'BANK_PENDING_ORIGINAL_IDENTITY')
+                return dict(view=view, stamp=state['pendingProjectionStamp'], carrier=state['pendingCapture'])
+            initial_projection = pending_view(); report['pendingProjectionBefore'] = initial_projection
+            if name in ('leaf-cold', 'aof-cold'):
+                if name == 'aof-cold':
+                    for n in reversed(nodes): n.stop()
+                    nodes.clear(); server.stop(); server.start()
+                    leaf = node('leaf', 2, lp); root = node('root', 2, rp)
+                else:
+                    leaf.stop(); nodes.remove(leaf); leaf = node('leaf', 2, lp)
+                report['pendingProjectionCold'] = pending_view()
+                require(report['pendingProjectionCold'] == initial_projection, 'BANK_PENDING_COLD_IDENTITY_CHANGED')
         require(not any(r['event'] in ('BODY_ENTER', 'BODY_RETURN') for r in body_records(folder)), 'BANK_PREMATURE_BODY')
         confirmation = dict(jsonrpc='2.0', id=uuid.uuid4().hex, method='SendMessage', params=dict(
             message=dict(role='ROLE_USER', taskId=rt, contextId=sid, messageId=uuid.uuid4().hex,
@@ -322,6 +347,17 @@ def case(args, name, java_args, module):
         report['body'] = body_once(folder)
         consumed = strict_json(redis(server.port, 'GET', mk))
         require(consumed['state'] == 'CONSUMED' and consumed['binding'] == prepared['binding'], 'BANK_MONEY_IDENTITY')
+        if getattr(args, 'pending_projection', False):
+            state = request(f'http://127.0.0.1:{lp}/owned/state?task={lt}')
+            require(state['pendingProjectionStamp']['state'] == 'RESOLVED' and
+                    state['pendingProjectionStamp']['revision'] == 1 and
+                    state['pendingProjectionObservation']['view'] is None, 'BANK_PENDING_NOT_RESOLVED')
+            keys = redis(server.port, 'KEYS', 'bank:pending-transfer-projection:v1:*')
+            require(len(keys) == 1, 'BANK_PENDING_AUTHORITY_COUNT')
+            report['pendingProjectionResolved'] = dict(core=state['pendingProjectionStamp'],
+                    authority=strict_json(redis(server.port, 'GET', keys[0].decode())), ttl=redis(server.port, 'TTL', keys[0].decode()))
+            require(report['pendingProjectionResolved']['authority'] == state['pendingProjectionStamp'] and
+                    report['pendingProjectionResolved']['ttl'] == -1, 'BANK_PENDING_AUTHORITY_RESOLUTION')
         core = request(f'http://127.0.0.1:{rp}/owned/session?sid={sid}')
         report['coreBefore'] = core
         require(core['corePending'] and core['corePendingData']['interruptedTools'][0]['toolCall']['id'] == member['toolCallId'], 'BANK_CORE_ORIGINAL_WAIT')
@@ -481,6 +517,7 @@ def main():
         p.add_argument('--'+k, type=Path, required=True)
     p.add_argument('--cases', choices=['all'], default='all')
     p.add_argument('--stream-archive-version', choices=[ARCHIVE_V1, ARCHIVE_V2], default=ARCHIVE_V1)
+    p.add_argument('--pending-projection', action='store_true', help='Explicit new bank pending projection capability; owned fixture only.')
     args = p.parse_args()
     for k in ('runtime', 'solution', 'core', 'repository', 'java', 'maven', 'redis'):
         require(getattr(args, k).exists(), 'BANK_INPUT_'+k)
