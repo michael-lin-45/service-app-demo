@@ -82,7 +82,7 @@ def assert_loaded(args, ready):
 class DurableNode(Node):
     """Only process deployment; inherited stop owns exactly this Popen."""
     def __init__(self, folder, role, stage, port, leaf_port, root_port, relay_port, redis_port, java_args, module, java,
-                 stream_archive_version=ARCHIVE_V1, pending_projection=False, decisions=False):
+                 stream_archive_version=ARCHIVE_V1, pending_projection=False, decisions=False, source_decisions=False):
         self.root, self.role, self.stage, self.port = folder, role, stage, port
         self.ready = folder / f'{role}-{stage}-ready.json'
         workspace = folder / role
@@ -91,6 +91,7 @@ class DurableNode(Node):
         save(config, dict(durablePush=True, strictDelivery=True, streamArchiveVersion=stream_archive_version, role=role, port=port,
              leafPort=leaf_port, rootPort=root_port, relayPort=relay_port, redisPort=redis_port,
              enableEpoch='owned-bank-133', restored=stage >= 2, moneyEnabled=role == 'leaf', pendingProjection=pending_projection, decisions=decisions,
+             sourceDecisionProbe=source_decisions and role=='root',
              workspace=str(workspace), checkpoint=str(workspace/'core.db'),
              outbox=str(workspace/'outbox.db'), ready=str(self.ready),
              identities=str(folder/'identities.json'), counter=str(folder/'body.jsonl')))
@@ -295,7 +296,7 @@ def case(args, name, java_args, module):
         def node(role, stage, port):
             stage = max(stage, stages.get(role, 0)+1); stages[role] = stage
             n = DurableNode(folder, role, stage, port, lp, rp, relay.port, server.port,
-                            java_args, module, args.java, args.stream_archive_version, getattr(args, 'pending_projection', False), getattr(args, 'decisions', False))
+                            java_args, module, args.java, args.stream_archive_version, getattr(args, 'pending_projection', False), getattr(args, 'decisions', False), getattr(args,'source_decisions',False))
             nodes.append(n); report[f'{role}{stage}Ready'] = n.await_ready()
             require_archive_ready(args.stream_archive_version, report[f'{role}{stage}Ready'])
             require(report[f'{role}{stage}Ready'].get('pendingProjectionEnabled') ==
@@ -452,6 +453,19 @@ def case(args, name, java_args, module):
         require(strict_json(redis(server.port, 'GET', mk)) == consumed and
                 redis(server.port, 'KEYS', 'bank:money-execution:v1:*') == money_keys and redis(server.port, 'TTL', mk) == -1, 'BANK_MONEY_CHANGED')
         retained_event_payloads(original, frozen_event_payloads(folder/'root/outbox.db', sid), 1)
+        if getattr(args,'source_decisions',False):
+            facts=await_events(folder/'root/outbox.db',sid,2);before_queries=frozen_event_payloads(folder/'root/outbox.db',sid);observations=[]
+            for fact in facts:
+                observed=request(f'http://127.0.0.1:{rp}/owned/source-decision?sid={sid}&turn={fact["turn_id"]}')
+                expected={'COMPLETED':'COMPLETED','FAILED':'FAILED','WAITING_USER':'WAITING_INPUT','CANCELLED':'CANCELLED'}[fact['status']]
+                require(observed['status']=='PERSISTED' and observed['state']==expected
+                        and observed['input']==dict(producer=fact['producer'],conversationId=sid,inputId=fact['turn_id'])
+                        and observed['receipt']==dict(eventId=fact['event_id'],sequence=fact['sequence'])
+                        and observed['schemaVersion']==fact['schema_version'] and observed['occurredAt']==fact['occurred_at'],
+                        'BANK_ORIGINAL_SOURCE_QUERY_MISMATCH')
+                observations.append(dict(originalFact=fact,observed=observed))
+            require(before_queries==frozen_event_payloads(folder/'root/outbox.db',sid),'BANK_SOURCE_QUERY_MUTATED_FACTS')
+            report['sourceDecisions']=observations
         root_after, leaf_after = raw_task(server.port, rt), raw_task(server.port, lt)
         report['archiveTerminals'] = dict(root=require_archive_terminal(args.stream_archive_version, root_after),
                 leaf=require_archive_terminal(args.stream_archive_version, leaf_after))
@@ -567,6 +581,7 @@ def main():
     p.add_argument('--stream-archive-version', choices=[ARCHIVE_V1, ARCHIVE_V2], default=ARCHIVE_V1)
     p.add_argument('--pending-projection', action='store_true', help='Explicit new bank pending projection capability; owned fixture only.')
     p.add_argument('--decisions', action='store_true', help='Explicit C13 Java admission and original claim; C11 owned fixture only.')
+    p.add_argument('--source-decisions', action='store_true', help='Read actual R/S Source port against immutable original facts; no fixture settlement.')
     args = p.parse_args()
     require(not args.decisions or args.pending_projection, 'BANK_DECISIONS_REQUIRE_PROJECTION')
     for k in ('runtime', 'solution', 'core', 'repository', 'java', 'maven', 'redis'):
