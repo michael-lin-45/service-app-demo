@@ -33,9 +33,22 @@ class P05RootDeliveryTest {
 
     @Test
     void missingReceiptDoesNotWriteRootTerminal() throws Exception {
-        var transportCalls = new AtomicInteger();
+        var confirmedCalls = new AtomicInteger();
+        var unconfirmedCalls = new AtomicInteger();
+        var unconfirmedReason = new java.util.concurrent.atomic.AtomicReference<String>();
         var result = P05RootDelivery.deliver(root -> null,
-                WorkflowInputBoundary.completed("s1", "ok"), transportCalls::incrementAndGet);
+                WorkflowInputBoundary.completed("s1", "ok"), new P05RootDelivery.Transport() {
+                    @Override
+                    public void confirmed() {
+                        confirmedCalls.incrementAndGet();
+                    }
+
+                    @Override
+                    public void unconfirmed(String reason) {
+                        unconfirmedCalls.incrementAndGet();
+                        unconfirmedReason.set(reason);
+                    }
+                });
         P05RootDelivery.record(P05EvidenceJournal.of(temp), base("completed"), result);
 
         assertThat(result.stage()).isEqualTo(P05RootDelivery.Stage.UNSETTLED);
@@ -45,16 +58,29 @@ class P05RootDeliveryTest {
                 .path("events").get(0);
         assertThat(reason.path("reason").asText()).isEqualTo("receipt_missing");
         assertThat(reason.path("requested_root_status").asText()).isEqualTo("completed");
-        // 回执缺失不影响给客户端回终态，但绝不写“已消费”记录。
-        assertThat(transportCalls.get()).isEqualTo(1);
+        // 回执缺失：不得触发成功终态发送（COMPLETE/outcome=completed 的唯一写出点），只发未确认语义。
+        assertThat(confirmedCalls.get()).isZero();
+        assertThat(unconfirmedCalls.get()).isEqualTo(1);
+        assertThat(unconfirmedReason.get()).isEqualTo("receipt_missing");
     }
 
     @Test
     void persistenceFailureDoesNotWriteFailedTerminal() throws Exception {
-        var transportCalls = new AtomicInteger();
+        var confirmedCalls = new AtomicInteger();
+        var unconfirmedCalls = new AtomicInteger();
         var result = P05RootDelivery.deliver(root -> {
             throw new IllegalStateException("outbox unavailable");
-        }, WorkflowInputBoundary.failed("s1"), transportCalls::incrementAndGet);
+        }, WorkflowInputBoundary.failed("s1"), new P05RootDelivery.Transport() {
+            @Override
+            public void confirmed() {
+                confirmedCalls.incrementAndGet();
+            }
+
+            @Override
+            public void unconfirmed(String reason) {
+                unconfirmedCalls.incrementAndGet();
+            }
+        });
         P05RootDelivery.record(P05EvidenceJournal.of(temp), base("failed"), result);
 
         assertThat(result.stage()).isEqualTo(P05RootDelivery.Stage.SETTLEMENT_FAILED);
@@ -64,21 +90,34 @@ class P05RootDeliveryTest {
                 .path("events").get(0);
         assertThat(reason.path("reason").asText()).isEqualTo("persistence_failed");
         assertThat(reason.path("requested_root_status").asText()).isEqualTo("failed");
-        assertThat(transportCalls.get()).isEqualTo(1);
+        // 结算抛错：成功终态写出点一次都不许触发；只走未确认通道。
+        assertThat(confirmedCalls.get()).isZero();
+        assertThat(unconfirmedCalls.get()).isEqualTo(1);
     }
 
     @Test
     void sseWriteFailureKeepsConfirmedRootStatusAndRecordsTransport() throws Exception {
         var receipt = new ServeInputSettlementReceipt("evt-root-1", 7L);
+        var unconfirmedCalls = new AtomicInteger();
         var result = P05RootDelivery.deliver(root -> receipt,
-                WorkflowInputBoundary.completed("s1", "ok"), () -> {
-                    throw new IOException("client gone");
+                WorkflowInputBoundary.completed("s1", "ok"), new P05RootDelivery.Transport() {
+                    @Override
+                    public void confirmed() throws Exception {
+                        throw new IOException("client gone");
+                    }
+
+                    @Override
+                    public void unconfirmed(String reason) {
+                        // 已结算后传输失败不得降级成失败/未确认终态。
+                        unconfirmedCalls.incrementAndGet();
+                    }
                 });
         P05RootDelivery.record(P05EvidenceJournal.of(temp), base("completed"), result);
 
         assertThat(result.stage()).isEqualTo(P05RootDelivery.Stage.TRANSPORT_FAILED);
         assertThat(result.settled()).isTrue();
         assertThat(result.transportFailure()).isInstanceOf(IOException.class);
+        assertThat(unconfirmedCalls.get()).isZero();
 
         JsonNode root = MAPPER.readTree(Files.readString(dir().resolve("root-terminal.json")))
                 .path("events").get(0);

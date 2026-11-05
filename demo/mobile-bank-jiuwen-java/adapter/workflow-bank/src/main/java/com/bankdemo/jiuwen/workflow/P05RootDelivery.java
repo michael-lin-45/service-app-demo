@@ -21,7 +21,11 @@ final class P05RootDelivery {
     enum Stage { DELIVERED, TRANSPORT_FAILED, SETTLEMENT_FAILED, UNSETTLED }
 
     interface Transport {
-        void write() throws Exception;
+        /** 已取得持久裁定：按原裁定发出终态（成功/失败语义由调用方实现）。 */
+        void confirmed() throws Exception;
+
+        /** 未取得持久裁定：只允许发失败/未确认语义，禁止发成功终态。 */
+        void unconfirmed(String reason) throws Exception;
     }
 
     record Result(Stage stage, ServeInputSettlementReceipt receipt,
@@ -41,16 +45,18 @@ final class P05RootDelivery {
         try {
             receipt = settler.apply(rootResult);
         } catch (RuntimeException persistenceFailure) {
-            Throwable transportFailure = run(transport);
+            // 没有已确认的持久裁定 ⇒ 只许发未确认语义；成功回调节点一次也不得触发。
+            Throwable transportFailure = runUnconfirmed(transport, "settlement_failed");
             return new Result(Stage.SETTLEMENT_FAILED, null, null, null, transportFailure);
         }
         if (receipt == null || receipt.eventId() == null || receipt.eventId().isBlank()) {
-            Throwable transportFailure = run(transport);
+            Throwable transportFailure = runUnconfirmed(transport, "receipt_missing");
             return new Result(Stage.UNSETTLED, receipt, null, null, transportFailure);
         }
         P05EvidenceJournal.ClockStamp rootStamp = P05EvidenceJournal.ClockStamp.now();
-        Throwable transportFailure = run(transport);
+        Throwable transportFailure = runConfirmed(transport);
         if (transportFailure != null) {
+            // 已结算后的传输失败：保持原裁定，不重结算、不降级成失败终态。
             return new Result(Stage.TRANSPORT_FAILED, receipt, rootStamp, null, transportFailure);
         }
         return new Result(Stage.DELIVERED, receipt, rootStamp,
@@ -80,9 +86,18 @@ final class P05RootDelivery {
                 base.modelEndStamp());
     }
 
-    private static Throwable run(Transport transport) {
+    private static Throwable runConfirmed(Transport transport) {
         try {
-            transport.write();
+            transport.confirmed();
+            return null;
+        } catch (Exception failure) {
+            return failure;
+        }
+    }
+
+    private static Throwable runUnconfirmed(Transport transport, String reason) {
+        try {
+            transport.unconfirmed(reason);
             return null;
         } catch (Exception failure) {
             return failure;

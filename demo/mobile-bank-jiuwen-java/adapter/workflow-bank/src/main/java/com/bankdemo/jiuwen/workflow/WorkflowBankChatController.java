@@ -182,20 +182,35 @@ public class WorkflowBankChatController {
                 // 顺序：持久结算拿回执 → 采裁定时间 → 写出终态 → 采写出时间。
                 var delivery = P05RootDelivery.deliver(input::settleDurably,
                         WorkflowInputBoundary.completed(sid, result.summary()),
-                        () -> {
-                            Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
-                            if (!result.cards().isEmpty()) {
-                                chunk.put("cards", result.cards());
+                        new P05RootDelivery.Transport() {
+                            @Override
+                            public void confirmed() throws Exception {
+                                Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
+                                if (!result.cards().isEmpty()) {
+                                    chunk.put("cards", result.cards());
+                                }
+                                emit(emitter, wire.attach(chunk, eventSeq.incrementAndGet()));
+                                Map<String, Object> complete = event("COMPLETE", result.intent(), null, null, null);
+                                complete.put("streamingComplete", true);
+                                complete.put("terminal", true);
+                                complete.put("outcome", "completed");
+                                complete.put("businessType", result.businessType());
+                                emit(emitter, wire.attach(complete, eventSeq.incrementAndGet()));
+                                emitter.send(SseEmitter.event().data("[DONE]"));
+                                emitter.complete();
                             }
-                            emit(emitter, wire.attach(chunk, eventSeq.incrementAndGet()));
-                            Map<String, Object> complete = event("COMPLETE", result.intent(), null, null, null);
-                            complete.put("streamingComplete", true);
-                            complete.put("terminal", true);
-                            complete.put("outcome", "completed");
-                            complete.put("businessType", result.businessType());
-                            emit(emitter, wire.attach(complete, eventSeq.incrementAndGet()));
-                            emitter.send(SseEmitter.event().data("[DONE]"));
-                            emitter.complete();
+
+                            @Override
+                            public void unconfirmed(String reason) throws Exception {
+                                // 未取得持久裁定：只发未确认语义，绝不发 COMPLETE/outcome=completed。
+                                Map<String, Object> unsettled = event("ERROR", result.intent(), null, null,
+                                        "ROOT_UNSETTLED");
+                                unsettled.put("errorMessage", "结算未确认，请稍后重试");
+                                unsettled.put("settlementReason", reason);
+                                emit(emitter, wire.attach(unsettled, eventSeq.incrementAndGet()));
+                                emitter.send(SseEmitter.event().data("[DONE]"));
+                                emitter.complete();
+                            }
                         });
                 P05RootDelivery.record(p05Journal,
                         journalTurn(wire, sid, requestId, traceId, "completed"), delivery);
@@ -217,10 +232,17 @@ public class WorkflowBankChatController {
                 if (input != null) {
                     delivery = P05RootDelivery.deliver(input::settleDurably,
                             WorkflowInputBoundary.failed(sid),
-                            () -> {
-                                emit(emitter, wire.attach(failureEvent, eventSeq.incrementAndGet()));
-                                emitter.send(SseEmitter.event().data("[DONE]"));
-                                emitter.complete();
+                            new P05RootDelivery.Transport() {
+                                @Override
+                                public void confirmed() throws Exception {
+                                    emitFailure(emitter, wire, failureEvent, eventSeq);
+                                }
+
+                                @Override
+                                public void unconfirmed(String reason) throws Exception {
+                                    // 失败路径未结算：仍是失败语义，不写 failed 终态，也不伪造成功。
+                                    emitFailure(emitter, wire, failureEvent, eventSeq);
+                                }
                             });
                     P05RootDelivery.record(p05Journal,
                             journalTurn(wire, sid, requestId, traceId, "failed"), delivery);
@@ -380,6 +402,15 @@ public class WorkflowBankChatController {
             String requestId, String traceId, String rootStatus) {
         return new P05EvidenceJournal.Turn(sessionId, identity.turnId(), requestId, traceId,
                 null, rootStatus, null, 0L, null, null, null);
+    }
+
+    /** 失败/未确认终态的唯一写出点：ERROR + [DONE]，不含任何“已完成”语义。 */
+    private static void emitFailure(SseEmitter emitter, P05WireIdentity wire,
+            Map<String, Object> failureEvent,
+            java.util.concurrent.atomic.AtomicInteger eventSeq) throws Exception {
+        emit(emitter, wire.attach(failureEvent, eventSeq.incrementAndGet()));
+        emitter.send(SseEmitter.event().data("[DONE]"));
+        emitter.complete();
     }
 
     private static void emit(SseEmitter emitter, Map<String, Object> event) throws Exception {
