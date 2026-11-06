@@ -47,7 +47,7 @@ def hashes(root):
 
 def verify_dependency_source_lock(args):
     """The owned dependency build supplies its source/class proof, never infer provenance from version."""
-    lock_path = args.repository.parent/'bank-dependency-source-lock.json'
+    lock_path = getattr(args, 'dependency_lock', None) or args.repository.parent/'bank-dependency-source-lock.json'
     lock = strict_json(lock_path.read_bytes())
     for name in ('runtime', 'solution', 'core'):
         entry = lock['sources'][name]
@@ -69,7 +69,9 @@ def assert_loaded(args, ready):
         resource = cls.replace('.', '/')+'.class'
         if path.suffix == '.jar':
             import zipfile
-            require(path.is_relative_to(args.repository), 'BANK_LOADED_FOREIGN_JAR')
+            artifact=getattr(args,'artifact',None)
+            require(path.is_relative_to(args.repository) or (artifact is not None and path.resolve()==artifact.resolve()
+                    and sha(access(path).read_bytes())==args.artifact_sha), 'BANK_LOADED_FOREIGN_JAR')
             with zipfile.ZipFile(access(path)) as z: digest = sha(z.read(resource))
         else:
             require(path.is_relative_to(args.evidence), 'BANK_LOADED_FOREIGN_CLASSES')
@@ -82,8 +84,10 @@ def assert_loaded(args, ready):
 class DurableNode(Node):
     """Only process deployment; inherited stop owns exactly this Popen."""
     def __init__(self, folder, role, stage, port, leaf_port, root_port, relay_port, redis_port, java_args, module, java,
-                 stream_archive_version=ARCHIVE_V1, pending_projection=False, decisions=False, source_decisions=False):
+                 stream_archive_version=ARCHIVE_V1, pending_projection=False, decisions=False, source_decisions=False, dispatches=False, dispatch_crash=None, money_crash=None, dispatch_timeout_millis=120000, dual_dispatch_workers=False, ready_seconds=75):
         self.root, self.role, self.stage, self.port = folder, role, stage, port
+        require(30 <= ready_seconds <= 150, 'BANK_READY_BUDGET')
+        self.ready_seconds = ready_seconds
         self.ready = folder / f'{role}-{stage}-ready.json'
         workspace = folder / role
         workspace.mkdir(exist_ok=True)
@@ -91,7 +95,9 @@ class DurableNode(Node):
         save(config, dict(durablePush=True, strictDelivery=True, streamArchiveVersion=stream_archive_version, role=role, port=port,
              leafPort=leaf_port, rootPort=root_port, relayPort=relay_port, redisPort=redis_port,
              enableEpoch='owned-bank-133', restored=stage >= 2, moneyEnabled=role == 'leaf', pendingProjection=pending_projection, decisions=decisions,
-             sourceDecisionProbe=source_decisions and role=='root',
+             sourceDecisionProbe=source_decisions and role=='root', dispatches=dispatches and role=='root', leafCheckpoint=str(folder/'leaf/core.db'),
+             dispatchCrash=dispatch_crash if role=='root' else None, moneyCrash=money_crash if role=='leaf' else None, dispatchTimeoutMillis=dispatch_timeout_millis, dualDispatchWorkers=dual_dispatch_workers,
+             redisReadTimeoutMillis=8000 if dispatches else None,
              workspace=str(workspace), checkpoint=str(workspace/'core.db'),
              outbox=str(workspace/'outbox.db'), ready=str(self.ready),
              identities=str(folder/'identities.json'), counter=str(folder/'body.jsonl')))
@@ -116,7 +122,7 @@ class DurableNode(Node):
             # 129/79: the authenticated new route is independent of the legacy HTTP-sender gate.
             require(r['deliveryProfile'] == 'ROOT' and r['durableCallbackBound'], 'BANK_PUSH_PROFILE')
             return r
-        return wait(ready, 'BANK_READY_TIMEOUT', 75)
+        return wait(ready, 'BANK_READY_TIMEOUT', self.ready_seconds)
 
 
 class Relay:
@@ -269,12 +275,12 @@ def receipts(port):
     return rows
 
 
-def submit_owned_decision(port, view, choice, request_id):
+def submit_owned_decision(port, view, choice, request_id, dispatches=False):
     """Test fixture calls production Java admission. This is not a C11 public credential test."""
     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=20)
     try:
         body = json.dumps(dict(projection=view, choice=choice)).encode()
-        connection.request('POST', '/owned/decisions', body, {'Content-Type': 'application/json', 'X-Owned-Probe-Id': request_id})
+        connection.request('POST', '/owned/dispatch-decisions' if dispatches else '/owned/decisions', body, {'Content-Type': 'application/json', 'X-Owned-Probe-Id': request_id})
         reply = connection.getresponse()
         return dict(status=reply.status, payload=strict_json(reply.read()))
     finally:
@@ -293,11 +299,14 @@ def case(args, name, java_args, module):
         relay = Relay(rp, folder, server.port)
         sid = 'durable-bank-'+uuid.uuid4().hex[:12]; report['sid'] = sid
         stages = {}
+        dispatch_started = False
         def node(role, stage, port):
             stage = max(stage, stages.get(role, 0)+1); stages[role] = stage
             n = DurableNode(folder, role, stage, port, lp, rp, relay.port, server.port,
-                            java_args, module, args.java, args.stream_archive_version, getattr(args, 'pending_projection', False), getattr(args, 'decisions', False), getattr(args,'source_decisions',False))
+                            java_args, module, args.java, args.stream_archive_version, getattr(args, 'pending_projection', False), getattr(args, 'decisions', False), getattr(args,'source_decisions',False),getattr(args,'dispatches',False),
+                            ready_seconds=getattr(args, 'node_ready_seconds', 75))
             nodes.append(n); report[f'{role}{stage}Ready'] = n.await_ready()
+            report[f'{role}{stage}StartupSeconds'] = time.monotonic()-n.started
             require_archive_ready(args.stream_archive_version, report[f'{role}{stage}Ready'])
             require(report[f'{role}{stage}Ready'].get('pendingProjectionEnabled') ==
                     (role == 'leaf' and getattr(args, 'pending_projection', False)), 'BANK_PENDING_PROFILE_NOT_LOADED')
@@ -305,6 +314,9 @@ def case(args, name, java_args, module):
                     (role == 'leaf' and getattr(args, 'decisions', False)), 'BANK_DECISION_PROFILE_NOT_LOADED')
             if hasattr(args, 'repository'):
                 report[f'{role}{stage}LoadedBindings'] = assert_loaded(args, report[f'{role}{stage}Ready'])
+            # A pre-decision cold restart still waits for the first explicit start below.
+            if role=='root' and dispatch_started:
+                report[f'root{stage}DispatchRecoveryStarted']=request(f'http://127.0.0.1:{port}/owned/start-dispatch',{})
             return n
         leaf = node('leaf', 1, lp)
         if name == 'dual-owner': node('leaf', 2, free_port())
@@ -348,29 +360,43 @@ def case(args, name, java_args, module):
                 report['pendingProjectionCold'] = pending_view()
                 require(report['pendingProjectionCold'] == initial_projection, 'BANK_PENDING_COLD_IDENTITY_CHANGED')
         require(not any(r['event'] in ('BODY_ENTER', 'BODY_RETURN') for r in body_records(folder)), 'BANK_PREMATURE_BODY')
+        dispatches=getattr(args,'dispatches',False);decision_port=rp if dispatches else lp
         if getattr(args, 'decisions', False):
             view = initial_projection['view']
-            report['decisionAdmission'] = submit_owned_decision(lp, view, 'CONFIRM', uuid.uuid4().hex)
+            report['decisionAdmission'] = submit_owned_decision(decision_port, view, 'CONFIRM', uuid.uuid4().hex, dispatches)
             admission = report['decisionAdmission']
             require(admission['status'] == 200 and admission['payload']['replayed'] is False and
                     admission['payload']['receipt']['state'] == 'ACCEPTED', 'BANK_DECISION_NOT_PERSISTED')
             changed_view = dict(view, projectionVersion=2)
-            report['decisionVersionReplay'] = submit_owned_decision(lp, changed_view, 'CONFIRM', uuid.uuid4().hex)
+            report['decisionVersionReplay'] = submit_owned_decision(decision_port, changed_view, 'CONFIRM', uuid.uuid4().hex, dispatches)
             replay = report['decisionVersionReplay']
             require(replay['status'] == 200 and replay['payload']['replayed'] is True and
                     replay['payload']['receipt'] == admission['payload']['receipt'], 'BANK_DECISION_REPLAY_REFRESHED')
-            report['decisionConflict'] = submit_owned_decision(lp, view, 'CANCEL', uuid.uuid4().hex)
+            report['decisionConflict'] = submit_owned_decision(decision_port, view, 'CANCEL', uuid.uuid4().hex, dispatches)
             require(report['decisionConflict']['status'] == 409, 'BANK_DECISION_CONFLICT_ALLOWED')
             require(strict_json(redis(server.port, 'GET', mk)) == prepared, 'BANK_ADMISSION_CONSUMED_MONEY')
             report['decisionExecutingPid'] = leaf.process.pid
         confirmation = dict(jsonrpc='2.0', id=uuid.uuid4().hex, method='SendMessage', params=dict(
             message=dict(role='ROLE_USER', taskId=rt, contextId=sid, messageId=uuid.uuid4().hex,
                          parts=[dict(kind='text', text='确认')]), configuration=dict(returnImmediately=False)))
-        confirmed = root_confirm(rp, confirmation, folder, False)
+        if dispatches:
+            report['dispatchStarted']=request(f'http://127.0.0.1:{rp}/owned/start-dispatch',{})
+            dispatch_started = True
+            # Admission can be durable while the public task still shows the preceding input.
+            report['waitingJournal'] = journal(server.port, 'intent-bank-router', rt, 2)
+            confirmed=request(f'http://127.0.0.1:{rp}/owned/state?task={rt}')['task']
+            report['dispatchWaiting']=request(f'http://127.0.0.1:{rp}/owned/dispatch-decision?sid={sid}&operation={view["operationId"]}&attempt={view["attempt"]}')
+        else:
+            confirmed = root_confirm(rp, confirmation, folder, False)
         require(task_state(confirmed) == 'input-required' and confirmed['id'] == rt, 'BANK_CONFIRM_WAIT')
-        report['waitingJournal'] = journal(server.port, 'intent-bank-router', rt, 2)
+        if not dispatches:
+            report['waitingJournal'] = journal(server.port, 'intent-bank-router', rt, 2)
         waiting_batch = shadow(rp, rt)['metadata']['_remote_batch']
         report['waitingSdkOrigin'] = assert_sdk_origin(waiting_batch, report['waitingJournal'])
+        if dispatches:
+            origin = report['waitingSdkOrigin']
+            require(report['dispatchWaiting']['rootInput'] == dict(producer=origin['producer'],
+                    conversationId=origin['conversation'], inputId=origin['input']), 'BANK_DISPATCH_WRONG_ADMITTED_INPUT')
         idle(rp, rt)
         wait(lambda: any(e.get('status') == 503 for e in relay.snapshot()['events']), 'BANK_NO_503', 25)
         wait(lambda: task_state(raw_task(server.port, lt)) == 'completed', 'BANK_LEAF_NOT_COMPLETED', 20)
@@ -469,6 +495,14 @@ def case(args, name, java_args, module):
         root_after, leaf_after = raw_task(server.port, rt), raw_task(server.port, lt)
         report['archiveTerminals'] = dict(root=require_archive_terminal(args.stream_archive_version, root_after),
                 leaf=require_archive_terminal(args.stream_archive_version, leaf_after))
+        if dispatches:
+            def observed_dispatch_source():
+                value=request(f'http://127.0.0.1:{rp}/owned/dispatch-decision?sid={sid}&operation={view["operationId"]}&attempt={view["attempt"]}')
+                return value if value['dispatchPhase']=='SOURCE_OBSERVED' and value['source']['status']=='PERSISTED' else None
+            wait(observed_dispatch_source,'BANK_DISPATCH_SOURCE_NOT_OBSERVED',15)
+            report['dispatchSource']=observed_dispatch_source()
+            require(report['dispatchSource']['rootInput']==report['dispatchWaiting']['rootInput'],'BANK_DISPATCH_SOURCE_IDENTITY_CHANGED')
+            require(report['dispatchSource']['source']['reference']['input']==report['dispatchWaiting']['rootInput'],'BANK_DISPATCH_FOREIGN_SOURCE')
         if getattr(args, 'decisions', False):
             rows = redis(server.port, 'KEYS', 'bank:transfer-decision:v1:*')
             executions = redis(server.port, 'KEYS', 'bank:transfer-decision-execution:v1:*')
@@ -480,7 +514,7 @@ def case(args, name, java_args, module):
             require(execution['pid'] == report['decisionExecutingPid'] and execution['fence'] == 1 and
                     execution['state'] == 'CONSUMED_UNRESOLVED' and execution['choice'] == 'CONFIRM' and
                     execution['claimId'] == consumed['owner'], 'BANK_ORIGINAL_MONEY_CLAIM_NOT_BOUND')
-            report['decisionResolvedReplay'] = submit_owned_decision(lp, view, 'CONFIRM', uuid.uuid4().hex)
+            report['decisionResolvedReplay'] = submit_owned_decision(decision_port, view, 'CONFIRM', uuid.uuid4().hex, dispatches)
             replay = report['decisionResolvedReplay']
             require(replay['status'] == 200 and replay['payload']['replayed'] is True and
                     replay['payload']['receipt'] == admission['payload']['receipt'] and
@@ -582,7 +616,12 @@ def main():
     p.add_argument('--pending-projection', action='store_true', help='Explicit new bank pending projection capability; owned fixture only.')
     p.add_argument('--decisions', action='store_true', help='Explicit C13 Java admission and original claim; C11 owned fixture only.')
     p.add_argument('--source-decisions', action='store_true', help='Read actual R/S Source port against immutable original facts; no fixture settlement.')
+    p.add_argument('--dependency-lock', type=Path)
+    p.add_argument('--node-ready-seconds', type=int, default=75)
+    p.add_argument('--first-case', choices=CASES)
+    p.add_argument('--dispatches', action='store_true', help='Production v2 intent, owned worker and actual SDK handoff; no direct confirmation sender.')
     args = p.parse_args()
+    require(not args.dispatches or (args.decisions and args.source_decisions), 'BANK_DISPATCH_REQUIRES_SOURCE_AND_DECISIONS')
     require(not args.decisions or args.pending_projection, 'BANK_DECISIONS_REQUIRE_PROJECTION')
     for k in ('runtime', 'solution', 'core', 'repository', 'java', 'maven', 'redis'):
         require(getattr(args, k).exists(), 'BANK_INPUT_'+k)
@@ -602,7 +641,8 @@ def main():
         lock = verify_dependency_source_lock(args)
         deps = hashes(args.repository); save(args.evidence/'dependency-before.json', deps)
         module, java_args, before = build(args)
-        for name in CASES:
+        order = CASES if args.first_case is None else (args.first_case, *(name for name in CASES if name != args.first_case))
+        for name in order:
             try: report['cases'][name] = case(args, name, java_args, module)
             except BaseException:
                 report['cases'][name] = strict_json((args.evidence/name/'case.json').read_bytes()); break
