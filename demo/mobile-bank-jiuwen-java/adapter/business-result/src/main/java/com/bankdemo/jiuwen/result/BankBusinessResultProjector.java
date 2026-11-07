@@ -34,6 +34,17 @@ public final class BankBusinessResultProjector {
 
     /** Guard for decimal precision of money-like values. */
     private static final int MAX_SCALE = 8;
+    private final boolean recommendationEnabled;
+
+    public BankBusinessResultProjector() { this(false); }
+
+    public BankBusinessResultProjector(boolean recommendationEnabled) {
+        this.recommendationEnabled = recommendationEnabled;
+    }
+
+    boolean isRegistered(String toolName) {
+        return BankBusinessResultBindings.find(toolName, recommendationEnabled).isPresent();
+    }
 
     /**
      * Project one real tool execution.
@@ -80,7 +91,7 @@ public final class BankBusinessResultProjector {
             Long confirmationWaitMs) {
 
         Optional<BankBusinessResultBindings.OperationBinding> binding =
-                BankBusinessResultBindings.find(toolName);
+                BankBusinessResultBindings.find(toolName, recommendationEnabled);
         if (binding.isEmpty()) {
             return Optional.empty();
         }
@@ -125,6 +136,11 @@ public final class BankBusinessResultProjector {
         }
 
         Map<String, Object> receipt = new LinkedHashMap<>();
+        if (BankBusinessResultBindings.RECOMMEND_WEALTH.equals(toolName)) {
+            if (!(result.get("recommendations") instanceof java.util.List<?> items) || items.size() > 32
+                    || items.stream().anyMatch(item -> !validRecommendation(item))) return Optional.empty();
+            receipt.put("recommendation_count", items.size());
+        }
         for (String field : bound.receiptFields()) {
             receipt.put(field, result.get(field));
         }
@@ -148,6 +164,16 @@ public final class BankBusinessResultProjector {
      * NaN, Infinity, over-precise decimals) is rejected so a malformed amount can never
      * look like a successful operation.
      */
+    private static boolean validRecommendation(Object raw) {
+        if (!(raw instanceof Map<?, ?> item)) return false;
+        return boundedText(item.get("product"), 128) && boundedText(item.get("annualRate"), 32)
+                && item.get("risk") instanceof String risk && java.util.Set.of("R1", "R2", "R3", "R4", "R5").contains(risk);
+    }
+
+    private static boolean boundedText(Object raw, int max) {
+        return raw instanceof String text && !text.isBlank() && text.length() <= max;
+    }
+
     private static boolean isFiniteNumber(Object value) {
         if (value instanceof Double d) {
             return Double.isFinite(d);

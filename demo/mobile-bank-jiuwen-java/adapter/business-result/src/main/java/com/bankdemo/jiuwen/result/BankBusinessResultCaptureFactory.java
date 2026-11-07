@@ -27,6 +27,7 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
 
     private final String scope;
     private final BankMoneyExecutionPolicy moneyPolicy;
+    private final boolean recommendationEnabled;
 
     private final BusinessOperationProfile profile;
 
@@ -38,6 +39,13 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
     }
 
     public BankBusinessResultCaptureFactory(String scope, BankMoneyExecutionPolicy moneyPolicy) {
+        this(scope, moneyPolicy, false);
+    }
+
+    public BankBusinessResultCaptureFactory(String scope, BankMoneyExecutionPolicy moneyPolicy,
+            boolean recommendationEnabled) {
+        if (recommendationEnabled && !"DEMO".equals(scope)) throw new IllegalArgumentException("RECOMMENDATION_SCOPE_INVALID");
+        this.recommendationEnabled = recommendationEnabled;
         if (moneyPolicy != null && !"DEMO".equals(scope)) throw new IllegalArgumentException("BANK_MONEY_SCOPE_INVALID");
         this.moneyPolicy = moneyPolicy;
         this.scope = Objects.requireNonNull(scope, "scope");
@@ -62,7 +70,13 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
      * @return restored capture
      */
     public BankBusinessResultCapture restore(Map<?, ?> snapshot) {
-        return BankBusinessResultCapture.restore(scope, profile, snapshot, moneyPolicy);
+        BankBusinessResultCapture capture = BankBusinessResultCapture.restore(scope, profile, snapshot, moneyPolicy);
+        // A persisted result never grants a disabled deployment the new capability.
+        for (var operation : capture.accumulator().snapshot().operations()) validateRestoredRecommendation(operation);
+        for (Object raw : (List<?>) capture.registry().snapshot().get("frozen")) {
+            if (raw instanceof Map<?, ?> row) validateRestoredRecommendation(BusinessOperationRegistry.decodeResult(row.get("result")));
+        }
+        return capture;
     }
 
     /** @return the adapter-injected execution profile */
@@ -91,11 +105,30 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
 
     BankMoneyExecutionPolicy moneyPolicy() { return moneyPolicy; }
 
-    private static BusinessOperationProfile buildProfile() {
+    private void validateRestoredRecommendation(com.openjiuwen.service.spec.dto.BusinessOperationResult op) {
+        if (!BankBusinessResultBindings.RECOMMEND_WEALTH.equals(op.toolName())
+                && !BankBusinessResultBindings.RECEIPT_DEMO_RECOMMENDATION_RESULT_V1.equals(op.receiptKind())) return;
+        if (!recommendationEnabled) throw new IllegalArgumentException("NOT_ENABLED");
+        if (op.receiptKind() == null && "FAILED".equals(op.outcome()) && "TOOL_CODE".equals(op.codeSource())) return;
+        if (!BankBusinessResultBindings.RECOMMEND_WEALTH.equals(op.toolName())
+                || !BankBusinessResultBindings.RECEIPT_DEMO_RECOMMENDATION_RESULT_V1.equals(op.receiptKind())
+                || !"COMPLETED".equals(op.outcome()) || !"COMPLETED".equals(op.resultCode())
+                || !"TOOL_STATUS".equals(op.codeSource())
+                || !op.receipt().keySet().equals(java.util.Set.of("recommendation_count"))
+                || !(op.receipt().get("recommendation_count") instanceof Number number)) {
+            throw new IllegalArgumentException("INVALID_EXTENSION");
+        }
+        try {
+            int count = new java.math.BigDecimal(number.toString()).intValueExact();
+            if (count < 0 || count > 32) throw new IllegalArgumentException("INVALID_EXTENSION");
+        } catch (RuntimeException malformed) { throw new IllegalArgumentException("INVALID_EXTENSION"); }
+    }
+
+    private BusinessOperationProfile buildProfile() {
         Map<String, BusinessOperationProfile.Entry> entries = new LinkedHashMap<>();
-        for (String toolName : BankBusinessResultBindings.registeredTools()) {
+        for (String toolName : BankBusinessResultBindings.registeredTools(recommendationEnabled)) {
             BankBusinessResultBindings.OperationBinding binding =
-                    BankBusinessResultBindings.find(toolName).orElseThrow();
+                    BankBusinessResultBindings.find(toolName, recommendationEnabled).orElseThrow();
             entries.put(toolName, new BusinessOperationProfile.Entry(
                     List.of(toolName),
                     List.of(),

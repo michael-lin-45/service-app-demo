@@ -19,7 +19,7 @@ import java.util.Set;
  * <b>field whitelist</b>: the raw tool result is never copied wholesale, so account names,
  * recipients and other raw fields cannot leak into a receipt (79 §7.1).</p>
  *
- * <p>Receipt kinds are restricted to the two approved values. A tool that has no approved
+ * <p>Receipt kinds are closed; recommendation V1 additionally requires deployment opt-in. A tool that has no approved
  * kind simply does not produce a projection rather than inventing a new kind.</p>
  *
  * @since 0.1.17
@@ -72,7 +72,8 @@ public final class BankBusinessResultBindings {
                 throw new IllegalArgumentException("toolName must not be blank");
             }
             if (!RECEIPT_DEMO_QUERY_RESULT.equals(receiptKind)
-                    && !RECEIPT_DEMO_SIMULATION_RESULT.equals(receiptKind)) {
+                    && !RECEIPT_DEMO_SIMULATION_RESULT.equals(receiptKind)
+                    && !"DEMO_RECOMMENDATION_RESULT_V1".equals(receiptKind)) {
                 throw new IllegalArgumentException("receiptKind is not an approved value: " + receiptKind);
             }
             requiredFields = requiredFields == null ? List.of() : List.copyOf(requiredFields);
@@ -86,6 +87,13 @@ public final class BankBusinessResultBindings {
             }
         }
     }
+
+    /** V1 never carries products, rates or recommendation quality. */
+    public static final String RECEIPT_DEMO_RECOMMENDATION_RESULT_V1 = "DEMO_RECOMMENDATION_RESULT_V1";
+    static final String RECOMMEND_WEALTH = "recommend_wealth";
+    private static final OperationBinding RECOMMENDATION = new OperationBinding(
+            RECOMMEND_WEALTH, RECEIPT_DEMO_RECOMMENDATION_RESULT_V1,
+            List.of("recommendations"), List.of(), List.of());
 
     private static final Map<String, OperationBinding> BINDINGS;
 
@@ -132,6 +140,18 @@ public final class BankBusinessResultBindings {
      * @param toolName actual tool name
      * @return whether the tool may produce a projection
      */
+    static Optional<OperationBinding> find(String toolName, boolean recommendationEnabled) {
+        return recommendationEnabled && RECOMMEND_WEALTH.equals(toolName)
+                ? Optional.of(RECOMMENDATION) : find(toolName);
+    }
+
+    static Set<String> registeredTools(boolean recommendationEnabled) {
+        if (!recommendationEnabled) return registeredTools();
+        Set<String> names = new java.util.HashSet<>(registeredTools());
+        names.add(RECOMMEND_WEALTH);
+        return Set.copyOf(names);
+    }
+
     public static boolean isRegistered(String toolName) {
         return find(toolName).isPresent();
     }

@@ -34,6 +34,7 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
     private final String scope;
     private final BankMoneyExecutionPolicy moneyPolicy;
     private final boolean restored;
+    private final java.util.concurrent.atomic.AtomicReference<String> recommendationDiagnostic = new java.util.concurrent.atomic.AtomicReference<>();
     private final BankModelFailures modelFailures = new BankModelFailures();
     private final java.util.concurrent.atomic.AtomicReference<com.openjiuwen.service.spec.dto.AgentFailureDescriptor>
             moneyFailure = new java.util.concurrent.atomic.AtomicReference<>();
@@ -83,7 +84,10 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
 
     @Override
     public BusinessResultProjection projection() {
-        return accumulator.snapshot();
+        var value = accumulator.snapshot();
+        String reason = recommendationDiagnostic.get();
+        return reason == null ? value : new BusinessResultProjection(value.scope(), value.summary(),
+                "WAITING_SOURCE", reason, value.operations());
     }
 
     /** Deployment scope for runtime-synthesized remote failures (REMOTE_ERROR_CODE). */
@@ -108,6 +112,7 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
         value.put("scope", scope);
         value.put("registry", registry.snapshot());
         value.put("accumulator", accumulator.persistedOperations());
+        if (recommendationDiagnostic.get() != null) value.put("recommendationDiagnostic", recommendationDiagnostic.get());
         return value;
     }
 
@@ -115,7 +120,7 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
             java.util.Map<?, ?> snapshot, BankMoneyExecutionPolicy moneyPolicy) {
         if (snapshot == null || !"1".equals(snapshot.get("version"))
                 || !snapshot.keySet().stream().allMatch(key ->
-                        java.util.Set.of("version", "scope", "registry", "accumulator").contains(String.valueOf(key)))
+                        java.util.Set.of("version", "scope", "registry", "accumulator", "recommendationDiagnostic").contains(String.valueOf(key)))
                 || !scope.equals(snapshot.get("scope"))
                 || !(snapshot.get("registry") instanceof java.util.Map<?, ?> registrySnapshot)
                 || !(snapshot.get("accumulator") instanceof java.util.List<?> operations)) {
@@ -124,7 +129,24 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
         BusinessOperationRegistry restoredRegistry = BusinessOperationRegistry.restore(registrySnapshot);
         BusinessResultAccumulator restoredAccumulator = new BusinessResultAccumulator(scope);
         restoredAccumulator.restore(operations);
-        return new BankBusinessResultCapture(scope, profile, restoredRegistry, restoredAccumulator, moneyPolicy);
+        var capture = new BankBusinessResultCapture(scope, profile, restoredRegistry, restoredAccumulator, moneyPolicy);
+        Object diagnostic = snapshot.get("recommendationDiagnostic");
+        if (diagnostic != null) {
+            if (!(diagnostic instanceof String reason) || !java.util.Set.of("NOT_ENABLED", "INVALID_EXTENSION").contains(reason))
+                throw new IllegalArgumentException("INVALID_CAPTURE_SNAPSHOT");
+            capture.recommendationDiagnostic.set(reason);
+        }
+        return capture;
+    }
+
+    boolean recommendationEnabled() {
+        return "DEMO".equals(scope) && "AVAILABLE".equals(BusinessOperationProfile.resolve(
+                profile, BankBusinessResultBindings.RECOMMEND_WEALTH).state());
+    }
+
+    void recordRecommendationDiagnostic(String reason) {
+        if (!java.util.Set.of("NOT_ENABLED", "INVALID_EXTENSION").contains(reason)) throw new IllegalArgumentException("INVALID_DIAGNOSTIC");
+        recommendationDiagnostic.compareAndSet(null, reason);
     }
 
     BankMoneyExecutionPolicy moneyPolicy() { return moneyPolicy; }
