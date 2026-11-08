@@ -553,8 +553,9 @@ def case(args, name, java_args, module):
 
 def build(args):
     """Default actual-POM output under create-only source copy; never shared M2."""
-    module = args.evidence/'source'
-    module.mkdir()
+    source_root = args.evidence/'source'
+    module = source_root/MODULE
+    module.mkdir(parents=True)
     before = {p.relative_to(args.module).as_posix(): sha(p.read_bytes())
               for p in [args.module/'pom.xml', *sorted((args.module/'src').rglob('*'))] if p.is_file()}
     save(args.evidence/'source-before.json', before)
@@ -563,9 +564,16 @@ def build(args):
         shutil.copyfile(args.module/name, dest)
         require(sha(dest.read_bytes()) == digest, 'BANK_COPY_SHA')
     fixture = Path(__file__).parent/'fixtures/BankRootStreamClosureCarrier.java'
-    copied = args.evidence/'test/observability/fixtures'/fixture.name
+    copied = source_root/'test/observability/fixtures'/fixture.name
     copied.parent.mkdir(parents=True); shutil.copyfile(fixture, copied)
-    save(args.evidence/'auxiliary-source-before.json', {str(fixture):sha(fixture.read_bytes()), str(copied):sha(copied.read_bytes())})
+    auxiliary = {str(fixture):sha(fixture.read_bytes()), str(copied):sha(copied.read_bytes())}
+    # The actual A1 POM imports this one canonical source relative to the repository root.
+    # Keep that layout inside our snapshot instead of resolving outside the owned evidence.
+    handoff = Path(__file__).resolve().parents[2]/'src/main/java/com/mobileagent/app/observability/HandoffKeyword.java'
+    handoff_copy = source_root/'src/main/java/com/mobileagent/app/observability/HandoffKeyword.java'
+    handoff_copy.parent.mkdir(parents=True); shutil.copyfile(handoff, handoff_copy)
+    auxiliary.update({str(handoff):sha(handoff.read_bytes()), str(handoff_copy):sha(handoff_copy.read_bytes())})
+    save(args.evidence/'auxiliary-source-before.json', auxiliary)
     temp = args.evidence/'temp'; temp.mkdir()
     env = os.environ.copy()
     for k in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'MAVEN_OPTS', 'CLASSPATH'): env.pop(k, None)
