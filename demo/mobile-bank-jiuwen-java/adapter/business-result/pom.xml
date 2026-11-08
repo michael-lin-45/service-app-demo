@@ -61,7 +61,6 @@
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-service-app</artifactId>
             <version>${agent-runtime-java.version}</version>
-            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>com.openjiuwen</groupId>
@@ -133,6 +132,31 @@
 
     <build>
         <plugins>
+            <!-- Compile the one canonical Spring matcher; never maintain a second keyword list. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <executions><execution>
+                    <id>canonical-handoff-keyword</id><phase>generate-sources</phase>
+                    <goals><goal>copy-resources</goal></goals>
+                    <configuration>
+                        <outputDirectory>${project.build.directory}/generated-sources/handoff-keyword</outputDirectory>
+                        <resources><resource>
+                            <directory>${project.basedir}/../../../../src/main/java</directory>
+                            <filtering>false</filtering>
+                            <includes><include>com/mobileagent/app/observability/HandoffKeyword.java</include></includes>
+                        </resource></resources>
+                    </configuration>
+                </execution></executions>
+            </plugin>
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId><version>3.6.1</version>
+                <executions><execution><id>canonical-handoff-source</id><phase>generate-sources</phase>
+                    <goals><goal>add-source</goal></goals><configuration><sources>
+                        <source>${project.build.directory}/generated-sources/handoff-keyword</source>
+                    </sources></configuration>
+                </execution></executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
