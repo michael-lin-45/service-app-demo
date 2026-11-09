@@ -3,6 +3,7 @@ package com.mobileagent.app.banking;
 import com.mobileagent.app.mock.MockBankingService;
 
 import java.math.BigDecimal;
+import java.util.function.Consumer;
 
 /**
  * Banking operations used by L2 graphs. Demo data lives in {@link MockBankingService}.
@@ -14,6 +15,14 @@ public interface BankingPort {
     MockBankingService.BillQueryResult queryBill(String timePeriod, String expenseType);
 
     MockBankingService.WealthFilterResult wealthFilter(String riskLevel, String productType, String focusArea);
+
+    /** Implementations without a native branch observation return their normal result. */
+    default MockBankingService.WealthFilterResult wealthFilter(String riskLevel, String productType, String focusArea,
+                                                               Consumer<WealthFilterFacts> observation) {
+        return wealthFilter(riskLevel, productType, focusArea);
+    }
+
+    record WealthFilterFacts(String riskBranch, int appendedProducts) {}
 
     MockBankingService.WealthInterpretResult wealthInterpret(String productName);
 

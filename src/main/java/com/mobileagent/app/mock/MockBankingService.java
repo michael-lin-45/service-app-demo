@@ -93,6 +93,12 @@ public class MockBankingService implements BankingPort {
      * 模拟理财筛选
      */
     public WealthFilterResult wealthFilter(String riskLevel, String productType, String focusArea) {
+        return wealthFilter(riskLevel, productType, focusArea, null);
+    }
+
+    @Override
+    public WealthFilterResult wealthFilter(String riskLevel, String productType, String focusArea,
+                                           java.util.function.Consumer<WealthFilterFacts> observation) {
         String normalizedRisk = normalizeRiskLevel(riskLevel);
         String normalizedType = (productType == null || productType.isEmpty()) ? "全部" : productType;
         String normalizedArea = (focusArea == null || focusArea.isEmpty()) ? "全部" : focusArea;
@@ -106,81 +112,97 @@ public class MockBankingService implements BankingPort {
         }
         sb.append("，为您推荐以下产品：\n");
 
+        WealthProductAppender products = new WealthProductAppender(sb);
         // 按产品类型×投资方向双层筛选
         switch (normalizedRisk) {
             case "激进" -> {
                 if (matchesArea(normalizedType, "理财")) {
-                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技主题理财进取版: 年化收益5.5%, 高风险, 科技赛道, 锁定6个月\n");
-                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源主题理财: 年化收益5.8%, 高风险, 新能源赛道, 锁定1年\n");
-                    if (matchesArea(normalizedArea, "全部")) sb.append("- 优选理财进取版: 年化收益5.5%, 高风险, 锁定6个月\n");
+                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技主题理财进取版: 年化收益5.5%, 高风险, 科技赛道, 锁定6个月\n");
+                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源主题理财: 年化收益5.8%, 高风险, 新能源赛道, 锁定1年\n");
+                    if (matchesArea(normalizedArea, "全部")) products.append("- 优选理财进取版: 年化收益5.5%, 高风险, 锁定6个月\n");
                 }
                 if (matchesArea(normalizedType, "基金")) {
-                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技成长基金: 年化收益6.8%, 高风险, 科技赛道, 锁定1年\n");
-                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源进取基金: 年化收益6.2%, 高风险, 新能源赛道, 锁定1年\n");
-                    if (matchesArea(normalizedArea, "石油")) sb.append("- 能源精选基金: 年化收益5.9%, 高风险, 石油石化, 锁定1年\n");
-                    if (matchesArea(normalizedArea, "全部")) sb.append("- 成长优选基金: 年化收益6.5%, 高风险, 锁定1年\n");
+                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技成长基金: 年化收益6.8%, 高风险, 科技赛道, 锁定1年\n");
+                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源进取基金: 年化收益6.2%, 高风险, 新能源赛道, 锁定1年\n");
+                    if (matchesArea(normalizedArea, "石油")) products.append("- 能源精选基金: 年化收益5.9%, 高风险, 石油石化, 锁定1年\n");
+                    if (matchesArea(normalizedArea, "全部")) products.append("- 成长优选基金: 年化收益6.5%, 高风险, 锁定1年\n");
                 }
                 if (matchesArea(normalizedType, "股票")) {
-                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技龙头组合: 年化收益8.5%, 高风险, 科技赛道, 灵活交易\n");
-                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源龙头股: 年化收益7.8%, 高风险, 新能源赛道, 灵活交易\n");
-                    if (matchesArea(normalizedArea, "全部")) sb.append("- 激进成长股组合: 年化收益8.0%, 高风险, 灵活交易\n");
+                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技龙头组合: 年化收益8.5%, 高风险, 科技赛道, 灵活交易\n");
+                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源龙头股: 年化收益7.8%, 高风险, 新能源赛道, 灵活交易\n");
+                    if (matchesArea(normalizedArea, "全部")) products.append("- 激进成长股组合: 年化收益8.0%, 高风险, 灵活交易\n");
                 }
-                if (matchesArea(normalizedType, "保险")) sb.append("- 投连险进取版: 年化收益5.0%, 高风险, 锁定3年\n");
-                if (matchesArea(normalizedType, "黄金")) sb.append("- 黄金ETF联接: 年化收益8.2%(浮动), 高风险, 灵活申赎\n");
+                if (matchesArea(normalizedType, "保险")) products.append("- 投连险进取版: 年化收益5.0%, 高风险, 锁定3年\n");
+                if (matchesArea(normalizedType, "黄金")) products.append("- 黄金ETF联接: 年化收益8.2%(浮动), 高风险, 灵活申赎\n");
                 if (matchesArea(normalizedType, "全部")) {
-                    sb.append("- 天天利进取版: 年化收益4.2%, 中高风险, 灵活申赎\n");
-                    sb.append("- 汇添富精选混合: 年化收益5.8%, 高风险, 锁定6个月\n");
-                    sb.append("- 成长优选基金: 年化收益6.5%, 高风险, 锁定1年\n");
+                    products.append("- 天天利进取版: 年化收益4.2%, 中高风险, 灵活申赎\n");
+                    products.append("- 汇添富精选混合: 年化收益5.8%, 高风险, 锁定6个月\n");
+                    products.append("- 成长优选基金: 年化收益6.5%, 高风险, 锁定1年\n");
                 }
             }
             case "保守" -> {
                 if (matchesArea(normalizedType, "理财")) {
-                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技蓝筹稳健债: 年化收益3.0%, 低风险, 科技板块, 灵活申赎\n");
-                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源稳健理财: 年化收益2.9%, 低风险, 新能源板块, 锁定3个月\n");
-                    if (matchesArea(normalizedArea, "全部")) sb.append("- 安心宝定期: 年化收益2.8%, 低风险, 锁定3个月\n");
+                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技蓝筹稳健债: 年化收益3.0%, 低风险, 科技板块, 灵活申赎\n");
+                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源稳健理财: 年化收益2.9%, 低风险, 新能源板块, 锁定3个月\n");
+                    if (matchesArea(normalizedArea, "全部")) products.append("- 安心宝定期: 年化收益2.8%, 低风险, 锁定3个月\n");
                 }
                 if (matchesArea(normalizedType, "基金")) {
-                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技稳健债基: 年化收益3.2%, 低风险, 科技板块, 灵活申赎\n");
-                    if (matchesArea(normalizedArea, "全部")) sb.append("- 稳利宝货币基金: 年化收益2.3%, 极低风险, 灵活申赎\n");
+                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技稳健债基: 年化收益3.2%, 低风险, 科技板块, 灵活申赎\n");
+                    if (matchesArea(normalizedArea, "全部")) products.append("- 稳利宝货币基金: 年化收益2.3%, 极低风险, 灵活申赎\n");
                 }
                 if (matchesArea(normalizedType, "股票")) {
-                    if (matchesArea(normalizedArea, "全部")) sb.append("- 高股息蓝筹股: 年化股息4.5%, 低风险, 长期持有\n");
+                    if (matchesArea(normalizedArea, "全部")) products.append("- 高股息蓝筹股: 年化股息4.5%, 低风险, 长期持有\n");
                 }
-                if (matchesArea(normalizedType, "保险")) sb.append("- 年金险稳健版: 年化收益3.0%, 低风险, 锁定5年\n");
-                if (matchesArea(normalizedType, "黄金")) sb.append("- 积存金: 年化收益3.5%(浮动), 低风险, 灵活申赎\n");
+                if (matchesArea(normalizedType, "保险")) products.append("- 年金险稳健版: 年化收益3.0%, 低风险, 锁定5年\n");
+                if (matchesArea(normalizedType, "黄金")) products.append("- 积存金: 年化收益3.5%(浮动), 低风险, 灵活申赎\n");
                 if (matchesArea(normalizedType, "全部")) {
-                    sb.append("- 安心宝定期: 年化收益2.8%, 低风险, 锁定3个月\n");
-                    sb.append("- 稳利宝保本版: 年化收益3.0%, 低风险, 灵活申赎\n");
-                    sb.append("- 国债逆回购: 年化收益2.5%, 极低风险, 隔夜\n");
+                    products.append("- 安心宝定期: 年化收益2.8%, 低风险, 锁定3个月\n");
+                    products.append("- 稳利宝保本版: 年化收益3.0%, 低风险, 灵活申赎\n");
+                    products.append("- 国债逆回购: 年化收益2.5%, 极低风险, 隔夜\n");
                 }
             }
             default -> { // 稳健
                 if (matchesArea(normalizedType, "理财")) {
-                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技稳健混合理财: 年化收益4.2%, 中低风险, 科技板块, 锁定6个月\n");
-                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源稳健理财: 年化收益3.9%, 中低风险, 新能源板块, 锁定3个月\n");
-                    if (matchesArea(normalizedArea, "全部")) sb.append("- 稳利宝稳健版: 年化收益3.5%, 中低风险, 灵活申赎\n");
+                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技稳健混合理财: 年化收益4.2%, 中低风险, 科技板块, 锁定6个月\n");
+                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源稳健理财: 年化收益3.9%, 中低风险, 新能源板块, 锁定3个月\n");
+                    if (matchesArea(normalizedArea, "全部")) products.append("- 稳利宝稳健版: 年化收益3.5%, 中低风险, 灵活申赎\n");
                 }
                 if (matchesArea(normalizedType, "基金")) {
-                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技稳健混合基金: 年化收益4.5%, 中低风险, 科技板块, 锁定6个月\n");
-                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源稳健债基: 年化收益3.9%, 中低风险, 新能源板块, 锁定3个月\n");
-                    if (matchesArea(normalizedArea, "全部")) sb.append("- 沪深300指数基金: 年化收益4.5%, 中风险, 灵活申赎\n");
+                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技稳健混合基金: 年化收益4.5%, 中低风险, 科技板块, 锁定6个月\n");
+                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源稳健债基: 年化收益3.9%, 中低风险, 新能源板块, 锁定3个月\n");
+                    if (matchesArea(normalizedArea, "全部")) products.append("- 沪深300指数基金: 年化收益4.5%, 中风险, 灵活申赎\n");
                 }
                 if (matchesArea(normalizedType, "股票")) {
-                    if (matchesArea(normalizedArea, "全部")) sb.append("- 红利低波组合: 年化收益5.0%, 中风险, 灵活交易\n");
+                    if (matchesArea(normalizedArea, "全部")) products.append("- 红利低波组合: 年化收益5.0%, 中风险, 灵活交易\n");
                 }
-                if (matchesArea(normalizedType, "保险")) sb.append("- 增额终身寿险: 年化收益3.2%, 低风险, 长期持有\n");
-                if (matchesArea(normalizedType, "黄金")) sb.append("- 黄金积存计划: 年化收益4.0%(浮动), 中低风险, 定投\n");
+                if (matchesArea(normalizedType, "保险")) products.append("- 增额终身寿险: 年化收益3.2%, 低风险, 长期持有\n");
+                if (matchesArea(normalizedType, "黄金")) products.append("- 黄金积存计划: 年化收益4.0%(浮动), 中低风险, 定投\n");
                 if (matchesArea(normalizedType, "全部")) {
-                    sb.append("- 稳利宝稳健版: 年化收益3.5%, 中低风险, 灵活申赎\n");
-                    sb.append("- 汇添富稳健债券: 年化收益3.8%, 中低风险, 锁定3个月\n");
-                    sb.append("- 优选理财组合A: 年化收益4.0%, 中风险, 锁定6个月\n");
+                    products.append("- 稳利宝稳健版: 年化收益3.5%, 中低风险, 灵活申赎\n");
+                    products.append("- 汇添富稳健债券: 年化收益3.8%, 中低风险, 锁定3个月\n");
+                    products.append("- 优选理财组合A: 年化收益4.0%, 中风险, 锁定6个月\n");
                 }
             }
         }
 
         sb.append("\n温馨提示: 理财有风险,投资需谨慎。过往收益不代表未来表现。");
 
+        if (observation != null) observation.accept(new WealthFilterFacts(normalizedRisk, products.count));
         return new WealthFilterResult(true, normalizedRisk, normalizedType, normalizedArea, sb.toString());
+    }
+
+    private static final class WealthProductAppender {
+        private final StringBuilder message;
+        private int count;
+
+        private WealthProductAppender(StringBuilder message) {
+            this.message = message;
+        }
+
+        private void append(String entry) {
+            message.append(entry);
+            count++;
+        }
     }
 
     private boolean matchesArea(String normalizedArea, String target) {

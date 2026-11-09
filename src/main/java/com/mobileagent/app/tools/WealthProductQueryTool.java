@@ -2,6 +2,7 @@ package com.mobileagent.app.tools;
 
 import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
+import com.mobileagent.app.observability.WealthToolProcessFacts;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
@@ -53,9 +54,15 @@ public class WealthProductQueryTool implements ToolCallback {
 
     private final BankingPort mockBankingService;
     private final ToolDefinition toolDefinition;
+    private final boolean observeProcess;
 
     public WealthProductQueryTool(BankingPort mockBankingService) {
+        this(mockBankingService, false);
+    }
+
+    public WealthProductQueryTool(BankingPort mockBankingService, boolean observeProcess) {
         this.mockBankingService = mockBankingService;
+        this.observeProcess = observeProcess;
         this.toolDefinition = DefaultToolDefinition.builder()
             .name(TOOL_NAME)
             .description(TOOL_DESCRIPTION)
@@ -71,6 +78,7 @@ public class WealthProductQueryTool implements ToolCallback {
     @Override
     public String call(String toolInput) {
         log.info("[WealthProductQueryTool] call() input={}", toolInput);
+        var facts = WealthToolProcessFacts.start(observeProcess);
         try {
             String riskLevel = null;
             String productType = null;
@@ -101,14 +109,19 @@ public class WealthProductQueryTool implements ToolCallback {
 
             log.info("[WealthProductQueryTool] Querying: riskLevel={}, productType={}, focusArea={}",
                 riskLevel, productType, focusArea);
-            MockBankingService.WealthFilterResult result =
-                mockBankingService.wealthFilter(riskLevel, productType, focusArea);
+            MockBankingService.WealthFilterResult result = facts.isRecording()
+                    ? mockBankingService.wealthFilter(riskLevel, productType, focusArea, facts::recordRiskBranch)
+                    : mockBankingService.wealthFilter(riskLevel, productType, focusArea);
+            facts.complete(result.success());
             log.info("[WealthProductQueryTool] Result: riskLevel={}, productType={}, focusArea={}",
                 result.riskLevel(), result.productType(), result.focusArea());
             return result.message();
         } catch (Exception e) {
+            facts.complete(false);
             log.error("[WealthProductQueryTool] call() failed", e);
             return "工具调用失败: " + e.getMessage();
+        } finally {
+            facts.close();
         }
     }
 

@@ -54,6 +54,8 @@ class RecommendationReasoningTransportTest {
         try (var scope = root.makeCurrent()) {
             assertThat(root.getSpanContext().isValid()).isTrue();
             exerciseModelFactory();
+            new com.mobileagent.app.tools.WealthProductQueryTool(new com.mobileagent.app.mock.MockBankingService(), true)
+                    .call("{\"riskLevel\":\"稳健\"}");
             System.out.println("TEST_ONLY_TRACE_ID=" + root.getSpanContext().getTraceId());
         } catch (Exception | AssertionError error) {
             root.setStatus(StatusCode.ERROR);

@@ -36,6 +36,7 @@ public class AgentTracers {
         GraphTraceLifecycleListener.installDefaultTracer(graph);
         ObsChatModel.installTracer(chat);
         ObsChatModel.installReasoningTracer(wealthRecommend);
+        WealthToolProcessFacts.installTracer(wealthRecommend);
         McpToolCallback.installTracer(mcp);
         com.mobileagent.app.observability.rag.ObsDocumentRetriever.installTracer(rag);
         com.mobileagent.app.observability.rag.ObsReRanker.installTracer(rag);

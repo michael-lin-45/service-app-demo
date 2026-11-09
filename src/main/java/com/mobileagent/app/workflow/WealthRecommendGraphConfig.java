@@ -63,6 +63,9 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
     private final ChatModel recommendChatModel;
     private final ChatClient recommendChatClient;
 
+    @org.springframework.beans.factory.annotation.Value("${observability.trace.wealth-recommend-process-facts:false}")
+    private boolean observeRecommendProcess;
+
     /** 从 SKILL.md 解析的参数定义 — 懒加载 */
     private volatile List<SkillParamDef> paramDefs;
 
@@ -154,7 +157,7 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
                 .name(agentNodeName)
                 .model(recommendChatModel)
                 .instruction(skillContent)
-                .tools(new WealthProductQueryTool(mockBankingService))
+                .tools(new WealthProductQueryTool(mockBankingService, observeRecommendProcess))
                 .outputKey("recommend_result")
                 .build();
 
