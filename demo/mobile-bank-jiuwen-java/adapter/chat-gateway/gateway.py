@@ -468,6 +468,14 @@ def _read_sse(resp):
             yield {'type': 'answer', 'payload': {'output': data}}
 
 
+class _RejectCredentialRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_credential_opener = urllib.request.build_opener(_RejectCredentialRedirect())
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     upstream = 'http://127.0.0.1:18200/query'
     timeout_sec = 180
@@ -530,15 +538,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              'terminal': True}))
             self._emit(DONE)
             return
+        headers = {'Content-Type': 'application/json'}
+        # C-11 受控透传：调用者凭据原样转发给 bank 接收层，本层不签名、不验签、不改写 token、
+        # 不代生成；缺失即不带（不得用服务级 ingestToken/观测 binding_token 顶替）。
+        auth = self.headers.get('Authorization')
+        if auth:
+            headers['Authorization'] = auth
+        # An upstream redirect is not a trusted destination for caller credentials.
+        open_upstream = _credential_opener.open if auth else urllib.request.urlopen
         try:
-            with urllib.request.urlopen(
+            with open_upstream(
                     urllib.request.Request(
                         self.upstream, data=json.dumps(payload).encode('utf-8'), method='POST',
-                        # 对上游**只带 Content-Type**。实测：多带 `Accept: text/event-stream` 会让
+                        # 多带 `Accept: text/event-stream` 会让
                         # 叶子走另一条要求 `query` 字段的入口，回
-                        # `IllegalArgumentException: Input must contain 'query'`（本轮 E2E 抓到）；
-                        # 载体 runner 那套"只带 Content-Type"的传法能拿到 SSE 正文，本层与它对齐。
-                        headers={'Content-Type': 'application/json'}),
+                        # `IllegalArgumentException: Input must contain 'query'`。
+                        headers=headers),
                     timeout=self.timeout_sec) as resp:
                 stream_events(_read_sse(resp), emit=self._emit, cards_fn=self.cards_fn)
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
