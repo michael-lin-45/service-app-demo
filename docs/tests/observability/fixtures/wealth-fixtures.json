@@ -1,0 +1,108 @@
+{
+  "schema": "obs-process-wealth-fixtures/v1",
+  "authority": "docs/reviews/observability/openJiuwen与Spring-AI-Alibaba推理过程展示-设计评审稿-1107.md §4.4",
+  "contract_ids": ["A03"],
+  "entry": "WealthProductQueryTool.call(String utf8JsonObject)",
+  "null_semantics": "JSON null 表示空值；missing 表示对象没有该键；空字符串是字面空值。三者不可互相替代。",
+  "absent_value_encoding": {
+    "rule": "缺失值只能用 JSON null 或缺失键表示；不得用占位字面串冒充缺失值。",
+    "decision": "用户本轮明确约束，覆盖设计稿 §4.4 中 S06 字面串变体；S06 不再作为夹具输入，只登记为禁止编码。",
+    "forbidden_literal_codepoints": [26410, 25552, 20379],
+    "forbidden_literal_note": "按 Unicode 码点登记，避免把该禁止字面串直接写进夹具字节；测试按码点解码后比对。",
+    "effect": "夹具输入或期望中出现该码点序列即判夹具非法。"
+  },
+  "group_count": 5,
+  "variant_count": 7,
+  "frozen": {
+    "frozen_at": "2026-11-08T00:00:00.000Z",
+    "business_owner_confirmation": "UNBOUND",
+    "independent_acceptance_owner": "UNBOUND",
+    "status": "AWAITING_OWNER_CONFIRMATION"
+  },
+  "variants": [
+    {
+      "id": "S01",
+      "group": "S01",
+      "input": {"riskLevel": "激进", "productType": "基金", "focusArea": "科技"},
+      "expected": {
+        "normalized": {"riskLevel": "激进", "productType": "基金", "focusArea": "科技"},
+        "branches": ["激进分支", "基金分支", "科技分支"],
+        "products": ["科技成长基金"],
+        "forbidden_products": ["安心宝定期", "稳利宝稳健版", "汇添富稳健债券", "优选理财组合A", "成长优选基金"],
+        "count": 1
+      }
+    },
+    {
+      "id": "S02",
+      "group": "S02",
+      "input": {"riskLevel": "保守", "productType": "理财", "focusArea": "全部"},
+      "expected": {
+        "normalized": {"riskLevel": "保守", "productType": "理财", "focusArea": "全部"},
+        "branches": ["保守分支", "理财分支", "全部方向分支"],
+        "products": ["安心宝定期"],
+        "forbidden_products": ["科技成长基金", "稳利宝稳健版", "汇添富稳健债券", "优选理财组合A", "成长优选基金"],
+        "count": 1
+      }
+    },
+    {
+      "id": "S03-null",
+      "group": "S03",
+      "input": {"riskLevel": null, "productType": null, "focusArea": null},
+      "expected": {
+        "normalized": {"riskLevel": "稳健", "productType": "全部", "focusArea": "全部"},
+        "branches": ["稳健默认分支", "全部类型分支"],
+        "products": ["稳利宝稳健版", "汇添富稳健债券", "优选理财组合A"],
+        "forbidden_products": ["科技成长基金", "安心宝定期", "成长优选基金"],
+        "count": 3
+      }
+    },
+    {
+      "id": "S03-missing",
+      "group": "S03",
+      "input": {},
+      "expected": {
+        "normalized": {"riskLevel": "稳健", "productType": "全部", "focusArea": "全部"},
+        "branches": ["稳健默认分支", "全部类型分支"],
+        "products": ["稳利宝稳健版", "汇添富稳健债券", "优选理财组合A"],
+        "forbidden_products": ["科技成长基金", "安心宝定期", "成长优选基金"],
+        "count": 3
+      }
+    },
+    {
+      "id": "S03-empty",
+      "group": "S03",
+      "input": {"riskLevel": "", "productType": "", "focusArea": ""},
+      "expected": {
+        "normalized": {"riskLevel": "稳健", "productType": "全部", "focusArea": "全部"},
+        "branches": ["稳健默认分支", "全部类型分支"],
+        "products": ["稳利宝稳健版", "汇添富稳健债券", "优选理财组合A"],
+        "forbidden_products": ["科技成长基金", "安心宝定期", "成长优选基金"],
+        "count": 3
+      }
+    },
+    {
+      "id": "S04",
+      "group": "S04",
+      "input": {"riskLevel": "稳健", "productType": "基金", "focusArea": "医疗"},
+      "expected": {
+        "normalized": {"riskLevel": "稳健", "productType": "基金", "focusArea": "医疗"},
+        "branches": ["稳健分支", "基金分支"],
+        "products": [],
+        "forbidden_products": ["科技成长基金", "安心宝定期", "稳利宝稳健版", "汇添富稳健债券", "优选理财组合A", "成长优选基金"],
+        "count": 0
+      }
+    },
+    {
+      "id": "S05",
+      "group": "S05",
+      "input": {"riskLevel": "高风险", "productType": "基金", "focusArea": "全部"},
+      "expected": {
+        "normalized": {"riskLevel": "激进", "productType": "基金", "focusArea": "全部"},
+        "branches": ["激进分支", "基金分支", "全部方向分支"],
+        "products": ["成长优选基金"],
+        "forbidden_products": ["科技成长基金", "安心宝定期", "稳利宝稳健版", "汇添富稳健债券", "优选理财组合A"],
+        "count": 1
+      }
+    }
+  ]
+}

@@ -69,8 +69,8 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
     public WealthRecommendGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
                                        SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
                                        BankingPort mockBankingService,
-                                       @Qualifier("wealthInterpretChatModel") ChatModel recommendChatModel,
-                                       @Qualifier("wealthInterpretChatClient") ChatClient recommendChatClient,
+                                       @Qualifier("wealthRecommendChatModel") ChatModel recommendChatModel,
+                                       @Qualifier("wealthRecommendChatClient") ChatClient recommendChatClient,
                                        ObjectMapper objectMapper,
                                        SubGraphRegistry subGraphRegistry,
                                        MemorySessionStateStoreAdapter adapter) {

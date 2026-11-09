@@ -17,6 +17,7 @@ public class AgentTracers {
     private final Tracer app;
     private final Tracer graph;
     private final Tracer chat;
+    private final Tracer wealthRecommend;
     private final Tracer mcp;
     private final Tracer rag;
 
@@ -24,6 +25,7 @@ public class AgentTracers {
         this.app = openTelemetry.getTracer(SpanNaming.APP);
         this.graph = openTelemetry.getTracer(SpanNaming.GRAPH);
         this.chat = openTelemetry.getTracer(SpanNaming.CHAT);
+        this.wealthRecommend = openTelemetry.getTracer("saa-wealth-recommend", "1");
         this.mcp = openTelemetry.getTracer(SpanNaming.MCP, "1.0.0");
         this.rag = openTelemetry.getTracer(RagConstants.TRACER_NAME);
     }
@@ -33,6 +35,7 @@ public class AgentTracers {
         AgentSpanContext.installTracer(app);
         GraphTraceLifecycleListener.installDefaultTracer(graph);
         ObsChatModel.installTracer(chat);
+        ObsChatModel.installReasoningTracer(wealthRecommend);
         McpToolCallback.installTracer(mcp);
         com.mobileagent.app.observability.rag.ObsDocumentRetriever.installTracer(rag);
         com.mobileagent.app.observability.rag.ObsReRanker.installTracer(rag);

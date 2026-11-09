@@ -69,6 +69,15 @@ models:
     api-key: ${WEALTH_INTERPRET_API_KEY:}                # 理财解读模型API密钥
     model: ${WEALTH_INTERPRET_MODEL:qwen3.6-27b}                                               # 理财解读模型名称
   # L2 理财产品购买 - ReactAgent Skill 节点使用，需要强指令遵循能力（多步工具调用 + l2_ask_user）
+  # 理财推荐的生成与重述保持较强模型，不跟随解读提速
+  wealth-recommend:
+    # 显式选择已核实的供应商字段路径。摘要另需匹配平台来源配置的实现 SHA-256。
+    reasoning-provider: ${MODEL_WEALTH_RECOMMEND_REASONING_PROVIDER:}
+    summary-implementation-ref: ${MODEL_WEALTH_RECOMMEND_SUMMARY_IMPLEMENTATION_REF:}
+    base-url: ${WEALTH_RECOMMEND_BASE_URL:${models.wealth-interpret.base-url}}
+    api-key: ${WEALTH_RECOMMEND_API_KEY:${models.wealth-interpret.api-key}}
+    model: ${WEALTH_RECOMMEND_MODEL:sensenova-6.8-flash-lite}
+  # L2 理财产品购买 - ReactAgent Skill 节点使用，需要强指令遵循能力（多步工具调用 + l2_ask_user）
   wealth-purchase:
     base-url: ${WEALTH_PURCHASE_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 理财购买模型API地址
     api-key: ${WEALTH_PURCHASE_API_KEY:}                # 理财购买模型API密钥
@@ -94,6 +103,24 @@ models:
     base-url: ${RAG_EMBEDDING_BASE_URL:${models.wealth-interpret.base-url}}   # Embedding API地址
     api-key: ${RAG_EMBEDDING_API_KEY:${models.wealth-interpret.api-key}}      # Embedding API密钥
     model: ${RAG_EMBEDDING_MODEL:qwen3.7-text-embedding-flash}                # Embedding 模型名称
+  http:
+    # 保持 Netty 直连解析。系统解析器可能把阿里云模型地址送进本机代理。
+    system-dns: ${MODELS_HTTP_SYSTEM_DNS:false}
+  # ==================== 思考/推理模式 ====================
+  # 全仓唯一读取点：ModelThinkingProperties（禁止在 service 内另读）。
+  # 覆盖顺序（低→高）：application.yml 默认 < config/application-local.yml < 环境变量。
+  # 角色名与 ModelConfig 的 Bean 一致：domain, context, intent, param-extract, chat,
+  #   wealth-interpret, wealth-recommend, wealth-purchase, orch-planner, orch, decompose
+  thinking:
+    enabled: ${MODEL_THINKING_ENABLED:false}      # 全局默认；未覆盖的角色继承该值
+    roles:
+      # （回退为关：MODEL_WEALTH_INTERPRET_THINKING=false 或改为 false）
+      wealth-recommend: ${MODEL_WEALTH_RECOMMEND_THINKING:false}
+      wealth-interpret: ${MODEL_WEALTH_INTERPRET_THINKING:false}
+      # 复杂意图：编排/规划侧（orch-planner）+ 域 Agent 组合 Skill 与 L2 工具的执行侧（orch）
+      # （回退为关：ORCH_PLANNER_THINKING=false / MODEL_ORCH_THINKING=false）
+      orch-planner: ${ORCH_PLANNER_THINKING:true}
+      orch: ${MODEL_ORCH_THINKING:true}
 
 # ==================== RAG 知识检索配置 ====================
 # 理财解读 RAG（ProductCatalog -> SimpleVectorStore -> 本地元数据精排）

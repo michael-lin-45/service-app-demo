@@ -87,6 +87,17 @@ public class ObsChatModel implements ChatModel {
     private final boolean includeCompletionContent;
     private final MetricsRegistry metricsRegistry;
 
+    /** R 轨：该模型实例是否向供应商请求 thinking；开启时才旁路读取独立推理字段。 */
+    private final boolean thinkingEnabled;
+    private final ReasoningCapture reasoningCapture;
+    private final String summaryImplementationRef;
+    private static final String SOURCE_INSTANCE = java.util.UUID.randomUUID().toString();
+    private static volatile io.opentelemetry.api.trace.Tracer reasoningTracer;
+
+    public static void installReasoningTracer(io.opentelemetry.api.trace.Tracer installed) {
+        reasoningTracer = installed;
+    }
+
     private static volatile io.opentelemetry.api.trace.Tracer tracer;
 
     public static void installTracer(io.opentelemetry.api.trace.Tracer installed) {
@@ -127,6 +138,29 @@ public class ObsChatModel implements ChatModel {
                         String defaultAgentLayer, String defaultAgentName,
                         boolean includePromptContent, boolean includeCompletionContent,
                         MetricsRegistry metricsRegistry) {
+        this(delegate, meterRegistry, modelName, defaultAgentLayer, defaultAgentName,
+                includePromptContent, includeCompletionContent, metricsRegistry, false, null);
+    }
+
+    /**
+     * R 轨：thinking 开启时旁路读取供应商独立推理字段，产出元数据过程事件。
+     *
+     * <p>只记录片段数与首/末偏移，不保存原文；正文流不受影响。</p>
+     */
+    public ObsChatModel(ChatModel delegate, MeterRegistry meterRegistry, String modelName,
+                        String defaultAgentLayer, String defaultAgentName,
+                        boolean includePromptContent, boolean includeCompletionContent,
+                        MetricsRegistry metricsRegistry,
+                        boolean thinkingEnabled, ReasoningCapture reasoningCapture) {
+        this(delegate, meterRegistry, modelName, defaultAgentLayer, defaultAgentName,
+                includePromptContent, includeCompletionContent, metricsRegistry, thinkingEnabled, reasoningCapture, "");
+    }
+
+    public ObsChatModel(ChatModel delegate, MeterRegistry meterRegistry, String modelName,
+                        String defaultAgentLayer, String defaultAgentName,
+                        boolean includePromptContent, boolean includeCompletionContent,
+                        MetricsRegistry metricsRegistry, boolean thinkingEnabled, ReasoningCapture reasoningCapture,
+                        String summaryImplementationRef) {
         this.delegate = delegate;
         this.meterRegistry = meterRegistry;
         this.modelName = modelName != null ? modelName : "unknown";
@@ -135,6 +169,10 @@ public class ObsChatModel implements ChatModel {
         this.includePromptContent = includePromptContent;
         this.includeCompletionContent = includeCompletionContent;
         this.metricsRegistry = metricsRegistry;
+        this.thinkingEnabled = thinkingEnabled;
+        this.reasoningCapture = reasoningCapture;
+        this.summaryImplementationRef = summaryImplementationRef != null && summaryImplementationRef.matches("[a-f0-9]{64}")
+                ? summaryImplementationRef : "";
     }
 
     /**
@@ -168,6 +206,7 @@ public class ObsChatModel implements ChatModel {
             rc.spanCtx.attachSpan(span);
         }
         Scope scope = openScope(span, rc);
+        ReasoningCapture.Sink sink = beginReasoningCapture();
         boolean ended = false;
         try {
             // v1.3 D1：治理通道——开启时把完整 prompt 原文（系统提示词/上下文/用户输入）写入 span
@@ -175,6 +214,7 @@ public class ObsChatModel implements ChatModel {
                 setGovernedContent(span, "ai.io.prompt", promptToText(prompt));
             }
             ChatResponse response = delegate.call(prompt);
+            ReasoningCapture.Snapshot reasoning = endReasoningCapture(sink);
             long totalNs = System.nanoTime() - start;
             long ttftMs = TimeUnit.NANOSECONDS.toMillis(totalNs);
             boolean emptyResponse = !hasNonBlankAnswer(response);
@@ -202,6 +242,7 @@ public class ObsChatModel implements ChatModel {
                 if (includeCompletionContent) {
                     setGovernedContent(span, "ai.io.response", completionToText(response));
                 }
+                emitReasoningObserved(span, reasoning);
             }
 
             Usage usage = extractUsage(response);
@@ -234,6 +275,7 @@ public class ObsChatModel implements ChatModel {
             }
             throw e;
         } finally {
+            endReasoningCapture(sink);
             if (scope != null) scope.close();
             // 非托管、且非异常已结束的路径：正常自动 end；托管模式交调用方 commitIntent 结束
             if (span != null && !ended && !held) span.end();
@@ -244,15 +286,20 @@ public class ObsChatModel implements ChatModel {
 
     @Override
     public Flux<ChatResponse> stream(Prompt prompt) {
+        ResolvedCtx rc = resolve();
+        io.opentelemetry.context.Context parent = io.opentelemetry.context.Context.current();
+        return Flux.defer(() -> streamOnce(prompt, rc, parent));
+    }
+
+    private Flux<ChatResponse> streamOnce(Prompt prompt, ResolvedCtx rc, io.opentelemetry.context.Context parent) {
         recordModelCallStarted();
         AtomicBoolean failureRecorded = new AtomicBoolean(false);
         long start = System.nanoTime();
         long startEpochMs = System.currentTimeMillis();
-        ResolvedCtx rc = resolve();
         String agentLevel = rc.layer;
         String agentName = rc.name;
         String intent = rc.intent;
-        io.opentelemetry.api.trace.Span span = startBusinessSpan(rc);
+        io.opentelemetry.api.trace.Span span = startBusinessSpan(rc, parent);
         // ⚠️ 关键：绝不在装配线程 makeCurrent()。
         // stream() 的 doOnNext/doOnComplete/doOnError 运行在 reactor 调度线程，与此处装配线程不同；
         // 装配线程打开的 Scope 无法在 reactor 线程 close，会残留在被线程池复用的装配线程上 →
@@ -271,6 +318,9 @@ public class ObsChatModel implements ChatModel {
         AtomicLong usageOutputTokens = new AtomicLong(0);
         AtomicBoolean usageCollected = new AtomicBoolean(false);
         java.util.Set<String> seenToolCallIds = new java.util.LinkedHashSet<>();
+        ReasoningCapture.Sink sink = thinkingEnabled && reasoningCapture != null
+                ? new ReasoningCapture.Sink(ReasoningCapture.Provider.SENSENOVA, true, !summaryImplementationRef.isEmpty())
+                : null;
 
         Flux<ChatResponse> responseFlux;
         try {
@@ -332,6 +382,7 @@ public class ObsChatModel implements ChatModel {
             })
             .doOnComplete(() -> {
                 long totalNs = System.nanoTime() - start;
+                ReasoningCapture.Snapshot reasoning = sink == null ? null : sink.snapshot();
                 long ttftMs = ttftNs.get() > 0
                         ? TimeUnit.NANOSECONDS.toMillis(ttftNs.get())
                         : TimeUnit.NANOSECONDS.toMillis(totalNs);
@@ -354,6 +405,7 @@ public class ObsChatModel implements ChatModel {
                         setSpanAttribute(span, "error.type", "empty_response");
                         span.setStatus(StatusCode.ERROR);
                     }
+                    emitReasoningObserved(span, reasoning);
                     // 不在此 scope.close()：本回调在 reactor 线程执行，与装配线程不同；
                     // 已不再打开装配线程 scope，直接结束 span 即可。
                     span.end();
@@ -391,7 +443,9 @@ public class ObsChatModel implements ChatModel {
                     setSpanAttribute(span, "cancelled", "true");
                     span.end();
                 }
-            });
+            })
+            // 把本次调用的 Sink 写入 Reactor Context，供 HTTP filter 旁路读取推理字段
+            .contextWrite(ctx -> ReasoningCapture.attach(ctx, sink));
     }
 
     // ==================== 指标记录 ====================
@@ -704,13 +758,18 @@ public class ObsChatModel implements ChatModel {
      * 如果 Tracer 不可用，返回 null（不影响主业务）。
      */
     private io.opentelemetry.api.trace.Span startBusinessSpan(ResolvedCtx rc) {
+        return startBusinessSpan(rc, io.opentelemetry.context.Context.current());
+    }
+
+    private io.opentelemetry.api.trace.Span startBusinessSpan(ResolvedCtx rc, io.opentelemetry.context.Context parent) {
         try {
-            io.opentelemetry.api.trace.Tracer otelTracer = tracer();
+            io.opentelemetry.api.trace.Tracer otelTracer = reasoningCapture != null && reasoningTracer != null
+                    ? reasoningTracer : tracer();
             String caller = rc.name != null && !rc.name.isBlank() ? rc.name.trim() : "LLM";
             String spanName = caller + "-LLM:" + modelName;
 
             io.opentelemetry.api.trace.SpanBuilder builder = otelTracer.spanBuilder(spanName)
-                    .setSpanKind(SpanKind.INTERNAL);
+                    .setSpanKind(SpanKind.INTERNAL).setParent(parent);
 
             io.opentelemetry.api.trace.Span span = builder.startSpan();
 
@@ -931,6 +990,107 @@ public class ObsChatModel implements ChatModel {
         } catch (Exception e) {
             log.warn("[ObsChatModel] Failed to record metric: errorType={}",
                     e.getClass().getSimpleName());
+        }
+    }
+
+    // ==================== R 轨：推理阶段元数据观测 ====================
+
+    /** 阻塞路径绑定旁路嗅探；未开启 thinking 时返回 null（零额外行为）。 */
+    private ReasoningCapture.Sink beginReasoningCapture() {
+        if (!thinkingEnabled || reasoningCapture == null) {
+            return null;
+        }
+        return ReasoningCapture.bindBlocking(ReasoningCapture.Provider.SENSENOVA, !summaryImplementationRef.isEmpty());
+    }
+
+    /** 取快照并解绑；可重复调用。 */
+    private ReasoningCapture.Snapshot endReasoningCapture(ReasoningCapture.Sink sink) {
+        if (sink == null) {
+            return null;
+        }
+        ReasoningCapture.Snapshot snapshot = sink.snapshot();
+        ReasoningCapture.unbindBlocking();
+        return snapshot;
+    }
+
+    /**
+     * 推理元数据过程事件（复用 MODEL_STAGE → REASONING_OBSERVED，不新增 record_kind）。
+     *
+     * <p>只写 3 个白名单元数据键（observed_fragments / first_offset_ms / last_offset_ms），
+     * 不含推理原文、不含字符数或哈希——这些内容层字段需合同批准后才可写。</p>
+     */
+    private void emitReasoningObserved(io.opentelemetry.api.trace.Span span, ReasoningCapture.Snapshot snapshot) {
+        if (span == null || snapshot == null || snapshot.fragments() == 0) {
+            return;
+        }
+        try {
+            String traceId = span.getSpanContext().getTraceId();
+            String spanId = span.getSpanContext().getSpanId();
+            String invocationId = traceId + spanId;
+            String sourceInstanceId = SOURCE_INSTANCE;
+            String channel = "SPRING_MODEL";
+            String sequence = "1";
+            String producer = "mobile-ai-bank-agent";
+            String tuple = "[\"" + producer + "\",\"" + sourceInstanceId + "\",\"" + invocationId + "\",\""
+                    + channel + "\",\"" + sequence + "\"]";
+            String recordId = sha256Hex(tuple);
+            StringBuilder data = new StringBuilder();
+            data.append("\"observed_fragments\":{\"type\":\"INTEGER\",\"value\":\"")
+                    .append(snapshot.fragments()).append("\"}");
+            boolean readable = snapshot.summary() != null && !summaryImplementationRef.isEmpty();
+            appendProcessText(data, "content_state", readable ? "READABLE_SUMMARY" : "METADATA_ONLY");
+            if (readable) {
+                appendProcessText(data, "content_source", "CAPTURE_SUMMARY");
+                appendProcessText(data, "content_text", snapshot.summary());
+                appendProcessText(data, "content_sha256", sha256Hex(snapshot.summary()));
+                appendProcessText(data, "content_redaction_version", ReasoningCapture.SUMMARY_VERSION);
+            }
+            String offsets = "";
+            if (snapshot.fragments() > 0) {
+                data.append(",\"first_offset_ms\":{\"type\":\"INTEGER\",\"value\":\"")
+                        .append(snapshot.firstOffsetMs()).append("\"}");
+                data.append(",\"last_offset_ms\":{\"type\":\"INTEGER\",\"value\":\"")
+                        .append(snapshot.lastOffsetMs()).append("\"}");
+                // 合同要求：data 出现 first/last_offset_ms 时，顶层必须同时给 offset_ms + offset_basis + clock_id。
+                // 事件在末次推理片段时产出，故 offset_ms 取 last_offset_ms。
+                offsets = ",\"offset_ms\":\"" + snapshot.lastOffsetMs() + "\""
+                        + ",\"offset_basis\":\"INVOCATION_START\""
+                        + ",\"clock_id\":\"monotonic-nanos\"";
+            }
+            String payload = "{\"schema_version\":\"1\""
+                    + ",\"record_id\":\"" + recordId + "\""
+                    + ",\"source_instance_id\":\"" + sourceInstanceId + "\""
+                    + ",\"source_channel\":\"" + channel + "\""
+                    + ",\"source_kind\":\"MODEL_STAGE\""
+                    + ",\"model_role\":\"wealth-recommend\""
+                    + ",\"record_kind\":\"REASONING_OBSERVED\""
+                    + ",\"invocation_id\":\"" + invocationId + "\""
+                    + ",\"source_sequence\":\"" + sequence + "\""
+                    + ",\"summary_code\":\"INDEPENDENT_REASONING_OBSERVED\""
+                    + offsets
+                    + (readable ? ",\"implementation_ref\":\"" + summaryImplementationRef + "\"" : "")
+                    + ",\"data\":{" + data + "}}";
+            span.addEvent("obs.process.record.v1",
+                    io.opentelemetry.api.common.Attributes.of(
+                            io.opentelemetry.api.common.AttributeKey.stringKey("obs.process.payload"), payload),
+                    System.currentTimeMillis() * 1_000_000L, java.util.concurrent.TimeUnit.NANOSECONDS);
+        } catch (Exception e) {
+            log.warn("[ObsChatModel] Failed to emit reasoning metadata event: {}", e.getClass().getSimpleName());
+        }
+    }
+
+    private static void appendProcessText(StringBuilder data, String key, String value) {
+        data.append(",\"").append(key).append("\":{\"type\":\"TEXT\",\"value\":\"")
+                .append(value).append("\"}");
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 }

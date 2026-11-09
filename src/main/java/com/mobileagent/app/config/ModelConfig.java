@@ -57,6 +57,20 @@ public class ModelConfig {
     @Autowired(required = false)
     private com.mobileagent.app.observability.config.ObservabilityProperties observabilityProperties;
 
+    /** thinking 开关：默认关，按角色显式打开（models.thinking.*）。 */
+    @Autowired(required = false)
+    private ModelThinkingProperties modelThinkingProperties;
+
+    /** R 轨推理元数据旁路嗅探；无绑定调用时完全透传。 */
+    @Value("${models.wealth-recommend.reasoning-provider:}")
+    private String reasoningProvider;
+
+    @Value("${models.wealth-recommend.summary-implementation-ref:}")
+    private String summaryImplementationRef;
+
+    private final com.mobileagent.app.observability.ReasoningCapture reasoningCapture =
+            new com.mobileagent.app.observability.ReasoningCapture();
+
     /** Spring AI auto-configured retry policy derived from spring.ai.retry.*. */
     @Autowired
     private RetryTemplate retryTemplate;
@@ -70,7 +84,7 @@ public class ModelConfig {
             @Value("${models.domain.model}") String model) {
         log.info("[ModelConfig] domainChatModel: baseUrl={}, model={}", baseUrl, model);
         return buildChatModel(baseUrl,
-                requireCredential("models.domain.api-key", apiKey), model);
+                requireCredential("models.domain.api-key", apiKey), model, "domain");
     }
 
     @Bean("domainChatClient")
@@ -87,7 +101,7 @@ public class ModelConfig {
             @Value("${models.context.model}") String model) {
         log.info("[ModelConfig] contextChatModel: baseUrl={}, model={}", baseUrl, model);
         return buildChatModel(baseUrl,
-                requireCredential("models.context.api-key", apiKey), model);
+                requireCredential("models.context.api-key", apiKey), model, "context");
     }
 
     @Bean("contextChatClient")
@@ -104,7 +118,7 @@ public class ModelConfig {
             @Value("${models.intent.model}") String model) {
         log.info("[ModelConfig] intentChatModel: baseUrl={}, model={}", baseUrl, model);
         return buildChatModel(baseUrl,
-                requireCredential("models.intent.api-key", apiKey), model);
+                requireCredential("models.intent.api-key", apiKey), model, "intent");
     }
 
     @Bean("intentChatClient")
@@ -121,7 +135,7 @@ public class ModelConfig {
             @Value("${models.param-extract.model}") String model) {
         log.info("[ModelConfig] paramExtractChatModel: baseUrl={}, model={}", baseUrl, model);
         return buildChatModel(baseUrl,
-                requireCredential("models.param-extract.api-key", apiKey), model);
+                requireCredential("models.param-extract.api-key", apiKey), model, "param-extract");
     }
 
     @Bean("paramExtractChatClient")
@@ -138,12 +152,31 @@ public class ModelConfig {
             @Value("${models.wealth-interpret.model}") String model) {
         log.info("[ModelConfig] wealthInterpretChatModel: baseUrl={}, model={}", baseUrl, model);
         return buildChatModel(baseUrl,
-                requireCredential("models.wealth-interpret.api-key", apiKey), model);
+                requireCredential("models.wealth-interpret.api-key", apiKey), model, "wealth-interpret");
     }
 
     @Bean("wealthInterpretChatClient")
     public ChatClient wealthInterpretChatClient(@org.springframework.beans.factory.annotation.Qualifier("wealthInterpretChatModel") ChatModel chatModel) {
         return buildChatClient(chatModel);
+    }
+
+    @Bean("wealthRecommendChatModel")
+    public ChatModel wealthRecommendChatModel(
+            @Value("${models.wealth-recommend.base-url}") String baseUrl,
+            @Value("${models.wealth-recommend.api-key}") String apiKey,
+            @Value("${models.wealth-recommend.model}") String model) {
+        return buildChatModel(baseUrl, requireCredential("models.wealth-recommend.api-key", apiKey),
+                model, "wealth-recommend");
+    }
+
+    @Bean("wealthRecommendChatClient")
+    public ChatClient wealthRecommendChatClient(
+            @Value("${models.wealth-recommend.base-url}") String baseUrl,
+            @Value("${models.wealth-recommend.api-key}") String apiKey,
+            @Value("${models.wealth-recommend.model}") String model) {
+        // This call only streams the already completed answer.
+        return buildChatClient(buildChatModel(baseUrl, requireCredential("models.wealth-recommend.api-key", apiKey),
+                model, "wealth-recommend-output"));
     }
 
     // ==================== wealthPurchase: L2 理财产品购买(ReactAgent Skill) ====================
@@ -155,7 +188,7 @@ public class ModelConfig {
             @Value("${models.wealth-purchase.model}") String model) {
         log.info("[ModelConfig] wealthPurchaseChatModel: baseUrl={}, model={}", baseUrl, model);
         return buildChatModel(baseUrl,
-                requireCredential("models.wealth-purchase.api-key", apiKey), model);
+                requireCredential("models.wealth-purchase.api-key", apiKey), model, "wealth-purchase");
     }
 
     // ==================== chat: L1 闲聊 ====================
@@ -167,7 +200,7 @@ public class ModelConfig {
             @Value("${models.chat.model}") String model) {
         log.info("[ModelConfig] chatChatModel: baseUrl={}, model={}", baseUrl, model);
         return buildChatModel(baseUrl,
-                requireCredential("models.chat.api-key", apiKey), model);
+                requireCredential("models.chat.api-key", apiKey), model, "chat");
     }
 
     @Bean("chatChatClient")
@@ -184,7 +217,7 @@ public class ModelConfig {
             @Value("${models.orch-planner.model}") String model) {
         log.info("[ModelConfig] orchPlannerModel: baseUrl={}, model={}", baseUrl, model);
         return buildChatModel(baseUrl,
-                requireCredential("models.orch-planner.api-key", apiKey), model);
+                requireCredential("models.orch-planner.api-key", apiKey), model, "orch-planner");
     }
 
     // ==================== orch: 编排Agent模型 ====================
@@ -196,7 +229,7 @@ public class ModelConfig {
             @Value("${models.orch.model}") String model) {
         log.info("[ModelConfig] orchModel: baseUrl={}, model={}", baseUrl, model);
         return buildChatModel(baseUrl,
-                requireCredential("models.orch.api-key", apiKey), model);
+                requireCredential("models.orch.api-key", apiKey), model, "orch");
     }
 
     // ==================== decompose: 拆解模型 ====================
@@ -208,7 +241,7 @@ public class ModelConfig {
             @Value("${models.decompose.model}") String model) {
         log.info("[ModelConfig] decomposeChatModel: baseUrl={}, model={}", baseUrl, model);
         return buildChatModel(baseUrl,
-                requireCredential("models.decompose.api-key", apiKey), model);
+                requireCredential("models.decompose.api-key", apiKey), model, "decompose");
     }
 
     @Bean("decomposeChatClient")
@@ -256,7 +289,9 @@ public class ModelConfig {
                 .withReadTimeout(LLM_READ_TIMEOUT);
         var factory = org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder.jdk()
                 .build(settings);
-        return org.springframework.web.client.RestClient.builder().requestFactory(factory);
+        return org.springframework.web.client.RestClient.builder()
+                .requestFactory(factory)
+                .requestInterceptor(reasoningCapture.restClientInterceptor());
     }
 
     /** 流式调用路径(WebClient/reactor-netty)的响应超时（理财解读/推荐等 streamable 意图） */
@@ -266,10 +301,14 @@ public class ModelConfig {
                         (int) LLM_CONNECT_TIMEOUT.toMillis())
                 .responseTimeout(LLM_STREAM_RESPONSE_TIMEOUT);
         return org.springframework.web.reactive.function.client.WebClient.builder()
-                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(httpClient));
+                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(httpClient))
+                .filter(reasoningCapture.webClientFilter());
     }
 
-    private ChatModel buildChatModel(String baseUrl, String apiKey, String model) {
+    private ChatModel buildChatModel(String baseUrl, String apiKey, String model, String role) {
+        boolean thinking = !"wealth-recommend-output".equals(role)
+                && modelThinkingProperties != null && modelThinkingProperties.thinkingEnabledFor(role);
+        log.info("[ModelConfig] role={} thinking={}", role, thinking);
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
@@ -281,13 +320,18 @@ public class ModelConfig {
                 .retryTemplate(retryTemplate)
                 .defaultOptions(OpenAiChatOptions.builder()
                         .model(model)
-                        .extraBody(Map.of("enable_thinking", false))
+                        .extraBody(Map.of("enable_thinking", thinking))
                         .build())
                 .build();
-        return observe(delegate, model);
+        boolean captureReasoning = thinking && "wealth-recommend".equals(role) && "sensenova".equals(reasoningProvider);
+        return observe(delegate, model, captureReasoning);
     }
 
     private ChatModel observe(ChatModel delegate, String modelName) {
+        return observe(delegate, modelName, false);
+    }
+
+    private ChatModel observe(ChatModel delegate, String modelName, boolean thinking) {
         if (meterRegistry == null) {
             return delegate;
         }
@@ -302,7 +346,8 @@ public class ModelConfig {
                     includePrompt, includeCompletion);
         }
         return new ObsChatModel(delegate, meterRegistry, modelName, "LLM", modelName,
-                includePrompt, includeCompletion, metricsRegistry);
+                includePrompt, includeCompletion, metricsRegistry, thinking,
+                thinking ? reasoningCapture : null, thinking ? summaryImplementationRef : "");
     }
 
     /** 构建 ChatClient — advisor 模式时注册 MemoryAutoSaveAdvisor */
