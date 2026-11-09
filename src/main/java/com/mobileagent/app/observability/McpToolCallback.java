@@ -69,6 +69,8 @@ public class McpToolCallback {
                 .spanBuilder(spanName)
                 .startSpan();
         SAFE_ATTRIBUTES.setAttribute(span, "mcp.tool.name", safeTool);
+        com.mobileagent.app.i18n.SpanDisplayNames.apply(
+                SAFE_ATTRIBUTES, span, "mcp.tool", com.mobileagent.app.i18n.TurnContext.locale());
         SAFE_ATTRIBUTES.setAttribute(span, "mcp.category", CATEGORY);
 
         Map<String, String> extraTags = new HashMap<>();

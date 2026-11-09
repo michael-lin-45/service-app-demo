@@ -78,48 +78,69 @@ public class WealthProductQueryTool implements ToolCallback {
     @Override
     public String call(String toolInput) {
         log.info("[WealthProductQueryTool] call() input={}", toolInput);
-        var facts = WealthToolProcessFacts.start(observeProcess);
         try {
-            String riskLevel = null;
-            String productType = null;
-            String focusArea = null;
+            return query(toolInput, false).message();
+        } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
+            log.error("[WealthProductQueryTool] call() failed: errType={}", e.getClass().getSimpleName());
+            return com.mobileagent.app.i18n.Messages.get("recommendation.unavailable",
+                    com.mobileagent.app.i18n.TurnContext.locale());
+        }
+    }
 
-            if (toolInput != null && !toolInput.isEmpty()) {
-                if (toolInput.trim().startsWith("{")) {
-                    try {
-                        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-                        var node = mapper.readTree(toolInput);
-                        if (node.has("riskLevel") && !node.get("riskLevel").isNull()) {
-                            riskLevel = node.get("riskLevel").asText();
-                        }
-                        if (node.has("productType") && !node.get("productType").isNull()) {
-                            productType = node.get("productType").asText();
-                        }
-                        if (node.has("focusArea") && !node.get("focusArea").isNull()) {
-                            focusArea = node.get("focusArea").asText();
-                        }
-                    } catch (Exception e) {
-                        log.debug("[WealthProductQueryTool] JSON parse failed, using raw text as riskLevel");
-                        riskLevel = toolInput;
+    /** Same native query for specialized consumers; preserves success separately from prose. */
+    protected MockBankingService.WealthFilterResult query(String toolInput) {
+        return query(toolInput, true);
+    }
+
+    private MockBankingService.WealthFilterResult query(String toolInput, boolean localized) {
+        String riskLevel = null;
+        String productType = null;
+        String focusArea = null;
+
+        if (toolInput != null && !toolInput.isEmpty()) {
+            if (toolInput.trim().startsWith("{")) {
+                try {
+                    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                    var node = mapper.readTree(toolInput);
+                    if (node.has("riskLevel") && !node.get("riskLevel").isNull()) {
+                        riskLevel = node.get("riskLevel").asText();
                     }
-                } else {
+                    if (node.has("productType") && !node.get("productType").isNull()) {
+                        productType = node.get("productType").asText();
+                    }
+                    if (node.has("focusArea") && !node.get("focusArea").isNull()) {
+                        focusArea = node.get("focusArea").asText();
+                    }
+                } catch (Exception e) {
+                    log.debug("[WealthProductQueryTool] JSON parse failed, using raw text as riskLevel");
                     riskLevel = toolInput;
                 }
+            } else {
+                riskLevel = toolInput;
             }
+        }
 
-            log.info("[WealthProductQueryTool] Querying: riskLevel={}, productType={}, focusArea={}",
-                riskLevel, productType, focusArea);
-            MockBankingService.WealthFilterResult result = facts.isRecording()
-                    ? mockBankingService.wealthFilter(riskLevel, productType, focusArea, facts::recordRiskBranch)
-                    : mockBankingService.wealthFilter(riskLevel, productType, focusArea);
+        log.info("[WealthProductQueryTool] Querying: riskLevel={}, productType={}, focusArea={}",
+            riskLevel, productType, focusArea);
+        var facts = WealthToolProcessFacts.start(observeProcess);
+        try {
+            MockBankingService.WealthFilterResult result;
+            if (localized) {
+                String locale = com.mobileagent.app.i18n.TurnContext.locale();
+                result = facts.isRecording()
+                        ? mockBankingService.wealthFilter(riskLevel, productType, focusArea, locale, facts::recordRiskBranch)
+                        : mockBankingService.wealthFilter(riskLevel, productType, focusArea, locale);
+            } else {
+                result = facts.isRecording()
+                        ? mockBankingService.wealthFilter(riskLevel, productType, focusArea, facts::recordRiskBranch)
+                        : mockBankingService.wealthFilter(riskLevel, productType, focusArea);
+            }
             facts.complete(result.success());
-            log.info("[WealthProductQueryTool] Result: riskLevel={}, productType={}, focusArea={}",
-                result.riskLevel(), result.productType(), result.focusArea());
-            return result.message();
-        } catch (Exception e) {
+            return result;
+        } catch (RuntimeException failure) {
             facts.complete(false);
-            log.error("[WealthProductQueryTool] call() failed", e);
-            return "工具调用失败: " + e.getMessage();
+            throw failure;
         } finally {
             facts.close();
         }

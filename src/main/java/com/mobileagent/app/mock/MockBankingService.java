@@ -93,15 +93,31 @@ public class MockBankingService implements BankingPort {
      * 模拟理财筛选
      */
     public WealthFilterResult wealthFilter(String riskLevel, String productType, String focusArea) {
-        return wealthFilter(riskLevel, productType, focusArea, null);
+        return wealthFilter(riskLevel, productType, focusArea, null, null);
     }
 
     @Override
     public WealthFilterResult wealthFilter(String riskLevel, String productType, String focusArea,
-                                           java.util.function.Consumer<WealthFilterFacts> observation) {
+                                          java.util.function.Consumer<WealthFilterFacts> observation) {
+        return wealthFilter(riskLevel, productType, focusArea, null, observation);
+    }
+
+    @Override
+    public WealthFilterResult wealthFilter(String riskLevel, String productType, String focusArea, String locale) {
+        return wealthFilter(riskLevel, productType, focusArea, locale, null);
+    }
+
+    @Override
+    public WealthFilterResult wealthFilter(String riskLevel, String productType, String focusArea, String locale,
+                                            java.util.function.Consumer<WealthFilterFacts> observation) {
+        boolean localizedRequest = locale != null;
         String normalizedRisk = normalizeRiskLevel(riskLevel);
-        String normalizedType = (productType == null || productType.isEmpty()) ? "全部" : productType;
-        String normalizedArea = (focusArea == null || focusArea.isEmpty()) ? "全部" : focusArea;
+        String normalizedType = localizedRequest
+                ? com.mobileagent.app.i18n.EnumNormalizer.productType(productType)
+                : productType == null || productType.isEmpty() ? "全部" : productType;
+        String normalizedArea = localizedRequest
+                ? com.mobileagent.app.i18n.EnumNormalizer.focus(focusArea)
+                : focusArea == null || focusArea.isEmpty() ? "全部" : focusArea;
         StringBuilder sb = new StringBuilder();
         sb.append("根据您的风险偏好（").append(normalizedRisk).append("）");
         if (!"全部".equals(normalizedType)) {
@@ -112,96 +128,162 @@ public class MockBankingService implements BankingPort {
         }
         sb.append("，为您推荐以下产品：\n");
 
-        WealthProductAppender products = new WealthProductAppender(sb);
         // 按产品类型×投资方向双层筛选
         switch (normalizedRisk) {
             case "激进" -> {
-                if (matchesArea(normalizedType, "理财")) {
-                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技主题理财进取版: 年化收益5.5%, 高风险, 科技赛道, 锁定6个月\n");
-                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源主题理财: 年化收益5.8%, 高风险, 新能源赛道, 锁定1年\n");
-                    if (matchesArea(normalizedArea, "全部")) products.append("- 优选理财进取版: 年化收益5.5%, 高风险, 锁定6个月\n");
+                if (typeBranch(normalizedType, "理财", normalizedArea, localizedRequest)) {
+                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技主题理财进取版: 年化收益5.5%, 高风险, 科技赛道, 锁定6个月\n");
+                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源主题理财: 年化收益5.8%, 高风险, 新能源赛道, 锁定1年\n");
+                    if (matchesArea(normalizedArea, "全部")) sb.append("- 优选理财进取版: 年化收益5.5%, 高风险, 锁定6个月\n");
                 }
-                if (matchesArea(normalizedType, "基金")) {
-                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技成长基金: 年化收益6.8%, 高风险, 科技赛道, 锁定1年\n");
-                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源进取基金: 年化收益6.2%, 高风险, 新能源赛道, 锁定1年\n");
-                    if (matchesArea(normalizedArea, "石油")) products.append("- 能源精选基金: 年化收益5.9%, 高风险, 石油石化, 锁定1年\n");
-                    if (matchesArea(normalizedArea, "全部")) products.append("- 成长优选基金: 年化收益6.5%, 高风险, 锁定1年\n");
+                if (typeBranch(normalizedType, "基金", normalizedArea, localizedRequest)) {
+                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技成长基金: 年化收益6.8%, 高风险, 科技赛道, 锁定1年\n");
+                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源进取基金: 年化收益6.2%, 高风险, 新能源赛道, 锁定1年\n");
+                    if (matchesArea(normalizedArea, "石油")) sb.append("- 能源精选基金: 年化收益5.9%, 高风险, 石油石化, 锁定1年\n");
+                    if (matchesArea(normalizedArea, "全部")) sb.append("- 成长优选基金: 年化收益6.5%, 高风险, 锁定1年\n");
                 }
-                if (matchesArea(normalizedType, "股票")) {
-                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技龙头组合: 年化收益8.5%, 高风险, 科技赛道, 灵活交易\n");
-                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源龙头股: 年化收益7.8%, 高风险, 新能源赛道, 灵活交易\n");
-                    if (matchesArea(normalizedArea, "全部")) products.append("- 激进成长股组合: 年化收益8.0%, 高风险, 灵活交易\n");
+                if (typeBranch(normalizedType, "股票", normalizedArea, localizedRequest)) {
+                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技龙头组合: 年化收益8.5%, 高风险, 科技赛道, 灵活交易\n");
+                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源龙头股: 年化收益7.8%, 高风险, 新能源赛道, 灵活交易\n");
+                    if (matchesArea(normalizedArea, "全部")) sb.append("- 激进成长股组合: 年化收益8.0%, 高风险, 灵活交易\n");
                 }
-                if (matchesArea(normalizedType, "保险")) products.append("- 投连险进取版: 年化收益5.0%, 高风险, 锁定3年\n");
-                if (matchesArea(normalizedType, "黄金")) products.append("- 黄金ETF联接: 年化收益8.2%(浮动), 高风险, 灵活申赎\n");
-                if (matchesArea(normalizedType, "全部")) {
-                    products.append("- 天天利进取版: 年化收益4.2%, 中高风险, 灵活申赎\n");
-                    products.append("- 汇添富精选混合: 年化收益5.8%, 高风险, 锁定6个月\n");
-                    products.append("- 成长优选基金: 年化收益6.5%, 高风险, 锁定1年\n");
-                }
+                if (matchesArea(normalizedType, "保险")) sb.append("- 投连险进取版: 年化收益5.0%, 高风险, 锁定3年\n");
+                if (matchesArea(normalizedType, "黄金")) sb.append("- 黄金ETF联接: 年化收益8.2%(浮动), 高风险, 灵活申赎\n");
             }
             case "保守" -> {
-                if (matchesArea(normalizedType, "理财")) {
-                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技蓝筹稳健债: 年化收益3.0%, 低风险, 科技板块, 灵活申赎\n");
-                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源稳健理财: 年化收益2.9%, 低风险, 新能源板块, 锁定3个月\n");
-                    if (matchesArea(normalizedArea, "全部")) products.append("- 安心宝定期: 年化收益2.8%, 低风险, 锁定3个月\n");
+                if (typeBranch(normalizedType, "理财", normalizedArea, localizedRequest)) {
+                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技蓝筹稳健债: 年化收益3.0%, 低风险, 科技板块, 灵活申赎\n");
+                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源稳健理财: 年化收益2.9%, 低风险, 新能源板块, 锁定3个月\n");
+                    if (matchesArea(normalizedArea, "全部")) sb.append("- 安心宝定期: 年化收益2.8%, 低风险, 锁定3个月\n");
                 }
-                if (matchesArea(normalizedType, "基金")) {
-                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技稳健债基: 年化收益3.2%, 低风险, 科技板块, 灵活申赎\n");
-                    if (matchesArea(normalizedArea, "全部")) products.append("- 稳利宝货币基金: 年化收益2.3%, 极低风险, 灵活申赎\n");
+                if (typeBranch(normalizedType, "基金", normalizedArea, localizedRequest)) {
+                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技稳健债基: 年化收益3.2%, 低风险, 科技板块, 灵活申赎\n");
+                    if (matchesArea(normalizedArea, "全部")) sb.append("- 稳利宝货币基金: 年化收益2.3%, 极低风险, 灵活申赎\n");
                 }
-                if (matchesArea(normalizedType, "股票")) {
-                    if (matchesArea(normalizedArea, "全部")) products.append("- 高股息蓝筹股: 年化股息4.5%, 低风险, 长期持有\n");
+                if (typeBranch(normalizedType, "股票", normalizedArea, localizedRequest)) {
+                    if (matchesArea(normalizedArea, "全部")) sb.append("- 高股息蓝筹股: 年化股息4.5%, 低风险, 长期持有\n");
                 }
-                if (matchesArea(normalizedType, "保险")) products.append("- 年金险稳健版: 年化收益3.0%, 低风险, 锁定5年\n");
-                if (matchesArea(normalizedType, "黄金")) products.append("- 积存金: 年化收益3.5%(浮动), 低风险, 灵活申赎\n");
-                if (matchesArea(normalizedType, "全部")) {
-                    products.append("- 安心宝定期: 年化收益2.8%, 低风险, 锁定3个月\n");
-                    products.append("- 稳利宝保本版: 年化收益3.0%, 低风险, 灵活申赎\n");
-                    products.append("- 国债逆回购: 年化收益2.5%, 极低风险, 隔夜\n");
-                }
+                if (matchesArea(normalizedType, "保险")) sb.append("- 年金险稳健版: 年化收益3.0%, 低风险, 锁定5年\n");
+                if (matchesArea(normalizedType, "黄金")) sb.append("- 积存金: 年化收益3.5%(浮动), 低风险, 灵活申赎\n");
             }
             default -> { // 稳健
-                if (matchesArea(normalizedType, "理财")) {
-                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技稳健混合理财: 年化收益4.2%, 中低风险, 科技板块, 锁定6个月\n");
-                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源稳健理财: 年化收益3.9%, 中低风险, 新能源板块, 锁定3个月\n");
-                    if (matchesArea(normalizedArea, "全部")) products.append("- 稳利宝稳健版: 年化收益3.5%, 中低风险, 灵活申赎\n");
+                if (typeBranch(normalizedType, "理财", normalizedArea, localizedRequest)) {
+                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技稳健混合理财: 年化收益4.2%, 中低风险, 科技板块, 锁定6个月\n");
+                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源稳健理财: 年化收益3.9%, 中低风险, 新能源板块, 锁定3个月\n");
+                    if (matchesArea(normalizedArea, "全部")) sb.append("- 稳利宝稳健版: 年化收益3.5%, 中低风险, 灵活申赎\n");
                 }
-                if (matchesArea(normalizedType, "基金")) {
-                    if (matchesArea(normalizedArea, "科技")) products.append("- 科技稳健混合基金: 年化收益4.5%, 中低风险, 科技板块, 锁定6个月\n");
-                    if (matchesArea(normalizedArea, "新能源")) products.append("- 新能源稳健债基: 年化收益3.9%, 中低风险, 新能源板块, 锁定3个月\n");
-                    if (matchesArea(normalizedArea, "全部")) products.append("- 沪深300指数基金: 年化收益4.5%, 中风险, 灵活申赎\n");
+                if (typeBranch(normalizedType, "基金", normalizedArea, localizedRequest)) {
+                    if (matchesArea(normalizedArea, "科技")) sb.append("- 科技稳健混合基金: 年化收益4.5%, 中低风险, 科技板块, 锁定6个月\n");
+                    if (matchesArea(normalizedArea, "新能源")) sb.append("- 新能源稳健债基: 年化收益3.9%, 中低风险, 新能源板块, 锁定3个月\n");
+                    if (matchesArea(normalizedArea, "全部")) {
+                        sb.append(localizedRequest
+                                ? "- 汇添富稳健债券: 年化收益3.8%, 中低风险, 锁定3个月\n"
+                                : "- 沪深300指数基金: 年化收益4.5%, 中风险, 灵活申赎\n");
+                    }
                 }
-                if (matchesArea(normalizedType, "股票")) {
-                    if (matchesArea(normalizedArea, "全部")) products.append("- 红利低波组合: 年化收益5.0%, 中风险, 灵活交易\n");
+                if (typeBranch(normalizedType, "股票", normalizedArea, localizedRequest)) {
+                    if (matchesArea(normalizedArea, "全部")) {
+                        sb.append(localizedRequest
+                                ? "- 高股息蓝筹股: 年化股息4.5%, 低风险, 长期持有\n"
+                                : "- 红利低波组合: 年化收益5.0%, 中风险, 灵活交易\n");
+                    }
                 }
-                if (matchesArea(normalizedType, "保险")) products.append("- 增额终身寿险: 年化收益3.2%, 低风险, 长期持有\n");
-                if (matchesArea(normalizedType, "黄金")) products.append("- 黄金积存计划: 年化收益4.0%(浮动), 中低风险, 定投\n");
-                if (matchesArea(normalizedType, "全部")) {
-                    products.append("- 稳利宝稳健版: 年化收益3.5%, 中低风险, 灵活申赎\n");
-                    products.append("- 汇添富稳健债券: 年化收益3.8%, 中低风险, 锁定3个月\n");
-                    products.append("- 优选理财组合A: 年化收益4.0%, 中风险, 锁定6个月\n");
-                }
+                if (matchesArea(normalizedType, "保险")) sb.append("- 增额终身寿险: 年化收益3.2%, 低风险, 长期持有\n");
+                if (matchesArea(normalizedType, "黄金")) sb.append("- 黄金积存计划: 年化收益4.0%(浮动), 中低风险, 定投\n");
             }
+        }
+        if ("全部".equals(normalizedType)
+                && (!localizedRequest || "全部".equals(normalizedArea) || sb.indexOf("\n- ") < 0)) {
+            appendGeneralAlternatives(sb, normalizedRisk);
+        }
+        // Localized customer workflows share the catalog risk ceiling in either language.
+        // Direct tooling retains the original fixture result and product count.
+        if (localizedRequest) {
+            sb = new StringBuilder(enforceRiskCeiling(sb.toString(), normalizedRisk));
         }
 
         sb.append("\n温馨提示: 理财有风险,投资需谨慎。过往收益不代表未来表现。");
 
-        if (observation != null) observation.accept(new WealthFilterFacts(normalizedRisk, products.count));
-        return new WealthFilterResult(true, normalizedRisk, normalizedType, normalizedArea, sb.toString());
+        String message = sb.toString();
+        if (observation != null) {
+            int productCount = Math.toIntExact(message.lines().filter(line -> line.startsWith("- ")).count());
+            observation.accept(new WealthFilterFacts(normalizedRisk, productCount));
+        }
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(locale)) {
+            message = com.mobileagent.app.i18n.RecommendationProjector.project(
+                    message, normalizedRisk, normalizedType, normalizedArea);
+        } else if (localizedRequest) {
+            // 中文同样输出目录产品代码：身份合同与摘要引用都要能拿到本轮真实 code。
+            message = com.mobileagent.app.i18n.RecommendationProjector.withProductCodes(message);
+        }
+        return new WealthFilterResult(true, normalizedRisk, normalizedType, normalizedArea, message);
     }
 
-    private static final class WealthProductAppender {
-        private final StringBuilder message;
-        private int count;
-
-        private WealthProductAppender(StringBuilder message) {
-            this.message = message;
+    /** 指定主题时，未选产品类型也要进入理财、基金、股票里的主题分支。 */
+    private boolean typeBranch(String userType, String branch, String focus, boolean localizedRequest) {
+        if (!localizedRequest) {
+            return matchesArea(userType, branch);
         }
+        if (branch.equals(userType)) {
+            return true;
+        }
+        return "全部".equals(userType)
+                && focus != null
+                && !"全部".equals(focus)
+                && ("理财".equals(branch) || "基金".equals(branch) || "股票".equals(branch));
+    }
 
-        private void append(String entry) {
-            message.append(entry);
-            count++;
+    /** 风险偏好 → 推荐侧允许的最高风险等级（R1–R5）。 */
+    private static int riskCeiling(String risk) {
+        if ("保守".equals(risk)) return 1;
+        if ("激进".equals(risk)) return 5;
+        return 2; // 稳健
+    }
+
+    /** 目录里的风险等级（R1–R5）→ 可比较的序号；目录未登记的产品返回 0，不臆断风险。 */
+    private static int riskRank(String riskLevel) {
+        if (riskLevel == null || riskLevel.length() < 2) return 0;
+        char c = riskLevel.charAt(1);
+        return c >= '1' && c <= '5' ? c - '0' : 0;
+    }
+
+    /**
+     * 按风险上限过滤推荐行。风险等级取自 {@link ProductCatalog}（单一事实源），
+     * 而不是本类的展示文案，避免文案标签与目录数据不一致时把高风险产品放进低风险档。
+     */
+    private String enforceRiskCeiling(String text, String risk) {
+        int ceiling = riskCeiling(risk);
+        if (ceiling >= 5) return text;
+        StringBuilder out = new StringBuilder();
+        for (String line : text.split("\n")) {
+            if (line.startsWith("- ")) {
+                String name = line.substring(2).split(":")[0].trim();
+                int rank = ProductCatalog.find(name).map(p -> riskRank(p.riskLevel())).orElse(0);
+                if (rank > ceiling) continue;
+            }
+            out.append(line).append('\n');
+        }
+        return out.toString();
+    }
+
+    /** 没有指定主题，或该主题在目录里没有对应产品时，保留原来的通用款。 */
+    private void appendGeneralAlternatives(StringBuilder sb, String risk) {
+        switch (risk) {
+            case "激进" -> {
+                sb.append("- 天天利进取版: 年化收益4.2%, 中高风险, 灵活申赎\n");
+                sb.append("- 汇添富精选混合: 年化收益5.8%, 高风险, 锁定6个月\n");
+                sb.append("- 成长优选基金: 年化收益6.5%, 高风险, 锁定1年\n");
+            }
+            case "保守" -> {
+                sb.append("- 安心宝定期: 年化收益2.8%, 低风险, 锁定3个月\n");
+                sb.append("- 稳利宝保本版: 年化收益3.0%, 低风险, 灵活申赎\n");
+                sb.append("- 国债逆回购: 年化收益2.5%, 极低风险, 隔夜\n");
+            }
+            default -> {
+                sb.append("- 稳利宝稳健版: 年化收益3.5%, 中低风险, 灵活申赎\n");
+                sb.append("- 汇添富稳健债券: 年化收益3.8%, 中低风险, 锁定3个月\n");
+                sb.append("- 优选理财组合A: 年化收益4.0%, 中风险, 锁定6个月\n");
+            }
         }
     }
 
@@ -229,6 +311,42 @@ public class MockBankingService implements BankingPort {
      * {@code WealthInterpretGraphConfig.executeWealthInterpretNode} 走 LLM。
      */
     public WealthInterpretResult wealthInterpret(String productName) {
+        return wealthInterpret(productName, com.mobileagent.app.i18n.AppLocale.ZH);
+    }
+
+    public WealthInterpretResult wealthInterpret(String productName, String locale) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(locale)) {
+            return englishInterpret(productName);
+        }
+        return chineseInterpret(productName);
+    }
+
+    private WealthInterpretResult englishInterpret(String productName) {
+        ProductCatalog.Product product = ProductCatalog.find(productName).orElse(null);
+        if (product == null) {
+            String message = "No catalog product matched the requested name. The original text is kept: \""
+                    + (productName == null ? "" : productName) + "\".";
+            return new WealthInterpretResult(false, productName, message);
+        }
+        com.mobileagent.app.i18n.ProductView view =
+                com.mobileagent.app.i18n.ProductView.of(product, com.mobileagent.app.i18n.AppLocale.EN);
+        StringBuilder sb = new StringBuilder();
+        sb.append("[").append(view.name()).append(" product details]\n");
+        sb.append("- Code: ").append(view.code()).append('\n');
+        sb.append("- Type: ").append(view.type()).append(" (").append(view.focus()).append(")\n");
+        sb.append("- Risk: ").append(view.riskLevel()).append(" (").append(view.riskLabel()).append(")\n");
+        sb.append("- Annualized Return: ").append(view.yieldText()).append('\n');
+        sb.append("- Term: ").append(view.term()).append('\n');
+        sb.append("- Fee: ").append(view.fee()).append('\n');
+        sb.append("- Minimum Investment: ").append(view.minInvest())
+                .append(" (demo symbol, not the order currency)\n");
+        sb.append("- Assets: ").append(view.assets()).append('\n');
+        sb.append("- NAV per Unit: ").append(com.mobileagent.app.i18n.DisplayPhrases.unitPrice(view.unitPrice(), com.mobileagent.app.i18n.AppLocale.EN));
+        return new WealthInterpretResult(true, view.name(), sb.toString(),
+                "WEALTH_INTERPRET: code=" + view.code());
+    }
+
+    private WealthInterpretResult chineseInterpret(String productName) {
         StringBuilder sb = new StringBuilder();
         sb.append("【").append(productName).append(" 产品解读】\n");
 
@@ -306,8 +424,17 @@ public class MockBankingService implements BankingPort {
     private String normalizeRiskLevel(String riskLevel) {
         if (riskLevel == null) return "稳健";
         String lower = riskLevel.toLowerCase();
-        if (lower.contains("激进") || lower.contains("高风险") || lower.contains("进取")) return "激进";
-        if (lower.contains("保守") || lower.contains("低风险")) return "保守";
+        if (lower.contains("激进") || lower.contains("高风险") || lower.contains("进取")
+                || lower.contains("aggressive") || lower.contains("high risk") || lower.contains("high-risk")) {
+            return "激进";
+        }
+        if (lower.contains("保守") || lower.contains("低风险")
+                || lower.contains("conservative") || lower.contains("low risk") || lower.contains("low-risk")) {
+            return "保守";
+        }
+        if (lower.contains("稳健") || lower.contains("balanced") || lower.contains("moderate") || lower.contains("steady")) {
+            return "稳健";
+        }
         return "稳健";
     }
 
@@ -315,6 +442,38 @@ public class MockBankingService implements BankingPort {
      * 模拟账户余额查询 — 包含各品类持仓 + 近3个月应收情况
      */
     public AccountBalanceResult accountBalanceQuery() {
+        return accountBalanceQuery(com.mobileagent.app.i18n.AppLocale.ZH);
+    }
+
+    public AccountBalanceResult accountBalanceQuery(String locale) {
+        AccountBalanceResult zh = chineseAccountBalance();
+        if (!com.mobileagent.app.i18n.AppLocale.isEnglish(locale)) {
+            return zh;
+        }
+        String message = """
+                Account overview:
+
+                [Balances]
+                - Total assets: CNY %s
+                - Available balance: CNY %s
+                - Frozen or invested amount: CNY %s
+
+                [Holdings]
+                - Stock value: CNY %s
+                - Wealth products: CNY %s
+                - Funds: CNY %s
+                - Insurance: CNY %s
+
+                The currency of these balances remains CNY. A product-card dollar sign is only a demo symbol.
+                """.formatted(
+                zh.totalBalance(), zh.availableBalance(), zh.frozenAmount(),
+                zh.stockValue(), zh.wealthProductValue(), zh.fundValue(), zh.insuranceValue());
+        return new AccountBalanceResult(true, zh.totalBalance(), zh.availableBalance(), zh.frozenAmount(),
+                zh.stockValue(), zh.wealthProductValue(), zh.fundValue(), zh.insuranceValue(),
+                zh.threeMonthIncome(), zh.threeMonthExpense(), message, zh.summary());
+    }
+
+    private AccountBalanceResult chineseAccountBalance() {
         BigDecimal totalBalance = new BigDecimal("328650.00");
         BigDecimal availableBalance = new BigDecimal("78650.00");
         BigDecimal frozenAmount = new BigDecimal("250000.00"); // in wealth products
@@ -424,26 +583,37 @@ public class MockBankingService implements BankingPort {
      * 模拟产品对比
      */
     public PortfolioCompareResult portfolioCompare(String product1, String product2) {
-        // Mock comparison data for common products
+        String locale = com.mobileagent.app.i18n.TurnContext.locale();
+        Optional<ProductInfo> p1 = productInfoOf(product1);
+        Optional<ProductInfo> p2 = productInfoOf(product2);
+        // 未识别产品不得参与对比：此前用默认 R2 / 3.5% / 起投 1 万兜底并返回成功，
+        // 等于把虚构事实当成对比结论。现在改为“缺参澄清或未识别提示”，不生成任何对比表。
+        if (p1.isEmpty() || p2.isEmpty()) {
+            String unknown = p1.isEmpty() ? product1 : product2;
+            String message = com.mobileagent.app.i18n.Messages.get(
+                    "compare.productNotFound", locale,
+                    unknown == null || unknown.isBlank() ? "—" : unknown);
+            return new PortfolioCompareResult(false, product1, product2, message);
+        }
+
         StringBuilder sb = new StringBuilder();
         sb.append("产品对比：").append(product1).append(" vs ").append(product2).append("\n\n");
         sb.append("| 维度 | ").append(product1).append(" | ").append(product2).append(" |\n");
         sb.append("|------|------|------|\n");
-        // Use catalog-resolved data so any product recommended by wealthFilter can be compared
-        ProductInfo p1 = productInfoOf(product1);
-        ProductInfo p2 = productInfoOf(product2);
 
-        sb.append("| 风险等级 | ").append(p1.riskLevel()).append(" | ").append(p2.riskLevel()).append(" |\n");
-        sb.append("| 年化收益 | ").append(p1.yield()).append(" | ").append(p2.yield()).append(" |\n");
-        sb.append("| 投资期限 | ").append(p1.term()).append(" | ").append(p2.term()).append(" |\n");
-        sb.append("| 手续费 | ").append(p1.fee()).append(" | ").append(p2.fee()).append(" |\n");
-        sb.append("| 起投金额 | ").append(p1.minInvest()).append(" | ").append(p2.minInvest()).append(" |\n");
-        sb.append("| 底层资产 | ").append(p1.assets()).append(" | ").append(p2.assets()).append(" |\n");
+        ProductInfo i1 = p1.get();
+        ProductInfo i2 = p2.get();
+        sb.append("| 风险等级 | ").append(i1.riskLevel()).append(" | ").append(i2.riskLevel()).append(" |\n");
+        sb.append("| 年化收益 | ").append(i1.yield()).append(" | ").append(i2.yield()).append(" |\n");
+        sb.append("| 投资期限 | ").append(i1.term()).append(" | ").append(i2.term()).append(" |\n");
+        sb.append("| 手续费 | ").append(i1.fee()).append(" | ").append(i2.fee()).append(" |\n");
+        sb.append("| 起投金额 | ").append(i1.minInvest()).append(" | ").append(i2.minInvest()).append(" |\n");
+        sb.append("| 底层资产 | ").append(i1.assets()).append(" | ").append(i2.assets()).append(" |\n");
 
         // Add conclusion
         sb.append("\n对比结论：");
-        if (!p1.riskLevel().equals(p2.riskLevel())) {
-            sb.append(product1).append("风险").append(p1.riskLevel()).append("，").append(product2).append("风险").append(p2.riskLevel()).append("；");
+        if (!i1.riskLevel().equals(i2.riskLevel())) {
+            sb.append(product1).append("风险").append(i1.riskLevel()).append("，").append(product2).append("风险").append(i2.riskLevel()).append("；");
         }
         sb.append("请根据您的风险偏好选择。");
 
@@ -452,22 +622,18 @@ public class MockBankingService implements BankingPort {
 
     private record ProductInfo(String riskLevel, String yield, String term, String fee, String minInvest, String assets) {}
 
-    /** 未识别产品的对比兜底值 —— 保持修复前的默认值不变。 */
-    private static final ProductInfo UNKNOWN_PRODUCT_INFO =
-            new ProductInfo("R2", "3.5%", "灵活", "0", "1万", "债券、货币");
-
     /**
-     * 取产品对比用的属性快照。
+     * 取产品对比用的属性快照；目录未命中返回 {@link Optional#empty()} —— 不提供任何默认事实。
      *
      * <p>修复前用的是 8 条硬编码 map，而 {@link #wealthFilter} 推荐列表里的
      * {@code 沪深300指数基金}、{@code 科技稳健债基} 等都不在其中，对比结果会静默退化成
-     * "两个产品一模一样"。现在统一走 {@link ProductCatalog}，推荐列表里的产品全部可对比。
+     * "两个产品一模一样"；后来改成目录兜底默认值，又会把未知产品伪装成 R2/3.5%。
+     * 现在统一走 {@link ProductCatalog}：命中才有事实，未命中由调用方澄清。
      */
-    private ProductInfo productInfoOf(String raw) {
+    private Optional<ProductInfo> productInfoOf(String raw) {
         return ProductCatalog.find(raw)
                 .map(p -> new ProductInfo(p.riskLevel(), p.yieldText(), p.term(),
-                        p.fee(), p.minInvest(), p.assets()))
-                .orElse(UNKNOWN_PRODUCT_INFO);
+                        p.fee(), p.minInvest(), p.assets()));
     }
 
     public record TransferResult(boolean success, String receiver, BigDecimal amount,

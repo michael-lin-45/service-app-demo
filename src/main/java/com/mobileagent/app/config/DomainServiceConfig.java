@@ -118,12 +118,14 @@ public class DomainServiceConfig {
                 .globalSessionStore(globalSessionStore)
                 .contextRoutingTemplatePath("prompts/l1-context-rules.st")
                 .intentRoutingTemplatePath("prompts/l1-intention-rules.st")
-                .rejectedMessage("该理财功能暂不支持，目前仅支持理财筛选、理财产品解读和购买理财产品")
+                .rejectedMessage("该理财功能暂不支持，目前仅支持理财筛选、理财产品解读、购买理财产品、个性化投资推荐、风险评估和产品对比")
                 .handledIntents(List.of(
                         new AbstractDomainService.IntentInfo("WEALTH_FILTER", "理财筛选"),
                         new AbstractDomainService.IntentInfo("WEALTH_INTERPRET", "理财产品解读"),
                         new AbstractDomainService.IntentInfo("WEALTH_PURCHASE", "购买理财产品"),
-                        new AbstractDomainService.IntentInfo("WEALTH_RECOMMEND", "个性化投资推荐")
+                        new AbstractDomainService.IntentInfo("WEALTH_RECOMMEND", "个性化投资推荐"),
+                        new AbstractDomainService.IntentInfo("WEALTH_RISK_ASSESSMENT", "风险评估问卷"),
+                        new AbstractDomainService.IntentInfo("WEALTH_PORTFOLIO_COMPARE", "产品/组合结构化对比")
                 ))
                 .maxSuspendedDepth(3)
                 .suspendedExpireMinutes(20)

@@ -98,10 +98,16 @@ public class SubGraphResolver {
         boolean recoveredFromUnknown = false;
         if (effectiveIntent == null || "UNKNOWN".equalsIgnoreCase(effectiveIntent)) {
             String guessed = subGraphRegistry.guessIntentFromInput(userInput);
-            if (guessed != null) {
+            // 注册合法性校验：确定性补偿只允许落到已注册意图/已知组/Skill-only 意图，
+            // 不把关键词猜测直接当成可执行意图。
+            if (guessed != null && (subGraphRegistry.hasIntent(guessed)
+                    || subGraphRegistry.isGroupName(guessed)
+                    || subGraphRegistry.isSkillOnlyIntent(guessed))) {
                 log.info("[SubGraphResolver] Recovered UNKNOWN via keywords: intent={}", guessed);
                 effectiveIntent = guessed;
                 recoveredFromUnknown = true;
+            } else if (guessed != null) {
+                log.warn("[SubGraphResolver] Ignored unregistered guessed intent: {}", guessed);
             }
         }
         if (!recoveredFromUnknown && !phase2.isBelongsToDomain()) {

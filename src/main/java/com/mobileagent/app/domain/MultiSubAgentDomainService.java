@@ -254,10 +254,25 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
             String lastQuestion = hasActiveAgent ? activeAgentForRouting.getLastQuestion() : null;
             List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId, userInput);
 
-            RoutingResult phase1 = contextRouter.route(sessionId, userInput,
-                    buildCurrentAgent(sessionId), hasActiveAgent,
-                    contextRoutingTemplatePath, domainName, chatHistoryMessages, lastQuestion);
-            log.info("[{}] Phase1: routeType={}", logTag, phase1.getRouteType());
+            // 纯账户标签作答：购买图刚问完扣款账户，用户只回一个账户标签（中文「尾号****1234 储蓄卡」、
+            // 英文「Wealth account ****5678」）。这类输入没有动作词，L1 偶尔会判成 SWITCH，随后被意图
+            // 解析判成 REJECTED，掉进域的「暂不支持」拒绝文案。这里按「活跃购买追问 + 明确账户选择问句 +
+            // 标签只匹配本轮候选账户 + 无动作词」做确定性 FOLLOW。
+            boolean deterministicAccountAnswer = hasActiveAgent
+                    && "WEALTH_PURCHASE".equals(activeAgentForRouting.getIntent())
+                    && askedDebitAccountChoice(lastQuestion)
+                    && isDebitAccountLabel(userInput)
+                    && matchesCandidateAccount(userInput, lastQuestion);
+            RoutingResult phase1 = deterministicAccountAnswer
+                    ? RoutingResult.builder()
+                            .routeType("FOLLOW")
+                            .reasoning("扣款账户标签作答直通FOLLOW")
+                            .build()
+                    : contextRouter.route(sessionId, userInput,
+                            buildCurrentAgent(sessionId), hasActiveAgent,
+                            contextRoutingTemplatePath, domainName, chatHistoryMessages, lastQuestion);
+            log.info("[{}] Phase1: routeType={} (deterministicAccountAnswer={})",
+                    logTag, phase1.getRouteType(), deterministicAccountAnswer);
 
             if (phase1.isFollow() && !isInDisambiguation(sessionId)) {
                 ActiveAgentInfo activeAgent = getOwnActiveAgent(sessionId);
@@ -302,7 +317,8 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
             DisambiguationState disambigState = getDisambiguationState(sessionId);
             String disambigGroupId = disambigState != null ? disambigState.getGroupId() : null;
             String domainIntentScopeList = subGraphRegistry.getDomainIntentScopeDescription(
-                    handledIntents.stream().map(IntentInfo::getIntentName).toList());
+                    handledIntents.stream().map(IntentInfo::getIntentName).toList(),
+                    com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale()));
 
             RoutingResolution resolution = intentResolver.resolve(sessionId, userInput, phase1, chatHistoryMessages,
                     isInDisambiguation(sessionId), disambigGroupId,
@@ -360,6 +376,7 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
             };
 
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.error("[{}] Error handling message", logTag, e);
             return Flux.just(StreamChunk.error("处理" + domainName + "请求时出错: " + e.getMessage()));
         }
@@ -530,4 +547,41 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
         return handledIntents.stream()
                 .anyMatch(info -> info.getIntentName().equals(intentName));
     }
+
+    /** 上一问是否就是“请选择扣款账户”这个明确的账户选择问句（不是任何含“扣款账户”的句子）。 */
+    private static boolean askedDebitAccountChoice(String lastQuestion) {
+        if (lastQuestion == null) return false;
+        String lower = lastQuestion.toLowerCase();
+        return lastQuestion.contains("请选择扣款账户") || lower.contains("select a debit account");
+    }
+
+    /** 输入是否形如账户标签（含尾号/掩码账号/ending 1234），且不是带动作的整句。 */
+    private static boolean isDebitAccountLabel(String userInput) {
+        if (userInput == null) return false;
+        String text = userInput.trim();
+        if (text.isEmpty() || text.length() > 64) return false;
+        if (!DEBIT_ACCOUNT_LABEL.matcher(text).matches()) return false;
+        // 带动作（改买/换购/购买/赎回/取消/确认/切换…）的整句不得被吞成账户作答，交回 L1 处理。
+        return !ACTION_WORD.matcher(text).find();
+    }
+
+    /** 账户标签必须匹配本轮实际候选账户：用户输入里的数字片段要出现在上一问的候选列表里。 */
+    private static boolean matchesCandidateAccount(String userInput, String lastQuestion) {
+        if (userInput == null || lastQuestion == null) return false;
+        var matcher = DIGIT_RUN.matcher(userInput);
+        while (matcher.find()) {
+            if (lastQuestion.contains(matcher.group())) return true;
+        }
+        return false;
+    }
+
+    private static final java.util.regex.Pattern DEBIT_ACCOUNT_LABEL = java.util.regex.Pattern.compile(
+            "(?s).*(?:尾号|\\*{2,}\\d{2,}|ending\\s+(?:in\\s+)?\\d{3,4}).*",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static final java.util.regex.Pattern ACTION_WORD = java.util.regex.Pattern.compile(
+            "改买|换购|换成|更换|购买|买入|赎回|取消|确认|切换|转入|转出|buy|purchase|switch|change|cancel|confirm|redeem|replace",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static final java.util.regex.Pattern DIGIT_RUN = java.util.regex.Pattern.compile("\\d{3,}");
 }

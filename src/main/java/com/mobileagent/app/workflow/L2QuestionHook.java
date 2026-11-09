@@ -55,6 +55,12 @@ import java.util.concurrent.CompletableFuture;
 public class L2QuestionHook extends ModelHook {
 
     private static final String QUESTION_KEY = "_question";
+    private final String completionStateKey;
+
+    public L2QuestionHook() { this(null); }
+
+    /** Optional structured tool outcome; a successful completed phase must not ask the model to repeat it. */
+    public L2QuestionHook(String completionStateKey) { this.completionStateKey = completionStateKey; }
 
     @Override
     public String getName() {
@@ -68,6 +74,9 @@ public class L2QuestionHook extends ModelHook {
 
     @Override
     public CompletableFuture<Map<String, Object>> beforeModel(OverAllState state, RunnableConfig config) {
+        if (completionStateKey != null && Boolean.TRUE.equals(state.value(completionStateKey).orElse(null))) {
+            return CompletableFuture.completedFuture(Map.of("jump_to", JumpTo.end));
+        }
         String question = state.value(QUESTION_KEY, "");
         if (question != null && !question.isEmpty()) {
             String agentName = this.getAgentName();

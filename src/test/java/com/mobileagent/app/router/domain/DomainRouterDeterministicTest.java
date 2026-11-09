@@ -84,7 +84,7 @@ class DomainRouterDeterministicTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"人工", "转人工", "转客服", "转人工客服", "人工客服"})
+    @ValueSource(strings = {"人工", "转人工", "转客服", "转人工客服", "人工客服", "human agent", "customer service", "Transfer me to a HUMAN AGENT"})
     void allExplicitHumanServicePhrasesStayInChat(String input) {
         DomainRouter.DomainResult result = router.route("s1", input, Set.of());
 

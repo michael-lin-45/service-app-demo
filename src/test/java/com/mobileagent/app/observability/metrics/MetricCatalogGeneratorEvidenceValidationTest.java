@@ -24,7 +24,7 @@ class MetricCatalogGeneratorEvidenceValidationTest {
     @MethodSource("invalidEvidenceScenarios")
     void generatorFailsClosedForInvalidEvidence(Scenario scenario) throws Exception {
         Path temporaryDirectory = Files.createTempDirectory(
-                Path.of("target"), "metric-evidence-negative-");
+                Files.createDirectories(Path.of("tmp", "test")), "metric-evidence-negative-");
         Path manifest = temporaryDirectory.resolve("evidence.tsv");
         Path output = temporaryDirectory.resolve("catalog.yaml");
         Files.write(manifest, scenario.mutate(Files.readAllLines(EVIDENCE, StandardCharsets.UTF_8)),
@@ -70,20 +70,27 @@ class MetricCatalogGeneratorEvidenceValidationTest {
                 }));
     }
 
+    /** 子进程每次都要重新解析 233KB 工作簿，本机实测单次 29–63 秒；等待上限按实测留余量。 */
+    private static final long PROCESS_TIMEOUT_SECONDS = 120;
+
     private static ProcessResult runGenerator(Path manifest, Path output) throws Exception {
         String executableName = System.getProperty("os.name").toLowerCase().contains("win")
                 ? "java.exe" : "java";
         Path java = Path.of(System.getProperty("java.home"), "bin", executableName);
-        Process process = new ProcessBuilder(
+        ProcessBuilder builder = new ProcessBuilder(
                 java.toString(),
                 "-Dfile.encoding=UTF-8",
                 "tools/observability/MetricCatalogGenerator.java",
                 WORKBOOK.toString(),
                 output.toString(),
                 manifest.toString())
-                .redirectErrorStream(true)
-                .start();
-        boolean finished = process.waitFor(60, TimeUnit.SECONDS);
+                .redirectErrorStream(true);
+        Path uiRepository = UiSourceRepository.root();
+        if (uiRepository != null) {
+            builder.environment().put("BANK_UI_REPO", uiRepository.toString());
+        }
+        Process process = builder.start();
+        boolean finished = process.waitFor(PROCESS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         String outputText;
         try (var stream = process.getInputStream()) {
             outputText = new String(stream.readAllBytes(), StandardCharsets.UTF_8);

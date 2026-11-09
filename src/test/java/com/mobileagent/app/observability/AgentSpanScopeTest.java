@@ -19,6 +19,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class AgentSpanScopeTest {
 
+    @Test void synchronousSupplierFailureAlwaysReleasesTheTurnAndEnvelope() {
+        var frozen = new com.mobileagent.app.i18n.TurnContext.Frozen("supplier-fail", "en-US", null);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> AgentSpanScope.wrapL0("scope-fail", null, "hello", frozen,
+                () -> { throw new IllegalStateException("construction failed"); }).blockLast())
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(AgentSpanContext.get()).isNull();
+        assertThat(com.mobileagent.app.i18n.TurnContext.get("supplier-fail")).isNull();
+    }
+
     private InMemorySpanExporter exporter;
     private OpenTelemetrySdk sdk;
 

@@ -21,7 +21,7 @@ parameters: []
 ### 1. 获取市场行情数据
 调用 `execute_script` 工具执行脚本：
 ```
-execute_script(command="python scripts/market_insight.py")
+execute_script(command="python scripts/seed/market_insight.py")
 ```
 脚本返回当前市场行情摘要（含A股、债券、黄金等关键指标）。
 

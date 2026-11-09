@@ -21,14 +21,25 @@ public final class AgentSpanScope {
 
     public static Flux<StreamChunk> wrapL0(String sessionId, String userId, String userInput,
                                            Supplier<Flux<StreamChunk>> inner) {
+        return wrapL0(sessionId, userId, userInput, null, inner);
+    }
+
+    public static Flux<StreamChunk> wrapL0(String sessionId, String userId, String userInput,
+                                           com.mobileagent.app.i18n.TurnContext.Frozen frozen,
+                                           Supplier<Flux<StreamChunk>> inner) {
         return Flux.defer(() -> {
+            if (frozen != null) {
+                com.mobileagent.app.i18n.TurnContext.open(sessionId, frozen);
+            }
             Span http = Span.current();
             AgentSpanContext.bindE2eCarrier(http);
             AgentSpanContext ctx = AgentSpanContext.openRouterSpan(
                     "L0", "DomainRouter", sessionId, userId, userInput);
             StringBuilder reply = new StringBuilder();
             AtomicBoolean e2eWritten = new AtomicBoolean();
-            return inner.get()
+            try {
+                com.mobileagent.app.execution.CancellationGuard.check();
+                return inner.get()
                     .doOnNext(chunk -> {
                         appendVisible(reply, chunk);
                         if (isUserVisible(chunk) && e2eWritten.compareAndSet(false, true)) {
@@ -41,7 +52,16 @@ public final class AgentSpanScope {
                         }
                         AgentSpanContext.finishEnvelope(ctx, reply.toString());
                         AgentSpanContext.unbindE2eCarrier();
+                        if (frozen != null) {
+                            com.mobileagent.app.i18n.TurnContext.close(sessionId, frozen.turnId());
+                        }
                     });
+            } catch (RuntimeException | Error failure) {
+                AgentSpanContext.finishEnvelope(ctx, reply.toString());
+                AgentSpanContext.unbindE2eCarrier();
+                if (frozen != null) com.mobileagent.app.i18n.TurnContext.close(sessionId, frozen.turnId());
+                throw failure;
+            }
         });
     }
 

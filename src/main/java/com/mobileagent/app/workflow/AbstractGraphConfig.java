@@ -7,7 +7,7 @@ import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.alibaba.cloud.ai.graph.action.AsyncEdgeAction;
-import com.alibaba.cloud.ai.graph.action.AsyncNodeAction;
+import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
@@ -28,7 +28,7 @@ import java.util.Map;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
-import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static com.mobileagent.app.execution.CancellableNode.node_async;
 
 /**
  * Graph配置基类 - 提取4个子Graph共享的基础设施代码
@@ -302,6 +302,13 @@ public abstract class AbstractGraphConfig {
             {"cancel": true或false}
             """, context, userInput);
 
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale())) {
+            prompt = "You detect explicit cancellation of the CURRENT mobile banking operation.\nCurrent operation (source context): "
+                    + context + "\nUser input: " + userInput
+                    + "\nCancel only if the user explicitly abandons the current operation. Temporarily doing another task, switching intents, or a simple negative parameter answer is NOT cancellation."
+                    + "\nReturn JSON only with the unchanged boolean field: {\"cancel\":true} or {\"cancel\":false}";
+        }
+
         try {
             long startMs = System.currentTimeMillis();
             ChatResponse response = chatModel.call(toExtractPrompt(prompt, userInput));
@@ -436,7 +443,7 @@ public abstract class AbstractGraphConfig {
      * @param askLogic 纯业务逻辑 (不需要包含取消检测代码)
      * @return 包装了取消检测的AsyncNodeAction
      */
-    protected AsyncNodeAction askNode(String nodeName, java.util.function.Function<OverAllState, Map<String, Object>> askLogic) {
+    protected AsyncNodeActionWithConfig askNode(String nodeName, java.util.function.Function<OverAllState, Map<String, Object>> askLogic) {
         interruptNodes.add(nodeName);
         return node_async(state -> {
             Map<String, Object> cancelResult = cancelAwareAsk(state);
@@ -505,6 +512,24 @@ public abstract class AbstractGraphConfig {
      * @return 自动生成的 LLM 提取 prompt
      */
     protected String buildExtractPromptFromParams(String userInput, List<SkillParamDef> params) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale())) {
+            StringBuilder english = new StringBuilder("You extract parameters for mobile banking. Extract only explicitly supplied information; never guess.\n\nUser input: ")
+                    .append(userInput).append("\n\nParameters (internal values are canonical; do not translate them):\n");
+            for (SkillParamDef param : params) {
+                english.append("- ").append(param.getName()).append(": ");
+                if ("enum".equals(param.getType()) && param.getEnumValues() != null)
+                    english.append("exactly one of ").append(param.getEnumValues());
+                else english.append("free text");
+                if (param.getExtractionHints() != null && !param.getExtractionHints().isEmpty())
+                    english.append("; input alias -> canonical value: ").append(param.getExtractionHints());
+                if (!param.isRequired()) english.append("; optional; absent input -> null, never infer a default");
+                english.append("\n");
+            }
+            english.append("\nOutput JSON only. Preserve these field names; unknown/absent values must be JSON null:\n{\n");
+            english.append(params.stream().map(param -> "  \"" + param.getName() + "\": null")
+                    .collect(java.util.stream.Collectors.joining(",\n")));
+            return english.append("\n}\n").toString();
+        }
         StringBuilder sb = new StringBuilder();
         sb.append("你是一个银行理财参数提取器。从用户输入中提取以下参数。\n\n");
         sb.append("用户输入: ").append(userInput).append("\n\n");
@@ -661,7 +686,12 @@ public abstract class AbstractGraphConfig {
             if (!param.isRequired()) continue;
             String value = getStringValue(state, param.stateKey(prefix));
             if (value == null || value.isEmpty()) {
-                result.put("_question", param.getQuestion());
+                String question = param.getQuestion();
+                if (com.mobileagent.app.i18n.AppLocale.isEnglish(getStringValue(state, "turn.locale"))
+                        && param.getQuestionEn() != null && !param.getQuestionEn().isBlank()) {
+                    question = param.getQuestionEn();
+                }
+                result.put("_question", question);
                 result.put("_paramName", param.routeName());
                 log.info("[{}.paramRouter] Missing {} → {}", getGraphName(), param.getName(), param.routeName());
                 return result;
@@ -736,6 +766,10 @@ public abstract class AbstractGraphConfig {
             strategies.put("_isFinal", new ReplaceStrategy());
             strategies.put("_cancelSignal", new ReplaceStrategy());
             strategies.put("_sessionId", new ReplaceStrategy());
+            strategies.put("turn.locale", new ReplaceStrategy());
+            strategies.put("turn.id", new ReplaceStrategy());
+            strategies.put("turn.productCode", new ReplaceStrategy());
+            strategies.put("turn.productCodes", new ReplaceStrategy());
             strategies.put("_summaryContent", new ReplaceStrategy());
             strategies.put("_extractResult", new ReplaceStrategy());
             // 子类自定义keys — 登记到图节点 IO 白名单，新增 L2 不必再改 listener

@@ -69,6 +69,9 @@ public class SkillParamDef {
     /** 追问文本 (required=true 时必须有) */
     private String question;
 
+    /** Optional English display question; internal parameter/enum values are unchanged. */
+    private String questionEn;
+
     /** 提取映射: 用户关键词 → 标准值 */
     private Map<String, String> extractionHints;
 

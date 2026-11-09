@@ -2,6 +2,8 @@ package com.mobileagent.app.workflow;
 
 import com.alibaba.cloud.ai.graph.*;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.mobileagent.app.execution.AgentCancellationInterceptors;
+import com.mobileagent.app.i18n.DisplayPhrases;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,7 +34,7 @@ import java.util.Map;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
-import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static com.mobileagent.app.execution.CancellableNode.node_async;
 
 /**
  * 理财推荐Graph配置 - 使用 ReactAgent 作为执行节点，提供个性化理财推荐
@@ -127,6 +129,7 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
         for (SkillParamDef param : getParamDefs()) {
             strategies.put(param.stateKey(PARAM_PREFIX), new ReplaceStrategy());
         }
+        strategies.putAll(RecommendationSourceGuard.keys());
         strategies.put("recommend_result", new ReplaceStrategy());  // ReactAgent outputKey
     }
 
@@ -150,14 +153,19 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
         Map<String, String> paramEdges = buildParamEdges(PARAM_PREFIX, params, "prepareRecommendInput");
         addCancelEdge(paramEdges);
 
-        // 构建 ReactAgent — 加载 SKILL.md 作为 instruction
+        // 构建 ReactAgent — 加载静态 SKILL.md 作为 system prompt（英文轮用 SKILL.en.md）
         String skillContent = loadSkillContent();
+        String englishSkillContent = loadEnglishSkillContent();
         String agentNodeName = "recommendAgent";
         ReactAgent recommendAgent = ReactAgent.builder()
                 .name(agentNodeName)
                 .model(recommendChatModel)
-                .instruction(skillContent)
-                .tools(new WealthProductQueryTool(mockBankingService, observeRecommendProcess))
+                .interceptors(AgentCancellationInterceptors.systemPrompt(skillContent, englishSkillContent),
+                        AgentCancellationInterceptors.model(com.mobileagent.app.i18n.PromptRole.USER_VISIBLE),
+                        RecommendationSourceGuard.instructions(), AgentCancellationInterceptors.tool())
+                .hooks(new RecommendationSourceGuard.SourceHook())
+                .systemPrompt(skillContent)
+                .tools(new RecommendationSourceGuard.QueryTool(mockBankingService, observeRecommendProcess))
                 .outputKey("recommend_result")
                 .build();
 
@@ -247,20 +255,35 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
                     .findFirst().orElse(null);
         }
 
-        StringBuilder promptBuilder = new StringBuilder();
-        promptBuilder.append("请为以下用户提供个性化理财推荐：\n");
-        promptBuilder.append("风险偏好：").append(riskLevel != null ? riskLevel : "稳健").append("\n");
-        if (investGoal != null && !investGoal.isEmpty()) {
-            promptBuilder.append("投资期限：").append(investGoal).append("\n");
-        }
-        promptBuilder.append("请根据风险偏好制定配置方案，调用wealth_consult获取真实产品数据，然后给出推荐。");
-
-        String userPrompt = promptBuilder.toString();
+        boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(
+                state.value("turn.locale", com.mobileagent.app.i18n.TurnContext.locale()));
+        String userPrompt = recommendUserPrompt(riskLevel, investGoal, getLatestInput(state), english);
         log.info("[WealthRecommendGraph.prepareRecommendInput] userPrompt={}", userPrompt);
 
         Map<String, Object> result = new java.util.HashMap<>();
         result.put("messages", List.of(new UserMessage(userPrompt)));
         return result;
+    }
+
+    /** 推荐提示词；包级可见供定向单测，英文轮用英文规范值，中文分支逐字保留 */
+    static String recommendUserPrompt(String riskLevel, String investGoal, String originalInput, boolean english) {
+        StringBuilder promptBuilder = new StringBuilder();
+        promptBuilder.append(english ? "Provide personalized investment recommendations for this user:\n" : "请为以下用户提供个性化理财推荐：\n");
+        promptBuilder.append(english ? "Risk preference: " : "风险偏好：")
+                .append(english ? DisplayPhrases.riskPreference(riskLevel) : (riskLevel != null ? riskLevel : "稳健"))
+                .append("\n");
+        if (investGoal != null && !investGoal.isEmpty()) {
+            promptBuilder.append(english ? "Investment horizon: " : "投资期限：")
+                    .append(english ? DisplayPhrases.horizonPreference(investGoal) : investGoal).append("\n");
+        }
+        if (originalInput != null && !originalInput.isBlank()) {
+            promptBuilder.append(english ? "Original request (verbatim; retain all constraints): " : "用户原始需求（保留所有限定）：")
+                    .append(originalInput).append("\n");
+        }
+        promptBuilder.append(english
+                ? "Use query_products to obtain actual product data, then propose an allocation consistent with the user's preferences."
+                : "请根据风险偏好制定配置方案，调用query_products获取真实产品数据，然后给出推荐。");
+        return promptBuilder.toString();
     }
 
     private Map<String, Object> formatOutputNode(OverAllState state) {
@@ -273,7 +296,21 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
         } else if (outputObj != null) {
             content = outputObj.toString();
         } else {
-            content = "推荐生成完成";
+            throw new IllegalStateException("Recommendation model output missing");
+        }
+        if (content == null || content.isBlank()) {
+            throw new IllegalStateException("Recommendation model output empty");
+        }
+
+        String locale = state.value("turn.locale", com.mobileagent.app.i18n.TurnContext.locale());
+        var initial = RecommendationSourceGuard.project(state, content, locale);
+        if (initial.rejected()) {
+            result.put("streaming_output", verifiedText(initial.content()));
+            result.put("_outputContent", initial.content());
+            result.put("_outputType", "TEXT");
+            result.put("_isFinal", true);
+            result.put("_summaryContent", "WEALTH_RECOMMEND: verified source fallback");
+            return result;
         }
 
         // 流式输出：将 ReactAgent 生成的完整推荐文本通过 ChatClient.stream() 流式重述
@@ -282,22 +319,46 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
         try {
             Flux<ChatResponse> responseFlux = recommendChatClient.prompt()
                     .messages(ChatPromptComposer.compose(
-                            "请将以下理财推荐内容原样输出，不要修改、增减或总结。",
+                            com.mobileagent.app.i18n.AppLocale.isEnglish(state.value("turn.locale", com.mobileagent.app.i18n.TurnContext.locale()))
+                                    ? "Repeat the following recommendation exactly. Do not change, add, remove or summarize anything."
+                                    : "请将以下理财推荐内容原样输出，不要修改、增减或总结。",
                             content == null ? "" : content))
                     .stream()
                     .chatResponse();
 
-            result.put("streaming_output", responseFlux);
+            // No generated increment is public until the whole revoice passes source checks.
+            Flux<ChatResponse> checked = Flux.defer(() -> {
+                var characters = new java.util.concurrent.atomic.AtomicInteger();
+                return responseFlux.<ChatResponse>handle((response, sink) -> {
+                    String piece = response.getResult() == null ? "" : response.getResult().getOutput().getText();
+                    if (characters.addAndGet(piece == null ? 0 : piece.length()) > 32768)
+                        sink.error(new IllegalStateException("Recommendation output exceeds governed limit"));
+                    else sink.next(response);
+                }).collectList().flatMapMany(responses -> {
+                    String text = responses.stream().map(response -> response.getResult() == null ? ""
+                                    : response.getResult().getOutput().getText())
+                            .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.joining());
+                    var projection = RecommendationSourceGuard.project(state, text, locale);
+                    return projection.rejected() ? verifiedText(projection.content()) : Flux.fromIterable(responses);
+                });
+            });
+            result.put("streaming_output", checked);
             log.info("[WealthRecommendGraph.formatOutput] mode=STREAMING, contentLen={}", content != null ? content.length() : 0);
         } catch (Exception e) {
             log.warn("[WealthRecommendGraph.formatOutput] LLM streaming init failed, falling back to non-streaming", e);
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             result.put("_outputContent", content);
+            result.put("streaming_output", verifiedText(content));
         }
 
         result.put("_outputType", "TEXT");
         result.put("_isFinal", true);
         result.put("_summaryContent", "WEALTH_RECOMMEND: riskLevel=" + getStringValue(state, "wealthRecommend_riskLevel"));
         return result;
+    }
+
+    private static Flux<ChatResponse> verifiedText(String text) {
+        return Flux.just(new ChatResponse(List.of(new org.springframework.ai.chat.model.Generation(new AssistantMessage(text)))));
     }
 
     // ==================== SubAgent数据快照 ====================
@@ -322,6 +383,18 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
         } catch (Exception e) {
             log.warn("[WealthRecommendGraph] Failed to load SKILL.md, using fallback instruction", e);
             return "你是一位理财顾问，根据用户风险偏好推荐理财产品。调用wealth_consult工具获取产品数据，制定个性化配置方案。";
+        }
+    }
+
+    /** 英文轮的 system prompt：优先 SKILL.en.md，缺失按机制回落 SKILL.md；仅读取失败时用英文兜底。 */
+    private String loadEnglishSkillContent() {
+        try {
+            return com.mobileagent.app.skill.SkillContentLoader.loadFromPath(
+                    java.nio.file.Path.of(SKILL_PATH), true);
+        } catch (Exception e) {
+            log.warn("[WealthRecommendGraph] Failed to load SKILL.en.md, using fallback instruction", e);
+            return "You are a wealth advisor. Recommend wealth products for the customer's risk preference. "
+                    + "Call query_products to obtain real product data, then propose a personalized allocation.";
         }
     }
 }

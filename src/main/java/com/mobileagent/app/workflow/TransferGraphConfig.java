@@ -4,6 +4,7 @@ import com.alibaba.cloud.ai.graph.*;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mobileagent.app.i18n.Messages;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
@@ -25,7 +26,7 @@ import java.util.Map;
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
-import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static com.mobileagent.app.execution.CancellableNode.node_async;
 
 /**
  * 转账Graph配置 - 构建TransferGraph的StateGraph并编译
@@ -133,6 +134,11 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         return result;
     }
 
+    private String turnLocale(OverAllState state) {
+        String locale = getStringValue(state, "turn.locale");
+        return locale == null || locale.isBlank() ? "zh-CN" : locale;
+    }
+
     private Map<String, Object> paramRouterNode(OverAllState state) {
         Map<String, Object> cancelResult = cancelAwareParamRouter(state);
         if (cancelResult != null) return cancelResult;
@@ -143,11 +149,11 @@ public class TransferGraphConfig extends AbstractGraphConfig {
 
         Map<String, Object> result = new HashMap<>();
         if (receiver == null || receiver.isEmpty()) {
-            result.put("_question", "请问您要转给谁？");
+            result.put("_question", Messages.get("transfer.askReceiver", turnLocale(state)));
             result.put("_paramName", "ASK_RECEIVER");
             log.info("[TransferGraph.paramRouter] Missing receiver → ASK_RECEIVER");
         } else if (amount == null || amount.isEmpty()) {
-            result.put("_question", "请问您要转多少金额？");
+            result.put("_question", Messages.get("transfer.askAmount", turnLocale(state)));
             result.put("_paramName", "ASK_AMOUNT");
             log.info("[TransferGraph.paramRouter] Missing amount → ASK_AMOUNT");
         } else {
@@ -258,9 +264,13 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         log.info("[TransferGraph.executeTransfer] receiver={}, amount={}, purpose={}", receiver, amount, purpose);
 
         MockBankingService.TransferResult transferResult = mockBankingService.executeTransfer(receiver, amount, purpose);
+        String locale = turnLocale(state);
+        String message = Messages.get("transfer.success", locale, receiver, amount.toPlainString());
+        if (purpose != null && !purpose.isBlank()) message += "\n" + Messages.get("transfer.purpose", locale, purpose);
+        message += "\n" + Messages.get("transfer.txn", locale, transferResult.txnId());
 
         Map<String, Object> result = new HashMap<>();
-        result.put("_outputContent", transferResult.message());
+        result.put("_outputContent", message);
         result.put("_outputType", "CONFIRMATION");
         result.put("_isFinal", true);
         result.put("_summaryContent", transferResult.summary());
@@ -289,6 +299,9 @@ public class TransferGraphConfig extends AbstractGraphConfig {
 
     @Override
     protected String buildExtractPrompt(String userInput) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale()))
+            return com.mobileagent.app.i18n.PromptTemplateResolver.resolve("extract-transfer", "en-US")
+                    .replace("{user_input}", userInput == null ? "" : userInput);
         return """
             你是一个银行转账参数提取器。从用户输入中提取转账相关参数。
             

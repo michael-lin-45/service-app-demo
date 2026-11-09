@@ -63,6 +63,13 @@ public class GraphRunner {
     }
 
     /**
+     * Localized conversation-history label injected ahead of planner history (F8).
+     */
+    static String historyLabel(boolean english) {
+        return english ? "[Conversation History]" : "【对话历史】";
+    }
+
+    /**
      * Start new orchestration — scan L1 interrupts, build graph inputs, execute StateGraph.
      */
     public Flux<StreamChunk> startOrchestration(String sessionId, String userInput) {
@@ -73,14 +80,21 @@ public class GraphRunner {
         String l1InterruptSummary = l1ScanResult.summary();
 
         int orchMaxMessages = orchestrationProperties.getGlobal().getOrchMaxMessages();
-        String conversationHistory = globalSessionStore.formatRecentItems(sessionId, orchMaxMessages);
+        com.mobileagent.app.i18n.TurnContext.Frozen frozen = com.mobileagent.app.i18n.TurnContext.current();
+        if (frozen == null) {
+            frozen = com.mobileagent.app.i18n.TurnContext.soleForSession(sessionId);
+        }
+        boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(
+            frozen != null ? frozen.locale() : "zh-CN");
+        String conversationHistory = globalSessionStore.formatRecentItems(sessionId, orchMaxMessages, english);
         List<org.springframework.ai.chat.messages.Message> plannerMessages = new ArrayList<>();
         if (l1InterruptSummary != null && !l1InterruptSummary.isEmpty()) {
             plannerMessages.add(new UserMessage(l1InterruptSummary));
             log.info("[GraphRunner.startOrchestration] Injected L1 interrupt context into PlannerAgent input");
         }
-        if (conversationHistory != null && !"(无历史对话)".equals(conversationHistory)) {
-            plannerMessages.add(new UserMessage("【对话历史】\n" + conversationHistory));
+        if (conversationHistory != null && !"(无历史对话)".equals(conversationHistory)
+                && !"(no history)".equals(conversationHistory)) {
+            plannerMessages.add(new UserMessage(historyLabel(english) + "\n" + conversationHistory));
             log.info("[GraphRunner.startOrchestration] Injected {} messages of conversation history into PlannerAgent input",
                 orchMaxMessages);
         }
@@ -92,7 +106,18 @@ public class GraphRunner {
         inputs.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
         inputs.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.PLANNING.name());
         inputs.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, false);
+        inputs.put(OrchestrationStateKeys.STEP_PUBLIC_RESULTS, Map.of());
         inputs.put(OrchestrationStateKeys.SESSION_ID, sessionId);
+        if (frozen != null) {
+            inputs.put(OrchestrationStateKeys.TURN_LOCALE, frozen.locale());
+            inputs.put(OrchestrationStateKeys.TURN_ID, frozen.turnId());
+            if (frozen.productCode() != null) {
+                inputs.put(OrchestrationStateKeys.PRODUCT_CODE, frozen.productCode());
+            }
+            if (!frozen.productCodes().isEmpty()) {
+                inputs.put(OrchestrationStateKeys.PRODUCT_CODES, frozen.productCodes());
+            }
+        }
         inputs.put(OrchestrationStateKeys.LAST_BUSINESS_TYPE, "");
         inputs.put(OrchestrationStateKeys.LAST_BUSINESS_RESULT_CODE, "");
 
@@ -119,7 +144,7 @@ public class GraphRunner {
         // D1-persist: save graphThreadId to SessionStateStore (via Facade)
         globalSessionStore.saveGraphThreadId(sessionId, threadId);
 
-        RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
+        RunnableConfig config = executionConfig(threadId, sessionId);
         Sinks.Many<StreamChunk> sink = sinkRegistry.register(threadId);
 
         Flux<StreamChunk> graphFlux = orchestrationGraph.graphResponseStream(inputs, config)
@@ -136,7 +161,7 @@ public class GraphRunner {
                 return finalChunk != null ? Flux.just(finalChunk) : Flux.empty();
             }))
             .doFinally(sig -> {
-                finishOrchestrationTrace(config);
+                finishOrchestrationTrace(config, sig);
                 sinkRegistry.unregister(threadId);
             });
     }
@@ -148,7 +173,22 @@ public class GraphRunner {
      */
     public Flux<StreamChunk> resumeGraph(String sessionId, String graphThreadId,
                                           String userInput, Map<String, Object> resumeData) {
-        RunnableConfig config = RunnableConfig.builder().threadId(graphThreadId).build();
+        RunnableConfig config = executionConfig(graphThreadId, sessionId);
+        var frozen = config.metadata(com.mobileagent.app.execution.CancellableNode.TURN_METADATA)
+                .filter(com.mobileagent.app.i18n.TurnContext.Frozen.class::isInstance)
+                .map(com.mobileagent.app.i18n.TurnContext.Frozen.class::cast).orElse(null);
+        if (frozen != null) {
+            com.mobileagent.app.execution.CancellationGuard.check();
+            try {
+                orchestrationGraph.updateState(config, Map.of(
+                        OrchestrationStateKeys.TURN_ID, frozen.turnId(),
+                        OrchestrationStateKeys.TURN_LOCALE, frozen.locale(),
+                        OrchestrationStateKeys.PRODUCT_CODE, frozen.productCode() == null ? "" : frozen.productCode(),
+                        OrchestrationStateKeys.PRODUCT_CODES, frozen.productCodes()), null);
+            } catch (Exception failure) {
+                throw reactor.core.Exceptions.propagate(failure);
+            }
+        }
 
         if (resumeData != null) {
             resumeData.put(OrchestrationStateKeys.GRAPH_THREAD_ID, graphThreadId);
@@ -176,7 +216,7 @@ public class GraphRunner {
                 return finalChunk != null ? Flux.just(finalChunk) : Flux.empty();
             }))
             .doFinally(sig -> {
-                finishOrchestrationTrace(config);
+                finishOrchestrationTrace(config, sig);
                 sinkRegistry.unregister(graphThreadId);
             });
     }
@@ -222,10 +262,18 @@ public class GraphRunner {
 
     // ==================== Private helpers ====================
 
+    private RunnableConfig executionConfig(String threadId, String sessionId) {
+        var builder = RunnableConfig.builder().threadId(threadId);
+        var frozen = com.mobileagent.app.i18n.TurnContext.boundExecution();
+        if (frozen == null) frozen = com.mobileagent.app.i18n.TurnContext.soleForSession(sessionId);
+        if (frozen != null) builder.addMetadata(com.mobileagent.app.execution.CancellableNode.TURN_METADATA, frozen);
+        return builder.build();
+    }
+
     private StreamChunk handleGraphResponse(GraphResponse<NodeOutput> response, String sessionId) {
         try {
             Object rawValue = null;
-            if (response.getOutput() != null && !response.getOutput().isCompletedExceptionally()) {
+            if (response.getOutput() != null) {
                 rawValue = response.getOutput().join();
             } else if (response.resultValue().isPresent()) {
                 rawValue = response.resultValue().get();
@@ -240,9 +288,25 @@ public class GraphRunner {
             }
             return null;
         } catch (Exception e) {
-            log.warn("[GraphRunner.handleGraphResponse] Error processing graph response", e);
-            return null;
+            recordNodeFailure(e);
+            throw new IllegalStateException("node failure was not propagated");
         }
+    }
+
+    /** Identity-bounded diagnostic walk. Does not decide success, cancellation, or the thrown failure. */
+    static Throwable diagnosticCause(Throwable error) {
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable cause = error;
+        while (cause.getCause() != null && seen.add(cause)) cause = cause.getCause();
+        return cause;
+    }
+
+    static void recordNodeFailure(Exception error) {
+        Throwable cause = diagnosticCause(error);
+        log.warn("[GraphRunner] Node failure: type={}, location={}", cause.getClass().getSimpleName(),
+                cause.getStackTrace().length == 0 ? "unknown" : cause.getStackTrace()[0]);
+        com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(error);
+        throw reactor.core.Exceptions.propagate(error);
     }
 
     private StreamChunk extractFinalResult(String sessionId, String threadId) {
@@ -285,6 +349,13 @@ public class GraphRunner {
                             .build();
                     }
 
+                    var projection = SummaryReferenceGuard.project(state, content);
+                    if (projection.rejected()) {
+                        log.warn("[GraphRunner] Summary reference rejected: reason=UNGROUNDED_REFERENCE, resultsUnavailable={}",
+                                projection.unavailable());
+                        if (projection.unavailable()) return StreamChunk.error(projection.content());
+                    }
+                    content = projection.content();
                     log.info("[GraphRunner] Returning COMPLETE: contentLen={}", content != null ? content.length() : 0);
                     return OrchestrationBusinessResultBridge.attach(
                             StreamChunk.complete("ORCHESTRATION", content), state);
@@ -318,17 +389,31 @@ public class GraphRunner {
         }
     }
 
-    private void finishOrchestrationTrace(RunnableConfig config) {
+    private void finishOrchestrationTrace(RunnableConfig config, reactor.core.publisher.SignalType signal) {
         try {
             var snapshot = orchestrationGraph.getState(config);
             if (snapshot != null && snapshot.state() != null) {
                 GraphTraceLifecycleListener.finishInstalledListeners(
-                        orchestrationGraph, snapshot.state().data(), "COMPLETED");
+                        orchestrationGraph, snapshot.state().data(), terminalGraphOutcome(config, signal, snapshot.state()));
             }
         } catch (Exception e) {
             log.debug("[GraphRunner] finish graph trace skipped: errorType={}",
                     e.getClass().getSimpleName());
         }
+    }
+
+    private String terminalGraphOutcome(RunnableConfig config, reactor.core.publisher.SignalType signal, OverAllState state) {
+        var frozen = config.metadata(com.mobileagent.app.execution.CancellableNode.TURN_METADATA)
+                .filter(com.mobileagent.app.i18n.TurnContext.Frozen.class::isInstance)
+                .map(com.mobileagent.app.i18n.TurnContext.Frozen.class::cast).orElse(null);
+        var reason = frozen == null ? null : frozen.cancellation().reason();
+        if (reason == com.mobileagent.app.execution.CancellationToken.Reason.TIMEOUT
+                || reason == com.mobileagent.app.execution.CancellationToken.Reason.FAILURE) return "FAILED";
+        if (reason == com.mobileagent.app.execution.CancellationToken.Reason.USER_CANCELLED) return "CANCELLED";
+        if (signal == reactor.core.publisher.SignalType.ON_ERROR) return "FAILED";
+        if (signal == reactor.core.publisher.SignalType.CANCEL) return "CANCELLED";
+        String question = extractTextFromState(state, OrchestrationStateKeys.WAITING_QUESTION);
+        return question != null && !question.isBlank() ? "WAITING_USER" : "COMPLETED";
     }
 
     private String extractTextFromState(OverAllState state, String key) {

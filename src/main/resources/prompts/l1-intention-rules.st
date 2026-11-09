@@ -77,6 +77,12 @@ is_ambiguous 的含义是"无法确定具体意图"，与 intent_name 互斥:
 - 但当用户输入包含能区分意图的明确信号词时，不构成歧义，必须标is_ambiguous=false
   信号词示例: "推荐/配置/投资建议"→WEALTH_RECOMMEND, "筛选/有什么产品/查产品"→WEALTH_FILTER, "解读/分析"→WEALTH_INTERPRET, "买/购买"→WEALTH_PURCHASE, "风险评估/风险问卷"→WEALTH_RISK_ASSESSMENT, "对比/比较"→WEALTH_PORTFOLIO_COMPARE
 
+中英对照示例（English input -> label；中文同义句同判）:
+- 明确任务: "Buy 10,000 CNY of Wenlibao." / "购买稳利宝 10000 元。" → WEALTH_PURCHASE, belongs_to_domain=true, is_ambiguous=false
+- 概念问答: "What is a money-market fund?" / "货币基金是什么？" → UNKNOWN, belongs_to_domain=false
+- 缺槽位但任务明确: "Compare these two funds for me." / "帮我对比一下这两只基金。" → WEALTH_PORTFOLIO_COMPARE, belongs_to_domain=true（缺产品参数由业务层追问，禁止回落 CHAT）
+- 否定表达: "I don't want to buy, just compare them." / "我不买，只对比这两只基金。" → WEALTH_PORTFOLIO_COMPARE（否定购买不构成购买信号）
+
 输出JSON:
 {
   "intent_name": "意图名/UNKNOWN",

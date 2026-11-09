@@ -123,6 +123,9 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
                 .setAttribute("graph.run.id", executionId)
                 .setAttribute("graph.node.id", nodeId)
                 .startSpan();
+        bindTurn(state);
+        com.mobileagent.app.i18n.SpanDisplayNames.apply(
+                SAFE_ATTRIBUTES, nodeSpan, nodeId, turnLocale(state));
         Scope scope = Context.root().with(nodeSpan).makeCurrent();
         AgentSpanContext.set("L2", nodeId, null, null, null);
         Map<String, Object> beforeProjected = projectState(state);
@@ -193,6 +196,29 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
         return graphId;
     }
 
+    private static void bindTurn(Map<String, Object> state) {
+        if (state == null) {
+            return;
+        }
+        Object turnId = state.getOrDefault("turn.id", state.get("orch_turnId"));
+        if (turnId == null) {
+            return;
+        }
+        com.mobileagent.app.i18n.TurnContext.Frozen frozen =
+                com.mobileagent.app.i18n.TurnContext.get(String.valueOf(turnId));
+        if (frozen != null) {
+            com.mobileagent.app.i18n.TurnContext.bindCurrent(frozen);
+        }
+    }
+
+    private static String turnLocale(Map<String, Object> state) {
+        Object locale = state == null ? null : state.getOrDefault("turn.locale", state.get("orch_turnLocale"));
+        if (locale != null) {
+            return String.valueOf(locale);
+        }
+        return com.mobileagent.app.i18n.TurnContext.locale();
+    }
+
     private RunTrace startRun(String executionId, String startNode, RunnableConfig config) {
         Span span = tracer.spanBuilder("agent.graph.run " + graphId)
                 .setSpanKind(SpanKind.INTERNAL)
@@ -202,6 +228,8 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
                 .setAttribute("graph.run.id", executionId)
                 .setAttribute("graph.start.node", startNode == null ? START : startNode)
                 .startSpan();
+        com.mobileagent.app.i18n.SpanDisplayNames.apply(
+                SAFE_ATTRIBUTES, span, "graph.run", com.mobileagent.app.i18n.TurnContext.locale());
         // 0906 P1-1：图定义快照随 Run 存档（B-3 解法）。governed 通道（graph.definition 仍 8192），
         // 结构化技术数据、不含用户内容；注册表缺失（未注册/导出失败）时不写，前端降级执行链。
         String definition = GraphDefinitionRegistry.definitionJsonOf(graphId);

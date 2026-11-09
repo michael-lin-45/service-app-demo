@@ -133,7 +133,9 @@ public class SkillParamParser {
             }
         }
 
-        return new SkillParamDef(name, required, type, enumValues, question, extractionHints, defaultValue);
+        return SkillParamDef.builder().name(name).required(required).type(type).enumValues(enumValues)
+                .question(question).questionEn(getString(paramMap, "question_en"))
+                .extractionHints(extractionHints).defaultValue(defaultValue).build();
     }
 
     private static String getString(Map<?, ?> map, String key) {

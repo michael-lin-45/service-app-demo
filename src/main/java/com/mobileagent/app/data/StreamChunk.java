@@ -167,7 +167,7 @@ public class StreamChunk {
                     intent, content, summary, businessType, businessResultCode);
             case INTERRUPTED -> WorkflowOutput.interrupted(intent, question);
             case DISAMBIGUATION -> WorkflowOutput.disambiguation(question, candidateIntents);
-            case ERROR -> WorkflowOutput.error(errorMessage);
+            case ERROR -> WorkflowOutput.error(errorMessage, outcomeReason);
             case REROUTE -> WorkflowOutput.reroute(rerouteIntent, rerouteHint);
             case CHUNK -> WorkflowOutput.completed(intent, content);
             case THINK -> WorkflowOutput.completed(intent, content);
@@ -181,7 +181,7 @@ public class StreamChunk {
                     .withBusinessResult(output.getBusinessType(), output.getBusinessResultCode());
             case INTERRUPTED -> interrupted(output.getIntent(), output.getQuestion());
             case DISAMBIGUATION -> disambiguation(output.getQuestion(), output.getCandidateIntents());
-            case ERROR -> error(output.getErrorMessage());
+            case ERROR -> error(output.getErrorMessage()).withOutcome("error", output.getErrorCode());
             case REROUTE -> reroute(output.getRerouteIntent(), output.getRerouteHint());
         };
     }

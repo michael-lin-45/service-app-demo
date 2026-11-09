@@ -98,6 +98,7 @@ public class SubGraphRouter {
             return result;
 
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.error("[SubGraphRouter] LLM call failed: errorType={}",
                     e.getClass().getSimpleName());
             return RoutingResult.builder()
@@ -114,6 +115,12 @@ public class SubGraphRouter {
      * (参照 DomainRouter.buildDynamicContext 的范式)
      */
     private String buildDynamicContext(String domainIntentScopeList, String disambigContext) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale())) {
+            String scope = domainIntentScopeList != null ? domainIntentScopeList : subGraphRegistry.getIntentListDescription(true);
+            return "=== Registered domain intents (source values) ===\n" + scope
+                    + "\n=== End intents ===\nDisambiguation context (verbatim):\n" + (disambigContext == null ? "none" : disambigContext)
+                    + "\nIf answering a disambiguation question, map the choice to a candidate intent. A clear selection is not ambiguous. Unrelated input is UNKNOWN.";
+        }
         String scopeList = domainIntentScopeList != null ? domainIntentScopeList
                 : subGraphRegistry.getIntentListDescription();
 
@@ -165,6 +172,7 @@ public class SubGraphRouter {
                     .belongsToDomain(!node.has("belongs_to_domain") || node.get("belongs_to_domain").asBoolean(true))
                     .build();
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.warn("[SubGraphRouter] Failed to parse rewrite response: responseChars={}, errorType={}",
                     content == null ? 0 : content.length(), e.getClass().getSimpleName());
             return RoutingResult.builder()
@@ -177,6 +185,6 @@ public class SubGraphRouter {
     }
 
     private String loadTemplate(String path) {
-        return TemplateUtils.loadTemplate(path);
+        return com.mobileagent.app.i18n.PromptTemplateResolver.current(path);
     }
 }

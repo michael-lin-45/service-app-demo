@@ -145,6 +145,8 @@ public class ObsDocumentRetriever implements DocumentRetriever {
                     .startSpan();
             setSpanAttribute(span, "agent.layer", rc.layer);
             setSpanAttribute(span, "agent.name", rc.name);
+            com.mobileagent.app.i18n.SpanDisplayNames.apply(
+                    SAFE_ATTRIBUTES, span, "rag.retrieve", com.mobileagent.app.i18n.TurnContext.locale());
             setSpanAttribute(span, "intent", rc.intent);
             setSpanAttribute(span, "rag.collection", labels.collection());
             setSpanAttribute(span, "rag.index", labels.collection());

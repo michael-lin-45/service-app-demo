@@ -489,7 +489,7 @@ public class ConditionEvaluator {
             }
 
             // Load and render template
-            String template = TemplateUtils.loadTemplate("prompts/orch-condition-eval.st");
+            String template = com.mobileagent.app.i18n.PromptTemplateResolver.current("prompts/orch-condition-eval.st");
             String prompt = template
                 .replace("{condition}", condition)
                 .replace("{step_results}", resultsText.length() > 0 ? resultsText.toString() : "（无结果）");

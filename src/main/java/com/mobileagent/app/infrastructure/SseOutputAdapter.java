@@ -129,6 +129,7 @@ public class SseOutputAdapter {
         // A browser disconnect, MVC timeout, or container error must cancel the
         // upstream Flux so lifecycle gauges and durations close symmetrically.
         Runnable cancelUpstream = () -> {
+            terminal.set(true);
             stopHeartbeat.run();
             subscriber.dispose();
         };

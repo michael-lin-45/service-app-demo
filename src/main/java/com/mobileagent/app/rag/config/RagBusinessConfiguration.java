@@ -15,6 +15,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Scope;
+import org.springframework.retry.support.RetryTemplate;
 
 /**
  * 业务 RAG 装配（设计 v1.1 §4、§8）。
@@ -50,8 +51,8 @@ public class RagBusinessConfiguration {
     /**
      * RAG 文本嵌入模型（{@code qwen3.7-text-embedding-flash}）。
      *
-     * <p>刻意使用 3 参构造（不注入 RetryTemplate）：Provider 不可用属于运行故障，
-     * 由索引状态机进入 DEGRADED 并走受控回退，而不是在装配期反复重试。
+     * <p>显式只尝试一次，避免三参构造使用 Spring AI 的默认退避重试。
+     * Provider 不可用时交由索引状态机或查询链路处理目录回退。
      */
     @Bean("ragEmbeddingModel")
     public EmbeddingModel ragEmbeddingModel(
@@ -70,7 +71,8 @@ public class RagBusinessConfiguration {
         return new OpenAiEmbeddingModel(
                 api,
                 MetadataMode.NONE,
-                OpenAiEmbeddingOptions.builder().model(model).build());
+                OpenAiEmbeddingOptions.builder().model(model).build(),
+                RetryTemplate.builder().maxAttempts(1).build());
     }
 
     /**

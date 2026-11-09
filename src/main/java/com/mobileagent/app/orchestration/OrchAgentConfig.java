@@ -3,6 +3,7 @@ package com.mobileagent.app.orchestration;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.agent.Builder;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.mobileagent.app.execution.AgentCancellationInterceptors;
 import com.alibaba.cloud.ai.graph.agent.hook.AgentHook;
 import com.alibaba.cloud.ai.graph.agent.hook.Hook;
 import com.alibaba.cloud.ai.graph.agent.hook.skills.SkillsAgentHook;
@@ -104,20 +105,10 @@ public class OrchAgentConfig {
                                     SubGraphProperties routingProps,
                                     StepResultSinkRegistry sinkRegistry) {
         // 从 routing.intents 动态生成可用域/意图列表（包含 intent-type + prerequisites，供 PlannerAgent 选择意图）
-        StringBuilder domainIntentList = new StringBuilder();
-        for (SubGraphConfigProps intent : routingProps.getIntents()) {
-            domainIntentList.append("- 域: ").append(intent.getDomain())
-                .append(", 意图: ").append(intent.getName())
-                .append(", 类型: ").append(intent.getIntentType() != null ? intent.getIntentType() : "UNKNOWN")
-                .append(", 说明: ").append(intent.getDescription());
-            if (intent.getScope() != null && !intent.getScope().isEmpty()) {
-                domainIntentList.append(", 适用场景: ").append(intent.getScope());
-            }
-            if ("SKILL".equals(intent.getIntentType()) && intent.getPrerequisites() != null && !intent.getPrerequisites().isEmpty()) {
-                domainIntentList.append(", 前置: ").append(String.join(", ", intent.getPrerequisites()));
-            }
-            domainIntentList.append("\n");
-        }
+        String domainIntentList = com.mobileagent.app.i18n.IntentCatalogText
+            .plannerIntentList(routingProps.getIntents(), false);
+        String domainIntentListEn = com.mobileagent.app.i18n.IntentCatalogText
+            .plannerIntentList(routingProps.getIntents(), true);
 
         // 校验: prerequisites 只允许 SKILL 类型意图配置，OPERATION/QUERY/CONSULTATION 不应有前置依赖
         for (SubGraphConfigProps intent : routingProps.getIntents()) {
@@ -129,20 +120,16 @@ public class OrchAgentConfig {
         }
 
         // 从 routing.domains 生成域描述列表（供 PlannerAgent 理解各域能力全景）
-        StringBuilder domainDescList = new StringBuilder();
-        for (Map.Entry<String, SubGraphProperties.DomainProps> entry : routingProps.getDomains().entrySet()) {
-            String domainName = entry.getKey();
-            SubGraphProperties.DomainProps domainProps = entry.getValue();
-            if (domainProps.getDescription() != null && !domainProps.getDescription().isEmpty()) {
-                domainDescList.append("- ").append(domainName).append(": ").append(domainProps.getDescription()).append("\n");
-            }
-        }
+        String domainDescList = com.mobileagent.app.i18n.IntentCatalogText
+            .domainDescriptionList(routingProps.getDomains(), false);
+        String domainDescListEn = com.mobileagent.app.i18n.IntentCatalogText
+            .domainDescriptionList(routingProps.getDomains(), true);
 
         // 从 prompts/orch-planner.st 加载 instruction 模板，注入动态意图列表 + 域描述
         String template = com.mobileagent.app.util.TemplateUtils.loadTemplate("prompts/orch-planner.st");
         String instruction = template
-            .replace("{domains}", domainDescList.toString())
-            .replace("{intents}", domainIntentList.toString());
+            .replace("{domains}", domainDescList)
+            .replace("{intents}", domainIntentList);
         log.info("[OrchAgentConfig] Planner instruction loaded from prompts/orch-planner.st with {} intents", routingProps.getIntents().size());
 
         return ReactAgent.builder()
@@ -151,6 +138,10 @@ public class OrchAgentConfig {
             .instruction(instruction)
             .outputKey(OrchestrationStateKeys.ORCH_PLAN)
             .interceptors(List.of(
+                AgentCancellationInterceptors.model(com.mobileagent.app.i18n.PromptRole.MACHINE, instruction,
+                    com.mobileagent.app.i18n.PromptTemplateResolver.resolve("orch-planner", "en-US")
+                        .replace("{domains}", domainDescListEn).replace("{intents}", domainIntentListEn)),
+                AgentCancellationInterceptors.tool(),
                 new StreamingModelInterceptor(sinkRegistry, StreamingMode.THINK, Set.of())
             ))
             .build();
@@ -193,17 +184,10 @@ public class OrchAgentConfig {
             .collect(Collectors.groupingBy(SubGraphConfigProps::getDomain, LinkedHashMap::new, Collectors.toList()));
 
         // 预处理：构建意图列表文本 — 供 .st 模板 {intents} 占位符替换（B1+D1: chat-dialog.st 需要）
-        StringBuilder domainIntentList = new StringBuilder();
-        for (SubGraphConfigProps intent : routingProps.getIntents()) {
-            domainIntentList.append("- 域: ").append(intent.getDomain())
-                .append(", 意图: ").append(intent.getName())
-                .append(", 类型: ").append(intent.getIntentType() != null ? intent.getIntentType() : "UNKNOWN")
-                .append(", 说明: ").append(intent.getDescription());
-            if (intent.getScope() != null && !intent.getScope().isEmpty()) {
-                domainIntentList.append(", 适用场景: ").append(intent.getScope());
-            }
-            domainIntentList.append("\n");
-        }
+        String domainIntentList = com.mobileagent.app.i18n.IntentCatalogText
+            .plannerIntentList(routingProps.getIntents(), false, false);
+        String domainIntentListEn = com.mobileagent.app.i18n.IntentCatalogText
+            .plannerIntentList(routingProps.getIntents(), true, false);
 
         // 预处理：构建 streamable SKILL 意图集合 — 供 StreamingModelInterceptor 判断是否推送流式 CHUNK
         Set<String> streamableIntents = new HashSet<>();
@@ -348,6 +332,18 @@ public class OrchAgentConfig {
                     agentInstruction = rawInstruction;
                 }
 
+                String englishInstruction = def.getInstructionEn();
+                if (englishInstruction != null && englishInstruction.endsWith(".st")) {
+                    if (!englishInstruction.startsWith("prompts/") || !englishInstruction.endsWith(".en.st"))
+                        throw new IllegalArgumentException("Invalid English instruction resource");
+                    String id = englishInstruction.substring(8, englishInstruction.length() - 6);
+                    englishInstruction = com.mobileagent.app.i18n.PromptTemplateResolver.resolve(id, "en-US");
+                } else if (englishInstruction == null && rawInstruction != null && rawInstruction.endsWith(".st")) {
+                    englishInstruction = com.mobileagent.app.i18n.PromptTemplateResolver.resolve(
+                        rawInstruction.substring(8, rawInstruction.length() - 3), "en-US");
+                }
+                if (englishInstruction != null) englishInstruction = englishInstruction.replace("{intents}", domainIntentListEn);
+
                 Builder agentBuilder = ReactAgent.builder()
                     .name(def.getName())
                     .model(chatModel)
@@ -357,6 +353,8 @@ public class OrchAgentConfig {
                     // StreamingModelInterceptor：SKILL 模式推送流式 CHUNK，THINK 模式推送流式 THINK
                     // intent 从 request.context（state.data()）派生，无共享可变状态
                     .interceptors(List.of(
+                        AgentCancellationInterceptors.model(com.mobileagent.app.i18n.PromptRole.ofAgentName(def.getName()), agentInstruction, englishInstruction),
+                        AgentCancellationInterceptors.tool(),
                         new SkillStepToolInterceptor(stepTypeResolver),
                         new StreamingModelInterceptor(sinkRegistry, StreamingMode.SKILL, streamableIntents)
                     ))
@@ -441,7 +439,7 @@ public class OrchAgentConfig {
             .build();
 
         return SkillsAgentHook.builder()
-            .skillRegistry(registry)
+            .skillRegistry(new com.mobileagent.app.skill.LocaleAwareSkillRegistry(registry))
             .autoReload(skillsConfig.isAutoReload())
             .build();
     }
@@ -455,6 +453,7 @@ public class OrchAgentConfig {
         return ReactAgent.builder()
             .name("summarizeNode")
             .model(model)
+            .interceptors(AgentCancellationInterceptors.model(com.mobileagent.app.i18n.PromptRole.USER_VISIBLE, instruction, com.mobileagent.app.i18n.PromptTemplateResolver.resolve("orch-summary", "en-US")), AgentCancellationInterceptors.tool())
             .instruction(instruction)
             .outputKey(OrchestrationStateKeys.ORCH_OUTPUT_CONTENT)
             .build();

@@ -47,6 +47,12 @@ public class ChatService implements DomainHandler {
 
     @Override
     public Flux<StreamChunk> handle(String sessionId, String userInput) {
+        var frozenTurn = com.mobileagent.app.i18n.TurnContext.current();
+        if (frozenTurn == null) {
+            frozenTurn = com.mobileagent.app.i18n.TurnContext.soleForSession(sessionId);
+        }
+        final String turnLocale = frozenTurn == null
+                ? com.mobileagent.app.i18n.AppLocale.ZH : frozenTurn.locale();
         log.info("[ChatService] Request accepted: inputChars={}",
                 userInput == null ? 0 : userInput.length());
 
@@ -54,7 +60,7 @@ public class ChatService implements DomainHandler {
             AgentSpanContext spanContext = AgentSpanContext.openRouterSpan(
                     "L1", "ChatService", sessionId, null, userInput);
             spanContext.commitIntent("CHAT", Map.of("routing.mode", "keyword_handoff"));
-            return Flux.just(StreamChunk.complete("CHAT", HandoffKeyword.HANDSHAKE_REPLY)
+            return Flux.just(StreamChunk.complete("CHAT", com.mobileagent.app.i18n.Messages.get("handoff.reply", turnLocale))
                     .withOutcome("fallback", "DEPENDENCY_UNAVAILABLE"));
         }
 
@@ -69,7 +75,8 @@ public class ChatService implements DomainHandler {
             long startMs = System.currentTimeMillis();
 
             List<Message> history = globalSessionStore.formatChatHistoryAsMessages(sessionId, chatMaxPairs, userInput);
-            List<Message> promptMessages = ChatPromptComposer.compose(SYSTEM_PROMPT, history, userInput);
+            List<Message> promptMessages = ChatPromptComposer.compose(com.mobileagent.app.i18n.AppLocale.isEnglish(turnLocale)
+                    ? com.mobileagent.app.i18n.PromptTemplateResolver.resolve("chat-service", turnLocale) : SYSTEM_PROMPT, history, userInput);
 
             AgentSpanContext spanContext = AgentSpanContext.openRouterSpan(
                     "L1", "ChatService", sessionId, null, userInput);
@@ -89,14 +96,21 @@ public class ChatService implements DomainHandler {
             long elapsedMs = System.currentTimeMillis() - startMs;
             log.info("[ChatService] LLM call completed in {}ms", elapsedMs);
 
+            // Deterministic English-exit guard: the English locale must never expose Chinese
+            // characters, including a provider identity leaked by the model itself.
+            if (com.mobileagent.app.i18n.AppLocale.isEnglish(turnLocale) && containsCjk(content)) {
+                log.warn("[ChatService] chat.english_language_guard triggered: chars={}, cjk={}",
+                        content.length(), cjkCount(content));
+                content = ENGLISH_LANGUAGE_FALLBACK;
+            }
+
             return Flux.just(StreamChunk.complete("CHAT", content));
 
         } catch (Exception e) {
-            // Provider exception messages can contain user input or upstream response data.
-            // Keep this diagnostic limited to the exception type; never log the message or cause.
-            log.error("[ChatService] Error handling chat: errType={}",
-                    e.getClass().getSimpleName());
-            return Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试")
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
+            // Provider messages can contain sensitive payloads; log the exception type only.
+            log.error("[ChatService] Error handling chat: errType={}", e.getClass().getSimpleName());
+            return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.chat.unavailable", turnLocale))
                     .withOutcome("error", "UPSTREAM_ERROR"));
         }
     }
@@ -109,6 +123,26 @@ public class ChatService implements DomainHandler {
     private static boolean isUnavailableWeatherCapability(String userInput) {
         return userInput != null && (userInput.contains("天气") || userInput.contains("气温"));
     }
+
+    private static boolean containsCjk(String text) {
+        return cjkCount(text) > 0;
+    }
+
+    private static int cjkCount(String text) {
+        if (text == null) return 0;
+        int count = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if ((c >= 0x3400 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static final String ENGLISH_LANGUAGE_FALLBACK =
+            "I'm your mobile banking assistant. I can help with products, transfers, and account questions. "
+                    + "What would you like to do?";
 
     private static final String SYSTEM_PROMPT = """
             你是一个专业的手机银行助手。你的能力包括:

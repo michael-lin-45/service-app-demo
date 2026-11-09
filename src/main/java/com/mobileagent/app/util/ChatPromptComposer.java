@@ -76,7 +76,7 @@ public final class ChatPromptComposer {
         if (userInput == null || userInput.isBlank()) {
             return full;
         }
-        String[] markers = {"用户输入: " + userInput, "用户输入:" + userInput};
+        String[] markers = {"用户输入: " + userInput, "用户输入:" + userInput, "User input: " + userInput, "User input:" + userInput};
         for (String marker : markers) {
             int idx = full.indexOf(marker);
             if (idx >= 0) {

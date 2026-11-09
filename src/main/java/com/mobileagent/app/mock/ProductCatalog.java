@@ -96,6 +96,92 @@ public final class ProductCatalog {
 
     private static final String DEFAULT_UNIT_PRICE = "1.0000";
 
+    /**
+     * 产品购买能力标注：只描述**渠道能力**，不代表适当性/额度校验通过。
+     *
+     * <p>推荐候选不做“可购买性过滤”，而是显式标注能力，让前端决定是否显示「买入」；
+     * 提交前仍由购买侧（Python 申购校验）重新核验。
+     */
+    public enum PurchaseCapability {
+        /** 可在线购买 */
+        PURCHASABLE("可在线购买", "Available online"),
+        /** 仅展示（股票 / 保险 / 黄金） */
+        DISPLAY_ONLY("仅展示", "Display only"),
+        /** 停售或暂停申购 */
+        OFF_SALE("停售或暂停申购", "Off sale or suspended"),
+        /** 需进一步选择（展示款，未对应具体可申购 SKU） */
+        NEED_CHOICE("需进一步选择", "Needs selection"),
+        /** 不支持在线购买（私募等非 PUBLIC 身份） */
+        NOT_SUPPORTED_ONLINE("不支持在线购买", "Not available online");
+
+        private final String zh;
+        private final String en;
+
+        PurchaseCapability(String zh, String en) {
+            this.zh = zh;
+            this.en = en;
+        }
+
+        /**
+         * 与 Jiuwen 词表一致的稳定能力码。
+         *
+         * <p>只用于卡片字段 / 请求契约，不参与翻译；展示文案另由 {@link #label(String)} 给出。
+         */
+        public String code() {
+            return name();
+        }
+
+        public String label(String locale) {
+            return com.mobileagent.app.i18n.AppLocale.isEnglish(locale) ? en : zh;
+        }
+
+        /** 是否允许在卡片上显示「买入」入口；前端只按该字段决定，不按类型推导。 */
+        public boolean buyEnabled() {
+            return this == PURCHASABLE;
+        }
+    }
+
+    /** 展示款代码：只是展示身份，不对应任何具体可申购 SKU。 */
+    private static final java.util.Set<String> DISPLAY_ENTRY_CODES = java.util.Set.of("HTF");
+
+    /** 购买图拒绝在线申购的产品身份（非 PUBLIC）：不能标成“可在线购买”。 */
+    private static final java.util.Set<String> NON_PUBLIC_CODES = java.util.Set.of("P00001");
+
+    /**
+     * 目录产品的购买能力。按“购买渠道 + 销售状态 + 产品身份”判定，不只按展示类型：
+     * <ul>
+     *   <li>期限/状态含“停售” → {@link PurchaseCapability#OFF_SALE}</li>
+     *   <li>展示款（{@code HTF}）→ {@link PurchaseCapability#NEED_CHOICE}</li>
+     *   <li>非 PUBLIC 身份（{@code P00001} 私募）→ {@link PurchaseCapability#NOT_SUPPORTED_ONLINE}</li>
+     *   <li>理财 / 基金 → {@link PurchaseCapability#PURCHASABLE}</li>
+     *   <li>股票 / 保险 / 黄金 → {@link PurchaseCapability#DISPLAY_ONLY}</li>
+     * </ul>
+     */
+    public static PurchaseCapability capabilityOf(Product product) {
+        if (product == null) {
+            return null;
+        }
+        if (product.term() != null && product.term().contains("停售")) {
+            return PurchaseCapability.OFF_SALE;
+        }
+        if (DISPLAY_ENTRY_CODES.contains(product.code())) {
+            return PurchaseCapability.NEED_CHOICE;
+        }
+        if (NON_PUBLIC_CODES.contains(product.code())) {
+            return PurchaseCapability.NOT_SUPPORTED_ONLINE;
+        }
+        if ("理财".equals(product.type()) || "基金".equals(product.type())) {
+            return PurchaseCapability.PURCHASABLE;
+        }
+        return PurchaseCapability.DISPLAY_ONLY;
+    }
+
+    /** 按代码或名称查能力；未识别返回 {@code null}（调用方不得把 null 当成可购买）。 */
+    public static PurchaseCapability capabilityOf(String codeOrName) {
+        return find(codeOrName).map(ProductCatalog::capabilityOf).orElse(null);
+    }
+
+
     // ==================================================================
     // 产品目录
     // ==================================================================
@@ -323,6 +409,12 @@ public final class ProductCatalog {
 
         Product byCode = BY_CODE.get(key);
         if (byCode != null) return Optional.of(byCode);
+
+        String englishCode = com.mobileagent.app.i18n.ProductEnglishCatalog.codeOfExactName(key);
+        if (englishCode != null) {
+            Product byEnglish = BY_CODE.get(englishCode);
+            if (byEnglish != null) return Optional.of(byEnglish);
+        }
 
         // 别名 / 包含匹配：索引已按长度降序，第一个命中即最优
         for (Map.Entry<String, Product> e : BY_ALIAS_DESC) {

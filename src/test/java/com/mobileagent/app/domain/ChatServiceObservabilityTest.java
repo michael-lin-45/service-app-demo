@@ -118,4 +118,53 @@ class ChatServiceObservabilityTest {
         assertThat(spans.stream().map(SpanData::getName).noneMatch(n -> n != null && n.contains("ChatService-LLM")))
                 .isTrue();
     }
+
+    @Test
+    void englishExitGuardReplacesCjkIdentityButKeepsChineseTurn() {
+        when(chatClient.prompt().messages(anyList()).toolCallbacks(any(MemoryQueryTool.class))
+                .toolContext(anyMap()).call().content())
+                .thenReturn("Hello! I'm 商量, your mobile banking assistant.");
+        for (String locale : List.of("en-US", "zh-CN")) {
+            String turnId = "guard-" + locale;
+            com.mobileagent.app.i18n.TurnContext.open("sess-guard",
+                    new com.mobileagent.app.i18n.TurnContext.Frozen(turnId, locale, null));
+            try {
+                var result = chatService.handle("sess-guard", "Hello").blockFirst();
+                assertThat(result.getType()).isEqualTo(com.mobileagent.app.data.ChunkType.COMPLETE);
+                if (locale.equals("en-US")) {
+                    assertThat(result.getContent()).doesNotContain("商量")
+                            .contains("mobile banking assistant");
+                } else {
+                    assertThat(result.getContent()).contains("商量");
+                }
+            } finally {
+                com.mobileagent.app.i18n.TurnContext.close("sess-guard", turnId);
+                AgentSpanContext.clear();
+            }
+        }
+    }
+
+    @Test
+    void providerFailureUsesFrozenTurnLocaleAndKeepsErrorOutcome() {
+        when(chatClient.prompt().messages(anyList()).toolCallbacks(any(MemoryQueryTool.class))
+                .toolContext(anyMap()).call().content())
+                .thenThrow(new IllegalStateException("simulated provider rejection"));
+        for (String locale : List.of("en-US", "zh-CN")) {
+            String turnId = "failure-" + locale;
+            com.mobileagent.app.i18n.TurnContext.open("sess-error",
+                    new com.mobileagent.app.i18n.TurnContext.Frozen(turnId, locale, null));
+            try {
+                var result = chatService.handle("sess-error", "Hello").blockFirst();
+                assertThat(result.getType()).isEqualTo(com.mobileagent.app.data.ChunkType.ERROR);
+                assertThat(result.getOutcome()).isEqualTo("error");
+                assertThat(result.getOutcomeReason()).isEqualTo("UPSTREAM_ERROR");
+                assertThat(result.getErrorMessage()).isEqualTo(locale.equals("en-US")
+                        ? "Chat is temporarily unavailable. Please try again later."
+                        : "聊天服务暂时不可用，请稍后重试");
+            } finally {
+                com.mobileagent.app.i18n.TurnContext.close("sess-error", turnId);
+                AgentSpanContext.clear();
+            }
+        }
+    }
 }

@@ -48,7 +48,12 @@ public class ScriptExecutor {
         pb.environment().put("PYTHONUTF8", "1");
 
         try {
-            log.info("[ScriptExecutor] Running action={} argvCount={}", action, argv.size());
+            String fundCode = argValue(args, "--fund-code");
+            if (fundCode != null && !fundCode.isBlank()) {
+                log.info("[ScriptExecutor] Running action={} fundCode={}", action, fundCode);
+            } else {
+                log.info("[ScriptExecutor] Running action={} argvCount={}", action, argv.size());
+            }
             ScriptProcessSupport.Execution execution = ScriptProcessSupport.execute(pb, TIMEOUT_SECONDS);
             if (execution.timedOut()) {
                 log.error("[ScriptExecutor] Timeout after {}s: {}", TIMEOUT_SECONDS, scriptPath);
@@ -96,6 +101,14 @@ public class ScriptExecutor {
                     rootCauseChain(e), encodeForLog(e.getMessage(), MAX_LOG_PAYLOAD_CHARS));
             return ScriptResult.error("EXECUTION_ERROR", e.getMessage());
         }
+    }
+
+    private static String argValue(String[] args, String name) {
+        if (args == null) return null;
+        for (int i = 0; i < args.length - 1; i++) {
+            if (name.equals(args[i])) return args[i + 1];
+        }
+        return null;
     }
 
     /** 日志里单个负载的最大字符数（截断后再 base64，避免刷屏）。 */

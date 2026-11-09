@@ -138,6 +138,8 @@ public class WaitingUserDecomposer {
                 .value(OrchestrationStateKeys.STEP_RESULTS).orElse(new LinkedHashMap<>());
 
             StringBuilder stepList = new StringBuilder();
+            boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(
+                com.mobileagent.app.i18n.TurnContext.locale());
             for (int i = 0; i < existingSteps.size(); i++) {
                 Object obj = existingSteps.get(i);
                 OrchestrationStep step = StepFinder.cast(obj);
@@ -157,7 +159,7 @@ public class WaitingUserDecomposer {
                         }
                     }
                     if (i == currentIdx) {
-                        stepList.append(" [当前中断步骤]");
+                        stepList.append(english ? " [current interrupted step]" : " [当前中断步骤]");
                         if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
                             stepList.append(", waitingQuestion=").append(waitingQuestion);
                         }
@@ -168,8 +170,8 @@ public class WaitingUserDecomposer {
 
             log.info("[WaitingUserDecomposer.decomposeByIntent] stepList for LLM:\n{}", stepList);
 
-            String intentList = subGraphRegistry.getIntentListDescription();
-            String template = TemplateUtils.loadTemplate("prompts/orch-answer-split.st");
+            String intentList = subGraphRegistry.getIntentListDescription(english);
+            String template = com.mobileagent.app.i18n.PromptTemplateResolver.current("prompts/orch-answer-split.st");
             String prompt = template
                 .replace("{user_input}", userInput != null ? userInput : "")
                 .replace("{step_list}", stepList.toString())

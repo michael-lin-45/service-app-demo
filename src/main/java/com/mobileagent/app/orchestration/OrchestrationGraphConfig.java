@@ -441,11 +441,15 @@ public class OrchestrationGraphConfig {
 
             // Session identity
             strategies.put(OrchestrationStateKeys.SESSION_ID, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.TURN_LOCALE, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.TURN_ID, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.PRODUCT_CODE, new ReplaceStrategy());
 
             // 核心编排状态
             strategies.put(OrchestrationStateKeys.STEPS, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.CURRENT_STEP_INDEX, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.STEP_RESULTS, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.STEP_PUBLIC_RESULTS, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.ORIGINAL_REQUEST, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.LATEST_USER_INPUT, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.ORCH_STATUS, new ReplaceStrategy());
@@ -465,8 +469,9 @@ public class OrchestrationGraphConfig {
             strategies.put(OrchestrationStateKeys.LAST_BUSINESS_TYPE, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.LAST_BUSINESS_RESULT_CODE, new ReplaceStrategy());
 
-            // stepId → threadId 映射 + 步骤级等待 + 图线程ID
+            // stepId → threadId 映射 + 续答归属 + 步骤级等待 + 图线程ID
             strategies.put(OrchestrationStateKeys.L2_STEP_THREAD_MAP, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.L2_STEP_RESUME_BINDING, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.WAITING_STEP_ID, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.GRAPH_THREAD_ID, new ReplaceStrategy());
 

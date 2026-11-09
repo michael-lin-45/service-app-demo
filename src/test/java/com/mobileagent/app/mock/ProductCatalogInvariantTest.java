@@ -116,6 +116,44 @@ class ProductCatalogInvariantTest {
     }
 
     @Test
+    @DisplayName("未知产品参与对比：不得用默认 R2/3.5%/起投1万 兜底，必须返回未识别提示")
+    void comparisonRejectsUnknownProductsWithoutDefaultFacts() {
+        MockBankingService.PortfolioCompareResult result =
+                service.portfolioCompare("完全不存在的产品XYZ", "稳利宝稳健版");
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.message())
+                .as("未识别产品不得生成对比表")
+                .doesNotContain("| 风险等级 |")
+                .doesNotContain("R2")
+                .doesNotContain("3.5%")
+                .doesNotContain("起投金额");
+        assertThat(result.message()).contains("完全不存在的产品XYZ");
+    }
+
+    @Test
+    @DisplayName("购买能力按 销售状态 + 产品身份 判定，不只看展示类型")
+    void purchaseCapabilityUsesSalesStateAndProductIdentity() {
+        // 理财/基金默认可在线购买
+        assertThat(ProductCatalog.capabilityOf("稳利宝稳健版"))
+                .isEqualTo(ProductCatalog.PurchaseCapability.PURCHASABLE);
+        // 停售
+        assertThat(ProductCatalog.capabilityOf("006327"))
+                .isEqualTo(ProductCatalog.PurchaseCapability.OFF_SALE);
+        // 展示款 HTF：展示身份，不对应具体可申购 SKU
+        assertThat(ProductCatalog.capabilityOf("HTF"))
+                .isEqualTo(ProductCatalog.PurchaseCapability.NEED_CHOICE);
+        // P00001 在购买表是 PRIVATE，购买图拒绝非 PUBLIC → 不能标成“可在线购买”
+        assertThat(ProductCatalog.capabilityOf("P00001"))
+                .isEqualTo(ProductCatalog.PurchaseCapability.NOT_SUPPORTED_ONLINE);
+        // 股票/保险/黄金：仅展示
+        assertThat(ProductCatalog.capabilityOf("高股息蓝筹股"))
+                .isEqualTo(ProductCatalog.PurchaseCapability.DISPLAY_ONLY);
+        assertThat(ProductCatalog.capabilityOf("积存金"))
+                .isEqualTo(ProductCatalog.PurchaseCapability.DISPLAY_ONLY);
+    }
+
+    @Test
     @DisplayName("产品族归一化：版本名归到同一族，单价按族生效")
     void familyNormalisationWorks() {
         assertThat(ProductCatalog.familyOf("稳利宝稳健版")).isEqualTo("稳利宝");

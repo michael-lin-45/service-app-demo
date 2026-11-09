@@ -143,6 +143,15 @@ public class SimpleVectorStoreDocumentRetriever implements DocumentRetriever {
             }
         }
 
+        if (log.isDebugEnabled()) {
+            // 检索可复核性：候选、向量分、匹配方式逐条留痕（不含正文，避免把知识库内容写进日志）。
+            List<String> trace = candidates.stream()
+                    .map(d -> codeOf(d) + ":" + MatchType.of(d.getMetadata()) + ":" + d.getScore())
+                    .toList();
+            log.debug("[SimpleVectorStoreDocumentRetriever] candidates: queryChars={}, candidateK={}, docs={}",
+                    query.length(), candidateK, trace);
+        }
+
         return candidates;
     }
 

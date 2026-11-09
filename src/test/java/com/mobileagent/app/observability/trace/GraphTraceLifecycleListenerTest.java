@@ -23,6 +23,28 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class GraphTraceLifecycleListenerTest {
 
+    @Test
+    void orchestrationPrivateTurnAliasesKeepTheFrozenSpanDisplayLocale() {
+        var frozen = new com.mobileagent.app.i18n.TurnContext.Frozen("orch-display-turn", "en-US", null);
+        com.mobileagent.app.i18n.TurnContext.open("orch-display-session", frozen);
+        com.mobileagent.app.i18n.TurnContext.bindCurrent(null);
+        var listener = new GraphTraceLifecycleListener(tracer, "orchestration");
+        Map<String, Object> state = Map.of(GraphLifecycleListener.EXECUTION_ID_KEY, "orch-display-run",
+                com.mobileagent.app.orchestration.model.OrchestrationStateKeys.TURN_ID, frozen.turnId(),
+                com.mobileagent.app.orchestration.model.OrchestrationStateKeys.TURN_LOCALE, frozen.locale());
+        try {
+            listener.before("extractParams", state, runnableConfig, 1L);
+            listener.after("extractParams", state, runnableConfig, 2L);
+            listener.finish(state, "COMPLETED");
+            SpanData node = span(exporter.getFinishedSpanItems(), "agent.graph.node extractParams");
+            assertThat(node.getAttributes().get(AttributeKey.stringKey("display.locale"))).isEqualTo("en-US");
+            assertThat(node.getAttributes().get(AttributeKey.stringKey("display.name"))).isEqualTo("Parameter extraction");
+        } finally {
+            com.mobileagent.app.i18n.TurnContext.close("orch-display-session", frozen.turnId());
+            com.mobileagent.app.i18n.TurnContext.bindCurrent(null);
+        }
+    }
+
     private static final String CANARY = "RAW_GRAPH_STATE_CANARY";
 
     private InMemorySpanExporter exporter;

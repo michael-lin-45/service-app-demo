@@ -24,7 +24,7 @@ import java.util.Map;
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
-import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static com.mobileagent.app.execution.CancellableNode.node_async;
 
 /**
  * 账单查询Graph配置 - 构建BillQueryGraph的StateGraph并编译
@@ -245,6 +245,9 @@ public class BillQueryGraphConfig extends AbstractGraphConfig {
 
     @Override
     protected String buildExtractPrompt(String userInput) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale()))
+            return com.mobileagent.app.i18n.PromptTemplateResolver.resolve("extract-bill", "en-US")
+                    .replace("{user_input}", userInput == null ? "" : userInput);
         return """
             你是一个银行账单查询参数提取器。从用户输入中提取账单查询相关参数。
             

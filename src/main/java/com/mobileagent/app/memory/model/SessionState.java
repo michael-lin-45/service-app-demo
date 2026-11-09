@@ -43,6 +43,9 @@ public class SessionState implements Serializable {
     /** 最后活跃时间 (epoch millis，用于会话过期) */
     private long lastActiveTime = System.currentTimeMillis();
 
+    /** 后续缺省请求使用的语言。在途轮次不读这个可变字段。 */
+    private String preferredLocale;
+
     private static final long EXPIRY_MS = 5 * 60 * 1000; // L1 本地缓存过期 5min
 
     public boolean isExpired() {

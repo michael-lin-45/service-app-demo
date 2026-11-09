@@ -92,6 +92,14 @@ public class SessionBridge {
             String originalQuery,
             String userId,
             String clientTurnId) {
+        reportSession(sessionId, userInput, aiResponse, intent, agentPath, confidence,
+                durationMs, tokens, traceId, status, reRouted, originalQuery, userId, clientTurnId, null);
+    }
+
+    public void reportSession(
+            String sessionId, String userInput, String aiResponse, String intent, String agentPath,
+            double confidence, long durationMs, int tokens, String traceId, String status,
+            boolean reRouted, String originalQuery, String userId, String clientTurnId, String attemptId) {
         String normalizedSessionId = sessionId == null ? null : sessionId.trim();
         String turnId = clientTurnId == null || clientTurnId.isBlank()
                 ? newTurnId() : clientTurnId.trim();
@@ -101,6 +109,9 @@ public class SessionBridge {
                 userInput,
                 aiResponse);
         try {
+            Map<String, Object> projection = safeProjection(userInput, aiResponse, intent, agentPath,
+                    confidence, durationMs, tokens, reRouted, userId);
+            if (attemptId != null) projection.put("attempt_id", attemptId);
             publisher.publish(SessionEvent.create(
                     "ERROR".equalsIgnoreCase(status)
                             ? SessionEventType.TURN_FAILED
@@ -113,16 +124,7 @@ public class SessionBridge {
                     graphId(intent),
                     status,
                     payloadRef,
-                    safeProjection(
-                            userInput,
-                            aiResponse,
-                            intent,
-                            agentPath,
-                            confidence,
-                            durationMs,
-                            tokens,
-                            reRouted,
-                            userId)));
+                    projection));
         } catch (RuntimeException exception) {
             log.error(
                     "Session event local publish failed: errorType={}",

@@ -24,7 +24,7 @@ import java.util.Map;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
-import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static com.mobileagent.app.execution.CancellableNode.node_async;
 
 /**
  * 风险评估Graph配置 - 正式风险问卷+评分算法 (合规)
@@ -150,22 +150,23 @@ public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
         String incomeStability = getStringValue(state, "risk.incomeStability");
         String investmentExperience = getStringValue(state, "risk.investmentExperience");
         String lossTolerance = getStringValue(state, "risk.lossTolerance");
+        String locale = getStringValue(state, "turn.locale");
 
         Map<String, Object> result = new HashMap<>();
         if (ageRange == null || ageRange.isEmpty()) {
-            result.put("_question", "请问您的年龄段是？(如:<30岁、30-45岁、45-60岁、>60岁)");
+            result.put("_question", askQuestion("ASK_AGE", locale));
             result.put("_paramName", "ASK_AGE");
             log.info("[RiskAssessmentGraph.paramRouter] Missing ageRange → ASK_AGE");
         } else if (incomeStability == null || incomeStability.isEmpty()) {
-            result.put("_question", "请问您的收入稳定性如何？(如:稳定、一般、不稳定)");
+            result.put("_question", askQuestion("ASK_INCOME_STABILITY", locale));
             result.put("_paramName", "ASK_INCOME_STABILITY");
             log.info("[RiskAssessmentGraph.paramRouter] Missing incomeStability → ASK_INCOME_STABILITY");
         } else if (investmentExperience == null || investmentExperience.isEmpty()) {
-            result.put("_question", "请问您的投资经验如何？(如:无、1-3年、3年以上、丰富)");
+            result.put("_question", askQuestion("ASK_INVESTMENT_EXPERIENCE", locale));
             result.put("_paramName", "ASK_INVESTMENT_EXPERIENCE");
             log.info("[RiskAssessmentGraph.paramRouter] Missing investmentExperience → ASK_INVESTMENT_EXPERIENCE");
         } else if (lossTolerance == null || lossTolerance.isEmpty()) {
-            result.put("_question", "请问您的亏损承受能力如何？(如:10%以下、10%-20%、20%以上)");
+            result.put("_question", askQuestion("ASK_LOSS_TOLERANCE", locale));
             result.put("_paramName", "ASK_LOSS_TOLERANCE");
             log.info("[RiskAssessmentGraph.paramRouter] Missing lossTolerance → ASK_LOSS_TOLERANCE");
         } else {
@@ -288,11 +289,39 @@ public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
 
         String riskLevel = scoringResult.get("fundPurchase.customerRiskLevel") != null
                 ? scoringResult.get("fundPurchase.customerRiskLevel").toString() : "未知";
-        result.put("_outputContent", "您的风险评估已完成，风险等级：" + riskLevel + "。");
+        result.put("_outputContent", completionText(riskLevel, getStringValue(state, "turn.locale")));
         result.put("_outputType", "TEXT");
         result.put("_isFinal", true);
         result.put("_summaryContent", "WEALTH_RISK_ASSESSMENT: riskLevel=" + riskLevel);
         return result;
+    }
+
+    /** 问卷文案按 turn.locale 输出；中文分支与历史原文逐字一致。 */
+    static String askQuestion(String paramName, String locale) {
+        String bundleLocale = com.mobileagent.app.i18n.AppLocale.isEnglish(locale)
+                ? com.mobileagent.app.i18n.AppLocale.EN : com.mobileagent.app.i18n.AppLocale.ZH;
+        String key = switch (paramName) {
+            case "ASK_AGE" -> "risk.askAge";
+            case "ASK_INCOME_STABILITY" -> "risk.askIncome";
+            case "ASK_INVESTMENT_EXPERIENCE" -> "risk.askExperience";
+            case "ASK_LOSS_TOLERANCE" -> "risk.askLossTolerance";
+            default -> throw new IllegalArgumentException("Unknown risk question: " + paramName);
+        };
+        return com.mobileagent.app.i18n.Messages.get(key, bundleLocale);
+    }
+
+    /** 评分完成语：英文把内部风险等级投影为展示值，中文保持原值。 */
+    static String completionText(String riskLevel, String locale) {
+        boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
+        String shown = english
+                ? com.mobileagent.app.i18n.DisplayPhrases.assessmentRiskLevel(riskLevel)
+                : riskLevel;
+        if (english && (shown == null || shown.isBlank() || "未知".equals(shown))) {
+            shown = "unknown";
+        }
+        return com.mobileagent.app.i18n.Messages.get("risk.assessmentComplete",
+                english ? com.mobileagent.app.i18n.AppLocale.EN : com.mobileagent.app.i18n.AppLocale.ZH,
+                shown);
     }
 
     // ==================== SubAgent数据快照 ====================
@@ -315,6 +344,9 @@ public class RiskAssessmentGraphConfig extends AbstractGraphConfig {
 
     @Override
     protected String buildExtractPrompt(String userInput) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale()))
+            return com.mobileagent.app.i18n.PromptTemplateResolver.resolve("extract-risk", "en-US")
+                    .replace("{user_input}", userInput == null ? "" : userInput);
         return """
             你是一个银行风险评估问卷参数提取器。从用户输入中提取风险评估相关参数。
 

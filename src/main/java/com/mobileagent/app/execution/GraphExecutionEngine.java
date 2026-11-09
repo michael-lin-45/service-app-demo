@@ -30,7 +30,7 @@ import java.util.function.Supplier;
  *
  * 核心设计:
  * - 统一返回 Flux<StreamChunk>，流式/非流式差异对上层透明
- * - 非流式Graph走已验证的 stream().blockLast() 路径，不冒险迁移
+ * - 非流式Graph仍使用 stream()，直接组合订阅以传播取消，完成后读取同一检查点
  * - 流式Graph走 graphResponseStream() 路径（Phase 2启用）
  * - GES是唯一读取 SubGraphRegistry.isStreamable() 的层
  *
@@ -60,7 +60,10 @@ public class GraphExecutionEngine {
 
     /** 生成包含 threadId 的 config */
     private RunnableConfig threadConfig(String threadId) {
-        return RunnableConfig.builder().threadId(threadId).build();
+        var builder = RunnableConfig.builder().threadId(threadId);
+        var frozen = com.mobileagent.app.i18n.TurnContext.current();
+        if (frozen != null) builder.addMetadata(CancellableNode.TURN_METADATA, frozen);
+        return builder.build();
     }
 
     /**
@@ -94,6 +97,7 @@ public class GraphExecutionEngine {
 
     private Flux<StreamChunk> withL2Envelope(String intent, String userInput, Supplier<Flux<StreamChunk>> inner) {
         return Flux.defer(() -> {
+            CancellationGuard.check();
             String name = (intent == null || intent.isBlank()) ? "Skill" : intent.trim();
             // L2 信封只做父子挂载：输入/输出都在子图节点或 LLM 上，避免只写 USER 没有输出。
             AgentSpanContext ctx = AgentSpanContext.openRouterSpan("L2", name, null, null, null);
@@ -134,6 +138,7 @@ public class GraphExecutionEngine {
             graph.updateState(config, signalData, null);
             log.info("[GraphExec] Cancel signal injected: intent={}", intent);
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.error("[GraphExec] Cancel signal injection failed: intent={}, errorType={}",
                     intent, e.getClass().getSimpleName());
         }
@@ -175,29 +180,39 @@ public class GraphExecutionEngine {
         }
     }
 
-    // ==================== 非流式路径（与原逻辑完全一致） ====================
+    // ==================== 非流式路径（同一订阅完成后读取结果） ====================
 
     private Flux<StreamChunk> executeBlocking(CompiledGraph graph, String intent,
                                                Map<String, Object> input, String threadId) {
         return Flux.defer(() -> {
+            var frozen = com.mobileagent.app.i18n.TurnContext.boundExecution();
+            String locale = com.mobileagent.app.i18n.TurnContext.locale();
             try {
                 RunnableConfig config = threadConfig(threadId);
                 input.put("_threadId", threadId);
+                stampTurn(input);
                 normalizeMessages(input);
-                log.info("[GraphExec] Blocking execute: intent={}", intent);
+                log.info("[GraphExec] Non-streaming execute: intent={}", intent);
                 long startMs = System.currentTimeMillis();
                 var timerSample = observabilityMetrics.startWorkflowTimer();
-                graph.stream(input, config).blockLast(Duration.ofSeconds(graphTimeoutSeconds));
-                observabilityMetrics.stopWorkflowTimer(timerSample);
-                observabilityMetrics.recordWorkflowDuration(intent, intent,
-                        System.currentTimeMillis() - startMs);
-                WorkflowOutput output = checkGraphResult(graph, config, intent);
-                recordOutcome(intent, output);
-                return Flux.just(StreamChunk.fromWorkflowOutput(output));
+                return TurnDeadline.apply(graph.stream(input, config), frozen, Duration.ofSeconds(graphTimeoutSeconds))
+                        .thenMany(Flux.defer(() -> {
+                            CancellationGuard.check(frozen);
+                            observabilityMetrics.stopWorkflowTimer(timerSample);
+                            observabilityMetrics.recordWorkflowDuration(intent, intent, System.currentTimeMillis() - startMs);
+                            WorkflowOutput output = checkGraphResult(graph, config, intent);
+                            recordOutcome(intent, output);
+                            return Flux.just(StreamChunk.fromWorkflowOutput(output));
+                        }))
+                        .onErrorResume(e -> {
+                            CancellationGuard.rethrowIfCancelled(e);
+                            log.error("[GraphExec] Non-streaming execute failed: errorType={}", e.getClass().getSimpleName());
+                            return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.workflow.execute", locale)));
+                        });
             } catch (Exception e) {
-                log.error("[GraphExec] Blocking execute failed: errorType={}",
-                        e.getClass().getSimpleName());
-                return Flux.just(StreamChunk.error("执行暂时不可用，请稍后重试"));
+                CancellationGuard.rethrowIfCancelled(e);
+                log.error("[GraphExec] Non-streaming execute setup failed: errorType={}", e.getClass().getSimpleName());
+                return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.workflow.execute", locale)));
             }
         });
     }
@@ -205,29 +220,42 @@ public class GraphExecutionEngine {
     private Flux<StreamChunk> resumeBlocking(CompiledGraph graph, String intent,
                                                String userInput, String threadId) {
         return Flux.defer(() -> {
+            var frozen = com.mobileagent.app.i18n.TurnContext.boundExecution();
+            String locale = com.mobileagent.app.i18n.TurnContext.locale();
             try {
                 RunnableConfig config = threadConfig(threadId);
-                log.info("[GraphExec] Blocking resume: intent={}", intent);
-
+                requireCheckpoint(graph, config, intent, threadId);
+                log.info("[GraphExec] Non-streaming resume: intent={}", intent);
                 Map<String, Object> updateData = new HashMap<>();
                 updateData.put("_latestUserInput", userInput);
                 updateData.put("_threadId", threadId);
+                stampTurn(updateData);
                 updateData.put("messages", List.of(new UserMessage(userInput)));
                 long startMs = System.currentTimeMillis();
                 var timerSample = observabilityMetrics.startWorkflowTimer();
                 RunnableConfig updatedConfig = graph.updateState(config, updateData, null);
-                graph.stream(null, updatedConfig).blockLast(Duration.ofSeconds(graphTimeoutSeconds));
-                observabilityMetrics.stopWorkflowTimer(timerSample);
-                observabilityMetrics.recordWorkflowDuration(intent, intent,
-                        System.currentTimeMillis() - startMs);
-
-                WorkflowOutput output = checkGraphResult(graph, config, intent);
-                recordOutcome(intent, output);
-                return Flux.just(StreamChunk.fromWorkflowOutput(output));
+                return TurnDeadline.apply(graph.stream(null, updatedConfig), frozen, Duration.ofSeconds(graphTimeoutSeconds))
+                        .thenMany(Flux.defer(() -> {
+                            CancellationGuard.check(frozen);
+                            observabilityMetrics.stopWorkflowTimer(timerSample);
+                            observabilityMetrics.recordWorkflowDuration(intent, intent, System.currentTimeMillis() - startMs);
+                            WorkflowOutput output = checkGraphResult(graph, config, intent);
+                            recordOutcome(intent, output);
+                            return Flux.just(StreamChunk.fromWorkflowOutput(output));
+                        }))
+                        .onErrorResume(e -> {
+                            CancellationGuard.rethrowIfCancelled(e);
+                            log.error("[GraphExec] Non-streaming resume failed: errorType={}",
+                                    e.getClass().getSimpleName());
+                            return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.workflow.resume", locale)));
+                        });
+            } catch (MissingCheckpointException e) {
+                throw e;
             } catch (Exception e) {
-                log.error("[GraphExec] Blocking resume failed: errorType={}",
-                        e.getClass().getSimpleName());
-                return Flux.just(StreamChunk.error("恢复执行暂时不可用，请稍后重试"));
+                CancellationGuard.rethrowIfCancelled(e);
+                log.error("[GraphExec] Non-streaming resume setup failed: intent={}, errorType={}",
+                        intent, e.getClass().getSimpleName());
+                return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.workflow.resume", locale)));
             }
         });
     }
@@ -236,9 +264,11 @@ public class GraphExecutionEngine {
 
     private Flux<StreamChunk> executeStreaming(CompiledGraph graph, String intent,
                                                 Map<String, Object> input, String threadId) {
+        String locale = com.mobileagent.app.i18n.TurnContext.locale();
         try {
             RunnableConfig config = threadConfig(threadId);
             input.put("_threadId", threadId);
+            stampTurn(input);
             normalizeMessages(input);
             log.info("[GraphExec] Streaming execute: intent={}", intent);
             long startMs = System.currentTimeMillis();
@@ -257,26 +287,31 @@ public class GraphExecutionEngine {
                     return Flux.just(terminal);
                 }))
                 .onErrorResume(e -> {
+                    CancellationGuard.rethrowIfCancelled(e);
                     log.error("[GraphExec] Streaming execute failed: errorType={}",
                             e.getClass().getSimpleName());
-                    return Flux.just(StreamChunk.error("执行暂时不可用，请稍后重试"));
+                    return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.workflow.execute", locale)));
                 });
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.error("[GraphExec] Streaming execute setup failed: errorType={}",
                     e.getClass().getSimpleName());
-            return Flux.just(StreamChunk.error("执行暂时不可用，请稍后重试"));
+            return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.workflow.execute", locale)));
         }
     }
 
     private Flux<StreamChunk> resumeStreaming(CompiledGraph graph, String intent,
                                                 String userInput, String threadId) {
+        String locale = com.mobileagent.app.i18n.TurnContext.locale();
         try {
             RunnableConfig config = threadConfig(threadId);
+            requireCheckpoint(graph, config, intent, threadId);
             log.info("[GraphExec] Streaming resume: intent={}", intent);
 
             Map<String, Object> updateData = new HashMap<>();
             updateData.put("_latestUserInput", userInput);
             updateData.put("_threadId", threadId);
+            stampTurn(updateData);
             updateData.put("messages", List.of(new UserMessage(userInput)));
             RunnableConfig updatedConfig = graph.updateState(config, updateData, null);
             long startMs = System.currentTimeMillis();
@@ -295,14 +330,35 @@ public class GraphExecutionEngine {
                     return Flux.just(terminal);
                 }))
                 .onErrorResume(e -> {
+                    CancellationGuard.rethrowIfCancelled(e);
                     log.error("[GraphExec] Streaming resume failed: errorType={}",
                             e.getClass().getSimpleName());
-                    return Flux.just(StreamChunk.error("恢复执行暂时不可用，请稍后重试"));
+                    return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.workflow.resume", locale)));
                 });
+        } catch (MissingCheckpointException e) {
+            throw e;
         } catch (Exception e) {
-            log.error("[GraphExec] Streaming resume setup failed: errorType={}",
-                    e.getClass().getSimpleName());
-            return Flux.just(StreamChunk.error("恢复执行暂时不可用，请稍后重试"));
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
+            log.error("[GraphExec] Streaming resume setup failed: intent={}, errorType={}",
+                    intent, e.getClass().getSimpleName());
+            return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.workflow.resume", locale)));
+        }
+    }
+
+    /**
+     * Resume is only valid when the target graph actually owns a checkpoint for this threadId.
+     * When the saver cannot be observed (null compile config / no saver), verification is
+     * impossible and the resume is rejected — never silently allowed.
+     */
+    private void requireCheckpoint(CompiledGraph graph, RunnableConfig config, String intent, String threadId) {
+        var compileConfig = graph.compileConfig;
+        var saver = compileConfig == null
+                ? java.util.Optional.<com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver>empty()
+                : compileConfig.checkpointSaver();
+        if (saver.isEmpty() || saver.get().get(config).isEmpty()) {
+            log.error("[GraphExec] Resume rejected: no checkpoint owned by target graph | intent={}",
+                    intent);
+            throw new MissingCheckpointException(intent, threadId);
         }
     }
 
@@ -325,6 +381,9 @@ public class GraphExecutionEngine {
 
         if (value instanceof StreamingOutput<?> streaming) {
             OutputType outputType = streaming.getOutputType();
+            // Recommendation's internal Agent is not a public answer boundary. Only the
+            // verified formatOutput graph-node stream may reach the customer.
+            if ("WEALTH_RECOMMEND".equals(intent) && outputType == OutputType.AGENT_MODEL_STREAMING) return null;
             if (outputType == OutputType.AGENT_MODEL_STREAMING
                     || outputType == OutputType.GRAPH_NODE_STREAMING) {
                 String chunk = streamingChunk(streaming);
@@ -364,15 +423,17 @@ public class GraphExecutionEngine {
      */
     private Object extractValue(GraphResponse<NodeOutput> graphResponse) {
         try {
-            if (graphResponse.getOutput() != null && !graphResponse.getOutput().isCompletedExceptionally()) {
+            if (graphResponse.getOutput() != null) {
                 return graphResponse.getOutput().join();
             }
             if (graphResponse.resultValue().isPresent()) {
                 return graphResponse.resultValue().get();
             }
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.debug("[GraphExec] extractValue failed: errorType={}",
                     e.getClass().getSimpleName());
+            throw reactor.core.Exceptions.propagate(e);
         }
         return null;
     }
@@ -417,6 +478,7 @@ public class GraphExecutionEngine {
             return GraphStreamingTerminal.fromState(state, intent);
 
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.error("[GraphExec] Failed to build streaming terminal chunk: errorType={}",
                     e.getClass().getSimpleName());
             return StreamChunk.error("操作结果暂无法确认，请稍后在历史记录中查询");
@@ -440,6 +502,7 @@ public class GraphExecutionEngine {
                         intent, tag.checkpoints().size());
             }
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             // 清理失败不影响主流程,只记录警告
             log.warn("[GraphExec] Failed to clear checkpoint: intent={}, errorType={}",
                     intent, e.getClass().getSimpleName());
@@ -526,6 +589,7 @@ public class GraphExecutionEngine {
                     intent, content, null, businessType, businessResultCode);
 
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.error("[GraphExec] Failed to check graph result: errorType={}",
                     e.getClass().getSimpleName());
             return WorkflowOutput.error("操作结果暂无法确认，请稍后在历史记录中查询");
@@ -539,6 +603,24 @@ public class GraphExecutionEngine {
         if (output.getStatus() == com.mobileagent.app.data.WorkflowStatus.INTERRUPTED) {
             observabilityMetrics.recordWorkflowInterrupt(intent, "interruptBefore");
             metricsRegistry.addUpDown("workflow.pending_approval", 1L, "intent", intent);
+        }
+    }
+
+    private static void stampTurn(Map<String, Object> input) {
+        if (input == null) {
+            return;
+        }
+        com.mobileagent.app.i18n.TurnContext.Frozen frozen = com.mobileagent.app.i18n.TurnContext.current();
+        if (frozen == null) {
+            return;
+        }
+        input.put("turn.locale", frozen.locale());
+        input.put("turn.id", frozen.turnId());
+        if (frozen.productCode() != null) {
+            input.put("turn.productCode", frozen.productCode());
+        }
+        if (!frozen.productCodes().isEmpty()) {
+            input.put("turn.productCodes", frozen.productCodes());
         }
     }
 

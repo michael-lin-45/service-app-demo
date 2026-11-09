@@ -64,7 +64,9 @@ public record DataClassificationPolicy(
                         "gen_ai.request.model",
                         "gen_ai.response.model",
                         "gen_ai.usage.input_tokens",
-                        "gen_ai.usage.output_tokens"),
+                        "gen_ai.usage.output_tokens",
+                        "display.name",
+                        "display.locale"),
                 Pattern.compile(
                         "(?i).*(prompt|completion|response|rag[._-]?query|graph[._-]?state|"
                                 + "password|secret|api[_-]?key|authorization|account|card|phone|"

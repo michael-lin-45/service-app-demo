@@ -8,6 +8,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.model.StepResumeBindingHelper;
 import com.mobileagent.app.orchestration.model.StepThreadMapHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -182,6 +183,8 @@ public class StepPreparator {
         //           step.l2ThreadId == null → Skill 步骤（ReactAgent 无状态）。
         boolean resumingFromInterrupt = step.getStatus() == StepStatus.INTERRUPTED;
         boolean isL2Step = step.getStepType() == StepType.L2;
+        boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(
+            state.<String>value(OrchestrationStateKeys.TURN_LOCALE).orElse("zh-CN"));
         if (resumingFromInterrupt && !isL2Step) {
             String waitingQuestion = step.getWaitingQuestion();
             if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
@@ -198,18 +201,17 @@ public class StepPreparator {
                             latestAnswer = lastLine.substring(arrowIdx + 3);
                         }
                     }
-                    enrichedInput = "【当前问题: " + waitingQuestion + "】\n用户回答: " + latestAnswer
-                        + "\n\n【已收集信息】\n" + enrichedInput;
+                    enrichedInput = multiRoundResumeBlock(waitingQuestion, latestAnswer, enrichedInput, english);
                     log.info("[StepPreparator] Injected multi-round Q&A context for Skill resume: stepId={}, question={}, entries={}",
                         step.getStepId(), waitingQuestion, enrichedInput.split("\n").length);
                 } else {
                     // First round: simple single Q&A pair
-                    enrichedInput = "【之前你问了用户: " + waitingQuestion + "】\n用户回答: " + enrichedInput;
+                    enrichedInput = firstRoundResumeBlock(waitingQuestion, enrichedInput, english);
                     log.info("[StepPreparator] Injected waitingQuestion context for Skill resume: stepId={}, question={}",
                         step.getStepId(), waitingQuestion);
                 }
             }
-            enrichedInput = stepInputEnricher.enrichWithMemoryHistory(sessionId, enrichedInput);
+            enrichedInput = stepInputEnricher.enrichWithMemoryHistory(sessionId, enrichedInput, english);
         }
 
         updates.put("messages", List.of(new UserMessage(enrichedInput)));
@@ -267,10 +269,12 @@ public class StepPreparator {
         updates.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
         updates.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
 
-        // 清理 L2_STEP_THREAD_MAP 中该步骤的 entry（如果有）
+        // 清理 L2_STEP_THREAD_MAP 中该步骤的 entry（如果有）+ 续答绑定，并清 step 回退字段
         if (StepThreadMapHelper.remove(updates, StepThreadMapHelper.get(state), step.getStepId())) {
             log.info("[StepPreparator] SKILL cancelSignal: removed stepId={} from L2_STEP_THREAD_MAP", step.getStepId());
         }
+        StepResumeBindingHelper.remove(updates, StepResumeBindingHelper.get(updates, state), step.getStepId());
+        step.setL2ThreadId(null);
 
         // ReactAgent 需要一个 user message，否则 graph 节点会报错
         // 注入一个极简的 cancel 消息，ReactAgent 应该直接输出而不再调工具
@@ -306,5 +310,21 @@ public class StepPreparator {
             return next.describe();
         }
         return "无（最后一步）";
+    }
+
+    /** Skill resume 多轮 Q&A 上下文块；包级可见供定向单测，中文逐字保留 */
+    static String multiRoundResumeBlock(String question, String latestAnswer, String accumulated, boolean english) {
+        return english
+            ? "[Current question: " + question + "]\nUser answer: " + latestAnswer
+                + "\n\n[Collected information]\n" + accumulated
+            : "【当前问题: " + question + "】\n用户回答: " + latestAnswer
+                + "\n\n【已收集信息】\n" + accumulated;
+    }
+
+    /** Skill resume 首轮上下文块；包级可见供定向单测，中文逐字保留 */
+    static String firstRoundResumeBlock(String question, String answer, boolean english) {
+        return english
+            ? "[You previously asked the user: " + question + "]\nUser answer: " + answer
+            : "【之前你问了用户: " + question + "】\n用户回答: " + answer;
     }
 }

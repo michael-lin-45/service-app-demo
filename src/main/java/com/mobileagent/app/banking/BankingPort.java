@@ -24,11 +24,22 @@ public interface BankingPort {
 
     record WealthFilterFacts(String riskBranch, int appendedProducts) {}
 
+    MockBankingService.WealthFilterResult wealthFilter(String riskLevel, String productType, String focusArea, String locale);
+
+    default MockBankingService.WealthFilterResult wealthFilter(String riskLevel, String productType, String focusArea,
+                                                               String locale, Consumer<WealthFilterFacts> observation) {
+        return wealthFilter(riskLevel, productType, focusArea, locale);
+    }
+
     MockBankingService.WealthInterpretResult wealthInterpret(String productName);
+
+    MockBankingService.WealthInterpretResult wealthInterpret(String productName, String locale);
 
     MockBankingService.WealthPurchaseResult wealthPurchase(String productName, BigDecimal shareCount);
 
     MockBankingService.AccountBalanceResult accountBalanceQuery();
+
+    MockBankingService.AccountBalanceResult accountBalanceQuery(String locale);
 
     MockBankingService.RiskAssessmentResult riskAssessment(String ageRange, String incomeStability,
                                                            String investmentExperience, String lossTolerance);

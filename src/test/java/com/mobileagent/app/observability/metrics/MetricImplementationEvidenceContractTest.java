@@ -80,7 +80,8 @@ class MetricImplementationEvidenceContractTest {
     private static void assertReferencesExist(String references, String metricId, String kind) {
         for (String reference : references.split(";")) {
             String pathText = reference.strip().split("#", 2)[0];
-            assertThat(Path.of(pathText))
+            Path resolved = UiSourceRepository.resolve(pathText);
+            assertThat(resolved)
                     .as("%s reference for %s", kind, metricId)
                     .exists();
         }

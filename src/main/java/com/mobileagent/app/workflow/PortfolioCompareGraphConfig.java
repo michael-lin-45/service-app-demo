@@ -23,7 +23,7 @@ import java.util.Map;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
-import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static com.mobileagent.app.execution.CancellableNode.node_async;
 
 /**
  * 产品对比Graph配置 - 结构化多维度对比
@@ -128,7 +128,123 @@ public class PortfolioCompareGraphConfig extends AbstractGraphConfig {
         } catch (Exception e) {
             log.error("[PortfolioCompareGraph.extractParams] LLM extraction failed", e);
         }
+        // 结构化身份契约：文本里带稳定代码时，按代码位置确定性覆盖模型可能抽错的名称。
+        applyProductCodes(result, userInput);
+        // 请求体里的结构化代码列表优先级最高：前端「对比这几款」按钮直接下发。
+        applyRequestProductCodes(result, state);
         return result;
+    }
+
+    /**
+     * 消费请求体 {@code productCodes} 数组（最多两款，超出取前两款）。
+     *
+     * <p>这是产品代码契约的权威输入：即便自然语言里没有代码，也按请求代码确定产品身份。
+     */
+    private void applyRequestProductCodes(Map<String, Object> result, OverAllState state) {
+        List<String> codes = requestProductCodes(state);
+        if (codes.isEmpty()) {
+            return;
+        }
+        List<com.mobileagent.app.mock.ProductCatalog.Product> resolved = new ArrayList<>();
+        for (String code : codes) {
+            com.mobileagent.app.mock.ProductCatalog.find(code)
+                    .filter(p -> resolved.stream().noneMatch(r -> r.code().equals(p.code())))
+                    .ifPresent(resolved::add);
+            if (resolved.size() >= 2) break;
+        }
+        if (resolved.isEmpty()) {
+            return;
+        }
+        result.put("compare.product1", resolved.get(0).name());
+        if (resolved.size() >= 2) {
+            result.put("compare.product2", resolved.get(1).name());
+        }
+    }
+
+    /** 从图状态读取 {@code turn.productCodes}；数组或逗号串都接受。 */
+    static List<String> requestProductCodes(OverAllState state) {
+        if (state == null) return List.of();
+        Object raw = state.value("turn.productCodes").orElse(null);
+        List<String> codes = new ArrayList<>();
+        if (raw instanceof java.util.Collection<?> collection) {
+            for (Object item : collection) {
+                if (item instanceof String s && !s.isBlank()) codes.add(s.trim());
+            }
+        } else if (raw instanceof String s && !s.isBlank()) {
+            for (String part : s.split(",")) {
+                if (!part.isBlank()) codes.add(part.trim());
+            }
+        }
+        return codes;
+    }
+
+    /**
+     * 从用户输入按出现顺序抽取目录产品代码，并以此确定 product1/product2。
+     *
+     * <p>这是产品代码契约的后端消费点：卡片发送「可读名称（稳定代码）」，
+     * 后端不再只靠模型从自然语言里抽名称，而是用代码精确落到目录条目。
+     */
+    private void applyProductCodes(Map<String, Object> result, String userInput) {
+        List<com.mobileagent.app.mock.ProductCatalog.Product> ordered = productsByCodeInText(userInput);
+        if (!ordered.isEmpty()) {
+            result.put("compare.product1", ordered.get(0).name());
+        }
+        if (ordered.size() >= 2) {
+            result.put("compare.product2", ordered.get(1).name());
+        }
+    }
+
+    private record CodeHit(int index, com.mobileagent.app.mock.ProductCatalog.Product product) {}
+
+    /** 按出现下标排序、去重的目录产品命中；仅做代码边界匹配，不做名称模糊匹配。 */
+    static List<com.mobileagent.app.mock.ProductCatalog.Product> productsByCodeInText(String text) {
+        List<CodeHit> hits = new ArrayList<>();
+        for (com.mobileagent.app.mock.ProductCatalog.Product product
+                : com.mobileagent.app.mock.ProductCatalog.all()) {
+            int idx = indexOfCodeToken(text, product.code());
+            if (idx >= 0) {
+                hits.add(new CodeHit(idx, product));
+            }
+        }
+        // 同一位置优先长代码：避免 "HTF-WJ" 同时命中前缀 "HTF" 造成身份漂移。
+        hits.sort(java.util.Comparator.comparingInt(CodeHit::index)
+                .thenComparing((a, b) -> b.product().code().length() - a.product().code().length()));
+        List<CodeHit> accepted = new ArrayList<>();
+        for (CodeHit hit : hits) {
+            boolean overlaps = accepted.stream().anyMatch(a ->
+                    hit.index() < a.index() + a.product().code().length()
+                            && a.index() < hit.index() + hit.product().code().length());
+            if (!overlaps) {
+                accepted.add(hit);
+            }
+        }
+        List<com.mobileagent.app.mock.ProductCatalog.Product> ordered = new ArrayList<>();
+        for (CodeHit hit : accepted) {
+            if (ordered.stream().noneMatch(p -> p.code().equals(hit.product().code()))) {
+                ordered.add(hit.product());
+            }
+        }
+        return ordered;
+    }
+
+    private static int indexOfCodeToken(String text, String code) {
+        if (text == null || code == null || code.isEmpty()) {
+            return -1;
+        }
+        int from = 0;
+        while (true) {
+            int idx = text.indexOf(code, from);
+            if (idx < 0) {
+                return -1;
+            }
+            int end = idx + code.length();
+            boolean leftOk = idx == 0 || !Character.isLetterOrDigit(text.charAt(idx - 1));
+            boolean rightOk = end >= text.length() || !Character.isLetterOrDigit(text.charAt(end));
+            if (leftOk && rightOk) {
+                return idx;
+            }
+            from = idx + 1;
+        }
     }
 
     private Map<String, Object> paramRouterNode(OverAllState state) {
@@ -181,6 +297,7 @@ public class PortfolioCompareGraphConfig extends AbstractGraphConfig {
         } catch (Exception e) {
             log.error("[PortfolioCompareGraph.askProduct1] Extraction failed", e);
         }
+        applyProductCodes(result, userInput);
         result.put("_latestUserInput", "");
         return result;
     }
@@ -210,6 +327,7 @@ public class PortfolioCompareGraphConfig extends AbstractGraphConfig {
         } catch (Exception e) {
             log.error("[PortfolioCompareGraph.askProduct2] Extraction failed", e);
         }
+        applyProductCodes(result, userInput);
         result.put("_latestUserInput", "");
         return result;
     }
@@ -246,6 +364,9 @@ public class PortfolioCompareGraphConfig extends AbstractGraphConfig {
 
     @Override
     protected String buildExtractPrompt(String userInput) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale()))
+            return com.mobileagent.app.i18n.PromptTemplateResolver.resolve("extract-compare", "en-US")
+                    .replace("{user_input}", userInput == null ? "" : userInput);
         return """
             你是一个银行理财产品对比参数提取器。从用户输入中提取要对比的产品名称。
 

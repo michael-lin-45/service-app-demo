@@ -23,7 +23,7 @@ import java.util.Map;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
-import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static com.mobileagent.app.execution.CancellableNode.node_async;
 
 /**
  * 理财筛选Graph配置 — 按条件筛选理财产品列表
@@ -142,9 +142,11 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
         try {
             Map<String, Object> extracted = callExtractModel(userInput);
             mergeExtractedWithoutOverwrite(result, extracted, state);
+            applyDirectProductTypeSelection(result, state, userInput);
             log.info("[WealthFilterGraph.extractParams] extracted: {}", extracted);
         } catch (Exception e) {
             log.error("[WealthFilterGraph.extractParams] LLM extraction failed", e);
+            applyDirectProductTypeSelection(result, state, userInput);
         }
         return result;
     }
@@ -171,7 +173,8 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
             log.info("[WealthFilterGraph.paramRouter] Has params (riskLevel={}, productType={}, focusArea={}) → ALL_GOOD",
                 riskLevel, productType, focusArea);
         } else {
-            result.put("_question", "您想了解哪方面的产品？可以说说您的风险偏好、想看的类型（理财/基金/股票/保险/黄金）或投资方向");
+            result.put("_question", com.mobileagent.app.i18n.Messages.get("wealth.filter.question",
+                    state.value("turn.locale", com.mobileagent.app.i18n.TurnContext.locale())));
             result.put("_paramName", "ASK_CLARIFY");
             log.info("[WealthFilterGraph.paramRouter] No params at all → ASK_CLARIFY");
         }
@@ -208,26 +211,58 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
         } catch (Exception e) {
             log.error("[WealthFilterGraph.askClarify] Extraction failed", e);
         }
+        applyDirectProductTypeSelection(result, state, userInput);
         result.put("_latestUserInput", "");
         return result;
     }
 
+    /**
+     * 选项卡点选的枚举值直通产品类型。
+     *
+     * <p>用户点选项卡时前端发的是选项原文（中文「理财」、英文「wealth」）。这与自由输入
+     * 「看看有什么理财产品」里的泛称不同：前者是显式选择某一类，后者没有点名任何一类。
+     * 6143c0f 为避免泛称被收窄，让提取提示词对泛称一律返回 null；但模型对「理财」这个
+     * 单词也返回 null，于是显式选择被当泛称丢弃，paramRouter 认为没有参数，再次弹出同一个
+     * 选项卡，形成死循环。这里只认「整句就是一个枚举值」的输入，泛称句子仍保持 null。</p>
+     */
+    private void applyDirectProductTypeSelection(Map<String, Object> result, OverAllState state, String userInput) {
+        String selected = directProductTypeSelection(userInput);
+        if (selected == null) return;
+        Object inResult = result.get(KEY_PRODUCT_TYPE);
+        String existingInState = getStringValue(state, KEY_PRODUCT_TYPE);
+        boolean already = (inResult != null && !inResult.toString().isEmpty())
+                || (existingInState != null && !existingInState.isEmpty());
+        if (already) return;
+        result.put(KEY_PRODUCT_TYPE, selected);
+        log.info("[WealthFilterGraph.directSelection] productType={} (选项直通)", selected);
+    }
+
+    /** 整句等于选项卡枚举值时返回规范值；自由输入的句子不命中。 */
+    private String directProductTypeSelection(String userInput) {
+        if (userInput == null) return null;
+        String token = userInput.trim();
+        String lower = token.toLowerCase();
+        if (token.equals("理财") || lower.equals("wealth")) return "理财";
+        if (token.equals("基金") || lower.equals("fund") || lower.equals("funds")) return "基金";
+        if (token.equals("股票") || lower.equals("stock") || lower.equals("stocks")) return "股票";
+        if (token.equals("保险") || lower.equals("insurance")) return "保险";
+        if (token.equals("黄金") || lower.equals("gold")) return "黄金";
+        return null;
+    }
+
     /** 执行筛选 — 使用默认值填充缺失参数 */
     private Map<String, Object> executeWealthFilterNode(OverAllState state) {
-        String riskLevel = getStringValue(state, KEY_RISK);
-        String productType = getStringValue(state, KEY_PRODUCT_TYPE);
-        String focusArea = getStringValue(state, KEY_FOCUS);
-
-        // 默认值填充
-        if (riskLevel == null || riskLevel.isEmpty()) riskLevel = "稳健";
-        if (productType == null || productType.isEmpty()) productType = "全部";
-        if (focusArea == null || focusArea.isEmpty()) focusArea = "全部";
+        String userInput = getLatestInput(state);
+        String riskLevel = resolveFilterValue(getStringValue(state, KEY_RISK), userInput, "risk");
+        String productType = resolveFilterValue(getStringValue(state, KEY_PRODUCT_TYPE), userInput, "type");
+        String focusArea = resolveFilterValue(getStringValue(state, KEY_FOCUS), userInput, "focus");
 
         log.info("[WealthFilterGraph.executeWealthFilter] riskLevel={}, productType={}, focusArea={}",
             riskLevel, productType, focusArea);
 
         MockBankingService.WealthFilterResult filterResult =
-            mockBankingService.wealthFilter(riskLevel, productType, focusArea);
+            mockBankingService.wealthFilter(riskLevel, productType, focusArea,
+                    com.mobileagent.app.i18n.TurnContext.locale());
 
         Map<String, Object> result = new HashMap<>();
         result.put("_outputContent", filterResult.message());
@@ -255,6 +290,9 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
 
     @Override
     protected String buildExtractPrompt(String userInput) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale()))
+            return com.mobileagent.app.i18n.PromptTemplateResolver.resolve("extract-filter", "en-US")
+                    .replace("{user_input}", userInput == null ? "" : userInput);
         return """
             你是一个银行理财产品筛选参数提取器。从用户输入中提取筛选相关参数。
             参数是可选的——用户只要有任何筛选倾向就提取，没有的不要猜测。
@@ -270,7 +308,8 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
               如果用户说"收益还行"、"别太冒险"等 → 稳健
               如果用户没提风险偏好 → null(不要猜测)
             - productType: 产品类型,只能为"理财"、"基金"、"股票"、"保险"、"黄金"之一
-              如果用户说"理财产品"、"固收"、"存款产品"等 → 理财
+              泛称"理财产品"、"理财"、"财富产品"没有点名任何一类产品 → null(不要收窄成"理财")
+              如果用户说"固收"、"存款产品"、"理财型"等明确限于银行理财的表述 → 理财
               如果用户说"基金"、"公募"、"指数基金"等 → 基金
               如果用户说"股票"、"A股"、"炒股"等 → 股票
               如果用户说"保险"、"年金"、"重疾"等 → 保险
@@ -325,26 +364,55 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
 
     // ==================== 工具方法 ====================
 
+    /** 模型漏提的字段从原句补齐。已提取的值保持不变。 */
+    String resolveFilterValue(String extracted, String userInput, String kind) {
+        if (extracted != null && !extracted.isEmpty()) {
+            return extracted;
+        }
+        String scanned = switch (kind) {
+            case "risk" -> normalizeRiskLevel(userInput);
+            case "type" -> normalizeProductType(userInput);
+            default -> normalizeFocusArea(userInput);
+        };
+        if (scanned != null && !scanned.isEmpty()) {
+            return scanned;
+        }
+        return "risk".equals(kind) ? "稳健" : "全部";
+    }
+
     private String normalizeRiskLevel(String input) {
         if (input == null) return null;
         String lower = input.toLowerCase();
-        if (lower.contains("激进") || lower.contains("高风险") || lower.contains("进取")) return "激进";
+        if (lower.contains("激进") || lower.contains("高风险") || lower.contains("进取")
+                || lower.contains("aggressive") || lower.contains("high risk") || lower.contains("high-risk")) return "激进";
         if (lower.contains("保守") || lower.contains("低风险") || lower.contains("安全")
-                || lower.contains("不太高") || lower.contains("别太冒险") || lower.contains("偏保守")) return "保守";
+                || lower.contains("不太高") || lower.contains("别太冒险") || lower.contains("偏保守")
+                || lower.contains("conservative") || lower.contains("low risk") || lower.contains("low-risk")) return "保守";
         if (lower.contains("稳健") || lower.contains("中等") || lower.contains("平衡")
-                || lower.contains("还行") || lower.contains("适中")) return "稳健";
+                || lower.contains("还行") || lower.contains("适中")
+                || lower.contains("balanced") || lower.contains("moderate") || lower.contains("steady")) return "稳健";
         return null;
     }
 
     private String normalizeProductType(String input) {
         if (input == null) return null;
+        String lower = input.toLowerCase();
         if (input.equals("理财") || input.equals("基金") || input.equals("股票")
                 || input.equals("保险") || input.equals("黄金")) return input;
-        if (input.contains("理财") || input.contains("固收") || input.contains("存款")) return "理财";
-        if (input.contains("基金") || input.contains("公募") || input.contains("指数")) return "基金";
-        if (input.contains("股票") || input.contains("A股") || input.contains("炒股")) return "股票";
-        if (input.contains("保险") || input.contains("年金") || input.contains("重疾")) return "保险";
-        if (input.contains("黄金") || input.contains("金条") || input.contains("积存金")) return "黄金";
+        // 泛称「理财产品 / 理财 / wealth products」没有点名任何一类产品 → 不限定类型（null），
+        // 否则会被收窄成「理财」，稳健档只剩「稳利宝稳健版」一款。
+        // 只有明确限于银行理财的说法才映射为「理财」。
+        if (input.contains("理财型") || input.contains("固收") || input.contains("存款")
+                || lower.contains("fixed income") || lower.contains("fixed-income")
+                || lower.contains("deposit product")) return "理财";
+        if (input.contains("基金") || input.contains("公募") || input.contains("指数")
+                || lower.contains("fund")) return "基金";
+        if (input.contains("股票") || input.contains("A股") || input.contains("炒股")
+                || lower.contains("stock") || lower.contains("equity")) return "股票";
+        if (input.contains("保险") || input.contains("年金") || input.contains("重疾")
+                || lower.contains("insurance")) return "保险";
+        if (input.contains("黄金") || input.contains("金条") || input.contains("积存金")
+                || lower.contains("gold")) return "黄金";
         return null;
     }
 
@@ -354,12 +422,19 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
         for (String area : validAreas.split(",")) {
             if (input.equals(area)) return area;
         }
-        if (input.contains("新能源") || input.contains("光伏") || input.contains("电动车") || input.contains("碳中和")) return "新能源";
-        if (input.contains("科技") || input.contains("互联网") || input.contains("AI") || input.contains("芯片") || input.contains("半导体")) return "科技";
-        if (input.contains("石油") || input.contains("原油") || input.contains("石化")) return "石油";
-        if (input.contains("餐饮") || input.contains("食品") || input.contains("外卖")) return "餐饮";
-        if (input.contains("医疗") || input.contains("医药") || input.contains("生物")) return "医疗";
-        if (input.contains("消费") || input.contains("零售") || input.contains("品牌")) return "消费";
+        String lower = input.toLowerCase();
+        if (input.contains("新能源") || input.contains("光伏") || input.contains("电动车") || input.contains("碳中和")
+                || lower.contains("new energy") || lower.contains("new-energy")) return "新能源";
+        if (input.contains("科技") || input.contains("互联网") || input.contains("AI") || input.contains("芯片") || input.contains("半导体")
+                || lower.contains("technolog")) return "科技";
+        if (input.contains("石油") || input.contains("原油") || input.contains("石化")
+                || lower.contains("oil")) return "石油";
+        if (input.contains("餐饮") || input.contains("食品") || input.contains("外卖")
+                || lower.contains("catering") || lower.contains("restaurant")) return "餐饮";
+        if (input.contains("医疗") || input.contains("医药") || input.contains("生物")
+                || lower.contains("medical") || lower.contains("health")) return "医疗";
+        if (input.contains("消费") || input.contains("零售") || input.contains("品牌")
+                || lower.contains("consumer")) return "消费";
         if (input.contains("未指定") || input.contains("随便") || input.contains("都行")
                 || input.contains("不限") || input.contains("无所谓") || input.contains("都可以")) return "全部";
         return null;

@@ -124,6 +124,7 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
             return handleNewIntention(sessionId, userInput);
 
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.error("[{}] Error handling message", logTag, e);
             return Flux.just(StreamChunk.error("处理" + domainName + "请求时出错: " + e.getMessage()));
         }
@@ -215,7 +216,8 @@ public class SingleSubAgentDomainService extends AbstractDomainService {
 
     private RoutingResult runSubGraphRouter(String sessionId, String userInput, RoutingResult phase1,
                                            String currentAgent) {
-        String domainIntentScopeList = subGraphRegistry.getDomainIntentScopeDescription(List.of(intent));
+        String domainIntentScopeList = subGraphRegistry.getDomainIntentScopeDescription(List.of(intent),
+                com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale()));
         List<Message> chatHistoryMessages = getChatHistoryAsMessages(sessionId, userInput);
 
         RoutingResult phase2 = subGraphRouter.rewriteAndIdentify(sessionId, userInput, phase1,

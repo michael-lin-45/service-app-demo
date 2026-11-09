@@ -2,6 +2,7 @@ package com.mobileagent.app.workflow;
 
 import com.alibaba.cloud.ai.graph.*;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.mobileagent.app.execution.AgentCancellationInterceptors;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.skills.registry.SkillRegistry;
 import com.alibaba.cloud.ai.graph.skills.registry.filesystem.FileSystemSkillRegistry;
@@ -9,6 +10,9 @@ import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.config.BankingCustomerProperties;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
+import com.mobileagent.app.i18n.AppLocale;
+import com.mobileagent.app.i18n.Messages;
+import com.mobileagent.app.i18n.ProductView;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
@@ -30,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
-import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static com.mobileagent.app.execution.CancellableNode.node_async;
 
 /**
  * 理财（基金）购买 Graph — 确定性管道架构
@@ -143,6 +147,12 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         strategies.put("fundPurchase.suitabilityResult", new ReplaceStrategy());
         strategies.put("fundPurchase.resolveMatches", new ReplaceStrategy());
         strategies.put("fundPurchase.resolveCandidates", new ReplaceStrategy());
+        // 目录已知但不在购买表的产品（股票/保险/黄金等）→ 受控终态，不再进入"重输基金名"循环
+        strategies.put("fundPurchase.unsupportedProduct", new ReplaceStrategy());
+        // 稳定的拒绝原因码（NOT_FOUND / DISPLAY_ONLY / NOT_SUPPORTED_ONLINE / OFF_SALE /
+        // NEED_CHOICE / BELOW_MIN / SUITABILITY_MISMATCH / LOOKUP_FAILED），供前端与报告区分状态。
+        // 词表与 Jiuwen 购买语义对齐；本栈多出的失败态（金额规则、KYC/AML、风控、授权、提交等）单列，不静默改名。
+        strategies.put("fundPurchase.rejectCode", new ReplaceStrategy());
         strategies.put("risk.ageRange", new ReplaceStrategy());
         strategies.put("risk.incomeStability", new ReplaceStrategy());
         strategies.put("risk.investmentExperience", new ReplaceStrategy());
@@ -181,14 +191,19 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 .projectSkillsDirectory(SKILLS_DIRECTORY)
                 .build();
         String customerId = getCustomerId();
-        String confirmationInstruction = loadSkillContent(skillRegistry, "confirmation", customerId);
+        String confirmationInstruction = loadSkillContent(skillRegistry, "confirmation", customerId, false);
+        String englishConfirmationInstruction = loadSkillContent(skillRegistry, "confirmation", customerId, true);
 
         ReactAgent confirmationAgent = ReactAgent.builder()
                 .name("confirmationSkill").model(purchaseChatModel)
+                .interceptors(AgentCancellationInterceptors.model(
+                        com.mobileagent.app.i18n.PromptRole.OPERATION,
+                        confirmationInstruction, englishConfirmationInstruction),
+                    AgentCancellationInterceptors.tool())
                 .instruction(confirmationInstruction)
                 .templateRenderer(new NoOpTemplateRenderer())
                 .tools(executeScriptTool, l2AskUser)
-                .hooks(List.of(new L2QuestionHook()))
+                .hooks(List.of(new L2QuestionHook("fundPurchase.confirmed")))
                 .outputKey("confirmation_result").build();
 
         // --- paramRouter 边 ---
@@ -294,7 +309,11 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                     try { matches = Integer.parseInt(matchesStr); } catch (Exception ignored) {}
                     String fundType = getStringValue(state, "fundPurchase.fundType");
                     if (matches == 1 && !"PUBLIC".equals(fundType)) return "UNSUPPORTED";
-                    if (matches == 0) return "NONE";
+                    if (matches == 0) {
+                        boolean unsupported = Boolean.TRUE.equals(
+                                state.value("fundPurchase.unsupportedProduct").orElse(false));
+                        return unsupported ? "UNSUPPORTED" : "NONE";
+                    }
                     if (matches > 1) return "MULTI";
                     if (matches == 1) return "SINGLE";
                     return "ERROR";
@@ -394,7 +413,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         String fundName = getStringValue(state, "fundPurchase.fundName");
         Map<String, Object> result = new HashMap<>();
         if (fundName == null || fundName.isEmpty()) {
-            result.put("_question", "请问您要购买哪只基金？请提供基金名称或代码。");
+            result.put("_question", Messages.get("purchase.askFundName", turnLocale(state)));
             result.put("_paramName", "ASK_FUND_NAME");
         } else {
             result.put("_paramName", "ALL_GOOD");
@@ -422,25 +441,29 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             updates.put("fundPurchase.amlPassed", result.getBool("amlPassed"));
             updates.put("fundPurchase.agreementsSigned", result.getBool("agreementsSigned"));
             // 检查前置条件（KYC/AML/协议/类别）
+            String locale = turnLocale(state);
             if (!result.getBool("kycPassed") || !result.getBool("amlPassed")) {
-                String msg = !result.getBool("kycPassed")
-                        ? "KYC身份认证未通过，请前往柜台完成身份认证。"
-                        : "反洗钱筛查未通过，请咨询客户经理。";
-                updates.put("_outputContent", msg);
+                updates.put("fundPurchase.rejectCode", !result.getBool("kycPassed") ? "KYC_FAILED" : "AML_FAILED");
+                updates.put("_outputContent", Messages.get(!result.getBool("kycPassed")
+                        ? "purchase.kycFailed" : "purchase.amlFailed", locale));
             } else if (!result.getBool("agreementsSigned")) {
-                updates.put("_outputContent", "您尚未签署基金交易协议，请先在手机银行「基金开户」中完成签署后再购买。");
+                updates.put("fundPurchase.rejectCode", "AGREEMENT_MISSING");
+                updates.put("_outputContent", Messages.get("purchase.agreementMissing", locale));
             } else if ("RESTRICTED".equals(result.getString("customerCategory"))) {
-                updates.put("_outputContent", "您的客户类别当前受限，暂无法购买基金产品。请前往网点咨询客户经理解除限制。");
+                updates.put("fundPurchase.rejectCode", "CUSTOMER_RESTRICTED");
+                updates.put("_outputContent", Messages.get("purchase.customerRestricted", locale));
             } else if (!"valid".equals(result.getString("riskAssessmentStatus"))) {
-                String statusText = "missing".equals(result.getString("riskAssessmentStatus"))
-                        ? "您尚未完成风险评估" : "您的风险评估已过期";
-                updates.put("_question", statusText + "，是否现在进行风险评估？");
+                String statusText = Messages.get("missing".equals(result.getString("riskAssessmentStatus"))
+                        ? "purchase.riskMissing" : "purchase.riskExpired", locale);
+                updates.put("fundPurchase.rejectCode", "RISK_ASSESSMENT_REQUIRED");
+                updates.put("_question", Messages.get("purchase.riskPrompt", locale, statusText));
             }
             log.info("[Timing] riskCheckNode took {}ms (risk={})", System.currentTimeMillis() - start,
                     result.getString("riskAssessmentStatus"));
         } else {
             updates.put("fundPurchase.riskAssessmentStatus", "missing");
-            updates.put("_question", "风险评估状态查询失败，是否现在进行风险评估？");
+            updates.put("fundPurchase.rejectCode", "RISK_ASSESSMENT_LOOKUP_FAILED");
+            updates.put("_question", Messages.get("purchase.riskLookupFailed", turnLocale(state)));
             // ★ 0916：原来只打 (FAILED)，原因（errCode/errMessage）整段丢弃
             //   ⇒ 云端「风险评估状态查询失败」查了一整轮才定位到是脚本没跑起来。
             //   message 走 base64，避开 RedactingLogFilter 的「关键字 + [:|=]」DENY。
@@ -464,7 +487,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
     private Map<String, Object> declineNodeLogic(OverAllState state) {
         Map<String, Object> result = new HashMap<>();
-        result.put("_outputContent", "请先完成风险评估，可通过手机银行 APP 或网点完成。");
+        result.put("_outputContent", Messages.get("purchase.riskDeclined", turnLocale(state)));
         result.put("_outputType", "TEXT");
         result.put("_isFinal", true);
         result.put("_summaryContent", "WEALTH_PURCHASE: declined risk assessment");
@@ -476,18 +499,48 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     private Map<String, Object> resolveFundNode(OverAllState state) {
         long start = System.currentTimeMillis();
         String fundName = getStringValue(state, "fundPurchase.fundName");
+        String explicitCode = firstNonBlank(
+                getStringValue(state, "fundPurchase.fundCode"),
+                getStringValue(state, "turn.productCode"),
+                com.mobileagent.app.i18n.TurnContext.productCode());
         String customerId = customerIdOrFallback(state);
+        String locale = turnLocale(state);
+        Map<String, Object> updates = new HashMap<>();
+        updates.put("fundPurchase.unsupportedProduct", false);
+
+        // 展示款（HTF）只是展示身份，不对应任何具体可申购 SKU。
+        // 这里必须先短路，否则 Python 名称模糊匹配会把它漂移成 519066 / HTF-WJ / HTF-JX 等别的基金。
+        String rawQuery = explicitCode != null && !explicitCode.isBlank() ? explicitCode : fundName;
+        var queryProduct = com.mobileagent.app.mock.ProductCatalog.find(rawQuery).orElse(null);
+        if (queryProduct != null
+                && com.mobileagent.app.mock.ProductCatalog.capabilityOf(queryProduct)
+                        == com.mobileagent.app.mock.ProductCatalog.PurchaseCapability.NEED_CHOICE) {
+            updates.put("fundPurchase.unsupportedProduct", true);
+            updates.put("fundPurchase.rejectCode", "NEED_CHOICE");
+            updates.put("_question", "");
+            updates.put("_outputContent", Messages.get("purchase.fundNeedsSelection", locale,
+                    ProductView.customerName(queryProduct.name(), locale)));
+            updates.put("_outputType", "TEXT");
+            updates.put("_summaryContent", "WEALTH_PURCHASE: display entry needs selection (" + queryProduct.code() + ")");
+            log.info("[Timing] resolveFundNode took {}ms (NEED_CHOICE {})", System.currentTimeMillis() - start, queryProduct.code());
+            return updates;
+        }
+
         ScriptExecutor.ScriptResult result = scriptExecutor.execute(SCRIPT,
                 "--action", "resolve_fund", "--customer-id", customerId,
+                "--fund-code", explicitCode != null ? explicitCode : "",
                 "--fund-name", fundName != null ? fundName : "");
-        Map<String, Object> updates = new HashMap<>();
         if (result.isSuccess()) {
             updates.putAll(filterNonNull(result.getStateUpdates()));
             String fundType = result.getString("fundType");
             int matches = result.getInt("matches", 0);
             if (matches == 1 && fundType != null && !"PUBLIC".equals(fundType)) {
                 String displayName = result.getString("fundName") + "（" + result.getString("fundCode") + "）";
-                updates.put("_outputContent", displayName + "为" + fundType + "类型基金，暂不支持在线购买，请咨询客户经理了解详情。");
+                updates.put("fundPurchase.unsupportedProduct", true);
+                updates.put("fundPurchase.rejectCode", "NOT_SUPPORTED_ONLINE");
+                updates.put("_question", "");
+                updates.put("_outputContent", Messages.get("purchase.fundPrivateNotSupported", locale, displayName));
+                updates.put("_outputType", "TEXT");
             } else if (matches > 1) {
                 // 从 stateUpdates 取 JSON 字符串（Python json.dumps 生成），不要用 data.candidates.toString()（Java 格式非 JSON）
                 String candidatesJson = getStringValue(state, "fundPurchase.resolveCandidates");
@@ -496,13 +549,53 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                     Object fromUpdates = updates.get("fundPurchase.resolveCandidates");
                     candidatesJson = fromUpdates != null ? fromUpdates.toString() : "[]";
                 }
-                updates.put("_question", formatFundChoiceQuestion(candidatesJson));
+                // 名称歧义不得静默挑一只：多候选统一走 NEED_CHOICE 清单，等待用户选择。
+                updates.put("fundPurchase.rejectCode", "NEED_CHOICE");
+                updates.put("_question", formatFundChoiceQuestion(candidatesJson, turnLocale(state)));
             } else if (matches == 0) {
-                updates.put("_question", "未找到匹配的基金「" + fundName + "」，请确认基金名称或代码后重试。");
+                // 目录已知但不在购买表的产品不能一律当"名字打错"，也不能一律说"不支持在线购买"：
+                // 按能力拆成 仅展示 / 不支持在线购买 / 停售 / 需进一步选择 / 暂不可申购，各自独立状态与原因码。
+                if (queryProduct != null) {
+                    updates.put("fundPurchase.unsupportedProduct", true);
+                    updates.put("_question", "");
+                    var capability = com.mobileagent.app.mock.ProductCatalog.capabilityOf(queryProduct);
+                    String shownName = ProductView.customerName(queryProduct.name(), locale);
+                    String message;
+                    String rejectCode;
+                    if (capability == com.mobileagent.app.mock.ProductCatalog.PurchaseCapability.OFF_SALE) {
+                        message = Messages.get("purchase.fundSuspended", locale, shownName);
+                        rejectCode = "OFF_SALE";
+                    } else if (capability == com.mobileagent.app.mock.ProductCatalog.PurchaseCapability.DISPLAY_ONLY) {
+                        message = Messages.get("purchase.fundNotPurchasable", locale, shownName,
+                                com.mobileagent.app.i18n.DisplayPhrases.type(queryProduct.type(), locale));
+                        rejectCode = "DISPLAY_ONLY";
+                    } else if (capability == com.mobileagent.app.mock.ProductCatalog.PurchaseCapability.NEED_CHOICE) {
+                        message = Messages.get("purchase.fundNeedsSelection", locale, shownName);
+                        rejectCode = "NEED_CHOICE";
+                    } else if (capability == com.mobileagent.app.mock.ProductCatalog.PurchaseCapability.NOT_SUPPORTED_ONLINE) {
+                        message = Messages.get("purchase.fundChannelUnsupported", locale, shownName);
+                        rejectCode = "NOT_SUPPORTED_ONLINE";
+                    } else {
+                        // 目录标注可在线购买、购买表却查不到 —— 两源接缝，按"暂不可申购"如实提示并留日志。
+                        message = Messages.get("purchase.fundUnavailable", locale, shownName);
+                        rejectCode = "CATALOG_ONLINE_MISSING";
+                        log.warn("[WealthPurchase] catalog says ONLINE but purchase table missing: code={}", queryProduct.code());
+                    }
+                    updates.put("fundPurchase.rejectCode", rejectCode);
+                    updates.put("_outputContent", message);
+                    updates.put("_outputType", "TEXT");
+                    updates.put("_summaryContent", "WEALTH_PURCHASE: not purchasable online ("
+                            + queryProduct.code() + ", " + rejectCode + ")");
+                } else {
+                    updates.put("fundPurchase.rejectCode", "NOT_FOUND");
+                    updates.put("_question", Messages.get("purchase.fundNotFound", locale,
+                            fundName == null ? "" : fundName));
+                }
             }
         } else {
             updates.put("fundPurchase.resolveMatches", 0);
-            updates.put("_outputContent", "基金查询失败，请稍后重试。");
+            updates.put("fundPurchase.rejectCode", "LOOKUP_FAILED");
+            updates.put("_outputContent", Messages.get("purchase.fundQueryFailed", turnLocale(state)));
         }
         log.info("[Timing] resolveFundNode took {}ms", System.currentTimeMillis() - start);
         return updates;
@@ -520,7 +613,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 result.put("fundPurchase.fundCode", matched[0]);
                 result.put("fundPurchase.fundName", matched[1]);
             } else {
-                result.put("fundPurchase.fundName", userInput);
+                String fundName = rejectGenericFundName(userInput);
+                if (fundName != null) result.put("fundPurchase.fundName", fundName);
             }
         }
         return result;
@@ -532,7 +626,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         result.put("_question", "");
         result.put("_latestUserInput", "");
         if (userInput != null && !userInput.isEmpty()) {
-            result.put("fundPurchase.fundName", userInput);
+            String fundName = rejectGenericFundName(userInput);
+            if (fundName != null) result.put("fundPurchase.fundName", fundName);
         }
         return result;
     }
@@ -551,21 +646,22 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         if (result.isSuccess()) {
             updates.putAll(filterNonNull(result.getStateUpdates()));
             String displayName = (fundName != null ? fundName : "") + "（" + (fundCode != null ? fundCode : "") + "）";
+            String locale = turnLocale(state);
             if (!result.getBool("isOnSale")) {
-                String salesStatus = result.getString("salesStatus");
-                updates.put("_outputContent", displayName + "当前状态为「" + (salesStatus != null ? salesStatus : "暂停申购")
-                        + "」，暂不支持购买。您可以选择其他基金产品，或稍后再试。");
+                updates.put("fundPurchase.rejectCode", "OFF_SALE");
+                updates.put("_outputContent", Messages.get("purchase.fundNotOnSale", locale, displayName,
+                        salesStatusText(result.getString("salesStatus"), locale)));
             } else if (!"matched".equals(result.getString("suitabilityResult"))) {
                 String suit = result.getString("suitabilityResult");
                 String fundLevel = result.getString("fundLevel");
-                String msg = "mismatched".equals(suit)
-                        ? displayName + "的风险等级为" + (fundLevel != null ? fundLevel : "未知")
-                        + "，高于您的风险承受能力，无法购买。建议选择风险等级较低的产品，或前往手机银行重新进行风险评估。"
-                        : "暂时无法评估适当性，请稍后重试或联系客服。";
-                updates.put("_outputContent", msg);
+                updates.put("fundPurchase.rejectCode", "mismatched".equals(suit) ? "SUITABILITY_MISMATCH" : "SUITABILITY_UNKNOWN");
+                updates.put("_outputContent", "mismatched".equals(suit)
+                        ? Messages.get("purchase.suitabilityMismatch", locale, displayName,
+                                fundLevel != null ? fundLevel : "—")
+                        : Messages.get("purchase.suitabilityUnavailable", locale));
             }
         } else {
-            updates.put("_outputContent", "系统查询失败，请稍后重试。");
+            updates.put("_outputContent", Messages.get("purchase.eligibilityFailed", turnLocale(state)));
         }
         log.info("[Timing] batchEligibilityNode took {}ms (suit={})", System.currentTimeMillis() - start,
                 result.isSuccess() ? result.getString("suitabilityResult") : "ERROR");
@@ -578,20 +674,24 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         String amount = getStringValue(state, "fundPurchase.amount");
         Map<String, Object> result = new HashMap<>();
         if (amount == null || amount.isEmpty()) {
-            result.put("_question", amountQuestion(getStringValue(state, "fundPurchase.minAmount")));
+            result.put("_question", amountQuestion(getStringValue(state, "fundPurchase.minAmount"), turnLocale(state)));
         }
         return result;
     }
 
     static String amountQuestion(String minAmount) {
+        return amountQuestion(minAmount, "zh-CN");
+    }
+
+    static String amountQuestion(String minAmount, String locale) {
         if (minAmount == null || minAmount.isBlank()) {
-            return "请问您要购买多少金额？";
+            return Messages.get("purchase.askAmount", locale);
         }
         try {
             String formatted = new BigDecimal(minAmount.trim()).stripTrailingZeros().toPlainString();
-            return "请问您要购买多少金额？（起购金额" + formatted + "元）";
+            return Messages.get("purchase.askAmountWithMin", locale, formatted);
         } catch (NumberFormatException ignored) {
-            return "请问您要购买多少金额？";
+            return Messages.get("purchase.askAmount", locale);
         }
     }
 
@@ -625,7 +725,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             updates.putAll(filterNonNull(result.getStateUpdates()));
             int count = result.getInt("count", 0);
             if (count == 0) {
-                updates.put("_outputContent", "未找到可用的扣款账户，请前往网点开通基金交易账户后再购买。");
+                updates.put("_outputContent", Messages.get("purchase.noAccount", turnLocale(state)));
             } else if (count > 1) {
                 // 从 stateUpdates 取 Python 脚本写的 JSON 字符串（不是 data 的 Java toString）
                 Object accountsJson = result.getStateUpdates().get("fundPurchase.availableAccounts");
@@ -635,7 +735,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                     accounts = result.getData().get("accounts") != null
                             ? result.getData().get("accounts").toString() : "[]";
                 }
-                updates.put("_question", formatAccountChoiceQuestion(accounts));
+                updates.put("_question", formatAccountChoiceQuestion(accounts, turnLocale(state)));
             }
         }
         log.info("[Timing] listAccountsNode took {}ms", System.currentTimeMillis() - start);
@@ -672,6 +772,24 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 accountId = matched[0];
             }
         }
+        String minAmount = getStringValue(state, "fundPurchase.minAmount");
+        // 低于起购价作为独立状态：先给本地化、可读的明确提示，不让它退化成一串中文原因。
+        if (fundCode != null && !fundCode.isEmpty() && amount != null && !amount.isEmpty()
+                && minAmount != null && !minAmount.isEmpty()) {
+            try {
+                java.math.BigDecimal amt = new java.math.BigDecimal(amount.replace("元", "").trim());
+                java.math.BigDecimal min = new java.math.BigDecimal(minAmount.trim());
+                if (amt.compareTo(min) < 0) {
+                    Map<String, Object> belowMin = new HashMap<>();
+                    belowMin.put("fundPurchase.rejectCode", "BELOW_MIN");
+                    belowMin.put("_question", Messages.get("purchase.amountBelowMinimum", turnLocale(state),
+                            amt.stripTrailingZeros().toPlainString(), min.stripTrailingZeros().toPlainString()));
+                    return belowMin;
+                }
+            } catch (NumberFormatException ignored) {
+                // 非数字金额交给 Python 校验统一给出原因
+            }
+        }
         ScriptExecutor.ScriptResult result = scriptExecutor.execute(SCRIPT,
                 "--action", "assembly_build", "--customer-id", customerId,
                 "--fund-code", fundCode != null ? fundCode : "",
@@ -683,15 +801,21 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             if (!result.getBool("passed")) {
                 String reasons = result.getData().get("reasons") != null
                         ? result.getData().get("reasons").toString() : "验证失败";
-                updates.put("_question", "金额验证失败：" + reasons + "，请重新输入购买金额");
+                String locale = turnLocale(state);
+                // 英文轮不得直接拼接 Python 的中文原因；用本地化的通用规则说明。
+                String shownReason = com.mobileagent.app.i18n.AppLocale.isEnglish(locale)
+                        ? Messages.get("purchase.amountRuleViolation", locale)
+                        : reasons;
+                updates.put("fundPurchase.rejectCode", "AMOUNT_RULE_VIOLATION");
+                updates.put("_question", Messages.get("purchase.askAmountInvalid", locale, shownReason));
             } else {
                 String mode = result.getString("mode");
                 if (mode != null && !"transaction_enabled".equals(mode)) {
-                    updates.put("_outputContent", "该基金当前仅支持预览，无法完成交易。请稍后再试或选择其他基金。");
+                    updates.put("_outputContent", Messages.get("purchase.previewOnly", turnLocale(state)));
                 }
             }
         } else {
-            updates.put("_outputContent", "交易组装失败，请稍后重试。");
+            updates.put("_outputContent", Messages.get("purchase.assemblyFailed", turnLocale(state)));
             log.warn("[WealthPurchase] assembly_build failed errorCode={} message={}",
                     result.getErrorCode(), result.getErrorMessage());
         }
@@ -707,22 +831,45 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     // ==================== confirmation ReactAgent ====================
 
     private Map<String, Object> prepareConfirmationInputNode(OverAllState state) {
-        String fundName = getStringValue(state, "fundPurchase.fundName");
-        String amount = getStringValue(state, "fundPurchase.amount");
-        String accountLabel = getStringValue(state, "fundPurchase.accountLabel");
-        String input = String.format(
+        Map<String, Object> result = new HashMap<>();
+        result.put("messages", List.of(new UserMessage(confirmationInjectedInput(
+                getStringValue(state, "fundPurchase.previewRef"),
+                getStringValue(state, "fundPurchase.previewContent"),
+                getStringValue(state, "fundPurchase.fundName"),
+                getStringValue(state, "fundPurchase.amount"),
+                getStringValue(state, "fundPurchase.accountLabel"),
+                turnLocale(state)))));
+        return result;
+    }
+
+    /** 确认代理注入内容；英文轮输出英文键与英文骨架，中文分支保持原文。 */
+    static String confirmationInjectedInput(String previewRef, String previewContent, String fundName,
+                                            String amount, String accountLabel, String locale) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(locale)) {
+            return String.format(
+                    "previewRef: %s\npreviewContent: %s\n\n"
+                            + "=== Customer must repeat the following three elements (values must match exactly) ===\n"
+                            + "Fund name: %s\nAmount: %s\nDebit account: %s\n=== End of three elements ===\n\n"
+                            + "Show the preview to the customer and obtain exact confirmation.\n"
+                            + "When the customer repeats the three elements, every value must match the preview exactly. "
+                            + "If the amount differs (for example the preview says 30000 but the customer says 3000), "
+                            + "it is not a match and you must ask the customer to repeat.",
+                    previewRef != null ? previewRef : "",
+                    previewContent != null ? projectPurchasePreview(previewContent) : "",
+                    fundName != null ? ProductView.customerName(fundName, locale) : "",
+                    amount != null ? customerAmount(amount, locale) : "",
+                    accountLabel != null ? customerAccount(accountLabel, locale) : "");
+        }
+        return String.format(
                 "previewRef: %s\npreviewContent: %s\n\n=== 客户必须复述以下三要素（值必须完全匹配）===\n"
                         + "基金名称: %s\n购买金额: %s 元\n扣款账户: %s\n=== 三要素结束 ===\n\n"
                         + "请向客户展示预览并获取精准确认。\n"
                         + "客户复述时，三个值必须与上面的完全匹配。金额数值不一致（如预览30000但客户说3000）则不匹配，必须要求重新复述。",
-                getStringValue(state, "fundPurchase.previewRef"),
-                getStringValue(state, "fundPurchase.previewContent"),
+                previewRef != null ? previewRef : "",
+                previewContent != null ? previewContent : "",
                 fundName != null ? fundName : "",
                 amount != null ? amount : "",
                 accountLabel != null ? accountLabel : "");
-        Map<String, Object> result = new HashMap<>();
-        result.put("messages", List.of(new UserMessage(input)));
-        return result;
     }
 
     private Map<String, Object> askFromQuestionLogic(OverAllState state) {
@@ -732,16 +879,25 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         result.put("_question", "");
         if (userInput == null || userInput.isEmpty()) return result;
         StringBuilder msg = new StringBuilder();
-        msg.append("\n---\n最新回答：\n");
-        if (question != null && !question.isEmpty()) {
-            msg.append("  问题：").append(question).append("\n");
-            msg.append("  回答：").append(userInput);
-        } else {
-            msg.append("  客户输入：").append(userInput);
-        }
+        boolean english = AppLocale.isEnglish(turnLocale(state));
+        msg.append(resumeBlock(question, userInput, english));
         result.put("messages", List.of(new UserMessage(msg.toString())));
         result.put("_latestUserInput", "");
         return result;
+    }
+
+    /** 续答上下文块；包级可见供定向单测，中文分支逐字保留 */
+    static String resumeBlock(String question, String userInput, boolean english) {
+        if (english) {
+            return "\n---\nLatest answer:\n"
+                + (question != null && !question.isEmpty()
+                    ? "  Question: " + question + "\n  Answer: " + userInput
+                    : "  Customer input: " + userInput);
+        }
+        return "\n---\n最新回答：\n"
+            + (question != null && !question.isEmpty()
+                ? "  问题：" + question + "\n  回答：" + userInput
+                : "  客户输入：" + userInput);
     }
 
     // ==================== 确定性安全节点 ====================
@@ -753,7 +909,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 "--action", "perform_auth", "--customer-id", customerId);
         Map<String, Object> result = new HashMap<>();
         if (!authResult.isSuccess() || !"SUCCESS".equals(authResult.getString("authStatus"))) {
-            result.put("_outputContent", "身份验证失败，请重试或前往柜台办理。");
+            result.put("_outputContent", Messages.get("purchase.authFailed", turnLocale(state)));
+            result.put("fundPurchase.rejectCode", "AUTH_FAILED");
             result.put("_isFinal", true);
             log.info("[Timing] authNode took {}ms (FAILED)", System.currentTimeMillis() - start);
             return result;
@@ -774,7 +931,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         Map<String, Object> result = new HashMap<>();
         // 幂等守卫
         if (previewRef != null && submittedPreviewRefs.contains(previewRef)) {
-            result.put("_outputContent", "该预览已提交，请勿重复操作。");
+            result.put("_outputContent", Messages.get("purchase.duplicatePreview", turnLocale(state)));
+            result.put("fundPurchase.rejectCode", "DUPLICATE_PREVIEW");
             result.put("_isFinal", true);
             return result;
         }
@@ -783,7 +941,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             ScriptExecutor.ScriptResult saleCheck = scriptExecutor.execute(SCRIPT,
                     "--action", "get_sale_facts", "--customer-id", customerId, "--fund-code", fundCode);
             if (!saleCheck.isSuccess() || !saleCheck.getBool("isOnSale")) {
-                result.put("_outputContent", "该基金在提交时已不可购买，请稍后重试或选择其他基金。");
+                result.put("_outputContent", Messages.get("purchase.noLongerPurchasable", turnLocale(state)));
+                result.put("fundPurchase.rejectCode", "NO_LONGER_ON_SALE");
                 result.put("_isFinal", true);
                 log.warn("[Timing] submitNode took {}ms (FUND_NOT_ON_SALE)", System.currentTimeMillis() - start);
                 return result;
@@ -794,7 +953,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 "--confirmation-id", previewRef != null ? previewRef : "",
                 "--auth-id", authId != null ? authId : "");
         if (!submitResult.isSuccess()) {
-            result.put("_outputContent", "订单提交失败，请通过手机银行APP确认订单状态或联系客服。");
+            result.put("_outputContent", Messages.get("purchase.orderSubmitFailed", turnLocale(state)));
+            result.put("fundPurchase.rejectCode", "ORDER_SUBMIT_FAILED");
             result.put("_isFinal", true);
             log.warn("[Timing] submitNode took {}ms (FAILED)", System.currentTimeMillis() - start);
             return result;
@@ -832,9 +992,37 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         String fee = getStringValue(state, "fundPurchase.subscriptionFee");
         String feeRate = getStringValue(state, "fundPurchase.subscriptionRate");
 
+        // 确认/提交阶段失败时不得生成成功回执：没有订单号，或状态不是受理/处理中，一律输出“未完成”。
+        boolean accepted = "ACCEPTED".equals(orderStatus);
+        boolean processing = "PROCESSING".equals(orderStatus);
+        if (orderId == null || orderId.isBlank() || (!accepted && !processing)) {
+            String message = Messages.get("purchase.notCompleted", turnLocale(state));
+            Map<String, Object> noReceipt = new HashMap<>();
+            noReceipt.put("_outputContent", message);
+            noReceipt.put("_outputType", "TEXT");
+            noReceipt.put("_isFinal", true);
+            noReceipt.put("streaming_output", purchaseTextFlux(message));
+            noReceipt.put("_summaryContent", "WEALTH_PURCHASE: NOT_COMPLETED orderId="
+                    + (orderId != null ? orderId : "?") + " status=" + (orderStatus != null ? orderStatus : "?"));
+            log.warn("[WealthPurchase] no success receipt: orderId={} status={}", orderId, orderStatus);
+            return noReceipt;
+        }
+
         Map<String, Object> result = purchaseReceipt(
-                orderStatus, fundName, amount, orderId, accountLabel, fee, feeRate);
+                orderStatus, fundName, amount, orderId, accountLabel, fee, feeRate, turnLocale(state));
         return result;
+    }
+
+    /** 销售状态文本本地化：Python 返回中文状态；英文轮只做已知枚举映射，未知保留原值。 */
+    static String salesStatusText(String status, String locale) {
+        if (status == null || status.isBlank()) {
+            return com.mobileagent.app.i18n.AppLocale.isEnglish(locale) ? "suspended" : "暂停申购";
+        }
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(locale)) {
+            if (status.contains("暂停") || status.contains("停售")) return "suspended";
+            if (status.contains("正常")) return "available for subscription";
+        }
+        return status;
     }
 
     /**
@@ -849,24 +1037,55 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             String accountLabel,
             String fee,
             String feeRate) {
+        return purchaseReceipt(orderStatus, fundName, amount, orderId, accountLabel, fee, feeRate, "zh-CN");
+    }
+
+    static Map<String, Object> purchaseReceipt(
+            String orderStatus,
+            String fundName,
+            String amount,
+            String orderId,
+            String accountLabel,
+            String fee,
+            String feeRate,
+            String locale) {
+        boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
+        String shownName = ProductView.customerName(fundName, locale);
+        String shownAccount = customerAccount(accountLabel, locale);
+        String shownAmount = customerAmount(amount, locale);
+        String shownFee = customerAmount(fee, locale);
         StringBuilder sb = new StringBuilder();
-        if ("ACCEPTED".equals(orderStatus)) sb.append("您的基金购买申请已受理。\n\n");
-        else if ("PROCESSING".equals(orderStatus)) sb.append("您的基金购买正在处理中。\n\n");
-        else if ("FAILED".equals(orderStatus)) sb.append("您的基金购买未成功。\n\n");
-        else sb.append("购买流程已完成。\n\n");
-
-        sb.append("基金名称：").append(fundName != null ? fundName : "—").append("\n");
-        sb.append("购买金额：").append(amount != null ? amount + " 元" : "—").append("\n");
-        if (accountLabel != null) sb.append("扣款账户：").append(accountLabel).append("\n");
-        if (feeRate != null) sb.append("申购费率：").append(formatPercent(feeRate)).append("\n");
-        if (fee != null) sb.append("申购费：").append(fee).append(" 元\n");
-        sb.append("订单编号：").append(orderId != null ? orderId : "—").append("\n");
-        sb.append("订单状态：").append(orderStatus != null ? orderStatus : "—").append("\n\n");
-
-        if ("ACCEPTED".equals(orderStatus)) sb.append("份额将在 T+1 确认，您可以在持仓中查看该基金。");
-        else if ("FAILED".equals(orderStatus)) sb.append("如有疑问，请联系客服。");
-        else sb.append("请勿重复提交，请通过手机银行 APP 查看最新状态。");
-
+        if (english) {
+            if ("ACCEPTED".equals(orderStatus)) sb.append("Your fund purchase request has been accepted.\n\n");
+            else if ("PROCESSING".equals(orderStatus)) sb.append("Your fund purchase is being processed.\n\n");
+            else if ("FAILED".equals(orderStatus)) sb.append("Your fund purchase was not completed.\n\n");
+            else sb.append("The purchase flow has finished.\n\n");
+            sb.append("Fund: ").append(shownName != null ? shownName : "—").append('\n');
+            sb.append("Amount: ").append(shownAmount != null ? shownAmount : "—").append('\n');
+            if (shownAccount != null) sb.append("Debit account: ").append(shownAccount).append('\n');
+            if (feeRate != null) sb.append("Subscription fee rate: ").append(formatPercent(feeRate)).append('\n');
+            if (shownFee != null) sb.append("Subscription fee: ").append(shownFee).append('\n');
+            sb.append("Order ID: ").append(orderId != null ? orderId : "—").append('\n');
+            sb.append("Status: ").append(orderStatus != null ? orderStatus : "—").append("\n\n");
+            if ("ACCEPTED".equals(orderStatus)) sb.append("Units are confirmed on T+1. You can view this fund in your holdings.");
+            else if ("FAILED".equals(orderStatus)) sb.append("Contact customer service if you need help.");
+            else sb.append("Do not submit again. Check the latest status in the mobile banking app.");
+        } else {
+            if ("ACCEPTED".equals(orderStatus)) sb.append("您的基金购买申请已受理。\n\n");
+            else if ("PROCESSING".equals(orderStatus)) sb.append("您的基金购买正在处理中。\n\n");
+            else if ("FAILED".equals(orderStatus)) sb.append("您的基金购买未成功。\n\n");
+            else sb.append("购买流程已完成。\n\n");
+            sb.append("基金名称：").append(fundName != null ? fundName : "—").append("\n");
+            sb.append("购买金额：").append(amount != null ? amount + " 元" : "—").append("\n");
+            if (accountLabel != null) sb.append("扣款账户：").append(accountLabel).append("\n");
+            if (feeRate != null) sb.append("申购费率：").append(formatPercent(feeRate)).append("\n");
+            if (fee != null) sb.append("申购费：").append(fee).append(" 元\n");
+            sb.append("订单编号：").append(orderId != null ? orderId : "—").append("\n");
+            sb.append("订单状态：").append(orderStatus != null ? orderStatus : "—").append("\n\n");
+            if ("ACCEPTED".equals(orderStatus)) sb.append("份额将在 T+1 确认，您可以在持仓中查看该基金。");
+            else if ("FAILED".equals(orderStatus)) sb.append("如有疑问，请联系客服。");
+            else sb.append("请勿重复提交，请通过手机银行 APP 查看最新状态。");
+        }
         String receipt = sb.toString();
         Map<String, Object> result = new HashMap<>();
         result.put("_outputContent", receipt);
@@ -881,6 +1100,20 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             result.put("_businessResultCode", "ACCEPTED");
         }
         return result;
+    }
+
+    static String customerAccount(String label, String locale) {
+        if (label == null || !com.mobileagent.app.i18n.AppLocale.isEnglish(locale)) return label;
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("(\\d{4})").matcher(label);
+        String last4 = matcher.find() ? matcher.group(1) : "";
+        if (label.contains("储蓄卡")) return "Debit card ****" + last4;
+        if (label.contains("理财户")) return "Wealth account ****" + last4;
+        return label;
+    }
+
+    static String customerAmount(String amount, String locale) {
+        if (amount == null || !com.mobileagent.app.i18n.AppLocale.isEnglish(locale)) return amount;
+        return "CNY " + amount.replace("元", "").trim();
     }
 
     static reactor.core.publisher.Flux<org.springframework.ai.chat.model.ChatResponse> purchaseTextFlux(String text) {
@@ -918,20 +1151,73 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     }
 
     static String confirmationQuestion(String existingQuestion, String previewContent) {
-        if (existingQuestion != null && !existingQuestion.isBlank()) {
+        return confirmationQuestion(existingQuestion, previewContent, "zh-CN");
+    }
+
+    static String confirmationQuestion(String existingQuestion, String previewContent, String locale) {
+        boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
+        // 英文 locale 下不能直接复用 LLM 生成的中文 `_question`：那句预览绕过了
+        // projectPurchasePreview，会把「基金名称: 汇添富蓝筹稳健混合」原样透出。
+        // 只要残留汉字就改走确定性英文预览；纯英文的既有问句仍保留。
+        if (existingQuestion != null && !existingQuestion.isBlank()
+                && !(english && containsCjk(existingQuestion))) {
             return existingQuestion;
         }
         if (previewContent != null && !previewContent.isBlank()) {
+            if (english) {
+                return "Please confirm this purchase:\n" + projectPurchasePreview(previewContent)
+                        + "\nReply with the fund name, amount, and the last four digits of the debit account.";
+            }
             return "请确认以下购买信息：\n" + previewContent + "\n回复「确认」，或复述基金名称、购买金额和扣款账户尾号。";
         }
+        if (english) {
+            return "Please confirm this fund purchase. Reply with the fund name, amount, and the last four digits of the debit account.";
+        }
         return "请确认是否购买该基金。回复「确认」继续，或复述基金名称、金额和扣款账户尾号。";
+    }
+
+    private static boolean containsCjk(String text) {
+        return text.codePoints().anyMatch(cp -> cp >= 0x4E00 && cp <= 0x9FFF);
+    }
+
+    static String projectPurchasePreview(String preview) {
+        StringBuilder sb = new StringBuilder();
+        for (String line : preview.split("\n", -1)) {
+            int idx = line.indexOf(':');
+            if (idx < 0) idx = line.indexOf('：');
+            if (idx < 0) {
+                if (!line.isBlank()) sb.append(line).append('\n');
+                continue;
+            }
+            String key = line.substring(0, idx).trim();
+            String value = line.substring(idx + 1).trim();
+            String englishKey = switch (key) {
+                case "基金名称", "产品名称" -> "Fund";
+                case "基金代码" -> "Code";
+                case "风险等级" -> "Risk";
+                case "购买金额" -> "Amount";
+                case "扣款账户" -> "Debit account";
+                case "净值" -> "NAV";
+                case "预计份额" -> "Estimated units";
+                default -> key;
+            };
+            String englishValue = switch (key) {
+                case "基金名称", "产品名称" -> ProductView.customerName(value, "en-US");
+                case "购买金额" -> customerAmount(value.replace("元", "").trim(), "en-US");
+                case "扣款账户" -> customerAccount(value, "en-US");
+                default -> value;
+            };
+            sb.append(englishKey).append(": ").append(englishValue).append('\n');
+        }
+        return sb.toString().stripTrailing();
     }
 
     private Map<String, Object> ensureConfirmQuestionNode(OverAllState state) {
         Map<String, Object> result = new HashMap<>();
         result.put("_question", confirmationQuestion(
                 getStringValue(state, "_question"),
-                getStringValue(state, "fundPurchase.previewContent")));
+                getStringValue(state, "fundPurchase.previewContent"),
+                turnLocale(state)));
         return result;
     }
 
@@ -947,22 +1233,34 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
     // ==================== Skill 指令加载 ====================
 
-    private String loadSkillContent(SkillRegistry registry, String skillName, String customerId) {
+    private String loadSkillContent(SkillRegistry registry, String skillName, String customerId, boolean english) {
         try {
-            String content = registry.readSkillContent(skillName);
+            var metadata = registry.get(skillName);
+            String content = metadata.isPresent()
+                    ? com.mobileagent.app.skill.SkillContentLoader.load(metadata.get(), english)
+                    : registry.readSkillContent(skillName);
             if (content == null || content.isEmpty()) {
-                return "你是基金购买确认助手。客户ID: " + customerId;
+                return fallbackConfirmationPrompt(customerId, english);
             }
             return content.replace("{customerId}", customerId);
         } catch (Exception e) {
-            return "你是基金购买确认助手。客户ID: " + customerId;
+            return fallbackConfirmationPrompt(customerId, english);
         }
+    }
+
+    private static String fallbackConfirmationPrompt(String customerId, boolean english) {
+        return english
+                ? "You are the fund purchase confirmation assistant. Customer ID: " + customerId
+                : "你是基金购买确认助手。客户ID: " + customerId;
     }
 
     // ==================== 参数提取 prompt ====================
 
     @Override
     protected String buildExtractPrompt(String userInput) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale()))
+            return com.mobileagent.app.i18n.PromptTemplateResolver.resolve("extract-purchase", "en-US")
+                    .replace("{user_input}", userInput == null ? "" : userInput);
         return """
                 你是一个银行基金购买参数提取器。从用户输入中提取购买相关参数。
                 用户输入: %s
@@ -980,7 +1278,9 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         try {
             String json = extractJson(content);
             var node = objectMapper.readTree(json);
-            String fundName = getTextOrNull(node, "fundName");
+            String fundName = rejectGenericFundName(getTextOrNull(node, "fundName"));
+            // 「buy wealth」「买理财」这类泛称不是基金名：留空才能命中缺参追问，
+            // 否则会被当成模糊查询 → 目录无匹配 → fundNotFound 反复否定用户输入。
             if (fundName != null) result.put("fundPurchase.fundName", fundName);
             if (node.has("amount") && !node.get("amount").isNull())
                 result.put("fundPurchase.amount", node.get("amount").asText());
@@ -988,6 +1288,17 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             log.warn("[WealthPurchaseGraph] Failed to parse extract result: {}", content, e);
         }
         return result;
+    }
+
+    private static final java.util.Set<String> GENERIC_PRODUCT_WORDS = java.util.Set.of(
+            "理财", "理财产品", "基金", "股票", "保险", "黄金",
+            "wealth", "wealth product", "wealth products", "fund", "funds",
+            "stock", "stocks", "insurance", "gold");
+
+    private static String rejectGenericFundName(String fundName) {
+        if (fundName == null) return null;
+        String normalized = fundName.trim().toLowerCase();
+        return GENERIC_PRODUCT_WORDS.contains(normalized) ? null : fundName;
     }
 
     private String getTextOrNull(com.fasterxml.jackson.databind.JsonNode node, String field) {
@@ -1045,6 +1356,18 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         return q != null && !q.isEmpty();
     }
 
+    private static String firstNonBlank(String... values) {
+        if (values == null) {
+            return null;
+        }
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value.trim();
+            }
+        }
+        return null;
+    }
+
     private String customerIdOrFallback(OverAllState state) {
         String id = getStringValue(state, "fundPurchase.customerId");
         return (id != null && !id.isEmpty()) ? id : getCustomerId();
@@ -1062,19 +1385,23 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         return result;
     }
 
-    private String formatFundChoiceQuestion(String candidatesJson) {
+    private String formatFundChoiceQuestion(String candidatesJson, String locale) {
         try {
             var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
             var list = mapper.readValue(candidatesJson,
                     new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() {});
-            StringBuilder sb = new StringBuilder("找到多只基金，请选择：\n");
+            StringBuilder sb = new StringBuilder(Messages.get("purchase.fundChoice", locale)).append('\n');
+            boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
             for (int i = 0; i < list.size(); i++) {
-                sb.append(i + 1).append(". ").append(list.get(i).get("fundName"))
-                  .append("（").append(list.get(i).get("fundCode")).append("）\n");
+                String fundName = (String) list.get(i).get("fundName");
+                String fundCode = (String) list.get(i).get("fundCode");
+                sb.append(i + 1).append(". ")
+                        .append(ProductView.customerName(fundName, locale))
+                        .append(english ? " (" : "（").append(fundCode).append(english ? ")\n" : "）\n");
             }
             return sb.toString();
         } catch (Exception e) {
-            return "找到多只基金，请输入基金代码或名称进行选择。";
+            return Messages.get("purchase.fundChoiceFallback", locale);
         }
     }
 
@@ -1102,19 +1429,33 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         return null;
     }
 
-    private String formatAccountChoiceQuestion(String accountsJson) {
+    private String formatAccountChoiceQuestion(String accountsJson, String locale) {
         try {
             var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
             var list = mapper.readValue(accountsJson,
                     new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() {});
-            StringBuilder sb = new StringBuilder("请选择扣款账户：\n");
+            StringBuilder sb = new StringBuilder(Messages.get("purchase.askAccount", locale)).append('\n');
             for (int i = 0; i < list.size(); i++) {
-                sb.append(i + 1).append(". ").append(list.get(i).get("label")).append("\n");
+                var account = list.get(i);
+                sb.append(i + 1).append(". ").append(accountLabel(account, locale)).append('\n');
             }
             return sb.toString();
         } catch (Exception e) {
-            return "请选择扣款账户。";
+            return Messages.get("purchase.askAccountFallback", locale);
         }
+    }
+
+    private static String accountLabel(Map<String, Object> account, String locale) {
+        String type = String.valueOf(account.get("type"));
+        String last4 = account.get("last4") == null ? "" : String.valueOf(account.get("last4"));
+        if ("DEBIT_CARD".equals(type) && !last4.isBlank()) return Messages.get("account.debit", locale, last4);
+        if ("WEALTH_ACCOUNT".equals(type) && !last4.isBlank()) return Messages.get("account.wealth", locale, last4);
+        return String.valueOf(account.get("label"));
+    }
+
+    private String turnLocale(OverAllState state) {
+        String locale = getStringValue(state, "turn.locale");
+        return locale == null || locale.isBlank() ? "zh-CN" : locale;
     }
 
     private String[] matchAccountFromList(String userInput, String accountsJson) {

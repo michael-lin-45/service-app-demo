@@ -33,6 +33,10 @@ public class WorkflowOutput {
     /** 错误信息 (ERROR时) */
     private String errorMessage;
 
+    /** Stable infrastructure error identity; absent for legacy/unclassified errors. */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String errorCode;
+
     /** 候选意图列表 (DISAMBIGUATION时) */
     private List<String> candidateIntents;
 
@@ -103,10 +107,13 @@ public class WorkflowOutput {
                 .build();
     }
 
-    public static WorkflowOutput error(String errorMessage) {
+    public static WorkflowOutput error(String errorMessage) { return error(errorMessage, null); }
+
+    public static WorkflowOutput error(String errorMessage, String errorCode) {
         return WorkflowOutput.builder()
                 .status(WorkflowStatus.ERROR)
                 .errorMessage(errorMessage)
+                .errorCode(errorCode)
                 .build();
     }
 

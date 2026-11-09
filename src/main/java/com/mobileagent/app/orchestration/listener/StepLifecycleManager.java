@@ -9,6 +9,7 @@ import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
+import com.mobileagent.app.orchestration.model.StepResumeBindingHelper;
 import com.mobileagent.app.orchestration.model.StepThreadMapHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -107,10 +108,12 @@ public class StepLifecycleManager {
             // ★ CANCELLED 步骤清理垃圾 state — 防止残留数据污染后续步骤
             // 1. 清空 STEP_DISPLAY_CONTENT — 避免上一步内容残留
             updates.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, "");
-            // 2. 移除 L2_STEP_THREAD_MAP 中该步骤的 entry
+            // 2. 移除 L2_STEP_THREAD_MAP 中该步骤的 entry + 续答绑定，并清 step 回退字段
             if (StepThreadMapHelper.remove(updates, StepThreadMapHelper.get(state), currentStep.getStepId())) {
                 log.info("[StepLifecycleManager] Cleaned stepId={} from L2_STEP_THREAD_MAP (CANCELLED)", currentStep.getStepId());
             }
+            StepResumeBindingHelper.remove(updates, StepResumeBindingHelper.get(updates, state), currentStep.getStepId());
+            currentStep.setL2ThreadId(null);
             // 3. 清理 WAITING 状态（可能残留）
             updates.put(OrchestrationStateKeys.WAITING_QUESTION, "");
             updates.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
@@ -124,6 +127,12 @@ public class StepLifecycleManager {
             if (completedStepSummary != null) {
                 String sseContent = selectSseContent(state, currentStep, completedStepSummary);
                 if (sseContent != null) {
+                    // Freeze the exact public body before subsequent nodes clear transient tool metadata.
+                    // Keep STEP_RESULTS and Memory machine summaries unchanged.
+                    Map<String, String> publicResults = new LinkedHashMap<>(state.<Map<String, String>>value(
+                            OrchestrationStateKeys.STEP_PUBLIC_RESULTS).orElse(Map.of()));
+                    publicResults.put(currentStep.getStepId(), sseContent);
+                    updates.put(OrchestrationStateKeys.STEP_PUBLIC_RESULTS, publicResults);
                     sseEmitter.emitStepComplete(threadId, currentStep, sseContent);
                 }
             }

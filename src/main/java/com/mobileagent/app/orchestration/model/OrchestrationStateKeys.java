@@ -14,11 +14,19 @@ public final class OrchestrationStateKeys {
 
     // Session identity
     public static final String SESSION_ID = "orch_sessionId";
+    // The instruction template receives these state keys as attributes; dots are invalid there.
+    // These are orchestration-private aliases, not OTel attributes or L2 graph state keys.
+    public static final String TURN_LOCALE = "orch_turnLocale";
+    public static final String TURN_ID = "orch_turnId";
+    public static final String PRODUCT_CODE = "orch_productCode";
+    public static final String PRODUCT_CODES = "orch_productCodes";
 
     // Core orchestration state
     public static final String STEPS = "orch_steps";
     public static final String CURRENT_STEP_INDEX = "orch_currentStepIndex";
     public static final String STEP_RESULTS = "orch_stepResults";
+    // Exact customer-visible COMPLETE body captured per step; never a machine summary.
+    public static final String STEP_PUBLIC_RESULTS = "_stepPublicResults";
     public static final String ORIGINAL_REQUEST = "orch_originalRequest";
     public static final String LATEST_USER_INPUT = "orch_latestUserInput";
     public static final String ORCH_STATUS = "orch_status";  // PLANNING / EXECUTING / WAITING_USER / REPLANNING / DONE
@@ -48,6 +56,8 @@ public final class OrchestrationStateKeys {
 
     // stepId → threadId 映射
     public static final String L2_STEP_THREAD_MAP = "_l2_stepThreadMap";
+    // stepId → (toolName + 分隔符 + threadId)；续答归属身份，只有 threadId 一致时才可信
+    public static final String L2_STEP_RESUME_BINDING = "_l2_stepResumeBinding";
 
     // 步骤级等待状态
     public static final String WAITING_STEP_ID = "orch_waitingStepId";

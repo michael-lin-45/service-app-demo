@@ -52,6 +52,8 @@ allowed_span_attributes:
   - ai.io.response
   - graph.node.input
   - graph.node.output
+  - display.name
+  - display.locale
 
 denied_attribute_name_patterns:
   - "(?i).*(password|secret|api[_-]?key|authorization).*"

@@ -204,6 +204,7 @@ public class ObsChatModel implements ChatModel {
 
     @Override
     public ChatResponse call(Prompt prompt) {
+        com.mobileagent.app.execution.CancellationGuard.check();
         recordModelCallStarted();
         AtomicBoolean failureRecorded = new AtomicBoolean(false);
         long start = System.nanoTime();
@@ -212,6 +213,10 @@ public class ObsChatModel implements ChatModel {
         String agentLevel = rc.layer;
         String agentName = rc.name;
         String intent = rc.intent;
+        prompt = com.mobileagent.app.i18n.PromptAssembler.decorate(
+                prompt,
+                com.mobileagent.app.i18n.PromptRole.ofAgentName(agentName),
+                com.mobileagent.app.i18n.TurnContext.locale());
         io.opentelemetry.api.trace.Span span = startBusinessSpan(rc);
         // 托管模式：调用方会在解析出业务识别结果后通过 AgentSpanContext.commitIntent 结束 span，
         // 此处仅把 span 引用交回上下文，不自动 end，避免识别结果来不及回填。
@@ -234,6 +239,7 @@ public class ObsChatModel implements ChatModel {
                 sink.bindSdkCallId(response.getMetadata().getId());
             }
             ReasoningCapture.Snapshot reasoning = endReasoningCapture(sink);
+            com.mobileagent.app.execution.CancellationGuard.check();
             long totalNs = System.nanoTime() - start;
             long ttftMs = TimeUnit.NANOSECONDS.toMillis(totalNs);
             boolean emptyResponse = !hasNonBlankAnswer(response);
@@ -309,12 +315,24 @@ public class ObsChatModel implements ChatModel {
 
     @Override
     public Flux<ChatResponse> stream(Prompt prompt) {
+        com.mobileagent.app.execution.CancellationGuard.check();
+        var frozen = com.mobileagent.app.i18n.TurnContext.boundExecution();
         ResolvedCtx rc = resolve();
-        io.opentelemetry.context.Context parent = io.opentelemetry.context.Context.current();
-        return Flux.defer(() -> streamOnce(prompt, rc, parent));
+        var parent = io.opentelemetry.context.Context.current();
+        return Flux.defer(() -> {
+            var previous = com.mobileagent.app.i18n.TurnContext.current();
+            com.mobileagent.app.i18n.TurnContext.bindCurrent(frozen);
+            try {
+                com.mobileagent.app.execution.CancellationGuard.check();
+                return streamOnce(prompt, rc, parent);
+            } finally {
+                com.mobileagent.app.i18n.TurnContext.bindCurrent(
+                        previous != null && !previous.cancellation().isCancelled() ? previous : null);
+            }
+        });
     }
 
-    private Flux<ChatResponse> streamOnce(Prompt prompt, ResolvedCtx rc, io.opentelemetry.context.Context parent) {
+    private Flux<ChatResponse> streamOnce(Prompt originalPrompt, ResolvedCtx rc, io.opentelemetry.context.Context parent) {
         recordModelCallStarted();
         AtomicBoolean failureRecorded = new AtomicBoolean(false);
         long start = System.nanoTime();
@@ -322,6 +340,10 @@ public class ObsChatModel implements ChatModel {
         String agentLevel = rc.layer;
         String agentName = rc.name;
         String intent = rc.intent;
+        Prompt prompt = com.mobileagent.app.i18n.PromptAssembler.decorate(
+                originalPrompt,
+                com.mobileagent.app.i18n.PromptRole.ofAgentName(agentName),
+                com.mobileagent.app.i18n.TurnContext.locale());
         io.opentelemetry.api.trace.Span span = startBusinessSpan(rc, parent);
         // ⚠️ 关键：绝不在装配线程 makeCurrent()。
         // stream() 的 doOnNext/doOnComplete/doOnError 运行在 reactor 调度线程，与此处装配线程不同；
@@ -843,6 +865,8 @@ public class ObsChatModel implements ChatModel {
             setSpanAttribute(span, "user.id", rc.userId);
             setSpanAttribute(span, "session.id.token", SAFE_ATTRIBUTES.token("session", rc.sessionId));
             setSpanAttribute(span, "user.id.token", SAFE_ATTRIBUTES.token("user", rc.userId));
+            com.mobileagent.app.i18n.SpanDisplayNames.apply(
+                    SAFE_ATTRIBUTES, span, rc.name, com.mobileagent.app.i18n.TurnContext.locale());
 
             // 构造 Baggage 供子 HTTP span 继承这些业务属性。
             // ⚠️ 切勿在此 makeCurrent()——返回的 Scope 若不 close 会破坏线程 OTel 上下文栈，

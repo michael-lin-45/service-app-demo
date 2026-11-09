@@ -1,5 +1,7 @@
 package com.mobileagent.app.controller;
 
+import java.util.List;
+
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.infrastructure.SseOutputAdapter;
@@ -272,7 +274,13 @@ class BankControllerObservabilityTest {
                 MediaType.APPLICATION_JSON_VALUE,
                 response);
 
-        verify(metricsRegistry, times(4)).recordCatalogCounter(
+        for (String english : List.of("human agent", "customer service", "human agent and customer service")) {
+            when(domainRouter.route(eq("session-handoff"), eq(english), ArgumentMatchers.<Set<String>>any()))
+                    .thenReturn(new DomainRouter.DomainResult("CHAT", null, "test"));
+            controller.chat("session-handoff", Map.of("message", english), MediaType.APPLICATION_JSON_VALUE, response);
+        }
+
+        verify(metricsRegistry, times(7)).recordCatalogCounter(
                 eq("BUS-001"), eq(1.0), eq("handoff_reason"), eq("keyword"), eq("channel"), eq("app"));
     }
 
@@ -317,5 +325,19 @@ class BankControllerObservabilityTest {
 
         assertThat(output).isInstanceOf(StreamChunk.class);
         assertThat(((StreamChunk) output).getOutcome()).isEqualTo("error");
+    }
+
+    @Test
+    void forcedErrorUsesExplicitEnglishLocaleWithoutChangingErrorSemantics() {
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "forceErrorToken", "__locale_error__");
+        when(sseAdapter.toJson(any())).thenAnswer(invocation -> {
+            Flux<StreamChunk> pipeline = invocation.getArgument(0);
+            return pipeline.filter(StreamChunk::isTerminal).last().map(StreamChunk::toWorkflowOutput).block();
+        });
+        Object output = controller.chat("session-en-error",
+                Map.of("message", "__locale_error__", "locale", "en-US"),
+                MediaType.APPLICATION_JSON_VALUE, "zh-CN", new MockHttpServletResponse());
+        assertThat(output.toString()).contains("Chat is temporarily unavailable").doesNotContain("聊天服务");
+        verifyNoInteractions(domainRouter);
     }
 }

@@ -123,6 +123,21 @@ public class RedisSessionStateStore implements SessionStateStore {
     }
 
     @Override
+    public String getPreferredLocale(String sessionId) {
+        SessionState state = getOrCreate(sessionId);
+        return state == null ? null : state.getPreferredLocale();
+    }
+
+    @Override
+    public void setPreferredLocale(String sessionId, String locale) {
+        SessionState state = getOrCreate(sessionId);
+        state.setPreferredLocale(locale);
+        state.setLastActiveTime(System.currentTimeMillis());
+        localCache.put(sessionId, state);
+        persistToRedis(sessionId, state);
+    }
+
+    @Override
     public void clearLastDomain(String sessionId) {
         SessionState state = getOrCreate(sessionId);
         state.setLastDomain(null);

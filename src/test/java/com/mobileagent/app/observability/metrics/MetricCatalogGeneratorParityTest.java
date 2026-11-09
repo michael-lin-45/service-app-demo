@@ -17,7 +17,7 @@ class MetricCatalogGeneratorParityTest {
                 Path.of("src/main/resources/observability/metric-catalog-v1.yaml"),
                 StandardCharsets.UTF_8);
 
-        assertThat(yaml).contains("catalog_version: \"2026-09-14.4\"");
+        assertThat(yaml).contains("catalog_version: \"2026-10-31.1\"");
         assertThat(metricBlock(yaml, "RUN-024"))
                 .contains("implementation_method: \"Prometheus recording rule派生\"")
                 .contains("evidence_type: \"PROMETHEUS_RULE\"")
@@ -41,24 +41,28 @@ class MetricCatalogGeneratorParityTest {
     @Test
     void checkedInYamlMustExactlyMatchTheDeterministicWorkbookGenerator() throws Exception {
         Path temporaryDirectory = Files.createTempDirectory(
-                Path.of("target"), "metric-catalog-parity-");
+                Files.createDirectories(Path.of("tmp", "test")), "metric-catalog-parity-");
         String executableName = System.getProperty("os.name").toLowerCase().contains("win") ? "java.exe" : "java";
         Path java = Path.of(System.getProperty("java.home"), "bin", executableName);
         Path generated = temporaryDirectory.resolve("metric-catalog-v1.yaml");
 
         try {
-            Process process = new ProcessBuilder(
+            ProcessBuilder builder = new ProcessBuilder(
                     java.toString(),
                     "-Dfile.encoding=UTF-8",
                     "tools/observability/MetricCatalogGenerator.java",
                     "docs/specs/AI_Agent可观测指标体系_整合_0830V10_整改版_0910全链路口径同步_公式修复.xlsx",
                     generated.toString())
-                    .redirectErrorStream(true)
-                    .start();
+                    .redirectErrorStream(true);
+            Path uiRepository = UiSourceRepository.root();
+            if (uiRepository != null) {
+                builder.environment().put("BANK_UI_REPO", uiRepository.toString());
+            }
+            Process process = builder.start();
 
             // JVM 冷启动 + Apache POI 解析 Excel + YAML 序列化在 Windows 上需要 30-40s；
-            // 60s 上界足够覆盖慢机器，仍能捕获死锁。
-            boolean finished = process.waitFor(60, TimeUnit.SECONDS);
+            // 本机实测子进程 29-63s，等待上限按实测留余量。
+            boolean finished = process.waitFor(120, TimeUnit.SECONDS);
             String output;
             try (var stream = process.getInputStream()) {
                 output = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
@@ -70,7 +74,9 @@ class MetricCatalogGeneratorParityTest {
             assertThat(finished).as(output).isTrue();
             assertThat(process.exitValue()).as(output).isZero();
             assertThat(Files.readString(generated, StandardCharsets.UTF_8))
-                    .isEqualTo(Files.readString(
+                    // Git may check out CRLF on Windows; compare every YAML character
+                    // while treating only platform line endings as equivalent.
+                    .isEqualToNormalizingNewlines(Files.readString(
                             Path.of("src/main/resources/observability/metric-catalog-v1.yaml"),
                             StandardCharsets.UTF_8));
         } finally {

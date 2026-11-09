@@ -2,6 +2,7 @@ package com.mobileagent.app.router.registry;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.mobileagent.app.data.SubGraphProperties;
+import com.mobileagent.app.i18n.IntentCatalogText;
 import jakarta.annotation.PostConstruct;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -208,6 +209,10 @@ public class SubGraphRegistry {
      * 格式: - TRANSFER [OPERATION]: 资金转账操作，将钱转给他人或理财产品等
      */
     public String getDomainIntentScopeDescription(List<String> domainIntentNames) {
+        return getDomainIntentScopeDescription(domainIntentNames, false);
+    }
+
+    public String getDomainIntentScopeDescription(List<String> domainIntentNames, boolean english) {
         StringBuilder sb = new StringBuilder();
         for (String intentName : domainIntentNames) {
             IntentConfig config = registry.get(intentName);
@@ -217,7 +222,9 @@ public class SubGraphRegistry {
                     sb.append(" [").append(config.getIntentType()).append("]");
                 }
                 if (config.getScope() != null) {
-                    sb.append(": ").append(config.getScope());
+                    sb.append(": ").append(english
+                        ? IntentCatalogText.scope(config.getName(), config.getScope())
+                        : config.getScope());
                 }
                 sb.append("\n");
             }
@@ -284,8 +291,15 @@ public class SubGraphRegistry {
         if (containsAny(text, "理财解读")) {
             return "WEALTH_INTERPRET";
         }
-        if (text.contains("理财产品") && !text.contains("买")) {
-            return "WEALTH_INTERPRET";
+        // 确定性补偿：对比类任务缺产品参数时也应进入 WEALTH_PORTFOLIO_COMPARE 由业务层追问，
+        // 不能因槽位为空而回落 CHAT/UNKNOWN。条件=对比词 + 产品对象；排除=板块/大盘/行业/市场级比较
+        // （那类属于通用知识/市场分析，仍交 L0）。优先级在购买/转账/账单/解读之后、泛“理财”之前。
+        boolean compareSignal = containsAny(text, "对比", "比较", "compare", "comparison");
+        boolean productObject = containsAny(text, "理财", "产品", "基金", "两只", "两个",
+                "fund", "product", "these", "those", "two");
+        boolean marketLevel = containsAny(text, "板块", "大盘", "行业", "市场", "收益最高", "sector", "market");
+        if (compareSignal && productObject && !marketLevel) {
+            return "WEALTH_PORTFOLIO_COMPARE";
         }
         if (text.contains("理财")) {
             return "WEALTH";
@@ -304,8 +318,27 @@ public class SubGraphRegistry {
 
     /** 生成LLM可理解的意图列表描述(含组信息) */
     public String getIntentListDescription() {
+        return getIntentListDescription(false);
+    }
+
+    /**
+     * 意图目录描述。中文分支保持原样；英文分支只本地化描述/范围文案与标签，
+     * 意图名、参数键、组 ID、前置关系等机器标识不变（F17）。
+     */
+    public String getIntentListDescription(boolean english) {
         StringBuilder sb = new StringBuilder();
         for (IntentConfig config : registry.values()) {
+            if (english) {
+                sb.append("- ").append(config.getName())
+                  .append(": ").append(IntentCatalogText.description(config.getName(), config.getDescription()))
+                  .append(" (parameters: ").append(config.getParamSchema()).append(")");
+                if (config.getScope() != null && !config.getScope().isEmpty()) {
+                    sb.append(" [scope: ")
+                      .append(IntentCatalogText.scope(config.getName(), config.getScope())).append("]");
+                }
+                sb.append("\n");
+                continue;
+            }
             sb.append("- ").append(config.getName())
               .append(": ").append(config.getDescription())
               .append(" (参数: ").append(config.getParamSchema()).append(")");
@@ -315,10 +348,15 @@ public class SubGraphRegistry {
             sb.append("\n");
         }
         if (!groups.isEmpty()) {
-            sb.append("\n意图组(用户输入模糊时可能匹配到组级别,需要消歧):\n");
+            sb.append(english
+                ? "\nIntent groups (match at group level when the input is ambiguous; disambiguate):\n"
+                : "\n意图组(用户输入模糊时可能匹配到组级别,需要消歧):\n");
             for (IntentGroup group : groups.values()) {
+                String displayName = english
+                    ? IntentCatalogText.groupDisplayName(group.getGroupId(), group.getDisplayName())
+                    : group.getDisplayName();
                 sb.append("- ").append(group.getGroupId())
-                  .append(" (").append(group.getDisplayName()).append(")")
+                  .append(" (").append(displayName).append(")")
                   .append(" → ").append(String.join(" / ", group.getIntentNames()))
                   .append("\n");
             }

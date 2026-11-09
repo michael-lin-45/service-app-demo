@@ -70,6 +70,12 @@ public interface SessionStateStore {
     /** 清除会话所有状态 */
     void clearSession(String sessionId);
 
+    /** 读取会话后续缺省语言；没有偏好时返回 null。 */
+    String getPreferredLocale(String sessionId);
+
+    /** 保存会话后续缺省语言。 */
+    void setPreferredLocale(String sessionId, String locale);
+
     // ==================== ORCH_STATUS（从图 CheckpointSaver 读） ====================
 
     /**

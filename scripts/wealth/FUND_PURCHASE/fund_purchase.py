@@ -69,7 +69,19 @@ def _normalize_fund_query(query: str) -> list[str]:
 
 
 def resolve_fund(args):
-    """解析基金产品——名称/代码 → 详情"""
+    """解析基金产品——名称/代码 → 详情。显式 fund code 只做精确匹配。"""
+    explicit_code = (args.fund_code or "").strip()
+    if explicit_code:
+        with get_db() as conn:
+            rows = conn.execute("""
+                SELECT fund_code, fund_name, fund_short_name, fund_type, risk_level,
+                       is_on_sale, min_amount, fee_rate, nav
+                FROM fund_product
+                WHERE fund_code = ?
+            """, (explicit_code,)).fetchall()
+        _emit_fund_rows(rows)
+        return
+
     query = (args.fund_name or "").strip()
     if not query:
         output_error("MISSING_PARAM", "请提供基金名称或代码")
@@ -89,6 +101,10 @@ def resolve_fund(args):
             if rows:
                 break
 
+    _emit_fund_rows(rows)
+
+
+def _emit_fund_rows(rows):
     if not rows:
         output({"matches": 0, "candidates": []},
                {"fundPurchase.resolveMatches": 0})

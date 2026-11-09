@@ -33,6 +33,26 @@ public class RiskAssessmentSubgraphBuilder {
     public static final String Q3_EXP    = "请问您的投资经验如何？（丰富 / 3年以上 / 1-3年 / 有限 / 无）";
     public static final String Q4_LOSS   = "请问您的亏损承受能力如何？（能接受大幅亏损 / 能接受moderate / 不能接受亏损）";
 
+    /** 同序英文问卷文案（仅在 en-* locale 使用，中文常量保持不变）。 */
+    public static final String Q1_AGE_EN    = "What is your age range? (under 30 / 30-45 / 45-60 / over 60)";
+    public static final String Q2_INCOME_EN = "How stable is your income? (stable / average / unstable)";
+    public static final String Q3_EXP_EN    = "What is your investment experience? (extensive / 3+ years / 1-3 years / limited / none)";
+    public static final String Q4_LOSS_EN   = "How much loss can you tolerate? (large losses acceptable / moderate losses acceptable / no loss acceptable)";
+
+    /** 中文问卷常量按 locale 投影；未知文本原样返回（不猜测内容）。 */
+    public static String localizeQuestion(String zhQuestion, String locale) {
+        if (!com.mobileagent.app.i18n.AppLocale.isEnglish(locale) || zhQuestion == null) {
+            return zhQuestion;
+        }
+        return switch (zhQuestion) {
+            case Q1_AGE -> Q1_AGE_EN;
+            case Q2_INCOME -> Q2_INCOME_EN;
+            case Q3_EXP -> Q3_EXP_EN;
+            case Q4_LOSS -> Q4_LOSS_EN;
+            default -> zhQuestion;
+        };
+    }
+
     /** risk.* state key 常量 */
     public static final String KEY_AGE_RANGE      = "risk.ageRange";
     public static final String KEY_INCOME         = "risk.incomeStability";
@@ -58,8 +78,9 @@ public class RiskAssessmentSubgraphBuilder {
         if (userInput != null && !userInput.isEmpty()) {
             result.put(riskKey, userInput);
         }
-        // 始终设置 _question：有下一问就设为下一问文本，没有就清空
-        result.put("_question", nextQuestion != null ? nextQuestion : "");
+        // 始终设置 _question：有下一问就按 locale 设为下一问文本，没有就清空
+        result.put("_question", nextQuestion != null
+                ? localizeQuestion(nextQuestion, localeOf(state)) : "");
         return result;
     }
 
@@ -109,12 +130,17 @@ public class RiskAssessmentSubgraphBuilder {
         String userInput = getLatestInput(state);
         Map<String, Object> result = new HashMap<>();
         if (userInput != null && !userInput.isEmpty()) {
-            result.put("_question", Q1_AGE);
+            result.put("_question", localizeQuestion(Q1_AGE, localeOf(state)));
         }
         return result;
     }
 
     // ==================== 辅助方法 ====================
+
+    private static String localeOf(OverAllState state) {
+        Object value = state.value("turn.locale").orElse(null);
+        return value == null ? null : value.toString();
+    }
 
     private static String getLatestInput(OverAllState state) {
         Object input = state.value("_latestUserInput").orElse(null);

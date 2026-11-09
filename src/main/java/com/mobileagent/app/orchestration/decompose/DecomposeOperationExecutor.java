@@ -13,6 +13,7 @@ import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepType;
 import com.mobileagent.app.orchestration.model.StepIdGenerator;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
+import com.mobileagent.app.orchestration.model.StepResumeBindingHelper;
 import com.mobileagent.app.orchestration.model.StepThreadMapHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -529,11 +530,13 @@ public class DecomposeOperationExecutor {
         Set<String> cancelledStepIds = new LinkedHashSet<>();
         for (OrchestrationStep s : StepFinder.filterByStatus(stepsMutable, StepStatus.CANCELLED)) {
             cancelledStepIds.add(s.getStepId());
+            s.setL2ThreadId(null);
         }
         if (StepThreadMapHelper.removeAll(updateData, context.getExistingStepThreadMap(), cancelledStepIds)) {
             log.info("[DecomposeOperationExecutor] Cleaned {} cancelled stepIds from L2_STEP_THREAD_MAP",
                 cancelledStepIds.size());
         }
+        StepResumeBindingHelper.removeAll(updateData, StepResumeBindingHelper.get(updateData), cancelledStepIds);
 
         return updateData;
     }

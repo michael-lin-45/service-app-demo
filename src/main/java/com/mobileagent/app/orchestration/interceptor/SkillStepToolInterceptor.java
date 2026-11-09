@@ -35,6 +35,19 @@ public class SkillStepToolInterceptor extends ToolInterceptor {
 
     private final StepTypeResolver stepTypeResolver;
 
+    /** 工具被拦截时的返回文案：中文原文逐字保留，英文按请求级 locale 选择（F18）。 */
+    static final String INTERRUPTED_BLOCKED_ZH =
+        "当前步骤已在等待用户回答，ask_user 已被禁用。不要再调用 ask_user，直接输出当前分析结果即可。";
+    static final String INTERRUPTED_BLOCKED_EN =
+        "The current step is already waiting for the user's answer; ask_user is disabled. "
+            + "Do not call ask_user again — output the current analysis result directly.";
+    static final String NON_SKILL_BLOCKED_ZH =
+        "当前步骤不是 SKILL 类型，ask_user 不可用。L2 步骤使用子图内部的问答机制，不要调用 ask_user。请使用对应的功能工具完成任务。";
+    static final String NON_SKILL_BLOCKED_EN =
+        "The current step is not a SKILL step, so ask_user is unavailable. "
+            + "L2 steps use the sub-graph's own question flow; do not call ask_user. "
+            + "Use the corresponding feature tool to complete the task.";
+
     public SkillStepToolInterceptor(StepTypeResolver stepTypeResolver) {
         this.stepTypeResolver = stepTypeResolver;
     }
@@ -70,7 +83,7 @@ public class SkillStepToolInterceptor extends ToolInterceptor {
                 return ToolCallResponse.error(
                     request.getToolCallId(),
                     toolName,
-                    "当前步骤已在等待用户回答，ask_user 已被禁用。不要再调用 ask_user，直接输出当前分析结果即可。"
+                    blockMessage(INTERRUPTED_BLOCKED_ZH, INTERRUPTED_BLOCKED_EN)
                 );
             }
 
@@ -79,7 +92,7 @@ public class SkillStepToolInterceptor extends ToolInterceptor {
                 return ToolCallResponse.error(
                     request.getToolCallId(),
                     toolName,
-                    "当前步骤不是 SKILL 类型，ask_user 不可用。L2 步骤使用子图内部的问答机制，不要调用 ask_user。请使用对应的功能工具完成任务。"
+                    blockMessage(NON_SKILL_BLOCKED_ZH, NON_SKILL_BLOCKED_EN)
                 );
             }
 
@@ -89,6 +102,14 @@ public class SkillStepToolInterceptor extends ToolInterceptor {
 
         // 非 ask_user 工具 → 不拦截，直接放行
         return handler.call(request);
+    }
+
+    /**
+     * 按请求级 locale 选择工具返回文案；中文原文保留为 zh 分支（F18）。
+     */
+    static String blockMessage(String chinese, String english) {
+        return com.mobileagent.app.i18n.AppLocale.isEnglish(
+            com.mobileagent.app.i18n.TurnContext.locale()) ? english : chinese;
     }
 
     /**

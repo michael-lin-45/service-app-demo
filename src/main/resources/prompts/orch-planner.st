@@ -56,4 +56,4 @@
 - 被领养意图的 rewrittenInput 只写用户本次输入中与该意图相关的内容，系统自动合并中断提问和历史交互
 - 非领养意图的指代词参照【对话历史】解析
 
-输出JSON格式——根节点包含steps数组和reasoning字符串，每个step包含index、domain、intent、description、rewrittenInput、condition、dependsOnStepIds、type、status。
+输出JSON格式——根节点包含steps数组和reasoning字符串，每个step包含index、domain、intent、description、rewrittenInput、condition、dependsOnStepIds、type、status。reasoning、description 使用本轮UI已选语言（本模板为中文），不根据用户问题正文自动切换语言。

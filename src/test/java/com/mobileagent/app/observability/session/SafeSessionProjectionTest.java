@@ -9,43 +9,51 @@ import org.junit.jupiter.api.Test;
  * SafeSessionProjection 投影字段契约测试。
  *
  * <p>0914 回归：观测后端 {@code SessionEventIngestService.validateCurrentContract} 对
- * safe_projection 中长度 &gt; 512 的字符串返回 {@code SAFE_PROJECTION_VALUE_TOO_LONG}，
+ * safe_projection 中长度 &gt; 8192 的字符串返回 {@code SAFE_PROJECTION_VALUE_TOO_LONG}，
  * 事件被判永久失败（HTTP 400 → outbox DEAD、不重试），整轮会话在观测平台消失。
- * 原实现 {@code substring(0, 512) + "…"} 产出 513 字符，正好触发该拒绝。
+ * 上限已由 512 提升到 8192；截断实现仍须保证总长度不超过该上限（含省略号）。
  */
 class SafeSessionProjectionTest {
 
     @Test
-    @DisplayName("超长文本被截断后总长度必须 <= 512（含省略号）")
+    @DisplayName("超长文本被截断后总长度必须 <= 8192（含省略号）")
     void truncatesWithinBackendLimit() {
-        String long1k = "回".repeat(1000);
+        String long1k = "回".repeat(9000);
         String result = SafeSessionProjection.sanitize(long1k);
 
         assertThat(result.length())
-                .as("投影字段长度不得超过观测后端 512 上限")
+                .as("投影字段长度不得超过观测后端 8192 上限")
                 .isLessThanOrEqualTo(SafeSessionProjection.MAX_LENGTH);
         assertThat(result.length()).isEqualTo(SafeSessionProjection.MAX_LENGTH);
         assertThat(result).endsWith("…");
     }
 
     @Test
-    @DisplayName("刚好 513 字符的输入是原缺陷的触发点，必须被收敛到 512")
+    @DisplayName("刚好 8193 字符的输入必须被收敛到 8192")
     void truncatesExactOffByOneCase() {
-        String input = "a".repeat(513);
+        String input = "a".repeat(8193);
         String result = SafeSessionProjection.sanitize(input);
 
-        assertThat(result.length()).isEqualTo(512);
-        assertThat(result).isEqualTo("a".repeat(511) + "…");
+        assertThat(result.length()).isEqualTo(8192);
+        assertThat(result).isEqualTo("a".repeat(8191) + "…");
     }
 
     @Test
-    @DisplayName("恰好 512 字符不截断、不加省略号")
+    @DisplayName("恰好 8192 字符不截断、不加省略号")
     void keepsExactlyAtLimit() {
-        String input = "b".repeat(512);
+        String input = "b".repeat(8192);
         String result = SafeSessionProjection.sanitize(input);
 
         assertThat(result).isEqualTo(input);
         assertThat(result).doesNotEndWith("…");
+    }
+
+    @Test
+    @DisplayName("512 字符的长回复不再被截断，保留业务事实")
+    void keepsReplyAboveOldLimit() {
+        String input = "c".repeat(600);
+
+        assertThat(SafeSessionProjection.sanitize(input)).isEqualTo(input);
     }
 
     @Test

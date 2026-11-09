@@ -62,6 +62,9 @@ public class BankController {
     @org.springframework.beans.factory.annotation.Value("${observability.e2e.force-error-token:}")
     private String forceErrorToken = "";
 
+    @org.springframework.beans.factory.annotation.Value("${orchestration.global.timeout-seconds:300}")
+    private int turnTimeoutSeconds = 300;
+
     private final DomainRouter domainRouter;
     private final DomainServiceRegistry domainServiceRegistry;
     private final MemorySessionStateStoreAdapter globalSessionStore;
@@ -90,17 +93,36 @@ public class BankController {
         this.turnLifecycleMetrics = turnLifecycleMetrics;
     }
 
+    public Object chat(String sessionId, Map<String, String> req, String accept, HttpServletResponse response) {
+        return chat(sessionId, new java.util.LinkedHashMap<String, Object>(req), accept, null, response);
+    }
+
     @PostMapping(value = "/chat", produces = {
             MediaType.TEXT_EVENT_STREAM_VALUE,
             MediaType.APPLICATION_JSON_VALUE
     })
     public Object chat(@RequestParam String sessionId,
-                       @RequestBody Map<String, String> req,
+                       @RequestBody Map<String, Object> req,
                        @RequestHeader(value = "Accept", defaultValue = MediaType.APPLICATION_JSON_VALUE) String accept,
+                       @RequestHeader(value = "Accept-Language", required = false) String acceptLanguage,
                        HttpServletResponse response) {
-        String userInput = req.get("message");
-        String userId = firstNonBlank(req.get("userId"), req.get("user_id"));
-        String clientTurnId = firstNonBlank(req.get("turnId"), req.get("turn_id"));
+        String userInput = field(req, "message");
+        String userId = firstNonBlank(field(req, "userId"), field(req, "user_id"));
+        String clientTurnId = firstNonBlank(field(req, "turnId"), field(req, "turn_id"));
+        String turnLocale = com.mobileagent.app.i18n.LocaleResolver.resolve(
+                field(req, "locale"),
+                globalSessionStore.getPreferredLocale(sessionId),
+                acceptLanguage);
+        if (com.mobileagent.app.i18n.AppLocale.canonicalize(field(req, "locale")) != null) {
+            globalSessionStore.setPreferredLocale(sessionId, turnLocale);
+        }
+        String productCode = firstNonBlank(field(req, "code"), null);
+        java.util.List<String> productCodes = productCodesOf(req);
+        String attemptId = java.util.UUID.randomUUID().toString();
+        String turnId = clientTurnId != null ? clientTurnId : attemptId;
+        String requestTraceId = getCurrentTraceId();
+        com.mobileagent.app.i18n.TurnContext.Frozen frozen =
+                new com.mobileagent.app.i18n.TurnContext.Frozen(attemptId, turnLocale, productCode, productCodes);
         bindSpanIdentity(sessionId, userId);
         log.info("[BankController] Chat request accepted: inputChars={}",
                 userInput == null ? 0 : userInput.length());
@@ -129,17 +151,20 @@ public class BankController {
         if (isForceErrorTurn(userInput)) {
             pipeline = turnLifecycleMetrics.instrument(
                     sessionId,
-                    Flux.just(StreamChunk.error("聊天服务暂时不可用，请稍后重试")
+                    Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.chat.unavailable", turnLocale))
                             .withOutcome("error", "UPSTREAM_ERROR")),
                     transport);
         } else {
-            pipeline = AgentSpanScope.wrapL0(sessionId, userId, userInput,
+            pipeline = AgentSpanScope.wrapL0(sessionId, userId, userInput, frozen,
                     () -> turnLifecycleMetrics.instrument(
                     sessionId,
-                    buildChatPipeline(sessionId, userInput, userId, clientTurnId),
+                    Flux.defer(() -> buildChatPipeline(sessionId, userInput, userId, turnId,
+                            attemptId, requestTraceId)),
                             transport))
                     .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
         }
+
+        pipeline = pipeline.doOnCancel(frozen.cancellation()::cancel);
 
         if (accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE)) {
             return sseAdapter.toSse(pipeline, response);
@@ -170,7 +195,9 @@ public class BankController {
     // ==================== 管道构建 ====================
 
     private Flux<StreamChunk> buildChatPipeline(
-            String sessionId, String userInput, String userId, String clientTurnId) {
+            String sessionId, String userInput, String userId, String turnId,
+            String attemptId, String requestTraceId) {
+        String attemptTraceId = requestTraceId.isBlank() ? getCurrentTraceId() : requestTraceId;
         long pipelineStartMs = System.currentTimeMillis();
         Set<String> excludedDomains = new HashSet<>();
         AtomicInteger rerouteCount = new AtomicInteger(0);
@@ -190,7 +217,28 @@ public class BankController {
             globalSessionStore.addUserMessage(sessionId, userInput);
         }
 
-        return dispatchWithReroute(sessionId, userInput, userId, excludedDomains, rerouteCount, currentDomainRef)
+        var frozen = com.mobileagent.app.i18n.TurnContext.boundExecution();
+        String locale = frozen == null ? com.mobileagent.app.i18n.AppLocale.ZH : frozen.locale();
+        return com.mobileagent.app.execution.TurnDeadline.apply(
+                    Flux.defer(() -> dispatchWithReroute(sessionId, userInput, userId, excludedDomains, rerouteCount, currentDomainRef)),
+                    frozen, java.time.Duration.ofSeconds(turnTimeoutSeconds))
+                .onErrorResume(failure -> {
+                    var abort = com.mobileagent.app.execution.TurnAbortException.find(failure);
+                    var reason = frozen != null && frozen.cancellation().reason() != null
+                            ? frozen.cancellation().reason() : (abort == null ? null : abort.reason());
+                    if (reason == com.mobileagent.app.execution.CancellationToken.Reason.TIMEOUT) {
+                        return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.chat.timeout", locale))
+                                .withOutcome("error", "TIMEOUT"));
+                    }
+                    if (reason == com.mobileagent.app.execution.CancellationToken.Reason.FAILURE) {
+                        return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.chat.unavailable", locale))
+                                .withOutcome("error", "UPSTREAM_ERROR"));
+                    }
+                    com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(failure);
+                    if (frozen != null) frozen.cancellation().abort(com.mobileagent.app.execution.CancellationToken.Reason.FAILURE);
+                    return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.chat.unavailable", locale))
+                            .withOutcome("error", "UPSTREAM_ERROR"));
+                })
                 .doOnNext(accumulator::onChunk)
                 .doOnNext(chunk -> {
                     if (chunk.isTerminal() && chunk.getOutcome() != null) {
@@ -218,6 +266,13 @@ public class BankController {
                                 ? "cancelled"
                                 : (businessSuccess ? "completed" : "error");
                     }
+                    // INTERRUPTED / DISAMBIGUATION 的提问只存在于终结 chunk，累积器仅拿到正文；
+                    // 上报会话时把提问补回（仅影响会话上报内容，不改变 SSE 输出）。
+                    String terminalQuestion = accumulator.getTerminalQuestion();
+                    if (pending && terminalQuestion != null && !terminalQuestion.isBlank()
+                            && reply != null && !reply.contains(terminalQuestion)) {
+                        reply = reply.isBlank() ? terminalQuestion : reply + "\n\n" + terminalQuestion;
+                    }
                     sessionBridge.reportSession(
                             sessionId,
                             userInput,
@@ -227,12 +282,13 @@ public class BankController {
                             0.0,
                             System.currentTimeMillis() - pipelineStartMs,
                             0,
-                            getCurrentTraceId(),
+                            attemptTraceId,
                             reportStatus,
                             rerouteCount.get() > 0,
                             userInput,
                             userId,
-                            clientTurnId);
+                            turnId,
+                            attemptId);
                     if (signal == reactor.core.publisher.SignalType.CANCEL) {
                         observabilityMetrics.recordSessionAbandoned();
                         return;
@@ -395,6 +451,39 @@ public class BankController {
         return null;
     }
 
+    /** 读取请求体里的标量字段；数组/对象不入 String。 */
+    private static String field(Map<String, Object> req, String key) {
+        Object value = req.get(key);
+        return value instanceof String s ? s : null;
+    }
+
+    /**
+     * 结构化产品代码列表契约：优先读数组 {@code productCodes}，兼容单值 {@code productCode}。
+     * 代码不参与翻译，只作为产品身份。
+     */
+    private static java.util.List<String> productCodesOf(Map<String, Object> req) {
+        java.util.List<String> codes = new java.util.ArrayList<>();
+        Object raw = req.get("productCodes");
+        if (raw instanceof java.util.Collection<?> collection) {
+            for (Object item : collection) {
+                if (item instanceof String s && !s.isBlank()) {
+                    codes.add(s.trim());
+                }
+            }
+        } else if (raw instanceof String s && !s.isBlank()) {
+            for (String part : s.split(",")) {
+                if (!part.isBlank()) {
+                    codes.add(part.trim());
+                }
+            }
+        }
+        String single = firstNonBlank(field(req, "productCode"), field(req, "code"));
+        if (codes.isEmpty() && single != null) {
+            codes.add(single);
+        }
+        return codes;
+    }
+
     /** Get the current trace id without exposing prompt/response content. */
     private String getCurrentTraceId() {
         Span span = Span.current();
@@ -447,8 +536,9 @@ public class BankController {
         private final AtomicReference<String> domainRef;
         private final boolean advisorMode;
         private final StringBuilder accumulator = new StringBuilder();
-        private String lastTerminalReply;
+        private final StringBuilder completedReply = new StringBuilder();
         private ChunkType lastTerminalType;
+        private String terminalQuestion;
 
         public AssistantAccumulator(String sessionId, MemorySessionStateStoreAdapter sessionStore,
                                      AtomicReference<String> domainRef, boolean advisorMode) {
@@ -462,31 +552,44 @@ public class BankController {
             if (chunk.getType() == ChunkType.CHUNK) {
                 accumulator.append(chunk.getContent());
             }
-            if (chunk.isTerminal() && chunk.getType() != ChunkType.REROUTE) {
+            if (chunk.isTerminal() && chunk.getType() != ChunkType.REROUTE
+                    && chunk.getType() != ChunkType.THINK) {
                 lastTerminalType = chunk.getType();
-                String fullReply = accumulator.length() > 0
+                // INTERRUPTED / DISAMBIGUATION 的提问只存在于终结 chunk 的 question 字段，
+                // 流式 Graph 不写 content，需单独留存供会话上报使用。
+                if (chunk.getQuestion() != null && !chunk.getQuestion().isBlank()) {
+                    terminalQuestion = chunk.getQuestion();
+                }
+                // A COMPLETE with content replaces only the current visible segment.
+                // A content-less COMPLETE seals the streamed segment as displayed.
+                String fullReply = chunk.getType() == ChunkType.COMPLETE && chunk.getContent() != null
+                        ? chunk.getContent()
+                        : accumulator.length() > 0
                         ? accumulator.toString()
                         : chunk.getReplyContent();
                 if (fullReply != null && !fullReply.isEmpty()) {
+                    if (completedReply.length() > 0) completedReply.append("\n\n");
+                    completedReply.append(fullReply);
                     if (!advisorMode) {
                         sessionStore.addAssistantMessage(sessionId, fullReply);
                     }
-                    if (accumulator.length() == 0) {
-                        lastTerminalReply = fullReply;
-                    }
                 }
+                accumulator.setLength(0);
             }
         }
 
         public String getFullReply() {
-            if (accumulator.length() > 0) {
-                return accumulator.toString();
-            }
-            return lastTerminalReply == null ? "" : lastTerminalReply;
+            if (accumulator.length() == 0) return completedReply.toString();
+            if (completedReply.length() == 0) return accumulator.toString();
+            return completedReply + "\n\n" + accumulator;
         }
 
         public ChunkType getLastTerminalType() {
             return lastTerminalType;
+        }
+
+        public String getTerminalQuestion() {
+            return terminalQuestion;
         }
     }
 }

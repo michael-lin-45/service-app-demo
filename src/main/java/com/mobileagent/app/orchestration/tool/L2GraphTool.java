@@ -9,11 +9,13 @@ import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.data.WorkflowOutput;
 import com.mobileagent.app.data.WorkflowStatus;
 import com.mobileagent.app.execution.GraphExecutionEngine;
+import com.mobileagent.app.execution.MissingCheckpointException;
 import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.OrchestrationBusinessResultBridge;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
+import com.mobileagent.app.orchestration.model.StepResumeBindingHelper;
 import com.mobileagent.app.orchestration.model.StepThreadMapHelper;
 import com.mobileagent.app.orchestration.model.StepType;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
@@ -68,7 +70,7 @@ public class L2GraphTool implements StateAwareToolCallback {
     private final String toolDescription;
     private final ToolDefinition toolDefinition;
     private final StepResultSinkRegistry sinkRegistry;
-    /** OrchestrationProperties — reads global.timeoutSeconds for latch.await() timeout */
+    /** OrchestrationProperties — total L2 execution deadline */
     private final OrchestrationProperties orchestrationProperties;
     /** P2 — StepTypeResolver: intent → StepType (L2/SKILL), used to block SKILL steps from calling L2 tools */
     private final StepTypeResolver stepTypeResolver;
@@ -131,100 +133,66 @@ public class L2GraphTool implements StateAwareToolCallback {
             Sinks.Many<StreamChunk> sink = (sinkRegistry != null && traceId != null) ? sinkRegistry.getSink(traceId) : null;
             int timeoutSeconds = orchestrationProperties.getGlobal().getTimeoutSeconds();
 
-            BridgeResult bridgeResult = bridgeFluxToSinkAndBlock(
-                plan.resultFlux, sink, traceId, plan.l2ThreadId, currentStepId, timeoutSeconds, "操作超时，请稍后重试");
-
-            if (bridgeResult.timeout) {
-                // Timeout — cancel L2 subgraph via GES (inject cancelSignal + resume to force clean termination)
-                if (plan.l2ThreadId != null && !plan.l2ThreadId.isEmpty()) {
-                    try {
-                        String cancelIntent = extractDomainFromToolName();
-                        graphExecutionEngine.cancelGraph(l2Graph, cancelIntent, plan.l2ThreadId, "超时取消");
-                        log.info("[L2GraphTool] cancelGraph issued for timed-out L2: threadId={}", plan.l2ThreadId);
-                    } catch (Exception ce) {
-                        log.warn("[L2GraphTool] cancelGraph failed for timed-out L2: threadId={} error={}", plan.l2ThreadId, ce.getMessage());
-                    }
-                }
-                cleanupStateOnTimeout(toolContext, currentStepId);
-                log.info("[L2GraphTool] call() TIMEOUT | tool={} | elapsed={}ms", toolName, System.currentTimeMillis() - startTime);
-                return bridgeResult.timeoutMessage;
-            }
+            WorkflowOutput output = bridgeFluxToSinkAndBlock(plan.resultFlux, sink, traceId, timeoutSeconds);
 
             // 6. Process result (writes to orchestration state)
-            String result = processOutput(bridgeResult.output, toolContext, plan.l2ThreadId, currentStepId);
+            String result = processOutput(output, toolContext, plan.l2ThreadId, currentStepId);
             log.info("[L2GraphTool] call() END | tool={} | elapsed={}ms | resume={} | stepId={}",
                 toolName, System.currentTimeMillis() - startTime, plan.isResume, currentStepId);
             return result;
 
         } catch (Exception e) {
-            log.error("[L2GraphTool] call() FAILED | tool={} | error={}", toolName, e.getMessage(), e);
-            return "工具调用失败: " + e.getMessage();
+            Throwable cause = reactor.core.Exceptions.unwrap(e);
+            boolean resumeIdentityFailure = cause instanceof MissingCheckpointException
+                    || cause instanceof L2ResumeOwnershipException;
+            try {
+                com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
+            } catch (com.mobileagent.app.execution.TurnAbortException aborted) {
+                cleanupStateOnTimeout(toolContext, accessor.readCurrentStepId(toolContext).orElse(null));
+                throw aborted;
+            }
+            // A user/transport cancellation propagates above without changing pending business state.
+            if (resumeIdentityFailure) {
+                // Resume identity/checkpoint verification failed: keep the pending pointer and WAITING
+                // state intact so the owning graph can still resume. Never fake completion.
+                log.error("[L2GraphTool] resume failed without clearing pending: tool={} errorType={} message={}",
+                        toolName, cause.getClass().getSimpleName(), cause.getMessage());
+            } else {
+                cleanupStateOnTimeout(toolContext, accessor.readCurrentStepId(toolContext).orElse(null));
+            }
+            log.warn("[L2GraphTool] call failed: tool={} errorType={}", toolName, cause.getClass().getSimpleName());
+            throw com.mobileagent.app.execution.TurnAbortException.abort(
+                    com.mobileagent.app.i18n.TurnContext.boundExecution(), com.mobileagent.app.execution.CancellationToken.Reason.FAILURE);
         }
     }
 
-    /** Result of bridging a Flux to a Sink with blocking wait. */
-    private static class BridgeResult {
-        final WorkflowOutput output;       // null on timeout
-        final boolean timeout;
-        final String timeoutMessage;       // non-null on timeout
-
-        private BridgeResult(WorkflowOutput output, boolean timeout, String timeoutMessage) {
-            this.output = output;
-            this.timeout = timeout;
-            this.timeoutMessage = timeoutMessage;
-        }
-
-        static BridgeResult success(WorkflowOutput output) {
-            return new BridgeResult(output, false, null);
-        }
-
-        static BridgeResult timeout(String message) {
-            return new BridgeResult(null, true, message);
-        }
-    }
-
-    /**
-     * Bridge Flux to Sink with blocking wait for terminal result.
-     * Handles both streamable (sink != null) and non-streamable (sink == null) paths.
-     * On timeout: disposes subscription, emits timeout chunk to sink, returns BridgeResult.timeout().
-     *
-     * IMPORTANT: Does NOT call cancelGraph on timeout — that is the caller's responsibility
-     * (call() should cancelGraph; executeCancelStep should NOT since it IS the cancel).
-     *
-     * @param resultFlux the Flux from GES.executeGraph/resumeGraph/cancelGraph
-     * @param sink optional SSE sink for streaming chunks (null = non-streamable path)
-     * @param traceId trace ID for logging
-     * @param l2ThreadId L2 thread ID for logging
-     * @param stepId step ID for logging
-     * @param timeoutSeconds timeout in seconds
-     * @param timeoutSinkMessage message to emit to sink on timeout (differs per caller)
-     * @return BridgeResult with output on success, or timeout flag on timeout
-     */
-    /**
-     * Bridge Flux to Sink, waiting for the terminal chunk with a Reactor timeout.
-     * ToolCallback.call() is still synchronous (Spring AI contract); this removes the
-     * CountDownLatch so timeout/cancel cannot leak a parked waiter. Full destream
-     * (Tool → graph node) remains Q-013.
-     */
-    private BridgeResult bridgeFluxToSinkAndBlock(
+    /** One total deadline; mark the turn before cancelling main, then propagate a terminal failure. */
+    private WorkflowOutput bridgeFluxToSinkAndBlock(
             Flux<StreamChunk> resultFlux,
             Sinks.Many<StreamChunk> sink,
             String traceId,
-            String l2ThreadId,
-            String stepId,
-            int timeoutSeconds,
-            String timeoutSinkMessage) {
+            int timeoutSeconds) {
 
         if (sink == null) {
-            log.warn("[L2GraphTool] NO SINK for traceId={} — L2 result will NOT be bridged to SSE! tool={} stepId={}",
-                traceId, toolName, stepId);
+            log.warn("[L2GraphTool] NO SINK for traceId={} — L2 result will NOT be bridged to SSE! tool={}",
+                traceId, toolName);
         }
 
+        var frozen = com.mobileagent.app.i18n.TurnContext.boundExecution();
         AtomicReference<WorkflowOutput> terminalRef = new AtomicReference<>();
         AtomicBoolean streamedText = new AtomicBoolean();
+        StringBuilder displayBody = new StringBuilder();
         try {
-            resultFlux
+            com.mobileagent.app.execution.TurnDeadline.apply(resultFlux, frozen, Duration.ofSeconds(timeoutSeconds))
                 .doOnNext(chunk -> {
+                    com.mobileagent.app.execution.CancellationGuard.check(frozen);
+                    if (chunk.getType() == com.mobileagent.app.data.ChunkType.ERROR) {
+                        throw com.mobileagent.app.execution.TurnAbortException.abort(frozen,
+                                com.mobileagent.app.execution.CancellationToken.Reason.FAILURE);
+                    }
+                    if (chunk.getType() == com.mobileagent.app.data.ChunkType.CHUNK && chunk.getContent() != null) {
+                        displayBody.append(chunk.getContent());
+                    }
                     log.info("[L2GraphTool] Chunk received: tool={} type={} intent={} contentLen={} isTerminal={} replyContentLen={}",
                         toolName, chunk.getType(), chunk.getIntent(),
                         chunk.getContent() != null ? chunk.getContent().length() : 0,
@@ -247,15 +215,25 @@ public class L2GraphTool implements StateAwareToolCallback {
                         }
                     }
                 })
-                .blockLast(Duration.ofSeconds(timeoutSeconds));
-            return BridgeResult.success(terminalRef.get());
-        } catch (Exception e) {
-            log.error("[L2GraphTool] TIMEOUT or error after {}s: tool={} stepId={} threadId={} errorType={}",
-                timeoutSeconds, toolName, stepId, l2ThreadId, e.getClass().getSimpleName());
-            if (sink != null) {
-                sink.tryEmitNext(StreamChunk.complete(toolName.toUpperCase(), timeoutSinkMessage));
+                .blockLast();
+            com.mobileagent.app.execution.CancellationGuard.check(frozen);
+            WorkflowOutput terminal = terminalRef.get();
+            // Streaming COMPLETE legitimately omits content. Preserve the actual customer body for
+            // step results/summary; THINK and interrupted drafts must never become completed output.
+            if (terminal != null && terminal.getStatus() == WorkflowStatus.COMPLETED
+                    && (terminal.getContent() == null || terminal.getContent().isBlank())
+                    && !displayBody.isEmpty()) {
+                terminal.setContent(displayBody.toString());
             }
-            return BridgeResult.timeout(timeoutSinkMessage);
+            return terminal;
+        } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
+            Throwable cause = reactor.core.Exceptions.unwrap(e);
+            if (cause instanceof MissingCheckpointException missing) throw missing;
+            if (cause instanceof L2ResumeOwnershipException ownership) throw ownership;
+            log.warn("[L2GraphTool] bridge failed: tool={} errorType={}", toolName, cause.getClass().getSimpleName());
+            throw com.mobileagent.app.execution.TurnAbortException.abort(frozen,
+                    com.mobileagent.app.execution.CancellationToken.Reason.FAILURE);
         }
     }
 
@@ -276,8 +254,8 @@ public class L2GraphTool implements StateAwareToolCallback {
      * Determine whether to resume an existing L2 subgraph or start a new one.
      * Uses {@link #resolveL2ThreadId} for dual-source threadId resolution.
      *
-     * <p>Side effects: calls clearPendingInExtraState for resume path (removes stale threadId before resumeGraph).
-     * Calls GES.executeGraph or GES.resumeGraph (starts graph execution).
+     * <p>Side effects: calls GES.executeGraph or GES.resumeGraph (starts graph execution).
+     * Pending state is never cleared here; processOutput removes it only after a known outcome.
      *
      * @param toolContext current tool context
      * @param currentStepId current step ID
@@ -287,14 +265,21 @@ public class L2GraphTool implements StateAwareToolCallback {
      */
     private L2ExecutionPlan determineResumeOrNew(ToolContext toolContext, String currentStepId,
                                                   String actualInput, String traceId) {
-        // Dual-source l2ThreadId resolution via canonical method
-        String pendingL2ThreadId = resolveL2ThreadId(toolContext, currentStepId);
+        PendingResume pending = resolvePendingResume(toolContext, currentStepId);
+        String pendingL2ThreadId = pending.threadId();
 
         boolean isResume = pendingL2ThreadId != null && !pendingL2ThreadId.isEmpty();
         String l2ThreadId;
         Flux<StreamChunk> resultFlux;
 
         if (isResume) {
+            if (pending.owner() != null && !pending.owner().equals(toolName)) {
+                // A checkpoint owned by another tool graph must never be resumed through this graph.
+                // Reject before touching pending state or executing anything.
+                log.error("[L2GraphTool] RESUME REJECTED: owner={} caller={} stepId={} threadId={}",
+                        pending.owner(), toolName, currentStepId, pendingL2ThreadId);
+                throw new L2ResumeOwnershipException(currentStepId, pending.owner(), toolName, pendingL2ThreadId);
+            }
             l2ThreadId = pendingL2ThreadId;
             // Resume: use the user's direct answer (step.rewrittenInput) instead of actualInput.
             //
@@ -310,10 +295,10 @@ public class L2GraphTool implements StateAwareToolCallback {
             // 只需要用户的回答，不需要 ReactAgent 再加上下文。
             String userAnswer = accessor.readStepRewrittenInput(toolContext, currentStepId).orElse(null);
             String resumeInput = (userAnswer != null && !userAnswer.isEmpty()) ? userAnswer : actualInput;
-            log.info("[L2GraphTool] RESUMING via GES | tool={} | stepId={} | threadId={} | inputChars={} | source={}",
-                toolName, currentStepId, l2ThreadId, resumeInput == null ? 0 : resumeInput.length(),
+            log.info("[L2GraphTool] RESUMING via GES | tool={} | stepId={} | threadId={} | owner={} | inputChars={} | source={}",
+                toolName, currentStepId, l2ThreadId, pending.owner(), resumeInput == null ? 0 : resumeInput.length(),
                 (userAnswer != null && !userAnswer.isEmpty()) ? "stepRewrittenInput" : "actualInput(fallback)");
-            clearPendingInExtraState(toolContext, currentStepId);
+            // Pending is cleared only after the outcome is known (processOutput INTERRUPTED/COMPLETED).
             resultFlux = graphExecutionEngine.resumeGraph(l2Graph, toolName.toUpperCase(), resumeInput, l2ThreadId);
         } else {
             l2ThreadId = traceId + "-" + toolName + "-" + (currentStepId != null ? currentStepId : "anon")
@@ -329,6 +314,39 @@ public class L2GraphTool implements StateAwareToolCallback {
 
         return new L2ExecutionPlan(isResume, l2ThreadId, resultFlux);
     }
+
+    /**
+     * Resolve a pending resume: threadId from the node's updates first (more authoritative),
+     * then committed orchestration state, then the step's l2ThreadId fallback. The owner is
+     * only trusted when the binding records the same threadId; otherwise identity is unknown
+     * and checkpoint existence decides (see GES.requireCheckpoint).
+     */
+    private PendingResume resolvePendingResume(ToolContext toolContext, String stepId) {
+        if (stepId == null || stepId.isEmpty()) return new PendingResume(null, null);
+
+        Map<String, Object> updates = ToolContextHelper.getStateForUpdate(toolContext).orElse(null);
+        String threadId;
+        if (updates != null && updates.containsKey(OrchestrationStateKeys.L2_STEP_THREAD_MAP)) {
+            threadId = StepThreadMapHelper.get(updates).get(stepId);
+        } else {
+            threadId = accessor.readStepThreadMap(toolContext).map(map -> map.get(stepId)).orElse(null);
+        }
+        if (threadId == null || threadId.isEmpty()) {
+            threadId = accessor.readL2ThreadIdFromStep(toolContext, stepId).orElse(null);
+        }
+        if (threadId == null || threadId.isEmpty()) return new PendingResume(null, null);
+
+        String binding;
+        if (updates != null && updates.containsKey(OrchestrationStateKeys.L2_STEP_RESUME_BINDING)) {
+            binding = StepResumeBindingHelper.get(updates).get(stepId);
+        } else {
+            binding = accessor.readStepResumeBinding(toolContext, stepId).orElse(null);
+        }
+        return new PendingResume(threadId, StepResumeBindingHelper.ownerOf(binding, threadId));
+    }
+
+    /** threadId plus the recorded owner tool; owner is null when identity is unknown. */
+    private record PendingResume(String threadId, String owner) {}
 
     /**
      * Check if current step is a SKILL-type step — SKILL steps must not call L2 tools.
@@ -363,8 +381,11 @@ public class L2GraphTool implements StateAwareToolCallback {
                 // Phase 2A: Store threadId in L2_STEP_THREAD_MAP (keyed by stepId)
                 if (stepId != null && !stepId.isEmpty()) {
                     StepThreadMapHelper.put(extraState, StepThreadMapHelper.get(extraState), stepId, l2ThreadId);
+                    StepResumeBindingHelper.put(extraState, StepResumeBindingHelper.get(extraState),
+                            stepId, toolName, l2ThreadId);
                     extraState.put(OrchestrationStateKeys.WAITING_STEP_ID, stepId);
-                    log.info("[L2GraphTool] Saved stepId={} → threadId={} in L2_STEP_THREAD_MAP", stepId, l2ThreadId);
+                    log.info("[L2GraphTool] Saved stepId={} → threadId={} (owner={}) in L2_STEP_THREAD_MAP",
+                            stepId, l2ThreadId, toolName);
                 }
             }
             return "需要用户输入: " + question;
@@ -377,6 +398,9 @@ public class L2GraphTool implements StateAwareToolCallback {
             if (stepId != null && !stepId.isEmpty()) {
                 if (StepThreadMapHelper.remove(extraState, StepThreadMapHelper.get(extraState), stepId)) {
                     log.info("[L2GraphTool] Removed stepId={} from L2_STEP_THREAD_MAP (completed)", stepId);
+                }
+                if (StepResumeBindingHelper.remove(extraState, StepResumeBindingHelper.get(extraState), stepId)) {
+                    log.info("[L2GraphTool] Removed stepId={} from L2_STEP_RESUME_BINDING (completed)", stepId);
                 }
 
                 // Write structured summary to STEP_SUMMARIES for Memory + downstream steps
@@ -404,14 +428,6 @@ public class L2GraphTool implements StateAwareToolCallback {
         }
         String content = output.getContent();
         return (content != null && !content.isEmpty()) ? content : "子图执行完成";
-    }
-
-    private void clearPendingInExtraState(ToolContext toolContext, String stepId) {
-        ToolContextHelper.getStateForUpdate(toolContext).ifPresent(es -> {
-            if (stepId != null && !stepId.isEmpty()) {
-                StepThreadMapHelper.remove(es, StepThreadMapHelper.get(es), stepId);
-            }
-        });
     }
 
     private Map<String, Object> parseToolInput(String toolInput) {
@@ -450,9 +466,8 @@ public class L2GraphTool implements StateAwareToolCallback {
      * <p>Cancel unification: whether the step was adopted from L1 or decomposed by orchestration,
      * the cancel flow is identical — cancelSignal → GES.cancelGraph() → _cancelSignal → cancelExecution → END.
      *
-     * <p>On timeout, does NOT call cancelGraph again — it was already called at step 2 to obtain
-     * resultFlux. "Canceling a cancel" is meaningless; the cancel subgraph either completed or
-     * timed out. State cleanup (writeCancelResultToState) runs unconditionally on both paths.
+     * Runtime timeout aborts this turn; it never resumes another cancel workflow.
+     * The outer failure path clears waiting state without writing a successful cancellation result.
      */
     private String executeCancelStep(ToolContext toolContext, String currentStepId, String traceId, String actualInput) {
         log.info("[L2GraphTool] executeCancelStep() START | tool={} | stepId={}", toolName, currentStepId);
@@ -476,27 +491,12 @@ public class L2GraphTool implements StateAwareToolCallback {
         Sinks.Many<StreamChunk> sink = (sinkRegistry != null && traceId != null) ? sinkRegistry.getSink(traceId) : null;
         int timeoutSeconds = orchestrationProperties.getGlobal().getTimeoutSeconds();
 
-        BridgeResult bridgeResult = bridgeFluxToSinkAndBlock(
-            resultFlux, sink, traceId, l2ThreadId, currentStepId, timeoutSeconds, "取消操作超时");
-
-        // 4. State cleanup — MUST happen on both success and timeout paths (fixes timeout state leak bug)
-        if (bridgeResult.timeout) {
-            log.warn("[L2GraphTool] Cancel step TIMEOUT — cleaning up state. stepId={} threadId={}", currentStepId, l2ThreadId);
-        }
-
-        // Clean up L2_STEP_THREAD_MAP + WAITING state regardless of success/timeout
-        String displayContent;
-        if (bridgeResult.timeout) {
-            displayContent = "取消操作超时";
-        } else {
-            WorkflowOutput output = bridgeResult.output;
-            displayContent = (output != null && output.getContent() != null && !output.getContent().isEmpty())
+        WorkflowOutput output = bridgeFluxToSinkAndBlock(resultFlux, sink, traceId, timeoutSeconds);
+        String displayContent = (output != null && output.getContent() != null && !output.getContent().isEmpty())
                 ? output.getContent() : "操作已取消";
-        }
         writeCancelResultToState(toolContext, currentStepId, displayContent);
-
-        log.info("[L2GraphTool] executeCancelStep() END | stepId={} | timeout={}", currentStepId, bridgeResult.timeout);
-        return bridgeResult.timeout ? bridgeResult.timeoutMessage : displayContent;
+        log.info("[L2GraphTool] executeCancelStep() END | stepId={}", currentStepId);
+        return displayContent;
     }
 
     /**
@@ -535,12 +535,13 @@ public class L2GraphTool implements StateAwareToolCallback {
         Map<String, Object> extraState = ToolContextHelper.getStateForUpdate(toolContext).orElse(null);
         if (extraState == null) return;
 
-        // Remove stepId from L2_STEP_THREAD_MAP
+        // Remove stepId from L2_STEP_THREAD_MAP + resume binding, and clear the step fallback:
+        // a cancelled/switched step must never re-expose an old thread pointer.
         if (stepId != null && !stepId.isEmpty()) {
             StepThreadMapHelper.remove(extraState, StepThreadMapHelper.get(extraState), stepId);
+            StepResumeBindingHelper.remove(extraState, StepResumeBindingHelper.get(extraState), stepId);
+            accessor.clearStepL2ThreadId(toolContext, stepId);
         }
-
-        // Clear WAITING state + write display content
         extraState.put(OrchestrationStateKeys.WAITING_QUESTION, "");
         extraState.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
         extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");
@@ -559,11 +560,12 @@ public class L2GraphTool implements StateAwareToolCallback {
     private void cleanupStateOnTimeout(ToolContext toolContext, String stepId) {
         Map<String, Object> extraState = ToolContextHelper.getStateForUpdate(toolContext).orElse(null);
         if (extraState == null) return;
-        // Remove stepId from L2_STEP_THREAD_MAP
+        // Remove stepId from L2_STEP_THREAD_MAP + resume binding, and clear the step fallback
         if (stepId != null && !stepId.isEmpty()) {
             StepThreadMapHelper.remove(extraState, StepThreadMapHelper.get(extraState), stepId);
+            StepResumeBindingHelper.remove(extraState, StepResumeBindingHelper.get(extraState), stepId);
+            accessor.clearStepL2ThreadId(toolContext, stepId);
         }
-        // Clear ALL WAITING state — consistent with writeCancelResultToState
         extraState.put(OrchestrationStateKeys.WAITING_QUESTION, "");
         extraState.put(OrchestrationStateKeys.WAITING_STEP_ID, "");
         extraState.put(OrchestrationStateKeys.INTERRUPTION_REASON, "");

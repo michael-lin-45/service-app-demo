@@ -34,11 +34,48 @@ import java.util.Map;
 public class PlanParser {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final java.util.regex.Pattern CJK =
+        java.util.regex.Pattern.compile("[\\u3400-\\u9fff\\uf900-\\ufaff]");
+    private static final Map<String, String> INTENT_ENGLISH = Map.ofEntries(
+        Map.entry("TRANSFER", "Transfer money"),
+        Map.entry("BILL_QUERY", "Query bill details"),
+        Map.entry("BILL_ACCOUNT_QUERY", "Query account balance and holdings"),
+        Map.entry("WEALTH_FILTER", "Filter wealth products"),
+        Map.entry("WEALTH_RECOMMEND", "Recommend wealth products"),
+        Map.entry("WEALTH_INTERPRET", "Explain wealth products"),
+        Map.entry("WEALTH_PURCHASE", "Purchase a wealth product"),
+        Map.entry("WEALTH_RISK_ASSESSMENT", "Assess risk tolerance"),
+        Map.entry("WEALTH_PORTFOLIO_COMPARE", "Compare portfolios"),
+        Map.entry("WEALTH_PLANNING_REPORT", "Produce a wealth planning report"),
+        Map.entry("WEALTH_MARKET_INSIGHT", "Summarize market conditions"),
+        Map.entry("ACCOUNT_ASSET_ANALYSIS", "Analyze account assets"),
+        Map.entry("CLARIFY_PENDING", "Clarify pending information"));
 
     private final StepTypeResolver stepTypeResolver;
 
     public PlanParser(StepTypeResolver stepTypeResolver) {
         this.stepTypeResolver = stepTypeResolver;
+    }
+
+    private static boolean englishTurn(OverAllState state) {
+        return com.mobileagent.app.i18n.AppLocale.isEnglish(
+            state.<String>value(OrchestrationStateKeys.TURN_LOCALE).orElse("zh-CN"));
+    }
+
+    /**
+     * 英文轮步骤输入规范化：模型可能把中文改写带进英文轮。
+     * 优先用英文 description，其次用意图英文短语；都不可用时保留原值并记 WARN。
+     * 中文分支不经过此方法，原值逐字保留。
+     */
+    private static String englishStepInput(String rewrittenInput, String description, String intent) {
+        if (rewrittenInput == null || !CJK.matcher(rewrittenInput).find()) return rewrittenInput;
+        if (description != null && !description.isBlank() && !CJK.matcher(description).find()) {
+            return description;
+        }
+        String label = INTENT_ENGLISH.get(intent);
+        if (label != null) return label;
+        log.warn("[PlanParser] English turn step input still contains non-English text: intent={}", intent);
+        return rewrittenInput;
     }
 
     /**
@@ -97,6 +134,9 @@ public class PlanParser {
                 step.setDescription(stepNode.path("description").asText(""));
                 step.setRewrittenInput(stepNode.path("rewrittenInput").asText(
                     stepNode.path("description").asText("")));  // fallback to description
+                if (englishTurn(state)) {
+                    step.setRewrittenInput(englishStepInput(step.getRewrittenInput(), step.getDescription(), step.getIntent()));
+                }
                 // condition: null if absent or explicitly null
                 JsonNode condNode = stepNode.get("condition");
                 step.setCondition((condNode == null || condNode.isNull() || condNode.asText("").isEmpty())

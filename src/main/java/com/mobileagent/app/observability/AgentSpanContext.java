@@ -114,6 +114,8 @@ public class AgentSpanContext {
                     .startSpan();
             SAFE_ATTRIBUTES.setAttribute(span, "agent.layer", agentLayer);
             SAFE_ATTRIBUTES.setAttribute(span, "agent.name", agentName);
+            com.mobileagent.app.i18n.SpanDisplayNames.apply(
+                    SAFE_ATTRIBUTES, span, agentName, com.mobileagent.app.i18n.TurnContext.locale());
             SAFE_ATTRIBUTES.setAttribute(span, "session.id.token", SAFE_ATTRIBUTES.token("session", sessionId));
             if (includePromptContent && userInput != null && !userInput.isBlank()) {
                 setGovernedContent(span, "ai.io.prompt", "[USER] " + userInput);

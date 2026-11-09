@@ -21,7 +21,7 @@ import java.util.Map;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
-import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static com.mobileagent.app.execution.CancellableNode.node_async;
 
 /**
  * 账户余额查询Graph配置
@@ -83,7 +83,8 @@ public class AccountBalanceGraphConfig extends AbstractGraphConfig {
 
     private Map<String, Object> executeBalanceQueryNode(OverAllState state) {
         log.info("[AccountBalanceGraph.executeBalanceQuery] Querying account balance");
-        MockBankingService.AccountBalanceResult result = mockBankingService.accountBalanceQuery();
+        MockBankingService.AccountBalanceResult result = mockBankingService.accountBalanceQuery(
+                com.mobileagent.app.i18n.TurnContext.locale());
         Map<String, Object> output = new HashMap<>();
         output.put("_outputContent", result.message());
         output.put("_outputType", "TEXT");

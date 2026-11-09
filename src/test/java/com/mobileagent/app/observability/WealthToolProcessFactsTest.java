@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.tools.WealthProductQueryTool;
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
@@ -61,7 +62,9 @@ class WealthToolProcessFactsTest {
     @Test
     void neverCreatesAnOrphanProcessSpanForAnUnboundToolCall() {
         var exporter = InMemorySpanExporter.create();
-        try (var sdk = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+        // Establish the unbound precondition even when the runner carries an unrelated test span.
+        try (var noParent = Context.root().makeCurrent();
+             var sdk = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
             WealthToolProcessFacts.installTracer(sdk.get("saa-wealth-recommend", "1"));
             new WealthProductQueryTool(new MockBankingService(), true).call("{}");
             assertThat(exporter.getFinishedSpanItems()).isEmpty();

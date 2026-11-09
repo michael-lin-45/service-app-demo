@@ -23,5 +23,15 @@ class HandoffKeywordTest {
         assertThat(HandoffKeyword.matches("hello")).isFalse();
         assertThat(HandoffKeyword.matches(null)).isFalse();
         assertThat(HandoffKeyword.matches("")).isFalse();
+        assertThat(HandoffKeyword.matches("human agency")).isFalse();
+        assertThat(HandoffKeyword.matches("nonhuman agent")).isFalse();
+        assertThat(HandoffKeyword.matches("customer services")).isFalse();
+    }
+
+    @Test
+    void matchesEnglishHumanServicePhrasesWithCaseAndWhitespaceVariations() {
+        for (String input : new String[] { "human agent", "customer service", "Talk to a HUMAN AGENT", "Connect me to Customer Service", "human\n agent", "customer-service" }) {
+            assertThat(HandoffKeyword.matches(input)).as(input).isTrue();
+        }
     }
 }

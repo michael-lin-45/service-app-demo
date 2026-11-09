@@ -81,26 +81,29 @@ public class ExecuteScriptStatefulTool implements StateAwareToolCallback {
 
     @Override
     public String call(String toolInput, ToolContext toolContext) {
+        // Frozen request-level locale: English turns get English tool errors, Chinese wording stays verbatim.
+        String turnLocale = com.mobileagent.app.i18n.TurnContext.locale();
+        boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(turnLocale);
         long startTime = System.currentTimeMillis();
         String command = parseCommand(toolInput);
         if (command == null || command.isEmpty()) {
-            return "错误：未提供要执行的命令";
+            return noCommandMessage(english);
         }
 
         // 安全检查：只允许 python 命令
         String trimmed = command.trim();
         if (!trimmed.startsWith("python ") && !trimmed.startsWith("python3 ")) {
-            return "错误：只允许执行 python 命令，收到: " + trimmed;
+            return pythonOnlyMessage(english, trimmed);
         }
 
         // 解析脚本路径 + 参数
         String[] parsed = splitCommand(trimmed);
         if (parsed.length < 2) {
-            return "错误：命令格式不正确，应为 'python <script> [args]'";
+            return commandFormatMessage(english);
         }
         String scriptPath = parsed[0];
         if (!scriptPath.replace('\\', '/').contains("scripts/")) {
-            return "错误：脚本路径必须在 scripts/ 目录下，收到: " + scriptPath;
+            return scriptPathMessage(english, scriptPath);
         }
         String[] args = parsed.length > 2
             ? Arrays.copyOfRange(parsed, 1, parsed.length)
@@ -133,8 +136,37 @@ public class ExecuteScriptStatefulTool implements StateAwareToolCallback {
         if (result.isSuccess()) {
             return summarizeData(result.getData());
         } else {
-            return "脚本执行失败：" + result.getErrorMessage();
+            return scriptFailedMessage(english, result.getErrorMessage());
         }
+    }
+
+    /** Chinese wording is kept byte-for-byte; English turns never see the Chinese prefix. */
+    static String noCommandMessage(boolean english) {
+        return english ? "Error: no script command was provided" : "错误：未提供要执行的命令";
+    }
+
+    static String pythonOnlyMessage(boolean english, String received) {
+        return english
+                ? "Error: only python commands are allowed, received: " + received
+                : "错误：只允许执行 python 命令，收到: " + received;
+    }
+
+    static String commandFormatMessage(boolean english) {
+        return english
+                ? "Error: invalid command format, expected 'python <script> [args]'"
+                : "错误：命令格式不正确，应为 'python <script> [args]'";
+    }
+
+    static String scriptPathMessage(boolean english, String scriptPath) {
+        return english
+                ? "Error: script path must be under the scripts/ directory, received: " + scriptPath
+                : "错误：脚本路径必须在 scripts/ 目录下，收到: " + scriptPath;
+    }
+
+    static String scriptFailedMessage(boolean english, String reason) {
+        return english
+                ? "Script execution failed: " + reason
+                : "脚本执行失败：" + reason;
     }
 
     /** 从 args 中提取 --action 参数值，用于 timing 日志 */

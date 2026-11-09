@@ -40,6 +40,9 @@ public class DomainRouter {
 
     private static final String UNSUPPORTED_DOMAIN = "UNSUPPORTED";
     private static final String ORCHESTRATION_DOMAIN = "ORCHESTRATION";
+    private static final Pattern TRANSACTION_START = Pattern.compile(
+            "^(?:确认|请帮我|请|帮我|我要|我想|我想要)?(?:购买|买入|买基金|买理财|转账|转钱|汇款|转给)");
+    private static final Pattern PAYMENT_ACCOUNT_ROLE = Pattern.compile("(?:扣款|付款|支付)(?:账户|账号)");
 
     private final ChatClient domainChatClient;
     private final MemorySessionStateStoreAdapter globalSessionStore;
@@ -142,6 +145,7 @@ public class DomainRouter {
                         .call()
                         .content();
             } catch (Exception exception) {
+                com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(exception);
                 annotateEnvelope("CHAT", "llm_error");
                 throw exception;
             }
@@ -178,6 +182,7 @@ public class DomainRouter {
             return result;
 
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             String lastDomain = globalSessionStore.getLastDomain(sessionId);
             log.warn("[DomainRouter] LLM route failed, falling back to lastDomain={}, inputChars={}",
                     lastDomain, userInput == null ? 0 : userInput.length());
@@ -294,6 +299,7 @@ public class DomainRouter {
                 return text != null && (text.contains("？") || text.contains("?"));
             }
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.debug("[DomainRouter] Failed to inspect chat history for slot-fill: errorType={}",
                     e.getClass().getSimpleName());
         }
@@ -340,9 +346,10 @@ public class DomainRouter {
         }
 
         List<String> hitDomains = new ArrayList<>();
+        String keywordInput = domainKeywordText(input);
         for (var entry : domainKeywords.entrySet()) {
             if (UNSUPPORTED_DOMAIN.equals(entry.getKey())) continue;
-            if (containsAny(input, entry.getValue())) {
+            if (containsAny(keywordInput, entry.getValue())) {
                 hitDomains.add(entry.getKey());
             }
         }
@@ -378,6 +385,7 @@ public class DomainRouter {
     }
 
     private String singleDomainHit(String clause) {
+        clause = domainMatchText(clause);
         String hit = null;
         for (var entry : domainKeywords.entrySet()) {
             if (UNSUPPORTED_DOMAIN.equals(entry.getKey())) continue;
@@ -389,6 +397,18 @@ public class DomainRouter {
             }
         }
         return hit;
+    }
+
+    /** Match operation words without treating a transaction's payment-account field as another operation. */
+    private static String domainMatchText(String clause) {
+        boolean transaction = TRANSACTION_START.matcher(clause).find() && !clause.contains("查");
+        // A query about 付款账户 is still BILL, not the TRANSFER action 付款.
+        return PAYMENT_ACCOUNT_ROLE.matcher(clause).replaceAll(transaction ? "资金来源" : "账户");
+    }
+
+    private static String domainKeywordText(String input) {
+        return splitIntentClauses(input).stream().map(DomainRouter::domainMatchText)
+                .collect(java.util.stream.Collectors.joining("\n"));
     }
 
     private boolean containsAny(String input, Set<String> keywords) {
@@ -407,7 +427,7 @@ public class DomainRouter {
      */
     public Set<String> findDomainsInInput(String userInput) {
         if (userInput == null || userInput.isBlank()) return Set.of();
-        String input = userInput.trim();
+        String input = domainKeywordText(userInput.trim());
         Set<String> result = new LinkedHashSet<>();
         for (var entry : domainKeywords.entrySet()) {
             if (UNSUPPORTED_DOMAIN.equals(entry.getKey())) continue;
@@ -463,6 +483,12 @@ public class DomainRouter {
 
     /** 构建动态上下文section — 追加到system末尾，与静态规则分离 */
     private String buildDynamicContext(String sessionId, Set<String> excludedDomains) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale())) {
+            String last = globalSessionStore.getLastDomain(sessionId);
+            return "=== Current session context ===\nLast active domain: " + (last == null ? "none" : last)
+                    + "\nExcluded domains (never select): " + (excludedDomains == null ? "[]" : excludedDomains)
+                    + "\n=== End context ===";
+        }
         String lastDomainContext = formatLastDomainContext(sessionId);
         String excludedDomainsContext = formatExcludedDomainsContext(excludedDomains);
         StringBuilder sb = new StringBuilder();
@@ -491,6 +517,7 @@ public class DomainRouter {
             return new DomainResult(domain, unsupportedFeature, content);
 
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.warn("[DomainRouter] Failed to parse domain response: responseChars={}, errorType={}",
                     content == null ? 0 : content.length(), e.getClass().getSimpleName());
             return new DomainResult("CHAT", null, content);
@@ -532,6 +559,6 @@ public class DomainRouter {
     // ==================== 模板加载 ====================
 
     private String loadTemplate(String path) {
-        return TemplateUtils.loadTemplate(path);
+        return com.mobileagent.app.i18n.PromptTemplateResolver.current(path);
     }
 }

@@ -380,6 +380,7 @@ orchestration:
   # tools 段仅用于跨域或额外工具
   agents:
     - name: transfer_agent
+      instruction-en: prompts/domain-transfer.en.st
       domain: TRANSFER          # ← 自动推导: routing.intents 中 domain=TRANSFER → transferGraph → 1个L2GraphTool
       instruction: |
         你是转账领域专家。根据用户输入，选择合适的工具执行转账相关操作。
@@ -390,6 +391,7 @@ orchestration:
       output-key: transfer_result
 
     - name: bill_agent
+      instruction-en: prompts/domain-bill.en.st
       domain: BILL              # ← 自动推导: routing.intents 中 domain=BILL → billQueryGraph + accountBalanceGraph → 2个L2GraphTool
       instruction: |
         你是账单和账户查询专家。根据步骤意图，调用对应的工具执行操作。
@@ -421,6 +423,7 @@ orchestration:
       output-key: bill_result
 
     - name: wealth_agent
+      instruction-en: prompts/domain-wealth.en.st
       domain: WEALTH            # ← 自动推导: routing.intents 中 domain=WEALTH → L2GraphTool自动创建
       instruction: |
         你是理财领域专家。根据用户输入，选择合适的方式执行理财相关操作。
@@ -447,7 +450,7 @@ orchestration:
 
         **复杂意图**（必须组合多个 Skill 和 L2 工具，不能只调一个就输出）：
         - WEALTH_PLANNING_REPORT（理财规划）→ 以下2步缺一不可：
-          1. 读 read_skill("financial-planning-report") 了解报告结构和配置方法论
+          1. 读 read_skill("wealth-planning-report") 了解报告结构和配置方法论
           2. 调用 wealth_filter 或 wealth_recommend 获取真实产品数据（传入风险等级、投资期限等参数）
           3. 综合生成包含真实产品推荐的理财规划报告
         - 类似的"规划/报告/分析"类意图 → 必须读Skill方法论 + 调L2工具获取真实数据，禁止凭空编造推荐

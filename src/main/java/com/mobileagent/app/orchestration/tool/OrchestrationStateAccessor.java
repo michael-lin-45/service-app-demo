@@ -7,6 +7,7 @@ import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
+import com.mobileagent.app.orchestration.model.StepResumeBindingHelper;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepThreadMapHelper;
 import lombok.extern.slf4j.Slf4j;
@@ -202,6 +203,29 @@ public class OrchestrationStateAccessor {
             Map<String, String> map = StepThreadMapHelper.get(state);
             return map.isEmpty() ? null : map;
         });
+    }
+
+    /** Read the raw resume binding (toolName + separator + threadId) for a step. */
+    public Optional<String> readStepResumeBinding(ToolContext ctx, String stepId) {
+        if (stepId == null) return Optional.empty();
+        return withState(ctx, state -> StepResumeBindingHelper.get(state).get(stepId));
+    }
+
+    /**
+     * Clear the step's l2ThreadId fallback so a cancelled/switched step can never re-expose
+     * an old pointer. Mutates the same step object held by graph state (status updates rely
+     * on the same semantics).
+     */
+    public boolean clearStepL2ThreadId(ToolContext ctx, String stepId) {
+        if (stepId == null) return false;
+        return withState(ctx, state -> {
+            @SuppressWarnings("unchecked")
+            List<Object> steps = (List<Object>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
+            OrchestrationStep step = StepFinder.findById(steps, stepId).orElse(null);
+            if (step == null) return false;
+            step.setL2ThreadId(null);
+            return true;
+        }).orElse(false);
     }
 
     /**

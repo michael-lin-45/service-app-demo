@@ -107,6 +107,19 @@ public class InMemorySessionStateStore implements SessionStateStore {
         store.remove(sessionId);
     }
 
+    @Override
+    public String getPreferredLocale(String sessionId) {
+        SessionState state = store.get(sessionId);
+        return state == null ? null : state.getPreferredLocale();
+    }
+
+    @Override
+    public void setPreferredLocale(String sessionId, String locale) {
+        SessionState state = store.computeIfAbsent(sessionId, key -> new SessionState());
+        state.setPreferredLocale(locale);
+        state.setLastActiveTime(System.currentTimeMillis());
+    }
+
     // ==================== ORCH_STATUS ====================
 
     @Override

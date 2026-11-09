@@ -77,13 +77,17 @@ public class ContextRouter {
         }
 
         try {
-            String currentAgentDisplay = currentAgent != null ? currentAgent : "无";
+            String currentAgentDisplay = currentAgent != null ? currentAgent
+                    : (com.mobileagent.app.i18n.AppLocale.isEnglish(
+                        com.mobileagent.app.i18n.TurnContext.locale()) ? "none" : "无");
             String sessionState = buildSessionStateDescription(currentAgentDisplay);
 
             // 静态规则 + 动态上下文分离 (参照 DomainRouter + l0-domain-rules.st 的范式)
             String staticRules = loadTemplate(templatePath);
+            boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(
+                com.mobileagent.app.i18n.TurnContext.locale());
             String dynamicContext = buildDynamicContext(sessionState, currentAgentDisplay,
-                    domainName, lastQuestion, subGraphRegistry.getIntentListDescription());
+                    domainName, lastQuestion, subGraphRegistry.getIntentListDescription(english));
             String systemPrompt = staticRules + "\n\n" + dynamicContext;
 
             long startMs = System.currentTimeMillis();
@@ -113,6 +117,7 @@ public class ContextRouter {
             return result;
 
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.error("[ContextRouter] LLM call failed, defaulting to SWITCH: errorType={}",
                     e.getClass().getSimpleName());
             return RoutingResult.builder()
@@ -135,6 +140,12 @@ public class ContextRouter {
     private String buildDynamicContext(String sessionState, String currentAgent,
                                        String domainName, String lastQuestion,
                                        String intentList) {
+        if (com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale())) {
+            return "=== Current session context ===\nDomain: " + domainName + "\nActive intent: " + currentAgent
+                    + "\nPending assistant question (verbatim):\n" + (lastQuestion == null ? "none" : lastQuestion)
+                    + "\nA direct answer/parameter supplement is FOLLOW; explicit cancellation is CANCEL; a conceptual question or unrelated action is SWITCH."
+                    + "\nRegistered intents (source values):\n" + intentList + "\n=== End context ===";
+        }
         StringBuilder sb = new StringBuilder();
         sb.append("=== 当前会话上下文 ===\n");
 
@@ -183,6 +194,7 @@ public class ContextRouter {
                     .routeType(routeType)
                     .build();
         } catch (Exception e) {
+            com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.warn("[ContextRouter] Failed to parse routing response: responseChars={}, errorType={}",
                     content == null ? 0 : content.length(), e.getClass().getSimpleName());
             return RoutingResult.builder()
@@ -205,6 +217,6 @@ public class ContextRouter {
     }
 
     private String loadTemplate(String path) {
-        return TemplateUtils.loadTemplate(path);
+        return com.mobileagent.app.i18n.PromptTemplateResolver.current(path);
     }
 }

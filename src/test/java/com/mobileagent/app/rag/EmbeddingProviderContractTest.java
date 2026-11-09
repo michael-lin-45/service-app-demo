@@ -1,5 +1,6 @@
 package com.mobileagent.app.rag;
 
+import com.sun.net.httpserver.HttpServer;
 import com.mobileagent.app.rag.config.RagBusinessConfiguration;
 import com.mobileagent.app.rag.config.RagProperties;
 import org.junit.jupiter.api.DisplayName;
@@ -19,6 +20,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
 
 import java.util.List;
+import java.net.InetSocketAddress;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -83,6 +86,27 @@ class EmbeddingProviderContractTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of())
             .withUserConfiguration(PropertiesOnly.class);
+
+    @Test
+    void transientEmbeddingFailureDoesNotRepeatTheProviderRequest() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger calls = new AtomicInteger();
+        server.createContext(RagBusinessConfiguration.EMBEDDINGS_PATH, exchange -> {
+            try (exchange) {
+                int attempt = calls.incrementAndGet();
+                exchange.sendResponseHeaders(attempt == 1 ? 503 : 400, -1);
+            }
+        });
+        server.start();
+        try {
+            EmbeddingModel model = new RagBusinessConfiguration().ragEmbeddingModel(
+                    "http://127.0.0.1:" + server.getAddress().getPort(), PLACEHOLDER_KEY, DEFAULT_MODEL);
+            assertThatThrownBy(() -> model.embed("sample")).isInstanceOf(RuntimeException.class);
+            assertThat(calls).hasValue(1);
+        } finally {
+            server.stop(0);
+        }
+    }
 
     // ==================== CFG-*：配置与装配（离线） ====================
 

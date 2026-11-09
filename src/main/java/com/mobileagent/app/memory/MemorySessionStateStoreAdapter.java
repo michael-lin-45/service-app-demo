@@ -47,6 +47,10 @@ import java.util.function.Consumer;
 @Component
 public class MemorySessionStateStoreAdapter {
 
+    /** 空历史占位文案（中文逐字保留，英文按请求级 locale） */
+    private static final String NO_HISTORY_ZH = "(无历史对话)";
+    private static final String NO_HISTORY_EN = "(no history)";
+
     private final MemorySessionManager<SessionStateInterface> memorySessionManager;
     private final MemoryStoreService memoryStoreService;
     private final SessionStateStore sessionStore; // D1-persist — 统一存储后端
@@ -99,15 +103,20 @@ public class MemorySessionStateStoreAdapter {
 
     /** 格式化最近N条消息 — 直接读 messageQueue */
     public String formatRecentItems(String sessionId, int maxItems) {
+        return formatRecentItems(sessionId, maxItems, false);
+    }
+
+    /** 格式化最近N条消息（按请求级 locale 选择角色前缀与空历史文案） */
+    public String formatRecentItems(String sessionId, int maxItems, boolean english) {
         MemorySessionState state = getSession(sessionId);
-        if (state == null) return "(无历史对话)";
+        if (state == null) return english ? NO_HISTORY_EN : NO_HISTORY_ZH;
 
         List<MemoryRecord> records = new ArrayList<>(state.getMessageQueue());
-        if (records.isEmpty()) return "(无历史对话)";
+        if (records.isEmpty()) return english ? NO_HISTORY_EN : NO_HISTORY_ZH;
 
         int start = Math.max(0, records.size() - maxItems);
         List<MemoryRecord> recent = records.subList(start, records.size());
-        return formatRecords(recent);
+        return formatRecords(recent, english);
     }
 
     /** 获取格式化聊天历史 (D17: 按 MessageType 过滤) */
@@ -195,6 +204,14 @@ public class MemorySessionStateStoreAdapter {
     /** 清除最近路由领域 */
     public void clearLastDomain(String sessionId) {
         sessionStore.clearLastDomain(sessionId);
+    }
+
+    public String getPreferredLocale(String sessionId) {
+        return sessionStore.getPreferredLocale(sessionId);
+    }
+
+    public void setPreferredLocale(String sessionId, String locale) {
+        sessionStore.setPreferredLocale(sessionId, locale);
     }
 
     // ==================== DomainState（委托到 SessionStateStore） ====================
@@ -549,18 +566,28 @@ public class MemorySessionStateStoreAdapter {
 
     /** 格式化记录列表为 "角色: 内容\n" 格式 */
     private String formatRecords(List<MemoryRecord> records) {
+        return formatRecords(records, false);
+    }
+
+    /** 格式化记录列表（按请求级 locale 选择角色前缀） */
+    private String formatRecords(List<MemoryRecord> records, boolean english) {
         StringBuilder sb = new StringBuilder();
         for (MemoryRecord record : records) {
-            String prefix = switch (record.getMsgType()) {
-                case "user" -> "用户";
-                case "assistant" -> "助手";
-                case "agent" -> "智能体";
-                case "agent_summary" -> "摘要";
-                case "system" -> "系统";
-                default -> record.getMsgType();
-            };
-            sb.append(prefix).append(": ").append(record.getContent()).append("\n");
+            sb.append(rolePrefix(record.getMsgType(), english)).append(": ")
+                .append(record.getContent()).append("\n");
         }
         return sb.toString().trim();
+    }
+
+    /** 角色前缀（按请求级 locale）；包级可见供定向单测 */
+    static String rolePrefix(String msgType, boolean english) {
+        return switch (msgType == null ? "" : msgType) {
+            case "user" -> english ? "User" : "用户";
+            case "assistant" -> english ? "Assistant" : "助手";
+            case "agent" -> english ? "Agent" : "智能体";
+            case "agent_summary" -> english ? "Summary" : "摘要";
+            case "system" -> english ? "System" : "系统";
+            default -> msgType;
+        };
     }
 }

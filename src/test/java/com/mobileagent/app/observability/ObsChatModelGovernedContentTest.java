@@ -40,6 +40,18 @@ import static org.mockito.Mockito.when;
 
 class ObsChatModelGovernedContentTest {
 
+    @Test void actualInterruptedModelErrorRemainsErrorRatherThanBeingRepaintedAsSuccess() {
+        ChatModel delegate = mock(ChatModel.class);
+        when(delegate.call(any(Prompt.class))).thenThrow(new org.springframework.retry.backoff.BackOffInterruptedException(
+                "interrupted", new InterruptedException()));
+        ObsChatModel model = new ObsChatModel(delegate, meterRegistry, "fixture", "L2", "ParameterExtraction");
+        assertThatThrownBy(() -> model.call(new Prompt("test")))
+                .isInstanceOf(org.springframework.retry.backoff.BackOffInterruptedException.class);
+        assertThat(exporter.getFinishedSpanItems()).anySatisfy(span -> {
+            assertThat(span.getStatus().getStatusCode()).isEqualTo(io.opentelemetry.api.trace.StatusCode.ERROR);
+        });
+    }
+
     private static final String CANARY = "GOVERNED_CONTENT_CANARY_NEVER_EXPORT_BY_DEFAULT";
 
     private InMemorySpanExporter exporter;

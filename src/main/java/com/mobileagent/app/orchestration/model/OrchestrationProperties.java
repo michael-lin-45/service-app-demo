@@ -74,6 +74,8 @@ public class OrchestrationProperties {
         private String domain;
         /** Agent指令 */
         private String instruction;
+        /** Optional explicitly maintained English instruction/resource, never inferred from user text. */
+        private String instructionEn;
         /** 额外工具列表（跨域工具或同域额外graph，本域工具由 routing.intents 自动推导） */
         private List<ToolDefinition> tools = new ArrayList<>();
         /** 输出到OverAllState的key名 */
