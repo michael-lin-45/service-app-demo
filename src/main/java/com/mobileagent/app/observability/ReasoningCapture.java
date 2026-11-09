@@ -17,6 +17,13 @@ import java.io.FilterInputStream;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /** Captures the independent SenseNova response field without consuming the business stream. */
 public final class ReasoningCapture {
@@ -26,6 +33,10 @@ public final class ReasoningCapture {
             .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
     private static final int MAX_FRAME_BYTES = 64 * 1024;
+    private static final int MAX_EVIDENCE_FRAGMENTS = 128;
+    private static final SecureRandom EVIDENCE_RANDOM = new SecureRandom();
+    private static final boolean EVIDENCE_ENABLED = "true".equalsIgnoreCase(
+            System.getenv("OBS_REASONING_FRAGMENT_EVIDENCE_ENABLED"));
     private static final ThreadLocal<Sink> CURRENT = new ThreadLocal<>();
 
     public enum Provider {
@@ -39,7 +50,10 @@ public final class ReasoningCapture {
     }
 
     public record Snapshot(boolean sawField, int fragments, int emptyFragments,
-                           long firstOffsetMs, long lastOffsetMs, String summary) {}
+                           long firstOffsetMs, long lastOffsetMs, String summary, FragmentEvidence evidence) {}
+
+    public record FragmentDigest(int utf8Bytes, String hmacSha256) {}
+    public record FragmentEvidence(String sourcePath, String providerCallId, List<FragmentDigest> fragments) {}
 
     record FrameShape(String fieldPath, String fieldType, int valueBytes, boolean nonEmpty) {}
 
@@ -61,6 +75,11 @@ public final class ReasoningCapture {
         private boolean oversized;
         private boolean finished;
         private String topicTail = "";
+        private final List<FragmentDigest> digests = new ArrayList<>();
+        private Mac fragmentMac;
+        private String wireCallId;
+        private String sdkCallId;
+        private boolean conflictingCallId;
 
         public Sink(Provider provider, boolean streaming, boolean summarize) {
             this(provider, streaming, summarize, null);
@@ -71,6 +90,45 @@ public final class ReasoningCapture {
             this.provider = provider;
             this.streaming = streaming;
             this.summarize = summarize;
+            this.fragmentMac = EVIDENCE_ENABLED && provider == Provider.SENSENOVA ? newFragmentMac() : null;
+        }
+
+        private static Mac newFragmentMac() {
+            byte[] key = new byte[32];
+            EVIDENCE_RANDOM.nextBytes(key);
+            try {
+                Mac mac = Mac.getInstance("HmacSHA256");
+                mac.init(new SecretKeySpec(key, "HmacSHA256"));
+                return mac;
+            } catch (java.security.GeneralSecurityException e) {
+                return null;
+            } finally {
+                Arrays.fill(key, (byte) 0);
+            }
+        }
+
+        synchronized void bindSdkCallId(String id) {
+            if (fragmentMac == null || id == null || id.isBlank()) return;
+            if (sdkCallId != null && !sdkCallId.equals(id)) conflictingCallId = true;
+            sdkCallId = id;
+        }
+
+        private void digestFragment(JsonNode root, String fragment) {
+            if (fragmentMac == null) return;
+            String id = root.path("id").asText("");
+            if (id.isBlank() || (wireCallId != null && !wireCallId.equals(id))) conflictingCallId = true;
+            wireCallId = id;
+            if (digests.size() == MAX_EVIDENCE_FRAGMENTS) {
+                digests.clear();
+                fragmentMac = null;
+                return;
+            }
+            byte[] bytes = fragment.getBytes(StandardCharsets.UTF_8);
+            try {
+                digests.add(new FragmentDigest(bytes.length, HexFormat.of().formatHex(fragmentMac.doFinal(bytes))));
+            } finally {
+                Arrays.fill(bytes, (byte) 0);
+            }
         }
 
         synchronized void feed(byte[] bytes) {
@@ -144,6 +202,7 @@ public final class ReasoningCapture {
                 fragments++;
                 if (firstOffsetMs < 0) firstOffsetMs = offset;
                 lastOffsetMs = offset;
+                digestFragment(root, field.textValue());
                 if (summarize) collectTopics(field.textValue());
             } catch (java.io.IOException ignored) {
                 if (evidence != null) evidence.accept(new FrameShape("", "NON_JSON", 0, false));
@@ -170,11 +229,16 @@ public final class ReasoningCapture {
                 line.reset();
                 frame.reset();
                 topicTail = "";
+                fragmentMac = null;
                 finished = true;
             }
             String summary = topics.isEmpty() ? null : "推理片段提及：" + topics.stream()
                     .map(topic -> topic.label).collect(java.util.stream.Collectors.joining("、")) + "。";
-            return new Snapshot(sawField, fragments, emptyFragments, firstOffsetMs, lastOffsetMs, summary);
+            FragmentEvidence evidence = fragments > 0 && fragments == digests.size() && !conflictingCallId
+                    && sdkCallId != null && sdkCallId.equals(wireCallId)
+                    ? new FragmentEvidence("choices[0]." + (streaming ? "delta." : "message.") + provider.field,
+                            sdkCallId, List.copyOf(digests)) : null;
+            return new Snapshot(sawField, fragments, emptyFragments, firstOffsetMs, lastOffsetMs, summary, evidence);
         }
     }
 

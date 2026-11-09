@@ -12,13 +12,16 @@ import com.mobileagent.app.observability.security.DataClassificationPolicy;
 import com.mobileagent.app.observability.security.RedactingObservationHandler;
 import com.mobileagent.app.observability.security.RedactionService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.publisher.Flux;
 
+import java.util.HashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -214,6 +217,9 @@ public class ObsChatModel implements ChatModel {
                 setGovernedContent(span, "ai.io.prompt", promptToText(prompt));
             }
             ChatResponse response = delegate.call(prompt);
+            if (sink != null && response != null && response.getMetadata() != null) {
+                sink.bindSdkCallId(response.getMetadata().getId());
+            }
             ReasoningCapture.Snapshot reasoning = endReasoningCapture(sink);
             long totalNs = System.nanoTime() - start;
             long ttftMs = TimeUnit.NANOSECONDS.toMillis(totalNs);
@@ -344,8 +350,11 @@ public class ObsChatModel implements ChatModel {
             return Flux.empty();
         }
 
-        return responseFlux
+        return (sink == null ? responseFlux : responseFlux.map(ObsChatModel::withoutSdkReasoning))
             .doOnNext(response -> {
+                if (sink != null && response.getMetadata() != null) {
+                    sink.bindSdkCallId(response.getMetadata().getId());
+                }
                 long now = System.nanoTime();
                 // 记录首 token 时间
                 if (firstChunk.getAndSet(false)) {
@@ -446,6 +455,25 @@ public class ObsChatModel implements ChatModel {
             })
             // 把本次调用的 Sink 写入 Reactor Context，供 HTTP filter 旁路读取推理字段
             .contextWrite(ctx -> ReasoningCapture.attach(ctx, sink));
+    }
+
+    private static ChatResponse withoutSdkReasoning(ChatResponse response) {
+        String key = SenseNovaReasoningSseReader.SDK_REASONING_PROPERTY;
+        if (response.getResults().stream().noneMatch(result -> result.getOutput().getMetadata().containsKey(key))) {
+            return response;
+        }
+        var generations = response.getResults().stream().map(result -> {
+            var output = result.getOutput();
+            if (!output.getMetadata().containsKey(key)) {
+                return result;
+            }
+            var properties = new HashMap<>(output.getMetadata());
+            properties.remove(key);
+            var safe = AssistantMessage.builder().content(output.getText()).properties(properties)
+                    .toolCalls(output.getToolCalls()).media(output.getMedia()).build();
+            return new Generation(safe, result.getMetadata());
+        }).toList();
+        return new ChatResponse(generations, response.getMetadata());
     }
 
     // ==================== 指标记录 ====================
@@ -1038,8 +1066,8 @@ public class ObsChatModel implements ChatModel {
             data.append("\"observed_fragments\":{\"type\":\"INTEGER\",\"value\":\"")
                     .append(snapshot.fragments()).append("\"}");
             boolean readable = snapshot.summary() != null && !summaryImplementationRef.isEmpty();
-            appendProcessText(data, "content_state", readable ? "READABLE_SUMMARY" : "METADATA_ONLY");
             if (readable) {
+                appendProcessText(data, "content_state", "READABLE_SUMMARY");
                 appendProcessText(data, "content_source", "CAPTURE_SUMMARY");
                 appendProcessText(data, "content_text", snapshot.summary());
                 appendProcessText(data, "content_sha256", sha256Hex(snapshot.summary()));
@@ -1074,6 +1102,26 @@ public class ObsChatModel implements ChatModel {
                     io.opentelemetry.api.common.Attributes.of(
                             io.opentelemetry.api.common.AttributeKey.stringKey("obs.process.payload"), payload),
                     System.currentTimeMillis() * 1_000_000L, java.util.concurrent.TimeUnit.NANOSECONDS);
+            var evidence = snapshot.evidence();
+            if (evidence != null) {
+                var packet = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+                packet.put("algorithm", "HMAC-SHA-256");
+                packet.put("sourcePath", evidence.sourcePath());
+                packet.put("providerCallId", evidence.providerCallId());
+                packet.put("traceId", traceId);
+                packet.put("spanId", spanId);
+                packet.put("invocationId", invocationId);
+                packet.put("recordId", recordId);
+                var digests = packet.putArray("fragments");
+                for (var fragment : evidence.fragments()) {
+                    var digest = digests.addObject();
+                    digest.put("utf8Bytes", fragment.utf8Bytes());
+                    digest.put("hmacSha256", fragment.hmacSha256());
+                }
+                span.setAttribute("obs.process.provider_call_id", evidence.providerCallId());
+                span.addEvent("obs.process.fragment-evidence.v1", io.opentelemetry.api.common.Attributes.of(
+                        io.opentelemetry.api.common.AttributeKey.stringKey("obs.process.payload"), packet.toString()));
+            }
         } catch (Exception e) {
             log.warn("[ObsChatModel] Failed to emit reasoning metadata event: {}", e.getClass().getSimpleName());
         }

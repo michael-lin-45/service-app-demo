@@ -3,6 +3,8 @@ package com.mobileagent.app.config;
 import com.mobilebank.memory.advisor.MemoryAutoSaveAdvisor;
 import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.ObsChatModel;
+import com.mobileagent.app.observability.SenseNovaReasoningCallCodec;
+import com.mobileagent.app.observability.SenseNovaReasoningSseReader;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
@@ -309,11 +311,19 @@ public class ModelConfig {
         boolean thinking = !"wealth-recommend-output".equals(role)
                 && modelThinkingProperties != null && modelThinkingProperties.thinkingEnabledFor(role);
         log.info("[ModelConfig] role={} thinking={}", role, thinking);
+        boolean captureReasoning = thinking && "wealth-recommend".equals(role) && "sensenova".equals(reasoningProvider);
+        var restClient = llmRestClientBuilder();
+        var webClient = llmWebClientBuilder();
+        if (captureReasoning) {
+            SenseNovaReasoningCallCodec.configure(restClient);
+            webClient.codecs(codecs -> codecs.customCodecs()
+                    .registerWithDefaultConfig(new SenseNovaReasoningSseReader()));
+        }
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
-                .restClientBuilder(llmRestClientBuilder())
-                .webClientBuilder(llmWebClientBuilder())
+                .restClientBuilder(restClient)
+                .webClientBuilder(webClient)
                 .build();
         ChatModel delegate = OpenAiChatModel.builder()
                 .openAiApi(api)
@@ -323,7 +333,6 @@ public class ModelConfig {
                         .extraBody(Map.of("enable_thinking", thinking))
                         .build())
                 .build();
-        boolean captureReasoning = thinking && "wealth-recommend".equals(role) && "sensenova".equals(reasoningProvider);
         return observe(delegate, model, captureReasoning);
     }
 
