@@ -1,0 +1,10 @@
+---
+description: "Windows shell: read 03, complex quoting: read 05"
+alwaysApply: false
+---
+
+<!-- managed-rules: 2026-11-05.r2; source-sha256: 02fe2a51c0c41cf0fff0c997a925b1bcafee773e9e744b4d4cf639e2ab4d83b8; generator: 2.0
+units: (bridge; no inlined source units)
+Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
+
+首次新环境或环境变化读取docs/agents/src/03-terminal.md；复杂命令先核入口再读取docs/agents/src/05-shell-escaping.md。已有正文不重复读取。

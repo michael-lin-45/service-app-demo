@@ -1,16 +1,10 @@
 ---
-description: 所有开发任务强制走设计→测试→E2E，并回写设计文档跟踪问题
-alwaysApply: true
+description: "Read when selecting regression scope, planning behavior changes or reporting acceptance"
+alwaysApply: false
 ---
 
-# 开发任务通用流程
+<!-- managed-rules: 2026-11-05.r2; source-sha256: 10cf018835aa85524d84e3ab891c4f0d0bc899563f17561de0c78dee71d94ad1; generator: 2.0
+units: (bridge; no inlined source units)
+Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
 
-开始任何功能/整改/修 bug 前，先确认设计文档存在。没有设计文档就先写，再写测试方案和用例，最后才改生产代码。
-
-- 主人说 plan / 出方案 / 做设计：本回合只写 `docs/plans` 或 `docs/specs`，列待核对点，**停住问一声**。未确认前不准改代码。
-- 顺序：开发设计 → **主人确认** → 测试方案/用例 → 实现（TDD）→ 开发自测 → 严格测试返工 → E2E → 测试报告。
-- 新问题、设计冲突、设计没覆盖到的：立刻改设计文档，并同步改测试方案和用例。
-- 遗留问题、需用户确认的问题：写入该次设计文档的「问题处理及跟踪记录」。
-- 小问题直接修；大功能或方案选型只记录，对齐前不改。
-- 设计或用例不完整时，测试/开发必须质疑并要求返工，不得带着缺口往下做。
-- 文档目录：`docs/plans` 规划；`docs/specs` 设计；`docs/reviews` 审查/整理过程记录；`docs/tests` 测试方案/用例/报告；`scripts` 可复用运维脚本；`test` 可复跑自动化测试；`tmp/test` 测试当次产物（不入库）；`tmp/debug` 编码调试草稿（不入库）。报告要引用的精选证据再拷入 `docs/tests/.../evidence/`。
+选择验证范围时读取docs/agents/src/01-tier.md，报告结论时读取02-report.md，执行效率与特殊语义读取09-efficiency.md。已有正文不重复读取。

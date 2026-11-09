@@ -23,6 +23,10 @@ logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 18099
 
+# Standalone handoff requests use the ordinary fallback; they carry no transfer intent.
+HANDOFF_REQUESTS = {"转人工", "转人工客服", "转客服"}
+
+
 # (trigger words in the query, unique token inside the intent description)
 RULES = [
     (("余额", "账户余额", "查余额", "账户"), "余额"),
@@ -53,13 +57,18 @@ def score_documents(query, documents):
             results.append({"index": i, "relevance_score": score})
         return results
     # 默认关键词模式：命中 token 的 doc 得 0.9，其余 0.01。
+    handoff_query = query.strip()
+    instruction, _, payload = handoff_query.partition("\n")
+    if instruction.startswith("<Instruct>: ") and payload.startswith("<Query>: "):
+        handoff_query = payload.removeprefix("<Query>: ")
+    handoff_text = "".join(handoff_query.removeprefix("用户请求：").split()).strip("。！？!?").removeprefix("请")
     hits = set()
     # 购买动作词独占：一旦出现"购买/认购/申购/买入/买"即为购买意图，
     # 避免"购买刚才推荐的第一个产品"这类指代句同时命中"购买"和"推荐"两个意图。
     purchase_triggers = ("购买", "认购", "申购", "买入", "买")
     if any(t in query for t in purchase_triggers):
         hits.add("购买")
-    else:
+    elif handoff_text not in HANDOFF_REQUESTS:
         for triggers, token in RULES:
             if any(t in query for t in triggers):
                 hits.add(token)

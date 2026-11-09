@@ -1,0 +1,30 @@
+---
+description: "Current versioned library/API documentation lookup using actually available providers"
+alwaysApply: false
+---
+
+<!-- managed-rules: 2026-11-05.r2; source-sha256: 974639c865779b9921052e18084586a594a2b1fb5340399c97275d2dd78b4e1a; generator: 2.0
+units: 04-context7.md
+Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
+
+# 04 文档查询能力与工具映射
+
+按文档任务触发；本节描述能力，不假定每个Agent都有同名CLI、MCP或沙箱。Skill选择另以docs/agents/src/08-skill-routing.md为唯一正文，不在此重复。
+
+1. 询问库、框架、SDK、API、CLI或云服务的语法、配置、版本迁移、专属调试和安装时，查询当前、匹配版本的官方文档；通用编程、业务逻辑审查与不涉及API事实的重构不强制文档查询。
+2. 有Context7能力时先解析库标识，再获取文档；用户直接提供有效/org/project或版本化标识时可省解析。
+3. 选择标识时按名称、问题相关性、片段覆盖、来源信誉和版本匹配；无匹配时换查询，不猜ID。
+4. 用具体问题取文档；版本要求优先使用返回的版本化标识，答案关联本次实际取得的官方内容。
+5. 每个问题最多三次Context7调用，查询不得含凭据、个人信息或私有代码；不要为回答问题默认安装或升级全局CLI。
+6. 配额、认证、网络或工具缺失时明确说明具体限制。可用官方页面检索作为公开说明的替代；不能静默用训练记忆冒充已查文档。只有当前执行环境允许时才调整网络或执行入口，不把某个产品的沙箱绕过指令推广给其他工具。
+7. 工具实现以本会话实际可见能力为准；配置存在不等于连接成功。没有文档获取能力时标明未核验，继续不依赖该事实的工作。
+
+| Agent | 首选实现 | 无对应实现时 |
+|---|---|---|
+| Codex | 当前会话的文档工具；已配置Context7 CLI时用已核来源的本机入口，必要时按既有配置的临时运行方式调用 | 说明缺失，检索官方页面；不为一次查询升级全局工具 |
+| Trae | 本机已连接的Context7 MCP，按实际工具签名解析和取文档 | 不运行其他Agent专属CLI或沙箱指令；说明缺失并查官方页面 |
+| Cursor | 已连接的文档MCP或原生官方文档检索 | 说明缺失，查官方页面 |
+| WorkBuddy | 本会话可用的文档连接器、MCP或已配置CLI | 说明缺失，查官方页面 |
+| Qoder | 本会话可用的文档MCP或已配置CLI | 说明缺失，查官方页面 |
+
+映射是选择顺序，不是五款工具的连接/加载实测。具体命令按本机配置和工具帮助核验，不将同一命令硬编码给所有载体。

@@ -82,3 +82,18 @@ docs/tests/observability/evidence/r37-p02-sdk-root-history-1102/** -text -diff
 docs/tests/observability/evidence/r37-p02-sdk-global-factory-1102/** -text -diff
 
 docs/tests/observability/evidence/r37-e01-e03-integration-1102/** -text -diff
+
+# managed-agent-rules-eol-20261105
+/AGENTS.md text eol=lf
+/docs/agents/** text eol=lf
+/scripts/agents/*.py text eol=lf
+/.cursor/rules/*.mdc text eol=lf
+/.trae/rules/*.md text eol=lf
+/.codebuddy/rules/*.md text eol=lf
+/.codebuddy/CODEBUDDY.md text eol=lf
+/.qoder/rules/*.md text eol=lf
+# /managed-agent-rules-eol-20261105
+
+# Preserve audit originals byte-for-byte, including CRLF.
+/docs/agents/audit/**/blobs/*.snapshot -text
+/docs/agents/audit/**/recovered/*.txt -text
