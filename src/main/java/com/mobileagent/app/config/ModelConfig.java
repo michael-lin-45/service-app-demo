@@ -3,6 +3,7 @@ package com.mobileagent.app.config;
 import com.mobilebank.memory.advisor.MemoryAutoSaveAdvisor;
 import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.ObsChatModel;
+import com.mobileagent.app.observability.WealthPosthocExplanation;
 import com.mobileagent.app.observability.SenseNovaReasoningCallCodec;
 import com.mobileagent.app.observability.SenseNovaReasoningSseReader;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -69,6 +70,12 @@ public class ModelConfig {
 
     @Value("${models.wealth-recommend.summary-implementation-ref:}")
     private String summaryImplementationRef;
+
+    @Value("${models.wealth-recommend.posthoc-explanation-enabled:false}")
+    private boolean posthocExplanationEnabled;
+
+    @Autowired
+    private WealthPosthocExplanation posthocExplanation;
 
     private final com.mobileagent.app.observability.ReasoningCapture reasoningCapture =
             new com.mobileagent.app.observability.ReasoningCapture();
@@ -333,14 +340,30 @@ public class ModelConfig {
                         .extraBody(Map.of("enable_thinking", thinking))
                         .build())
                 .build();
-        return observe(delegate, model, captureReasoning);
+        ChatModel explanation = captureReasoning && posthocExplanationEnabled && meterRegistry != null
+                ? buildPosthocModel(baseUrl, apiKey, model) : null;
+        return observe(delegate, model, captureReasoning, explanation);
+    }
+
+    private ChatModel buildPosthocModel(String baseUrl, String apiKey, String model) {
+        var settings = org.springframework.boot.http.client.ClientHttpRequestFactorySettings.defaults()
+                .withConnectTimeout(java.time.Duration.ofSeconds(3))
+                .withReadTimeout(java.time.Duration.ofSeconds(8));
+        var rest = org.springframework.web.client.RestClient.builder().requestFactory(
+                org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder.jdk().build(settings));
+        OpenAiApi api = OpenAiApi.builder().baseUrl(baseUrl).apiKey(apiKey).restClientBuilder(rest).build();
+        return OpenAiChatModel.builder().openAiApi(api)
+                .retryTemplate(org.springframework.retry.support.RetryTemplate.builder().maxAttempts(1).build())
+                .defaultOptions(OpenAiChatOptions.builder().model(model).maxTokens(128)
+                        .extraBody(Map.of("reasoning_effort", "none")).build())
+                .build();
     }
 
     private ChatModel observe(ChatModel delegate, String modelName) {
-        return observe(delegate, modelName, false);
+        return observe(delegate, modelName, false, null);
     }
 
-    private ChatModel observe(ChatModel delegate, String modelName, boolean thinking) {
+    private ChatModel observe(ChatModel delegate, String modelName, boolean thinking, ChatModel explanation) {
         if (meterRegistry == null) {
             return delegate;
         }
@@ -356,7 +379,8 @@ public class ModelConfig {
         }
         return new ObsChatModel(delegate, meterRegistry, modelName, "LLM", modelName,
                 includePrompt, includeCompletion, metricsRegistry, thinking,
-                thinking ? reasoningCapture : null, thinking ? summaryImplementationRef : "");
+                thinking ? reasoningCapture : null, thinking ? summaryImplementationRef : "",
+                posthocExplanation, explanation);
     }
 
     /** 构建 ChatClient — advisor 模式时注册 MemoryAutoSaveAdvisor */

@@ -93,6 +93,8 @@ public class ObsChatModel implements ChatModel {
     /** R 轨：该模型实例是否向供应商请求 thinking；开启时才旁路读取独立推理字段。 */
     private final boolean thinkingEnabled;
     private final ReasoningCapture reasoningCapture;
+    private final WealthPosthocExplanation posthocExplanation;
+    private final ChatModel posthocModel;
     private final String summaryImplementationRef;
     private static final String SOURCE_INSTANCE = java.util.UUID.randomUUID().toString();
     private static volatile io.opentelemetry.api.trace.Tracer reasoningTracer;
@@ -164,6 +166,15 @@ public class ObsChatModel implements ChatModel {
                         boolean includePromptContent, boolean includeCompletionContent,
                         MetricsRegistry metricsRegistry, boolean thinkingEnabled, ReasoningCapture reasoningCapture,
                         String summaryImplementationRef) {
+        this(delegate, meterRegistry, modelName, defaultAgentLayer, defaultAgentName, includePromptContent,
+                includeCompletionContent, metricsRegistry, thinkingEnabled, reasoningCapture, summaryImplementationRef, null, null);
+    }
+
+    public ObsChatModel(ChatModel delegate, MeterRegistry meterRegistry, String modelName,
+                        String defaultAgentLayer, String defaultAgentName,
+                        boolean includePromptContent, boolean includeCompletionContent,
+                        MetricsRegistry metricsRegistry, boolean thinkingEnabled, ReasoningCapture reasoningCapture,
+                        String summaryImplementationRef, WealthPosthocExplanation posthocExplanation, ChatModel posthocModel) {
         this.delegate = delegate;
         this.meterRegistry = meterRegistry;
         this.modelName = modelName != null ? modelName : "unknown";
@@ -174,6 +185,8 @@ public class ObsChatModel implements ChatModel {
         this.metricsRegistry = metricsRegistry;
         this.thinkingEnabled = thinkingEnabled;
         this.reasoningCapture = reasoningCapture;
+        this.posthocExplanation = posthocExplanation;
+        this.posthocModel = posthocModel;
         this.summaryImplementationRef = summaryImplementationRef != null && summaryImplementationRef.matches("[a-f0-9]{64}")
                 ? summaryImplementationRef : "";
     }
@@ -248,7 +261,11 @@ public class ObsChatModel implements ChatModel {
                 if (includeCompletionContent) {
                     setGovernedContent(span, "ai.io.response", completionToText(response));
                 }
-                emitReasoningObserved(span, reasoning);
+                String cause = emitReasoningObserved(span, reasoning);
+                Generation result = posthocModel == null ? null : response.getResult();
+                if (result != null && result.getOutput() != null && !result.getOutput().hasToolCalls()) {
+                    submitPosthoc(prompt, span, cause, result.getMetadata().getFinishReason(), !emptyResponse);
+                }
             }
 
             Usage usage = extractUsage(response);
@@ -324,6 +341,8 @@ public class ObsChatModel implements ChatModel {
         AtomicLong usageOutputTokens = new AtomicLong(0);
         AtomicBoolean usageCollected = new AtomicBoolean(false);
         java.util.Set<String> seenToolCallIds = new java.util.LinkedHashSet<>();
+        var finishReason = new java.util.concurrent.atomic.AtomicReference<String>();
+        AtomicBoolean toolCallSeen = new AtomicBoolean(false);
         ReasoningCapture.Sink sink = thinkingEnabled && reasoningCapture != null
                 ? new ReasoningCapture.Sink(ReasoningCapture.Provider.SENSENOVA, true, !summaryImplementationRef.isEmpty())
                 : null;
@@ -376,6 +395,15 @@ public class ObsChatModel implements ChatModel {
                 if (response.getResult() != null && response.getResult().getOutput() != null) {
                     org.springframework.ai.chat.messages.AssistantMessage output =
                             response.getResult().getOutput();
+                    if (posthocModel != null) {
+                        String finish = response.getResult().getMetadata().getFinishReason();
+                        if (finish != null && !finish.isBlank()) {
+                            finishReason.set(finish);
+                        }
+                        if (output.hasToolCalls()) {
+                            toolCallSeen.set(true);
+                        }
+                    }
                     String text = output.getText();
                     if (text != null) {
                         contentAccumulator.append(text);
@@ -414,7 +442,10 @@ public class ObsChatModel implements ChatModel {
                         setSpanAttribute(span, "error.type", "empty_response");
                         span.setStatus(StatusCode.ERROR);
                     }
-                    emitReasoningObserved(span, reasoning);
+                    String cause = emitReasoningObserved(span, reasoning);
+                    if (!toolCallSeen.get()) {
+                        submitPosthoc(prompt, span, cause, finishReason.get(), !emptyResponse);
+                    }
                     // 不在此 scope.close()：本回调在 reactor 线程执行，与装配线程不同；
                     // 已不再打开装配线程 scope，直接结束 span 即可。
                     span.end();
@@ -1047,9 +1078,16 @@ public class ObsChatModel implements ChatModel {
      * <p>只写 3 个白名单元数据键（observed_fragments / first_offset_ms / last_offset_ms），
      * 不含推理原文、不含字符数或哈希——这些内容层字段需合同批准后才可写。</p>
      */
-    private void emitReasoningObserved(io.opentelemetry.api.trace.Span span, ReasoningCapture.Snapshot snapshot) {
+    private void submitPosthoc(Prompt prompt, io.opentelemetry.api.trace.Span span, String cause,
+                               String finishReason, boolean hasAnswer) {
+        if (posthocModel != null && cause != null && hasAnswer && "STOP".equalsIgnoreCase(finishReason)) {
+            posthocExplanation.submit(posthocModel, prompt, reasoningTracer, span, cause, SOURCE_INSTANCE);
+        }
+    }
+
+    private String emitReasoningObserved(io.opentelemetry.api.trace.Span span, ReasoningCapture.Snapshot snapshot) {
         if (span == null || snapshot == null || snapshot.fragments() == 0) {
-            return;
+            return null;
         }
         try {
             String traceId = span.getSpanContext().getTraceId();
@@ -1058,10 +1096,7 @@ public class ObsChatModel implements ChatModel {
             String sourceInstanceId = SOURCE_INSTANCE;
             String channel = "SPRING_MODEL";
             String sequence = "1";
-            String producer = "mobile-ai-bank-agent";
-            String tuple = "[\"" + producer + "\",\"" + sourceInstanceId + "\",\"" + invocationId + "\",\""
-                    + channel + "\",\"" + sequence + "\"]";
-            String recordId = sha256Hex(tuple);
+            String recordId = reasoningRecordId(sourceInstanceId, invocationId);
             StringBuilder data = new StringBuilder();
             data.append("\"observed_fragments\":{\"type\":\"INTEGER\",\"value\":\"")
                     .append(snapshot.fragments()).append("\"}");
@@ -1122,9 +1157,16 @@ public class ObsChatModel implements ChatModel {
                 span.addEvent("obs.process.fragment-evidence.v1", io.opentelemetry.api.common.Attributes.of(
                         io.opentelemetry.api.common.AttributeKey.stringKey("obs.process.payload"), packet.toString()));
             }
+            return recordId;
         } catch (Exception e) {
             log.warn("[ObsChatModel] Failed to emit reasoning metadata event: {}", e.getClass().getSimpleName());
+            return null;
         }
+    }
+
+    static String reasoningRecordId(String sourceInstance, String invocation) {
+        return sha256Hex("[\"mobile-ai-bank-agent\",\"" + sourceInstance
+                + "\",\"" + invocation + "\",\"SPRING_MODEL\",\"1\"]");
     }
 
     private static void appendProcessText(StringBuilder data, String key, String value) {

@@ -12,6 +12,8 @@ import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -53,6 +55,11 @@ class RecommendationReasoningTransportTest {
         var root = tracers.app().spanBuilder("TEST_ONLY-recommendation-reasoning").startSpan();
         try (var scope = root.makeCurrent()) {
             assertThat(root.getSpanContext().isValid()).isTrue();
+            if (args.length > 0 && "posthoc".equals(args[0])) {
+                exercisePosthocModelFactory();
+                System.out.println("TEST_ONLY_TRACE_ID=" + root.getSpanContext().getTraceId());
+                return;
+            }
             exerciseModelFactory();
             new com.mobileagent.app.tools.WealthProductQueryTool(new com.mobileagent.app.mock.MockBankingService(), true)
                     .call("{\"riskLevel\":\"稳健\"}");
@@ -63,6 +70,138 @@ class RecommendationReasoningTransportTest {
         } finally {
             root.end();
         }
+    }
+
+    @Test
+    void publishesOnlyAnApprovedPosthocExplanationFromTheRecommendationPath() throws Exception {
+        var exporter = InMemorySpanExporter.create();
+        try (var sdk = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+            ObsChatModel.installReasoningTracer(sdk.get(SCOPE, "1"));
+            try {
+                exercisePosthocModelFactory();
+                var spans = exporter.getFinishedSpanItems();
+                var explanations = spans.stream()
+                        .filter(s -> "wealth-recommend-posthoc-explanation".equals(s.getName())).toList();
+                assertThat(explanations).hasSize(3);
+                int published = 0;
+                for (var span : explanations) {
+                    if (span.getEvents().isEmpty()) continue;
+                    published++;
+                    assertThat(span.getInstrumentationScopeInfo().getName()).isEqualTo(SCOPE);
+                    var cause = spans.stream().filter(s -> s.getSpanId().equals(span.getParentSpanId())).findFirst()
+                            .orElseThrow();
+                    assertThat(span.getTraceId()).isEqualTo(cause.getTraceId());
+                    var source = JSON.readTree(cause.getEvents().get(0).getAttributes()
+                            .get(AttributeKey.stringKey("obs.process.payload")));
+                    var record = JSON.readTree(span.getEvents().get(0).getAttributes()
+                            .get(AttributeKey.stringKey("obs.process.payload")));
+                    assertThat(record.path("record_kind").asText()).isEqualTo("EXPLANATION_PUBLISHED");
+                    assertThat(record.path("cause_record_id").asText()).isEqualTo(source.path("record_id").asText());
+                    assertThat(source.path("data").size()).isEqualTo(3);
+                    assertThat(record.path("data").size()).isEqualTo(1);
+                    assertThat(record.path("data").path("public_explanation").path("value").asText())
+                            .isEqualTo(PUBLIC_EXPLANATION);
+                }
+                assertThat(published).isEqualTo(2);
+            } finally {
+                ObsChatModel.installReasoningTracer(null);
+            }
+        }
+    }
+
+    private static final String PUBLIC_EXPLANATION =
+            "产品查询采用「稳健」风险筛选。选择前请核对产品风险、期限和申赎条件。";
+
+    private static void exercisePosthocModelFactory() throws Exception {
+        var requests = new CopyOnWriteArrayList<com.fasterxml.jackson.databind.JsonNode>();
+        var completed = new java.util.concurrent.CountDownLatch(1);
+        var posthoc = new WealthPosthocExplanation();
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            var request = JSON.readTree(exchange.getRequestBody());
+            boolean explanation = "none".equals(request.path("reasoning_effort").asText());
+            boolean stream = request.path("stream").asBoolean();
+            String body;
+            if (explanation) {
+                requests.add(request);
+                String text = request.toString().contains("保守") ? RAW_MARKER : PUBLIC_EXPLANATION;
+                body = completion("stop", "{\"role\":\"assistant\",\"content\":\"" + text + "\"}");
+            } else if (stream) {
+                body = chunk("{\"role\":\"assistant\",\"reasoning\":\"" + RAW_MARKER + "\"}")
+                        + chunk("{\"role\":\"assistant\",\"content\":\"正常正文\"}")
+                        + "data: {\"id\":\"fixture\",\"object\":\"chat.completion.chunk\",\"created\":1,"
+                        + "\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+            } else if (request.has("tools") && !request.toString().contains("\"role\":\"tool\"")) {
+                body = completion("tool_calls", """
+                        {"role":"assistant","reasoning":"fixture trace only","tool_calls":[{"id":"fixture-tool",
+                         "type":"function","function":{"name":"query_products","arguments":"{\\"riskLevel\\":\\"稳健\\"}"}}]}
+                        """);
+            } else {
+                boolean noReasoning = request.toString().contains("NO_REASONING");
+                body = completion("stop", "{\"role\":\"assistant\",\"content\":\"正常正文\""
+                        + (noReasoning ? "" : ",\"reasoning\":\"" + RAW_MARKER + "\"") + "}");
+            }
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", stream ? "text/event-stream" : "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var response = exchange.getResponseBody()) {
+                response.write(bytes);
+            }
+        });
+        upstream.start();
+        var meter = new SimpleMeterRegistry();
+        try {
+            var thinking = new ModelThinkingProperties();
+            thinking.setRoles(Map.of("wealth-recommend", true));
+            var factory = new ModelConfig();
+            ReflectionTestUtils.setField(factory, "modelThinkingProperties", thinking);
+            ReflectionTestUtils.setField(factory, "reasoningProvider", "sensenova");
+            ReflectionTestUtils.setField(factory, "retryTemplate", new RetryTemplate());
+            ReflectionTestUtils.setField(factory, "meterRegistry", meter);
+            ReflectionTestUtils.setField(factory, "posthocExplanation", posthoc);
+            String base = "http://127.0.0.1:" + upstream.getAddress().getPort();
+            var tool = new com.mobileagent.app.tools.WealthProductQueryTool(
+                    new com.mobileagent.app.mock.MockBankingService());
+            var stable = tool.call("{\"riskLevel\":\"稳健\"}");
+            var conservative = tool.call("{\"riskLevel\":\"保守\"}");
+            var disabled = factory.wealthRecommendChatModel(base, "test-only", "fixture");
+            disabled.call(withTool(RAW_MARKER, stable));
+            ReflectionTestUtils.setField(factory, "posthocExplanationEnabled", true);
+            var enabled = factory.wealthRecommendChatModel(base, "test-only", "fixture");
+            enabled.call(new Prompt(RAW_MARKER));
+            enabled.call(withTool("NO_REASONING", stable));
+
+            var agent = com.alibaba.cloud.ai.graph.agent.ReactAgent.builder().name("fixture-recommend")
+                    .model(enabled).tools(tool).build();
+            assertThat(agent.call(RAW_MARKER).getText()).isEqualTo("正常正文");
+            enabled.call(withTool(RAW_MARKER, conservative));
+            assertThat(enabled.stream(withTool(RAW_MARKER, stable)).collectList().block(Duration.ofSeconds(10)))
+                    .anySatisfy(chunk -> assertThat(chunk.getResult().getOutput().getText()).isEqualTo("正常正文"));
+
+            var executor = (java.util.concurrent.ThreadPoolExecutor) ReflectionTestUtils.getField(posthoc, "executor");
+            executor.execute(completed::countDown);
+            assertThat(completed.await(12, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(requests).hasSize(3).allSatisfy(request -> {
+                assertThat(request.toString()).doesNotContain(RAW_MARKER, "正常正文", "稳利宝", "\"role\":\"tool\"");
+                assertThat(request.path("stream").asBoolean()).isFalse();
+                assertThat(request.path("enable_thinking").asBoolean()).isFalse();
+            });
+        } finally {
+            posthoc.shutdown();
+            meter.close();
+            upstream.stop(0);
+        }
+    }
+
+    private static Prompt withTool(String user, String result) {
+        return new Prompt(List.of(new UserMessage(user), ToolResponseMessage.builder().responses(List.of(
+                new ToolResponseMessage.ToolResponse("fixture-tool", "query_products", result))).build()));
+    }
+
+    private static String completion(String finish, String message) {
+        return "{\"id\":\"fixture\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"fixture\","
+                + "\"choices\":[{\"index\":0,\"finish_reason\":\"" + finish + "\",\"message\":" + message + "}]}";
     }
 
     private static void exerciseModelFactory() throws Exception {
