@@ -468,6 +468,10 @@ def _read_sse(resp):
             yield {'type': 'answer', 'payload': {'output': data}}
 
 
+class _DownstreamDisconnected(Exception):
+    """The chat client disconnected during an SSE write."""
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     upstream = 'http://127.0.0.1:18200/query'
     timeout_sec = 180
@@ -498,11 +502,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
         self.send_header('Cache-Control', 'no-cache')
         self.send_header('Access-Control-Allow-Origin', '*')
-        self.end_headers()
+        try:
+            self.end_headers()
+        except ConnectionError as exc:
+            raise _DownstreamDisconnected from exc
 
     def _emit(self, text):
-        self.wfile.write(text.encode('utf-8'))
-        self.wfile.flush()                        # 不 flush 就等于缓冲，等于没流式
+        try:
+            self.wfile.write(text.encode('utf-8'))
+            self.wfile.flush()
+        except ConnectionError as exc:
+            raise _DownstreamDisconnected from exc
 
     def do_OPTIONS(self):                                # 前端跨域预检
         self._send(204, '', 'text/plain')
@@ -519,6 +529,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raw_body = {}
         body = raw_body if isinstance(raw_body, dict) else {}
         payload = build_payload(body, sid)
+        try:
+            self._serve_chat(payload, sid)
+        except _DownstreamDisconnected:
+            self.log_message('client disconnected while streaming chat')
+
+    def _serve_chat(self, payload, sid):
         self._begin_sse()
         if payload is None:
             # 入站没有正文（空 message / 缺字段 / 报文不是合法 JSON）：**不打上游**，直接 ERROR。
