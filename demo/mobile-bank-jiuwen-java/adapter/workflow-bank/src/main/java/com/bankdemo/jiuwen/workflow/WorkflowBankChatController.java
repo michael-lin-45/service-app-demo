@@ -4,7 +4,6 @@
 package com.bankdemo.jiuwen.workflow;
 
 import com.openjiuwen.core.workflow.WorkflowOutput;
-import com.openjiuwen.example.bankintent.agent.BankTools;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.SessionEventOutbox;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.HttpSessionEventTransport;
@@ -35,6 +34,9 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @RestController
 public class WorkflowBankChatController {
 
+    private static final org.slf4j.Logger LOG =
+            org.slf4j.LoggerFactory.getLogger(WorkflowBankChatController.class);
+
     private final boolean ownerRegistered;
     private final WorkflowPlanCompiler compiler;
     private final WorkflowBankPipeline pipeline;
@@ -64,14 +66,16 @@ public class WorkflowBankChatController {
             @Value("${workflow.bank.p05-evidence-dir:}") String p05EvidenceDirectory) throws Exception {
         this.executionMode = executionMode == null ? "" : executionMode.trim().toLowerCase(java.util.Locale.ROOT);
         this.traceSampleRate = traceSampleRate;
+        this.modelApiBase = modelApiBase == null ? "" : modelApiBase;
+        this.modelApiKey = modelApiKey == null ? "" : modelApiKey;
+        this.modelName = modelName == null ? "" : modelName;
         if (!java.util.Set.of("agent", "deterministic").contains(this.executionMode)) throw new IllegalArgumentException("WORKFLOW_EXECUTION_MODE_INVALID");
         if (this.executionMode.equals("agent")) WorkflowAgentHost.validateConfiguration(modelApiBase, modelApiKey, modelName);
         this.ownerRegistered = ownerRegistered && ingestToken != null && !ingestToken.isBlank();
         this.closureFingerprint = closureFingerprint;
         this.compiler = new WorkflowPlanCompiler(
-                toolName -> BankTools.BALANCE.equals(toolName) ? BankTools.balance()
-                        : BankTools.WEALTH_RECOMMEND.equals(toolName)
-                                ? BankTools.wealthRecommendation() : null,
+                // 工具边界统一由 adapter 决定：query_balance 走共享库查询，其余沿用 upstream。
+                BankWorkflowTools::resolve,
                 BankWorkflowPlans::require);
         String baseUrl = platformBaseUrl == null || platformBaseUrl.isBlank()
                 ? "http://127.0.0.1:9090" : platformBaseUrl;
@@ -154,9 +158,12 @@ public class WorkflowBankChatController {
             return ResponseEntity.status(503).contentType(MediaType.APPLICATION_JSON).body(refusal);
         }
         String message = payload != null && payload.get("message") instanceof String text ? text : "";
+        List<String> productCodes = productCodesOf(payload);
         String sid = sessionId == null || sessionId.isBlank()
                 ? "wfsession-" + java.util.UUID.randomUUID() : sessionId;
-        if (message.isBlank() || message.length() > 4096 || sid.length() > 128 || sid.chars().anyMatch(Character::isISOControl)) {
+        if (message.isBlank() || message.length() > 4096 || sid.length() > 128 || sid.chars().anyMatch(Character::isISOControl)
+                || productCodes.size() > 8
+                || productCodes.stream().anyMatch(code -> code.length() > 64 || code.chars().anyMatch(Character::isISOControl))) {
             return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", "INPUT_INVALID"));
         }
         String requestId = java.util.UUID.randomUUID().toString();
@@ -177,7 +184,11 @@ public class WorkflowBankChatController {
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
                         traceId, null, traceSampled);
                 if (root != null) root.setAttribute("input.turn.id", input.request().inputTurnId());
-                var result = executeRequest(message, input.request());
+                var result = executeRequest(message, input.request(), productCodes);
+                // P05 turn 级绑定：只打身份键与路由结果，不打用户原文；turn 用治理后的 identity.turnId()。
+                LOG.info("p05.turn session={} turn={} request={} intent={} businessType={} trace={} sampled={}",
+                        sid, identity.turnId(), requestId, result.intent(), result.businessType(),
+                        traceId, traceSampled);
                 P05WireIdentity wire = identity;
                 // 顺序：持久结算拿回执 → 采裁定时间 → 写出终态 → 采写出时间。
                 var delivery = P05RootDelivery.deliver(input::settleDurably,
@@ -185,6 +196,15 @@ public class WorkflowBankChatController {
                         new P05RootDelivery.Transport() {
                             @Override
                             public void confirmed() throws Exception {
+                                if (result.question() != null) {
+                                    // 需要用户选择/复述时发 INTERRUPTED + question，前端据此渲染选项卡或确认卡。
+                                    Map<String, Object> ask = event("INTERRUPTED", result.intent(),
+                                            result.question(), result.question(), null);
+                                    emit(emitter, wire.attach(ask, eventSeq.incrementAndGet()));
+                                    emitter.send(SseEmitter.event().data("[DONE]"));
+                                    emitter.complete();
+                                    return;
+                                }
                                 Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
                                 if (!result.cards().isEmpty()) {
                                     chunk.put("cards", result.cards());
@@ -225,9 +245,10 @@ public class WorkflowBankChatController {
             } catch (Exception failure) {
                 P05WireIdentity wire = identity;
                 String code = failure instanceof WorkflowAgentHost.Failure ? failure.getMessage() : "UPSTREAM_ERROR";
+                LOG.error("workflow.chat.failed code={} type={}", code, failure.getClass().getName(), failure);
                 Map<String, Object> failureEvent = event("ERROR", null, null, null, code);
                 failureEvent.put("errorMessage", "OUT_OF_SCOPE".equals(code)
-                        ? "该能力不在只读 Workflow 模式范围内（仅支持余额查询与理财推荐）" : "工作流执行失败，请稍后重试");
+                        ? "该能力不在 Workflow 演示范围内（仅支持余额查询、理财推荐、产品解读与模拟转账）" : "工作流执行失败，请稍后重试");
                 P05RootDelivery.Result delivery = null;
                 if (input != null) {
                     delivery = P05RootDelivery.deliver(input::settleDurably,
@@ -270,13 +291,126 @@ public class WorkflowBankChatController {
         return ResponseEntity.ok(emitter);
     }
 
-    private record Execution(String intent, String summary, String businessType, List<Map<String, Object>> cards) { }
+    private record Execution(String intent, String summary, String businessType, List<Map<String, Object>> cards,
+            String question) { }
 
-    private Execution executeRequest(String message, WorkflowRequestContext request) throws Exception {
+    private final String modelApiBase;
+    private final String modelApiKey;
+    private final String modelName;
+    /** 多轮购买状态：账户追问与复述确认都不重新解析用户原文，只按会话推进。 */
+    private final Map<String, PurchaseSession> purchaseSessions = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 已提交过的幂等键：同会话同参数重复确认不再产生第二笔演示订单（拒绝而非静默去重）。 */
+    private final java.util.Set<String> submittedPurchaseKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** 确认词表：只有命中这些词才算「确认」，词表外输入一律不得当作确认。 */
+    private static final java.util.List<String> CONFIRM_TOKENS =
+            java.util.List.of("确认", "确定", "同意", "提交");
+
+    private enum PurchaseStage { ASK_ACCOUNT, ASK_CONFIRM }
+
+    static final class PurchaseSession {
+        final String product;
+        final String amount;
+        /** 前端按钮携带的稳定产品代码；缺失时提交前按名称复核。 */
+        final String productCode;
+        String accountLabel;
+        String idempotencyKey;
+        PurchaseStage stage = PurchaseStage.ASK_ACCOUNT;
+
+        PurchaseSession(String product, String amount) {
+            this(product, amount, null);
+        }
+
+        PurchaseSession(String product, String amount, String productCode) {
+            this.product = product;
+            this.amount = amount;
+            this.productCode = productCode;
+        }
+
+        PurchaseSession withIdempotencyKey(String key) {
+            this.idempotencyKey = key;
+            return this;
+        }
+    }
+
+    /**
+     * 提交前能力复核：确认通过后、生成幂等键与回执前重新解析产品并复核起购金额。
+     *
+     * <p>返回 null 表示可以提交；返回非空字符串表示复核失败，调用方必须摘除会话、
+     * 不调用购买工具、不生成成功回执。</p>
+     */
+    static String recheckBeforeSubmit(PurchaseSession session) {
+        if (session == null) {
+            return "购买会话已失效，本次未提交。";
+        }
+        var resolution = BankWorkflowComponents.resolvePurchase(session.product, session.productCode);
+        var withAmount = BankWorkflowComponents.applyAmount(resolution, session.amount);
+        if (!withAmount.purchasable()) {
+            String reason = withAmount.message() == null || withAmount.message().isBlank()
+                    ? "产品当前不可购买。" : withAmount.message();
+            return "购买前复核未通过：" + reason + " 本次未提交，也未生成回执。";
+        }
+        return null;
+    }
+
+    /**
+     * 读取前端按钮携带的结构化产品身份：`productCodes` 数组为主，兼容单个 `productCode` 字符串。
+     * 代码不参与翻译，只作为稳定身份；名称仍用于展示。
+     */
+    static List<String> productCodesOf(Map<String, Object> payload) {
+        if (payload == null) {
+            return List.of();
+        }
+        var codes = new ArrayList<String>();
+        Object raw = payload.get("productCodes");
+        if (raw instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof String text && !text.isBlank()) {
+                    codes.add(text.trim());
+                }
+            }
+        } else if (payload.get("productCode") instanceof String single && !single.isBlank()) {
+            codes.add(single.trim());
+        }
+        return List.copyOf(codes);
+    }
+
+    private Execution executeRequest(String message, WorkflowRequestContext request, List<String> productCodes)
+            throws Exception {
+        // B1 确定性话术：与 Spring AI 版一致，不进入工作流，也不静默丢给兜底。
+        if (isWeather(message)) {
+            return new Execution("CHAT", WEATHER_REPLY, "chat", List.of(), null);
+        }
+        if (isHandoff(message)) {
+            return new Execution("CHAT", HANDSHAKE_REPLY, "chat", List.of(), null);
+        }
+        if (isTransferHistory(message)) {
+            return new Execution("CHAT", TRANSFER_HISTORY_REPLY, "chat", List.of(), null);
+        }
+        // 购买链是多轮状态机（账户追问 → 复述确认 → 提交），先于模型路由拦截；
+        // 非购买意图且无挂起会话时返回 null，交回原有路由。
+        Execution purchase = executePurchase(message, request, productCodes);
+        if (purchase != null) {
+            return purchase;
+        }
+        // 产品对比是确定能力（与 Spring AI 侧 WEALTH_PORTFOLIO_COMPARE 对齐），同样先于模型路由拦截。
+        Execution compare = executeCompare(message, request, productCodes);
+        if (compare != null) {
+            return compare;
+        }
         if (agentHost != null) {
-            var result = agentHost.execute(message, request);
-            return new Execution("workflow_readonly", result.summary(), "readonly_workflows",
-                    cardsFrom(result.runs().stream().map(run -> run.output() == null ? null : run.output().getResult()).toList()));
+            try {
+                var result = agentHost.execute(message, request);
+                return new Execution("workflow_readonly", result.summary(), "readonly_workflows",
+                        cardsFrom(result.runs().stream().map(run -> run.output() == null ? null : run.output().getResult()).toList()),
+                        null);
+            } catch (WorkflowAgentHost.Failure failure) {
+                String code = failure.getMessage();
+                // 裁定 2：输入未被演示支持（负控）或模型侧不可用时给可读引导，不把异常/5xx 当兜底结果。
+                if ("DEMO_INPUT_UNSUPPORTED".equals(code) || "MODEL_UNAVAILABLE".equals(code)) {
+                    return new Execution("CHAT", GUIDANCE_REPLY, "chat", List.of(), null);
+                }
+                throw failure;
+            }
         }
         String planId = route(message);
         if (planId == null) throw new WorkflowAgentHost.Failure("OUT_OF_SCOPE");
@@ -284,20 +418,468 @@ public class WorkflowBankChatController {
         if (result.output() == null || result.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
             throw new WorkflowAgentHost.Failure("WORKFLOW_NOT_COMPLETED");
         }
-        return new Execution(planId, render(result), planId.equals(BankWorkflowPlans.WEALTH) ? "recommend_wealth" : "query_balance",
-                cardsFrom(result.output() == null ? null : result.output().getResult()));
+        return new Execution(planId, render(result), businessType(planId),
+                cardsFrom(result.output() == null ? null : result.output().getResult()), null);
+    }
+
+    /** 购买入口：挂起会话优先，其次识别新的购买意图；返回 null 表示不属于购买链。 */
+    private Execution executePurchase(String message, WorkflowRequestContext request, List<String> productCodes)
+            throws Exception {
+        String sid = request.sessionId();
+        PurchaseSession pending = purchaseSessions.get(sid);
+        if (pending != null) {
+            if (isCancel(message)) {
+                purchaseSessions.remove(sid);
+                return new Execution("wealth_purchase", "已取消本次购买，未提交任何扣款。",
+                        "wealth_purchase", List.of(), null);
+            }
+            if (pending.stage == PurchaseStage.ASK_ACCOUNT) {
+                Map<String, String> account = BankWorkflowComponents.matchAccount(message);
+                if (account == null) {
+                    // 未命中任何候选：保持同一追问并重发候选，不猜测账户。
+                    return purchaseTurn("ASK_ACCOUNT", pending, request);
+                }
+                pending.accountLabel = account.get("label");
+                pending.stage = PurchaseStage.ASK_CONFIRM;
+                return purchaseTurn("CONFIRM", pending, request);
+            }
+            // 复述确认：五项确定性兜底先跑（不依赖模型）——账户归属、金额一致性、账户尾号一致性、
+            // 确认词表授权；订单身份与重复提交在下面提交分支处理。模型只保留「否决取消」这一票，
+            // 不能单独放行，也不能把词表外的输入当确认。
+            String deterministic = deterministicConfirmation(message, pending);
+            if ("MISMATCH_AMOUNT".equals(deterministic)) {
+                return notSubmitted("复述的购买金额与待确认交易不一致，本次未提交。"
+                        + "请按提示重新复述正确金额后再确认。");
+            }
+            if ("MISMATCH_ACCOUNT".equals(deterministic)) {
+                return notSubmitted("复述的扣款账户尾号与本次选择的账户不一致，本次未提交。"
+                        + "请重新选择账户并复述后确认。");
+            }
+            if ("ACCOUNT_UNOWNED".equals(deterministic)) {
+                return notSubmitted("所选扣款账户不属于当前会话，本次未提交。请重新选择账户。");
+            }
+            if (!"CONFIRM".equals(deterministic)) {
+                return purchaseTurn("CONFIRM", pending, request);
+            }
+            String verdict = judgeConfirmation(message, pending);
+            if ("CANCEL".equals(verdict)) {
+                purchaseSessions.remove(sid);
+                return new Execution("wealth_purchase", "已取消本次购买，未提交任何扣款。",
+                        "wealth_purchase", List.of(), null);
+            }
+            // 提交前能力复核：确认通过后重新解析产品并复核起购金额；失败则不提交、不出回执。
+            String recheckFailure = recheckBeforeSubmit(pending);
+            if (recheckFailure != null) {
+                purchaseSessions.remove(sid);
+                return notSubmitted(recheckFailure);
+            }
+            // 订单身份：幂等键由会话 + 产品 + 金额 + 账户决定；同一键第二次确认不再提交。
+            String idempotencyKey = purchaseIdempotencyKey(sid, pending);
+            if (!submittedPurchaseKeys.add(idempotencyKey)) {
+                purchaseSessions.remove(sid);
+                return new Execution("wealth_purchase", "该笔购买已经提交，本次未重复扣款。"
+                        + "如需再买一笔，请修改金额或重新选择产品。", "wealth_purchase", List.of(), null);
+            }
+            // 提交前先摘除会话：即使工具异常，重复“确认”也不会产生第二笔演示订单。
+            purchaseSessions.remove(sid);
+            return purchaseTurn("SUBMIT", pending.withIdempotencyKey(idempotencyKey), request);
+        }
+        if (!isPurchaseIntent(message)) {
+            return null;
+        }
+        String[] parsed = parsePurchase(message);
+        if (parsed == null) {
+            return null;
+        }
+        // 缺陷A修复：受理前先按推荐同源解析产品；稳定代码优先、名称仅在代码缺失时回退。
+        // 解析不到/不可购买/名称歧义/低于起购价都返回可读终态，不向不存在的产品伪造受理回执。
+        String productCode = productCodes.isEmpty() ? null : productCodes.get(0);
+        var resolution = BankWorkflowComponents.resolvePurchase(parsed[0], productCode);
+        var checked = BankWorkflowComponents.applyAmount(resolution, parsed[1]);
+        if (!checked.purchasable()) {
+            return new Execution("wealth_purchase", checked.message(), "wealth_purchase", List.of(), null);
+        }
+        PurchaseSession created = new PurchaseSession(checked.product(), parsed[1], checked.code());
+        purchaseSessions.put(sid, created);
+        return purchaseTurn("ASK_ACCOUNT", created, request);
+    }
+
+    /**
+     * 产品对比入口：识别中英对比表达；前端按钮携带结构化代码时按代码对比，代码缺失才解析名称。
+     * 两个产品解析不全时给可读引导而不是丢给模型兜底。
+     */
+    private Execution executeCompare(String message, WorkflowRequestContext request, List<String> productCodes)
+            throws Exception {
+        if (!isCompareIntent(message)) {
+            return null;
+        }
+        List<String> refs;
+        boolean truncated = false;
+        if (!productCodes.isEmpty()) {
+            if (productCodes.size() < 2) {
+                return new Execution(BankWorkflowPlans.COMPARE,
+                        "请选择两款要对比的产品后再试。", "compare_products", List.of(), null);
+            }
+            truncated = productCodes.size() > 2;
+            refs = productCodes.subList(0, 2);
+        } else {
+            String[] products = parseCompareProducts(message);
+            if (products == null) {
+                return new Execution(BankWorkflowPlans.COMPARE,
+                        "请告诉我两个要对比的产品，例如「对比一下稳利宝和汇添富」或「compare 稳利宝 and 汇添富」。",
+                        "compare_products", List.of(), null);
+            }
+            refs = List.of(products[0], products[1]);
+        }
+        var result = pipeline.handle(compiler, BankWorkflowPlans.require(BankWorkflowPlans.COMPARE),
+                Map.of("product1", refs.get(0), "product2", refs.get(1)), request);
+        if (result.output() == null
+                || result.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
+            throw new WorkflowAgentHost.Failure("WORKFLOW_NOT_COMPLETED");
+        }
+        String summary = render(result);
+        if (truncated) {
+            // 明确选择范围：一次最多对比两款，多的不静默丢弃也不假装已全部覆盖。
+            summary = "（一次最多对比两款，已取前两款）\n" + summary;
+        }
+        return new Execution(BankWorkflowPlans.COMPARE, summary, "compare_products",
+                cardsFrom(result.output().getResult()), null);
+    }
+
+    private Execution purchaseTurn(String stage, PurchaseSession session, WorkflowRequestContext request)
+            throws Exception {
+        var inputs = new LinkedHashMap<String, Object>();
+        inputs.put("stage", stage);
+        inputs.put("product", session.product);
+        inputs.put("amount", session.amount);
+        inputs.put("accountLabel", session.accountLabel == null ? "" : session.accountLabel);
+        inputs.put("idempotencyKey", session.idempotencyKey == null ? "" : session.idempotencyKey);
+        var result = pipeline.handle(compiler, BankWorkflowPlans.require(BankWorkflowPlans.PURCHASE), inputs, request);
+        if (result.output() == null
+                || result.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
+            throw new WorkflowAgentHost.Failure("WORKFLOW_NOT_COMPLETED");
+        }
+        Object value = result.output().getResult();
+        String question = questionOf(value);
+        if (question != null) {
+            return new Execution("wealth_purchase", question, "wealth_purchase", List.of(), question);
+        }
+        return new Execution("wealth_purchase", render(result), "wealth_purchase", cardsFrom(value), null);
+    }
+
+    /** 从任意分支的 end 结果里取出 question；账户追问与复述确认共用同一出口。 */
+    private static String questionOf(Object node) {
+        if (node instanceof Map<?, ?> map) {
+            if (map.get("question") instanceof String question && !question.isBlank()) {
+                return question;
+            }
+            for (Object child : map.values()) {
+                String question = questionOf(child);
+                if (question != null) {
+                    return question;
+                }
+            }
+        } else if (node instanceof List<?> list) {
+            for (Object child : list) {
+                String question = questionOf(child);
+                if (question != null) {
+                    return question;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isPurchaseIntent(String message) {
+        String text = message == null ? "" : message;
+        return text.contains("购买") || text.contains("买入");
+    }
+
+    /** 对比意图：中文「对比/比较」，英文 compare/comparison/versus/vs（按钮文案与自然语言都覆盖）。 */
+    static boolean isCompareIntent(String message) {
+        String text = message == null ? "" : message;
+        if (text.contains("对比") || text.contains("比较")) {
+            return true;
+        }
+        return java.util.regex.Pattern
+                .compile("(?i)(^|[^a-z])(compare|comparison|versus|vs)([^a-z]|$)")
+                .matcher(text).find();
+    }
+
+    /** 从「对比一下A和B」/「compare A and B」/「A vs B」抽取两个产品名；抽不出时返回 null。 */
+    static String[] parseCompareProducts(String message) {
+        String text = message == null ? "" : message.replaceAll("[，,。！？!?]", "").trim();
+        var chinese = java.util.regex.Pattern
+                .compile("(?:对比|比较)(?:一下|下)?[：:]?\\s*(.+?)\\s*(?:和|与|跟|及|vs|VS)\\s*(.+?)\\s*$")
+                .matcher(text);
+        if (chinese.find()) {
+            return pair(chinese.group(1), chinese.group(2));
+        }
+        var english = java.util.regex.Pattern
+                .compile("(?i)(?:compare|comparison\\s+of)\\s+(.+?)\\s+(?:and|with|vs\\.?|versus)\\s+(.+?)$")
+                .matcher(text);
+        if (english.find()) {
+            return pair(english.group(1), english.group(2));
+        }
+        var versus = java.util.regex.Pattern
+                .compile("(?i)(.+?)\\s+(?:vs\\.?|versus)\\s+(.+?)$")
+                .matcher(text);
+        if (versus.find()) {
+            return pair(versus.group(1), versus.group(2));
+        }
+        return null;
+    }
+
+    private static String[] pair(String rawFirst, String rawSecond) {
+        String first = cleanProductName(rawFirst);
+        String second = cleanProductName(rawSecond);
+        if (first.isBlank() || second.isBlank()) {
+            return null;
+        }
+        return new String[] {first, second};
+    }
+
+    private static String cleanProductName(String raw) {
+        String name = raw == null ? "" : raw.trim();
+        for (String prefix : List.of("一下", "这两款", "两款", "这几款", "这两个", "帮我",
+                "the", "these two", "please compare", "compare", "please")) {
+            if (name.regionMatches(true, 0, prefix, 0, prefix.length()) && name.length() > prefix.length()) {
+                name = name.substring(prefix.length()).trim();
+            }
+        }
+        for (String suffix : List.of("这两款", "两款", "这两个", "这几款", "的产品", "产品", "吧", "呢",
+                "please", "products", "funds", "for me")) {
+            if (name.regionMatches(true, name.length() - suffix.length(), suffix, 0, suffix.length())
+                    && name.length() > suffix.length()) {
+                name = name.substring(0, name.length() - suffix.length()).trim();
+            }
+        }
+        return name;
+    }
+
+    private static boolean isCancel(String message) {
+        String text = message == null ? "" : message;
+        return text.contains("取消") || text.contains("不要了") || text.contains("不买了");
+    }
+
+    /** 卡片消息形如「我要购买稳利宝，金额10000元」；解析不到产品与金额时交回原有路由。 */
+    static String[] parsePurchase(String message) {
+        String text = message == null ? "" : message;
+        String product = null;
+        var productMatch = java.util.regex.Pattern
+                .compile("(?:购买|买入)\\s*[：:]?\\s*([^，,。；;\\s]{2,})").matcher(text);
+        if (productMatch.find()) {
+            product = productMatch.group(1);
+        }
+        String amount = null;
+        var yuan = java.util.regex.Pattern.compile("([0-9]+(?:\\.[0-9]+)?)\\s*(万)?\\s*元").matcher(text);
+        if (yuan.find()) {
+            var value = new java.math.BigDecimal(yuan.group(1));
+            if ("万".equals(yuan.group(2))) {
+                value = value.multiply(java.math.BigDecimal.valueOf(10000));
+            }
+            amount = value.stripTrailingZeros().toPlainString();
+        } else {
+            var digit = java.util.regex.Pattern.compile("金额\\s*([0-9]+(?:\\.[0-9]+)?)").matcher(text);
+            if (digit.find()) {
+                amount = new java.math.BigDecimal(digit.group(1)).stripTrailingZeros().toPlainString();
+            }
+        }
+        if (product == null || product.isBlank() || amount == null) {
+            return null;
+        }
+        return new String[] {product, amount};
+    }
+
+    /**
+     * 五项确定性兜底中的四项（账户归属、金额一致性、账户尾号一致性、确认词表授权）。
+     * 只做字符串/数值比对，不调用模型；返回 CONFIRM / UNCLEAR / MISMATCH_AMOUNT /
+     * MISMATCH_ACCOUNT / ACCOUNT_UNOWNED。词表外输入一律 UNCLEAR，不得当作确认。
+     */
+    static String deterministicConfirmation(String message, PurchaseSession session) {
+        if (!BankWorkflowComponents.knownAccountLabel(session.accountLabel)) {
+            return "ACCOUNT_UNOWNED";
+        }
+        if (!containsConfirmToken(message)) {
+            return "UNCLEAR";
+        }
+        String restated = restatedAmount(message);
+        if (restated != null && new java.math.BigDecimal(restated)
+                .compareTo(new java.math.BigDecimal(session.amount)) != 0) {
+            return "MISMATCH_AMOUNT";
+        }
+        String restatedLast4 = restatedAccountLast4(message);
+        String expectedLast4 = BankWorkflowComponents.accountLast4(session.accountLabel);
+        if (restatedLast4 != null && expectedLast4 != null && !restatedLast4.equals(expectedLast4)) {
+            return "MISMATCH_ACCOUNT";
+        }
+        return "CONFIRM";
+    }
+
+    /** 确认词表命中判定：词表是后端固定清单，不让模型或前端扩词。 */
+    static boolean containsConfirmToken(String message) {
+        String text = message == null ? "" : message;
+        for (String token : CONFIRM_TOKENS) {
+            if (text.contains(token)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 复述金额：只认带「元/块」的金额，避免把账户尾号或产品编号误当金额。 */
+    static String restatedAmount(String message) {
+        String text = message == null ? "" : message;
+        var matcher = java.util.regex.Pattern
+                .compile("([0-9]+(?:\\.[0-9]+)?)\\s*(万)?\\s*(?:元|块)").matcher(text);
+        if (!matcher.find()) {
+            return null;
+        }
+        var value = new java.math.BigDecimal(matcher.group(1));
+        if ("万".equals(matcher.group(2))) {
+            value = value.multiply(java.math.BigDecimal.valueOf(10000));
+        }
+        return value.stripTrailingZeros().toPlainString();
+    }
+
+    /** 复述的账户尾号；用户没提尾号时返回 null（不做一致性判定）。 */
+    static String restatedAccountLast4(String message) {
+        String text = message == null ? "" : message;
+        var matcher = java.util.regex.Pattern.compile("尾号[^0-9]{0,6}([0-9]{4})").matcher(text);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    /** 订单身份：会话 + 产品 + 金额 + 账户；同键重复提交被拒绝，订单号由工具按此键派生。 */
+    static String purchaseIdempotencyKey(String sessionId, PurchaseSession session) {
+        return sessionId + "|" + session.product + "|" + session.amount + "|"
+                + (session.accountLabel == null ? "" : session.accountLabel);
+    }
+
+    private Execution notSubmitted(String summary) {
+        return new Execution("wealth_purchase", summary, "wealth_purchase", List.of(), null);
+    }
+
+    /**
+     * 复述确认的模型判定（与 Spring confirmationSkill 同口径）。它只作为额外否决票：
+     * 确定性门通过后模型仍可取消，但模型不能单独放行；不可用或不可解析时返回 UNCLEAR，不影响确定性门。
+     */
+    private String judgeConfirmation(String message, PurchaseSession session) {
+        if (modelApiBase.isBlank() || modelApiKey.isBlank() || modelName.isBlank()) {
+            return "UNCLEAR";
+        }
+        try {
+            String body = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of(
+                    "model", modelName,
+                    "temperature", 0,
+                    "messages", List.of(
+                            Map.of("role", "system", "content",
+                                    "你是银行交易确认校验器。判断用户回复是否明确确认提交这笔理财购买："
+                                            + "若复述的产品、金额、扣款账户尾号与待确认交易一致且表达确认，输出 {\"verdict\":\"CONFIRM\"}；"
+                                            + "若明确取消，输出 {\"verdict\":\"CANCEL\"}；其余情况输出 {\"verdict\":\"UNCLEAR\"}。只输出 JSON。"),
+                            Map.of("role", "user", "content",
+                                    "待确认交易：产品=" + session.product + "，金额=" + session.amount
+                                            + "元，扣款账户=" + session.accountLabel + "。用户回复：" + message))));
+            var request = java.net.http.HttpRequest.newBuilder(
+                            java.net.URI.create(modelApiBase.replaceAll("/+$", "") + "/chat/completions"))
+                    .timeout(java.time.Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + modelApiKey)
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body))
+                    .build();
+            var response = java.net.http.HttpClient.newHttpClient()
+                    .send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() / 100 != 2) {
+                return "UNCLEAR";
+            }
+            String content = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.body())
+                    .path("choices").path(0).path("message").path("content").asText("");
+            int start = content.indexOf('{');
+            int end = content.lastIndexOf('}');
+            if (start < 0 || end <= start) {
+                return "UNCLEAR";
+            }
+            String verdict = new com.fasterxml.jackson.databind.ObjectMapper().readTree(content.substring(start, end + 1))
+                    .path("verdict").asText("");
+            return "CONFIRM".equals(verdict) || "CANCEL".equals(verdict) ? verdict : "UNCLEAR";
+        } catch (Exception unavailable) {
+            LOG.warn("purchase.confirmation.unavailable type={}", unavailable.getClass().getSimpleName());
+            return "UNCLEAR";
+        }
+    }
+
+    static final String WEATHER_REPLY =
+            "抱歉，我是手机银行助手，暂时无法提供天气查询服务。您可以关注手机自带的天气应用获取实时气象信息。";
+
+    static final String HANDSHAKE_REPLY =
+            "您需要转接人工客服吗？请稍等，我为您接入客服人员。如果有其他问题也可以直接告诉我哦~";
+
+    static final String TRANSFER_HISTORY_REPLY =
+            "演示版暂不支持查询转账记录或撤销交易。当前模拟转账仅演示「给某人转账 X 元」的成功回执。";
+
+    /**
+     * 负控引导（裁定 2）：模型没听懂输入或模型侧不可用时，返回可执行的说话方式，
+     * 不让用户看到「工作流执行失败」而误以为系统坏了；也不把异常当结果。
+     */
+    static final String GUIDANCE_REPLY = "抱歉，这次没能直接执行银行操作（演示模型也可能暂时不可用）。"
+            + "演示版支持四类请求：余额查询请直接说「查询余额」，理财推荐说「推荐理财产品」，"
+            + "产品解读说「产品解读 稳利宝」，模拟转账说「给张三转账100元」。稍后再试也可以。";
+
+    private static boolean isTransferHistory(String message) {
+        String text = message == null ? "" : message;
+        return text.contains("转账记录") || text.contains("交易记录") || text.contains("撤销");
+    }
+
+    private static boolean isWeather(String message) {
+        String text = message == null ? "" : message;
+        return text.contains("天气") || text.contains("气温");
+    }
+
+    private static boolean isHandoff(String message) {
+        String text = message == null ? "" : message.replaceAll("\\s+", "");
+        return text.matches(".*(转人工客服|人工客服|转人工|转客服|人工(?!智能)).*");
     }
 
     /** Fixed server-side routing; no client-supplied intent is honored. */
     static String route(String message) {
         String text = message == null ? "" : message;
-        if (text.contains("余额")) {
-            return BankWorkflowPlans.BALANCE;
+        if (isCompareIntent(text)) {
+            return BankWorkflowPlans.COMPARE;
         }
-        if (text.contains("理财") || text.contains("推荐")) {
+        // 「解读 活钱A ETF的收益」含“收益”，必须先判解读/产品，再判余额收益类关键词。
+        if (text.contains("解读")) {
+            return BankWorkflowPlans.PRODUCT;
+        }
+        if (text.contains("转账") || text.contains("汇款")) {
+            return BankWorkflowPlans.TRANSFER;
+        }
+        // 「看看有什么理财产品」同时含“理财”与“产品”，理财推荐先判。
+        if (text.contains("理财") || text.contains("推荐") || text.contains("风险")) {
             return BankWorkflowPlans.WEALTH;
         }
+        if (text.contains("产品") || text.contains("介绍")) {
+            return BankWorkflowPlans.PRODUCT;
+        }
+        if (text.contains("余额") || text.contains("收益") || text.contains("持仓")
+                || text.contains("收支") || text.contains("资产") || text.contains("账户") || text.contains("总览")) {
+            return BankWorkflowPlans.BALANCE;
+        }
         return null;
+    }
+
+    private static String businessType(String planId) {
+        if (BankWorkflowPlans.WEALTH.equals(planId)) {
+            return "recommend_wealth";
+        }
+        if (BankWorkflowPlans.PRODUCT.equals(planId)) {
+            return "explain_product";
+        }
+        if (BankWorkflowPlans.TRANSFER.equals(planId)) {
+            return "execute_transfer";
+        }
+        if (BankWorkflowPlans.COMPARE.equals(planId)) {
+            return "compare_products";
+        }
+        return "query_balance";
     }
 
     private static Map<String,Object> businessInput(String planId, String message) {
@@ -305,9 +887,42 @@ public class WorkflowBankChatController {
             String risk = message.contains("R9") ? "R9" : message.contains("R3") || message.contains("高风险") ? "R3" : "R2";
             return Map.of("query", message, "risk", risk);
         }
+        if (BankWorkflowPlans.PRODUCT.equals(planId)) {
+            return Map.of("query", message, "product", extractProductName(message));
+        }
+        if (BankWorkflowPlans.TRANSFER.equals(planId)) {
+            String marker = message.contains("汇款") ? "汇款" : "转账";
+            int start = message.indexOf('给');
+            int end = message.indexOf(marker);
+            String payee = start >= 0 && end > start ? message.substring(start + 1, end).trim() : "";
+            var amount = java.util.regex.Pattern.compile("([0-9]+(?:\\.[0-9]+)?)").matcher(message);
+            String value = amount.find() ? amount.group(1) : "";
+            return Map.of("recipient", payee, "amount", value);
+        }
+        if (BankWorkflowPlans.COMPARE.equals(planId)) {
+            String[] products = parseCompareProducts(message);
+            return products == null ? Map.of("product1", "", "product2", "")
+                    : Map.of("product1", products[0], "product2", products[1]);
+        }
         String account = message.contains("信用卡") || message.contains("未登记") ? "UNSUPPORTED"
                 : message.contains("储蓄卡") ? "储蓄卡" : message.contains("工资卡") ? "工资卡" : "当前账户";
         return Map.of("account", account);
+    }
+
+    /** 去掉“解读/产品”等意图词与“的收益/怎么样”等尾词，只留产品名。 */
+    static String extractProductName(String message) {
+        String name = message == null ? "" : message;
+        for (String token : List.of("产品解读", "帮我解读", "请解读", "解读一下", "解读", "介绍一下", "介绍",
+                "看一下", "看看", "一下", "产品", "帮我")) {
+            name = name.replace(token, "");
+        }
+        name = name.replaceAll("[，。！？!?]", "").trim();
+        for (String suffix : List.of("的收益怎么样", "收益怎么样", "怎么样", "如何", "的收益", "收益", "的详情", "详情")) {
+            if (name.endsWith(suffix)) {
+                name = name.substring(0, name.length() - suffix.length()).trim();
+            }
+        }
+        return name;
     }
 
     private static List<Map<String, Object>> cardsFrom(Object node) {
@@ -323,7 +938,26 @@ public class WorkflowBankChatController {
             text.append(String.valueOf(value));
         }
         if (result.planId().equals(BankWorkflowPlans.WEALTH)) {
-            return "【DEMO】理财推荐结果：\n" + text;
+            String wealth = "【DEMO】理财推荐结果：\n" + text;
+            // 双栈展示一致性（2026-11-10）：legacy 理财回答带账户风险等级表述，jiuwen 对齐输出。
+            // 值来自夹具 records.risk.level，seam 关闭（OFF 态）时不追加，行为不变。
+            P10FixtureSeam seam = P10FixtureSeam.current();
+            if (seam != null && seam.riskLevel() != null) {
+                wealth += "\n\n账户风险等级：" + seam.riskLevel() + "（请选择与自身风险承受力匹配的产品）";
+            }
+            return wealth;
+        }
+        if (result.planId().equals(BankWorkflowPlans.PRODUCT)) {
+            return "【DEMO】产品解读结果：\n" + text;
+        }
+        if (result.planId().equals(BankWorkflowPlans.TRANSFER)) {
+            return "【DEMO】模拟转账结果：\n" + text;
+        }
+        if (result.planId().equals(BankWorkflowPlans.PURCHASE)) {
+            return "【DEMO】理财购买结果：\n" + text;
+        }
+        if (result.planId().equals(BankWorkflowPlans.COMPARE)) {
+            return "【DEMO】产品对比结果：\n" + text;
         }
         return "【DEMO】余额查询结果：\n" + text;
     }
@@ -360,25 +994,67 @@ public class WorkflowBankChatController {
     }
 
     private static String renderPayload(Map<?, ?> payload) {
+        Object recommendations = payload.get("recommendations");
+        if (recommendations instanceof List<?> rows) {
+            // 前端产品卡要求 `- 名称（代码）: 年化收益X%, 风险标签[, 期限][, 起购X元 币种]`。
+            // 与 legacy 侧 MockBankingService.wealthFilter 夹具分支同一行格式（双栈同一套展示）。
+            StringBuilder out = new StringBuilder();
+            for (Object row : rows) {
+                if (row instanceof Map<?, ?> item) {
+                    Object pid = item.get("id") != null ? item.get("id") : item.get("code");
+                    out.append("- ").append(item.get("product"));
+                    if (pid != null) {
+                        out.append("（").append(pid).append("）");
+                    }
+                    // 收益口径与 legacy 同一规则：有年化输出 年化收益X%，否则输出 净值X（db-truth 真目录）
+                    out.append(": ").append(item.get("annualRate") != null
+                            ? "年化收益" + item.get("annualRate")
+                            : "净值" + item.get("nav"))
+                            .append(", ").append(item.get("riskLabel") instanceof String label ? label : "风险" + item.get("risk"));
+                    if (item.get("term") instanceof String term && !term.isBlank()) {
+                        out.append(", ").append(term);
+                    }
+                    if (item.get("minAmount") != null) {
+                        out.append(", 起购").append(item.get("minAmount")).append("元");
+                        if (item.get("currency") != null) {
+                            out.append(" ").append(item.get("currency"));
+                        }
+                    }
+                    out.append("\n");
+                }
+            }
+            return out.length() > 0 ? out.toString().stripTrailing() : String.valueOf(payload);
+        }
+        if (payload.get("transferId") != null) {
+            return "转账成功：收款人 " + payload.get("recipient") + "，金额 " + payload.get("amount")
+                    + " " + payload.get("currency") + "，演示流水号 " + payload.get("transferId");
+        }
+        if (payload.get("purchaseId") != null) {
+            if (payload.get("message") instanceof String rich && !rich.isBlank()) {
+                return rich;
+            }
+            return "理财购买成功：产品 " + payload.get("product") + "，金额 " + payload.get("amount")
+                    + " " + payload.get("currency") + "，演示订单号 " + payload.get("purchaseId");
+        }
+        if (payload.get("product") != null && payload.get("annualRate") != null) {
+            if (payload.get("message") instanceof String rich && !rich.isBlank()) {
+                return rich;
+            }
+            return "产品 " + payload.get("product") + "：风险等级 " + payload.get("risk")
+                    + "，演示年化 " + payload.get("annualRate");
+        }
         if (payload.containsKey("balance")) {
+            if (payload.get("message") instanceof String rich && !rich.isBlank()) {
+                return rich;
+            }
             Object account = payload.get("account");
             Object balance = payload.get("balance");
             Object currency = payload.get("currency");
             return "账户 " + (account == null ? "当前账户" : String.valueOf(account)) + " 余额 "
                     + balance + " " + (currency == null ? "CNY" : String.valueOf(currency));
         }
-        Object recommendations = payload.get("recommendations");
-        if (recommendations instanceof List<?> rows) {
-            StringBuilder out = new StringBuilder();
-            int index = 1;
-            for (Object row : rows) {
-                if (row instanceof Map<?, ?> item) {
-                    out.append(index++).append(". ").append(item.get("product"))
-                            .append("（风险").append(item.get("risk"))
-                            .append("，年化").append(item.get("annualRate")).append("）");
-                }
-            }
-            return out.length() > 0 ? out.toString() : String.valueOf(payload);
+        if (payload.get("message") instanceof String rich && !rich.isBlank()) {
+            return rich;
         }
         return String.valueOf(payload);
     }

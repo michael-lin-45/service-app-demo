@@ -251,6 +251,10 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
             promptBuilder.append("投资期限：").append(investGoal).append("\n");
         }
         promptBuilder.append("请根据风险偏好制定配置方案，调用wealth_consult获取真实产品数据，然后给出推荐。");
+        // 双栈展示一致性：LLM 必须原样保留工具返回的精确字段值，不得改写单位或省略字段。
+        // 前端按 `- 名称（代码）: 年化收益X%, 风险R2, 起购X.XX元 CNY` 逐行解析产品卡。
+        promptBuilder.append("\n输出要求：每款产品单独一行，格式为「- 产品名称（产品代码）: 年化收益X.XX%, 风险RX, 起购X.XX元 CNY」。")
+                .append("产品代码、年化收益率、起购金额、币种必须与工具返回值完全一致（原样保留数字与单位，禁止改写成“万元”或省略任何字段），不要使用表格。");
 
         String userPrompt = promptBuilder.toString();
         log.info("[WealthRecommendGraph.prepareRecommendInput] userPrompt={}", userPrompt);

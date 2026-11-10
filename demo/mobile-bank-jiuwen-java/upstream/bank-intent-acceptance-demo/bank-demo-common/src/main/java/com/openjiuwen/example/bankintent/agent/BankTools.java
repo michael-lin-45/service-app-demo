@@ -13,7 +13,11 @@ import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
 import java.math.MathContext;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -83,8 +87,26 @@ public final class BankTools {
      */
     public static Tool balance() {
         return tool(BALANCE, "查询银行账户余额", schema(Map.of("account", stringProperty("账户名称或账号；为空时使用当前账户")), List.of()),
-                inputs -> audited(BALANCE, Map.of("handledBy", "balance-agent", "status", "COMPLETED", "account",
-                        text(inputs.get("account"), "当前账户"), "balance", 12800.50D, "currency", "CNY")));
+                inputs -> {
+                    P10FixtureDataset fixture = P10FixtureDataset.loadIfConfigured();
+                    if (fixture == null) {
+                        // OFF 态真源装载（2026-11-10 裁决2）：夹具关闭时走 P10_TRUTH_DATASET，
+                        // 消除第二套硬编码余额；两者都未配置才保留原演示兜底值。
+                        P10FixtureDataset truth = P10FixtureDataset.loadTruthIfConfigured();
+                        if (truth != null) {
+                            String truthLabel = truth.accountLabel();
+                            return audited(BALANCE, Map.of("handledBy", "balance-agent", "status", "COMPLETED",
+                                    "account", text(inputs.get("account"), truthLabel == null ? "当前账户" : truthLabel),
+                                    "balance", truth.balance().doubleValue(), "currency", truth.currency()));
+                        }
+                        return audited(BALANCE, Map.of("handledBy", "balance-agent", "status", "COMPLETED", "account",
+                                text(inputs.get("account"), "当前账户"), "balance", 12800.50D, "currency", "CNY"));
+                    }
+                    String accountLabel = fixture.accountLabel();
+                    return audited(BALANCE, Map.of("handledBy", "balance-agent", "status", "COMPLETED", "account",
+                            text(inputs.get("account"), accountLabel == null ? "当前账户" : accountLabel),
+                            "balance", fixture.balance().doubleValue(), "currency", fixture.currency()));
+                });
     }
 
     /**
@@ -112,10 +134,24 @@ public final class BankTools {
     public static Tool wealthRecommendation() {
         return tool(WEALTH_RECOMMEND, "根据金额、期限和产品风险等级推荐理财产品",
                 schema(Map.of("query", stringProperty("完整理财推荐需求")), List.of("query")),
-                inputs -> audited(WEALTH_RECOMMEND,
-                        Map.of("handledBy", "wealth-advisor-agent", "status", "COMPLETED", "recommendations",
-                                List.of(Map.of("product", "稳盈90天", "risk", "R2", "annualRate", "2.8%"),
-                                        Map.of("product", "进取180天", "risk", "R3", "annualRate", "3.6%")))));
+                inputs -> {
+                    P10FixtureDataset fixture = P10FixtureDataset.loadIfConfigured();
+                    if (fixture == null) {
+                        // OFF 态真源装载（2026-11-10 裁决2）：夹具关闭时走 P10_TRUTH_DATASET 目录，
+                        // 消除第二套硬编码推荐；两者都未配置才保留原演示兜底值。
+                        P10FixtureDataset truth = P10FixtureDataset.loadTruthIfConfigured();
+                        if (truth != null) {
+                            return audited(WEALTH_RECOMMEND, Map.of("handledBy", "wealth-advisor-agent",
+                                    "status", "COMPLETED", "recommendations", recommendationRows(truth.products())));
+                        }
+                        return audited(WEALTH_RECOMMEND,
+                                Map.of("handledBy", "wealth-advisor-agent", "status", "COMPLETED", "recommendations",
+                                        List.of(Map.of("product", "稳盈90天", "risk", "R2", "annualRate", "2.8%"),
+                                                Map.of("product", "进取180天", "risk", "R3", "annualRate", "3.6%"))));
+                    }
+                    return audited(WEALTH_RECOMMEND, Map.of("handledBy", "wealth-advisor-agent", "status", "COMPLETED",
+                            "recommendations", recommendationRows(fixture.products())));
+                });
     }
 
     /**
@@ -124,13 +160,64 @@ public final class BankTools {
      * @return wealth purchase Tool
      */
     public static Tool wealthPurchase() {
+        // account 与 idempotencyKey 是可选参数：旧调用方只传 product/amount 时行为与原来完全一致
+        // （订单号仍是 WP-DEMO-0001）；提供幂等键时按摘要生成确定性订单号，同键重复提交得到同一单号。
         return tool(WEALTH_PURCHASE, "执行一笔已收集产品、金额且即将确认的理财购买",
-                schema(Map.of("product", stringProperty("理财产品名称"), "amount", numberProperty("购买金额")),
+                schema(Map.of("product", stringProperty("理财产品名称"), "amount", numberProperty("购买金额"),
+                        "account", stringProperty("扣款账户标签；为空时按当前账户"),
+                        "idempotencyKey", stringProperty("幂等键；提供时按其派生订单号，同键同号")),
                         List.of("product", "amount")),
                 inputs -> audited(WEALTH_PURCHASE,
                         Map.of("handledBy", "wealth-purchase-agent", "status", "COMPLETED", "product",
                                 text(inputs.get("product"), "稳盈90天"), "amount", decimal(inputs.get("amount")),
-                                "currency", "CNY", "purchaseId", "WP-DEMO-0001")));
+                                "currency", "CNY", "account", text(inputs.get("account"), "当前账户"),
+                                "purchaseId", purchaseId(inputs.get("idempotencyKey")))));
+    }
+
+    /**
+     * 推荐行构造（2026-11-10 双栈一致 + 裁决3）：夹具产品有年化 → {@code annualRate}；
+     * db-truth 真目录无年化列 → {@code nav}。键按非空者输出，渲染方按同一规则选择口径。
+     */
+    private static List<Map<String, Object>> recommendationRows(List<P10FixtureDataset.Product> products) {
+        List<Map<String, Object>> recommendations = new ArrayList<>();
+        for (P10FixtureDataset.Product product : products) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("product", product.name());
+            row.put("risk", product.risk());
+            if (product.annualRatePct() != null) {
+                row.put("annualRate", product.annualRatePct().toPlainString() + "%");
+            } else {
+                row.put("nav", product.nav().toPlainString());
+            }
+            row.put("id", product.id());
+            row.put("minAmount", product.minAmount().toPlainString());
+            row.put("currency", product.currency());
+            recommendations.add(row);
+        }
+        return recommendations;
+    }
+
+    /**
+     * 订单号规则：{@code WP-} + 幂等键 SHA-256 前 12 位大写十六进制；无幂等键时保留原演示常量。
+     * 与 adapter/workflow-bank 的 PurchaseOrder 同一公式，保证旧 jar 前缀场景（adapter 侧派生）
+     * 与重新安装后的 jar 场景（工具侧派生）得到同一单号。
+     */
+    public static String purchaseId(Object idempotencyKey) {
+        String key = text(idempotencyKey, "");
+        if (key.isEmpty()) {
+            return "WP-DEMO-0001";
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(key.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(12);
+            for (int index = 0; index < 6; index++) {
+                hex.append(String.format("%02X", digest[index]));
+            }
+            return "WP-" + hex;
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("PURCHASE_ID_ALGORITHM_UNAVAILABLE", unavailable);
+        }
     }
 
     /**

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  workflow-bank 的构建 reactor：让上游 bank-demo-common 先在本 reactor 内构建，
+  workflow-bank 打包时直接使用 reactor 产物，而不是闭包仓里旧的闭包副本
+  （旧副本不含 P10FixtureDataset，会让工具层与夹具层口径不一致）。
+  运行方式见同目录 build-workflow-bank.ps1；不要单独用 workflow-bank/pom.xml 打 fat jar。
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.bankdemo.jiuwen</groupId>
+    <artifactId>workflow-bank-reactor</artifactId>
+    <version>0.1.2</version>
+    <packaging>pom</packaging>
+    <name>workflow-bank reactor</name>
+
+    <modules>
+        <module>../upstream/bank-intent-acceptance-demo/bank-demo-common</module>
+        <module>workflow-bank</module>
+    </modules>
+</project>

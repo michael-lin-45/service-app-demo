@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  workflow-bank 构建约束（P1-4，2026-11-08）。
+
+  为什么需要：workflow-bank 的依赖来自闭包私有仓（bank-acceptance-demo-common 0.1.2、agent-core-java
+  0.1.17-obs-bank-consumer-1 等），默认姿势用 ~/.m2 会失败；P10 那次已经踩过——闭包仓里没有
+  org/springframework/ai，误敲默认命令直接挂。两种等价用法：
+
+  1) 在本模块目录直接 mvn ...：`.mvn/maven.config` 已固化 `-o` 与 `-Dmaven.repo.local=...`，无需再传；
+  2) 显式指定：mvn -s adapter/workflow-bank/maven-settings-closure.xml ...（本文件等价声明 localRepository）。
+
+  离线（offline=true / `-o`）是刻意的：只允许闭包仓解析，缺插件会明确报错，而不是静默去外网漂版本。
+  换闭包仓（例如 r37-observation-1102-cache）时两处一起改，不要只改一处。
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
+  <localRepository>D:/GitHub/closures/bank-result-consumer-1019/repository</localRepository>
+  <offline>true</offline>
+</settings>
