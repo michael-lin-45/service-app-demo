@@ -86,7 +86,7 @@ public final class BankWorkflowPlans {
             .node(WorkflowPlan.actionNode("validate_product", WorkflowPlan.Kind.TRANSFORM, "validate_product",
                     Map.of("product", "${start.product}")))
             .node(WorkflowPlan.actionNode("select_product", WorkflowPlan.Kind.ROUTER, "select_product",
-                    Map.of("product", "${validate_product.product}")))
+                    Map.of("product", "${validate_product.product}", "query", "${start.query}")))
             .node(WorkflowPlan.actionNode("format_product", WorkflowPlan.Kind.TRANSFORM, "format_product",
                     Map.of("selected", "${select_product}")))
             .node(WorkflowPlan.actionNode("unsupported_product", WorkflowPlan.Kind.TRANSFORM, "unsupported_product", Map.of()))

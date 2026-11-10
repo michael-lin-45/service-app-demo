@@ -106,8 +106,11 @@ final class WorkflowAgentHost {
                         var root = Span.fromContext(request.observationContext()).getSpanContext();
                         var call = active.isValid() && root.isValid() && active.getTraceId().equals(root.getTraceId())
                                 ? new WorkflowRequestContext(request.systemKey(), request.producer(), request.sessionId(), request.inputTurnId(), observation) : request;
-                        var result = pipeline.handle(compiler, BankWorkflowPlans.require(planId(name)),
-                                planInputs(name, arguments), call);
+                        var inputs = planInputs(name, arguments);
+                        if ("run_product_workflow".equals(name)) {
+                            inputs.put("query", query);
+                        }
+                        var result = pipeline.handle(compiler, BankWorkflowPlans.require(planId(name)), inputs, call);
                         if (result.output() == null || result.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
                             throw new Failure("WORKFLOW_EXECUTION_FAILED");
                         }
@@ -162,7 +165,7 @@ final class WorkflowAgentHost {
         return switch (tool) {
             case "run_balance_workflow" -> "执行真实余额Workflow";
             case "run_wealth_workflow" -> "执行真实理财推荐Workflow，默认风险R2";
-            case "run_product_workflow" -> "解读指定演示理财产品（复用真实推荐结果）";
+            case "run_product_workflow" -> "按产品名称或代码查询业务知识并解读指定演示理财产品";
             default -> "执行模拟转账（上游确定性演示流水）";
         };
     }

@@ -12,13 +12,19 @@ final class BankWorkflowComponents extends WorkflowComponent {
     private static final String DEFAULT_RISK = "R2";
     private final String action;
     private final P10FixtureSeam fixture;
+    private final SharedProductKnowledgeClient sharedKnowledge;
 
     BankWorkflowComponents(String action) {
         this(action, null);
     }
 
     BankWorkflowComponents(String action, P10FixtureSeam fixture) {
+        this(action, fixture, null);
+    }
+
+    BankWorkflowComponents(String action, P10FixtureSeam fixture, SharedProductKnowledgeClient sharedKnowledge) {
         this.fixture = fixture;
+        this.sharedKnowledge = sharedKnowledge;
         if (!Set.of("validate_account", "identity", "unsupported_account", "validate_risk", "unsupported_risk",
                 "normalize_products", "filter_risk", "format_products",
                 "validate_product", "unsupported_product", "select_product", "format_product",
@@ -75,8 +81,13 @@ final class BankWorkflowComponents extends WorkflowComponent {
             case "unsupported_product" -> Map.of("code", "PRODUCT_NOT_FOUND",
                     "message", "未找到匹配的演示产品。请提供目录中真实存在的产品名，例如「稳利宝稳健版」。");
             case "select_product" -> {
+                String requested = text(values.get("product"), "");
+                if (sharedKnowledge != null && !requested.isBlank()) {
+                    var knowledge = sharedKnowledge.lookup(requested, text(values.get("query"), ""));
+                    yield Map.of("classification", "FOUND", "sharedResult", sharedProductResult(knowledge));
+                }
                 // B4 修复点：不再对推荐列表做精确相等匹配，改为目录归一（代码/别名/包含）。
-                var found = BankProductCatalog.find(text(values.get("product"), ""));
+                var found = BankProductCatalog.find(requested);
                 if (found.isEmpty()) {
                     // 负向用例（如不存在的“活钱A ETF”）走可读兜底，不抛异常。
                     yield Map.of("classification", "NOT_FOUND");
@@ -98,6 +109,9 @@ final class BankWorkflowComponents extends WorkflowComponent {
             }
             case "format_product" -> {
                 Object selected = values.get("selected");
+                if (selected instanceof Map<?, ?> result && result.get("sharedResult") instanceof Map<?, ?> shared) {
+                    yield shared;
+                }
                 if (!(selected instanceof Map<?, ?> row) || !(row.get("product") instanceof String product)
                         || !(row.get("risk") instanceof String risk) || !(row.get("annualRate") instanceof String rate)) {
                     throw new IllegalStateException("PRODUCT_PROJECTION_MISSING");
@@ -182,6 +196,26 @@ final class BankWorkflowComponents extends WorkflowComponent {
             case "format_compare" -> compareResult(text(values.get("product1"), ""), text(values.get("product2"), ""));
             default -> inputs;
         };
+    }
+
+    private static Map<String, Object> sharedProductResult(SharedProductKnowledgeClient.Knowledge knowledge) {
+        if (knowledge == null) {
+            return Map.of("errCode", 0, "data", Map.of("status", "FAILED", "sourceTool", "shared_product_knowledge",
+                    "ragEvidence", Map.of("retrievalOutcome", "ERROR", "businessOutcome", "EMPTY",
+                            "evidenceSource", "UNAVAILABLE", "references", List.of()),
+                    "message", "产品资料服务暂时不可用，请稍后重试。"));
+        }
+        String message = "暂无有依据的产品解读。请确认产品名称或产品代码。";
+        if (knowledge.hasEvidence()) {
+            String references = knowledge.references().stream()
+                    .map(SharedProductKnowledgeClient.Reference::documentId).collect(java.util.stream.Collectors.joining("、"));
+            message = knowledge.evidenceText() + "\n\n参考资料：Demo 产品目录（"
+                    + knowledge.knowledgeVersion() + "，" + references + "）";
+        }
+        return Map.of("errCode", 0, "data", Map.of(
+                "status", knowledge.hasEvidence() ? "COMPLETED" : "NO_DATA",
+                "product", knowledge.productName(), "sourceTool", "shared_product_knowledge",
+                "ragEvidence", knowledge.receipt(), "message", message));
     }
 
     /**

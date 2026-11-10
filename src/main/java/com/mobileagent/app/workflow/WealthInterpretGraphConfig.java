@@ -14,6 +14,7 @@ import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.rag.RagEvidenceFormat;
 import com.mobileagent.app.rag.RagKnowledgeResult;
 import com.mobileagent.app.rag.RagKnowledgeService;
+import com.mobileagent.app.rag.ProductKnowledgeEvidence;
 import com.mobileagent.app.rag.adapter.ProductCatalogRagKnowledgeService;
 import com.mobileagent.app.util.ChatPromptComposer;
 import com.mobileagent.app.i18n.AppLocale;
@@ -260,6 +261,7 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
         String productName = selected == null ? getStringValue(state, "wealthInterpret.productName") : selected.name();
         String locale = AppLocale.orDefault(getStringValue(state, "turn.locale"));
         RagKnowledgeResult knowledge = resolveKnowledge(state, productName);
+        ProductKnowledgeEvidence.from(productName, knowledge).record("spring");
         log.info("[WealthInterpretGraph.executeWealthInterpret] productName={}, businessOutcome={}, "
                         + "retrievalOutcome={}, evidenceSource={}, mode=STREAMING",
                 productName, knowledge.businessOutcome(), knowledge.retrievalOutcome(),

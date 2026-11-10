@@ -67,7 +67,9 @@ public class WorkflowBankChatController {
             @Value("${workflow.bank.model.api-base:${MODEL_API_BASE:}}") String modelApiBase,
             @Value("${workflow.bank.model.api-key:${MODEL_API_KEY:}}") String modelApiKey,
             @Value("${workflow.bank.model.name:${MODEL_NAME:sensenova-6.8-flash-lite}}") String modelName,
-            @Value("${workflow.bank.p05-evidence-dir:}") String p05EvidenceDirectory) throws Exception {
+            @Value("${workflow.bank.p05-evidence-dir:}") String p05EvidenceDirectory,
+            @Value("${workflow.bank.shared-rag-url:${WORKFLOW_BANK_SHARED_RAG_URL:}}") String sharedRagUrl,
+            @Value("${workflow.bank.shared-rag-token:${WORKFLOW_BANK_SHARED_RAG_TOKEN:}}") String sharedRagToken) throws Exception {
         this.executionMode = executionMode == null ? "" : executionMode.trim().toLowerCase(java.util.Locale.ROOT);
         this.traceSampleRate = traceSampleRate;
         this.modelApiBase = modelApiBase == null ? "" : modelApiBase;
@@ -84,7 +86,7 @@ public class WorkflowBankChatController {
                 toolName -> BankWorkflowPlans.BALANCE_TOOL.equals(toolName) && accountDbBound
                         ? BankWorkflowBalanceTool.dbBacked(fixture == null ? null : fixture.account())
                         : BankWorkflowTools.resolve(toolName),
-                BankWorkflowPlans::require, fixture);
+                BankWorkflowPlans::require, fixture, SharedProductKnowledgeClient.configured(sharedRagUrl, sharedRagToken));
         String baseUrl = platformBaseUrl == null || platformBaseUrl.isBlank()
                 ? "http://127.0.0.1:9090" : platformBaseUrl;
         String token = ingestToken == null ? "" : ingestToken;
