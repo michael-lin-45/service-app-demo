@@ -15,37 +15,59 @@ import argparse
 import json
 import os
 import math
+import sys
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 BASE = "/api/jiuwen/workflow-bank"
+
+
+class RejectIdentityRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_identity_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectIdentityRedirect())
 
 
 class GatewayHandler(BaseHTTPRequestHandler):
     upstream = "http://127.0.0.1:18411"
     upstream_timeout = 210.0  # Java agent request budget is 180 seconds.
     protocol_version = "HTTP/1.1"
+    identity_routes = False
 
     def log_message(self, fmt, *args):  # 安静模式：不把请求体打进日志
         pass
 
-    def _proxy(self, method: str):
-        url = self.upstream + self.path
-        length = int(self.headers.get("Content-Length") or 0)
+    def _proxy(self, method: str, target: str, authorization=None, *, body_length=None):
+        url = self.upstream + target
+        length = int(self.headers.get("Content-Length") or 0) if body_length is None else body_length
         body = self.rfile.read(length) if length else None
+        if body_length is not None and length and len(body) != length:
+            self._reject_identity_framing()
+            return
         request = urllib.request.Request(url, data=body, method=method)
         for header in ("Content-Type", "Accept"):
             if self.headers.get(header):
                 request.add_header(header, self.headers[header])
+        opener = urllib.request.urlopen
+        if authorization is not None:
+            request.add_header("Authorization", authorization)
+            opener = _identity_opener.open
         try:
-            with urllib.request.urlopen(request, timeout=self.upstream_timeout) as response:
+            with opener(request, timeout=self.upstream_timeout) as response:
                 if response.headers.get_content_type() == "text/event-stream":
                     self._stream(response)
                 else:
                     self._relay(response.status, response.headers, response.read())
         except urllib.error.HTTPError as error:
-            self._relay(error.code, error.headers, error.read())
+            with error:
+                if authorization is not None and 300 <= error.code < 400:
+                    self._unavailable(502, "UPSTREAM_REDIRECT_REJECTED")
+                else:
+                    self._relay(error.code, error.headers, error.read())
         except TimeoutError:
             self._unavailable(504, "UPSTREAM_TIMEOUT")
         except urllib.error.URLError as unreachable:
@@ -54,6 +76,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
                               "UPSTREAM_TIMEOUT" if timeout else "UPSTREAM_UNREACHABLE")
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.close_connection = True
+
+    def _reject_identity_framing(self):
+        self.close_connection = True
+        self._unavailable(400, "INVALID_REQUEST_FRAMING")
 
     def _unavailable(self, status, reason):
         payload = json.dumps({"ready": False, "reason": reason}).encode()
@@ -91,18 +117,48 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self._route_path() == f"{BASE}/runtime-info":
-            self._proxy("GET")
+            self._proxy("GET", self.path)
         else:
             self.send_error(404)
 
     def do_POST(self):
-        if self._route_path() == f"{BASE}/chat":
-            self._proxy("POST")
-        else:
+        route = urlsplit(self.path)
+        is_creation = route.path == f"{BASE}/sessions"
+        if route.path != f"{BASE}/chat" and not (self.identity_routes and is_creation):
             self.send_error(404)
+            return
+        if not self.identity_routes:
+            self._proxy("POST", self.path)
+            return
+
+        authorization = self.headers.get_all("Authorization", [])
+        if len(authorization) != 1 or not authorization[0].strip():
+            self._relay(401, {"Content-Type": "application/json"},
+                        b'{"error":"CALLER_UNAUTHENTICATED"}')
+            self.close_connection = True
+            return
+        if route.netloc or route.scheme or route.fragment or (is_creation and route.query):
+            self._relay(400, {"Content-Type": "application/json"}, b'{"error":"INVALID_REQUEST_TARGET"}')
+            self.close_connection = True
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        length_text = lengths[0].strip(" \t") if lengths else "0"
+        if (len(lengths) > 1 or self.headers.get_all("Transfer-Encoding")
+                or not length_text.isascii() or not length_text.isdecimal()):
+            self._reject_identity_framing()
+            return
+        try:
+            length = int(length_text)
+        except ValueError:
+            self._reject_identity_framing()
+            return
+        if length > sys.maxsize:
+            self._reject_identity_framing()
+            return
+        self._proxy("POST", self.path, authorization[0], body_length=length)
 
     def _route_path(self) -> str:
-        return urllib.parse.urlsplit(self.path).path
+        return urlsplit(self.path).path
 
 
 def main() -> int:
@@ -114,11 +170,19 @@ def main() -> int:
                                                "http://127.0.0.1:18411"))
     parser.add_argument("--upstream-timeout", type=float,
                         default=float(os.environ.get("WORKFLOW_GATEWAY_TIMEOUT", "210")))
+    parser.add_argument("--identity-routes", action="store_true",
+                        help="Enable authenticated session creation and chat on the fixed local workflow origin")
     args = parser.parse_args()
+    if args.identity_routes:
+        origin = urlsplit(args.upstream)
+        if (origin.scheme != "http" or origin.hostname != "127.0.0.1" or origin.username is not None
+                or origin.password is not None or origin.path or origin.query or origin.fragment or not origin.port):
+            parser.error("identity routes require an explicit http://127.0.0.1:PORT workflow origin")
     if not math.isfinite(args.upstream_timeout) or args.upstream_timeout <= 0:
         parser.error("upstream timeout must be finite and positive")
     GatewayHandler.upstream = args.upstream
     GatewayHandler.upstream_timeout = args.upstream_timeout
+    GatewayHandler.identity_routes = args.identity_routes
     server = ThreadingHTTPServer(("127.0.0.1", args.port), GatewayHandler)
     # Print the actually bound port (an ephemeral port when --port 0 is requested).
     print(f"workflow gateway on 127.0.0.1:{server.server_address[1]} -> {args.upstream}", flush=True)
