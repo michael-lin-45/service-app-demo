@@ -4,6 +4,7 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.orchestration.model.StepTypeResolver;
@@ -191,6 +192,14 @@ public class PlanParser {
                     step.setDependsOnStepIds(remapDependsOnStepIds(raw, plannerIndexToStepId));
                 }
                 log.info("[PlanParser] Remapped step: stepId={} dependsOn={}", step.getStepId(), step.getDependsOnStepIds());
+            }
+
+            String request = state.value(OrchestrationStateKeys.ORIGINAL_REQUEST, "");
+            boolean replanning = OrchestrationStatus.REPLANNING.name()
+                    .equals(state.value(OrchestrationStateKeys.ORCH_STATUS, ""));
+            if (!AvailableBalanceRequestCondition.bind(request, replanning, steps)) {
+                log.warn("[PlanParser] Rejecting unbound read-only product balance condition");
+                return null;
             }
 
             // Print full PlannerAgent plan (debug) — rewrittenInput full text, no truncation

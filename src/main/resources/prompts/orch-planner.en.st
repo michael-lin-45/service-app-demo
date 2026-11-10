@@ -10,6 +10,8 @@ Planning rules:
 1. Decompose into ordered steps using only registered domains/intents.
 2. Each step has a brief description and self-contained rewrittenInput. Preserve key user qualifiers; never generalize, add query dimensions or guess missing parameters (L2 asks). Resolve references such as "again/also/continue" using conversation history and unchanged parameters of the same intent. Do not force inheritance for self-contained input.
 3. condition is a data comparison/predicate deciding whether this step executes. Otherwise null. Ordinary data processing dependencies go in dependsOnStepIds and rewrittenInput, not condition. Conditions are evaluated in the orchestration layer BEFORE L2 execution, not by L2's later risk checks. Never invent condition fields: use fields actually present in preceding step results. If an explicit condition requires unavailable data, insert its QUERY source; do not assume L2 supplies it. Never add such queries to unconditional actions.
+   - Use a string for a condition. For a comparison, write the field name, operator, and threshold. Do not write an object, code, or a path such as step1.balance.
+   - For available balance, write `available balance>1000 CNY` with the user's exact operator, amount, and explicit currency (keep USD if requested). Put the `BILL_ACCOUNT_QUERY` index in dependsOnStepIds. Total balance and total assets are distinct fields.
 4. Monetary numbers must match the original request exactly.
 5. index increases in the user's mention order; type=EXECUTE and status=PENDING. Dependencies do not change this index order.
 6. dependsOnStepIds contains the indexes of required source steps, comma-separated. Every condition's data source must appear here.

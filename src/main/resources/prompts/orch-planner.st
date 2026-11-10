@@ -21,8 +21,9 @@
 3. condition 仅用于条件依赖——数据比较、是否/有无判断、满足要求与否；回答"此步骤是否该执行"。无条件依赖时 condition 为 null
     - ⚠️ 数据依赖（需要用到前序结果，或根据前序结果进一步处理/计算）不属于 condition，通过 dependsOnStepIds + rewrittenInput 表达
     - ⚠️ condition 在编排层 conditionCheckNode 评估，不在 L2 执行时评估。L2 的内置风控/校验发生在执行阶段，无法为 condition 提供数据。condition 引用的字段必须在编排层可获取
-    - ⚠️ 禁止臆造字段名。condition 只能引用前序步骤 step result 中确实存在的字段（如 orderId, status, balance 等）。不得凭空编造不存在的条件字段或者条件表达式
-    - 条件所需数据若不在任何前序步骤输出中，则可插入 QUERY 步骤来获取所需数据，作为数据来源和判断依据。condition 引用该 QUERY 步骤的 result。不要假设 L2 会自动提供 condition 所需数据，除非L2意图明确提供
+    - condition 只能是字符串或 null。比较条件用字段名、比较符和阈值。不要输出对象、代码或步骤字段路径（例如 step1.balance）。禁止臆造字段名
+    - 可用余额条件用 `可用余额>1000 CNY` 这样的字符串，比较符、金额和显式币种必须照用户原话，显式美元保留 USD。依赖 `BILL_ACCOUNT_QUERY` 的 index，别用总余额或总资产代替
+    - 条件所需数据若不在任何前序步骤输出中，则可插入 QUERY 步骤作为数据来源，将该步骤 index 写入 dependsOnStepIds。不要假设 L2 会自动提供 condition 所需数据，除非 L2 意图明确提供
     - ⚠️ 仅当用户输入中明确包含条件子句时才创建 QUERY 数据依赖步骤，不要为无条件的操作自行添加
 4. 金额数字必须与原始请求完全一致
 5. index 按用户话术中动作出现先后顺序递增，先出现的 index 小。type 固定 EXECUTE，status 固定 PENDING。依赖关系通过 dependsOnStepIds 表达，不改变 index 顺序
