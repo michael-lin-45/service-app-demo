@@ -121,8 +121,17 @@ public final class ObservedGraphTracer implements AutoCloseable {
         if (otlpEndpoint == null || otlpEndpoint.isBlank()) {
             return null;
         }
-        return withExporter(OtlpGrpcSpanExporter.builder().setEndpoint(otlpEndpoint)
-                .setTimeout(10, TimeUnit.SECONDS).build(), serviceName, sampleRate);
+        return open(otlpEndpoint, serviceName, sampleRate, WorkflowTraceSenderJournal.fromEnvironment());
+    }
+
+    static ObservedGraphTracer open(String otlpEndpoint, String serviceName, double sampleRate,
+            WorkflowTraceSenderJournal journal) {
+        var exporter = OtlpGrpcSpanExporter.builder().setEndpoint(otlpEndpoint)
+                .setTimeout(10, TimeUnit.SECONDS);
+        if (journal != null) {
+            journal.configure(exporter, otlpEndpoint);
+        }
+        return withExporter(exporter.build(), serviceName, sampleRate);
     }
 
     static ObservedGraphTracer withExporter(io.opentelemetry.sdk.trace.export.SpanExporter exporter,

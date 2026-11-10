@@ -42,6 +42,22 @@
             <artifactId>bank-acceptance-demo-common</artifactId>
             <version>0.1.2</version>
         </dependency>
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-api</artifactId>
+            <version>1.82.1</version>
+            <!-- Preserve the existing bank runtime dependency closure. -->
+            <exclusions>
+                <exclusion>
+                    <groupId>com.google.errorprone</groupId>
+                    <artifactId>error_prone_annotations</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>com.google.guava</groupId>
+                    <artifactId>guava</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
         <!-- Reuse the frozen Solution root input boundary/outbox; no duplicate settlement queue. -->
         <dependency>
             <groupId>com.openjiuwen</groupId>
