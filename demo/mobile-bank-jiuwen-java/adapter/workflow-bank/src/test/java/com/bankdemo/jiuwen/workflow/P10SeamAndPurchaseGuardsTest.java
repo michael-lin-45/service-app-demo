@@ -3,6 +3,7 @@
  */
 package com.bankdemo.jiuwen.workflow;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -126,6 +127,55 @@ class P10SeamAndPurchaseGuardsTest {
 
         assertEquals("sid|稳利宝稳健版|10000|尾号****1234 储蓄卡",
                 WorkflowBankChatController.purchaseIdempotencyKey("sid", session), "同会话同参数必须同键");
+    }
+
+    @Test
+    void purchaseAuthorizationRejectsNegationQuestionsAndConditions() {
+        var session = new WorkflowBankChatController.PurchaseSession("稳利宝稳健版", "10000", "WLB-WJ");
+        session.accountLabel = "尾号****1234 储蓄卡";
+
+        assertAll(
+                () -> assertEquals("UNCLEAR", WorkflowBankChatController.deterministicConfirmation(
+                        "我不确认购买10000元，尾号1234", session)),
+                () -> assertEquals("UNCLEAR", WorkflowBankChatController.deterministicConfirmation(
+                        "不要提交10000元，尾号1234", session)),
+                () -> assertEquals("UNCLEAR", WorkflowBankChatController.deterministicConfirmation(
+                        "如果合适我再确认10000元，尾号1234", session)),
+                () -> assertEquals("UNCLEAR", WorkflowBankChatController.deterministicConfirmation(
+                        "确认购买10000元，尾号1234？", session)),
+                () -> assertEquals("UNCLEAR", WorkflowBankChatController.deterministicConfirmation(
+                        "确认购买10000元，尾号1234，但先不要提交", session)),
+                () -> assertEquals("UNCLEAR", WorkflowBankChatController.deterministicConfirmation(
+                        "确认购买其他产品10000元，尾号1234", session)),
+                () -> assertEquals("CONFIRM", WorkflowBankChatController.deterministicConfirmation(
+                        "我确认购买稳利宝稳健版，金额1万元，扣款账户尾号1234。", session)),
+                () -> assertEquals("CONFIRM", WorkflowBankChatController.deterministicConfirmation(
+                        "确认购买产品 WLB-WJ，金额10000元，尾号1234", session)),
+                () -> assertEquals("CONFIRM", WorkflowBankChatController.deterministicConfirmation("确认", session)));
+    }
+
+    @Test
+    void mobileCardRestatementMatchesSelectedProductAmountAndAccount() {
+        var session = new WorkflowBankChatController.PurchaseSession("招商中证白酒指数(LOF)A", "10000", "519066");
+        session.accountLabel = "尾号****1234 储蓄卡";
+
+        assertAll(
+                () -> assertEquals("CONFIRM", WorkflowBankChatController.deterministicConfirmation(
+                        "招商中证白酒指数A，购买10000元，扣款账户尾号1234", session)),
+                () -> assertEquals("CONFIRM", WorkflowBankChatController.deterministicConfirmation(
+                        "Buy 招商中证白酒指数A for CNY 10000, debit account ending 1234", session)),
+                () -> assertEquals("CONFIRM", WorkflowBankChatController.deterministicConfirmation(
+                        "Buy fund 519066 for CNY 10000, debit account ending 1234", session)),
+                () -> assertEquals("UNCLEAR", WorkflowBankChatController.deterministicConfirmation(
+                        "Buy fund 519067 for CNY 10000, debit account ending 1234", session)),
+                () -> assertEquals("UNCLEAR", WorkflowBankChatController.deterministicConfirmation(
+                        "招商中证白酒指数A，购买10000元，扣款账户尾号1234？", session)),
+                () -> assertEquals("UNCLEAR", WorkflowBankChatController.deterministicConfirmation(
+                        "If appropriate, Buy fund 519066 for CNY 10000, debit account ending 1234", session)),
+                () -> assertEquals("MISMATCH_AMOUNT", WorkflowBankChatController.deterministicConfirmation(
+                        "Buy fund 519066 for CNY 10001, debit account ending 1234", session)),
+                () -> assertEquals("MISMATCH_ACCOUNT", WorkflowBankChatController.deterministicConfirmation(
+                        "招商中证白酒指数A，购买10000元，扣款账户尾号5678", session)));
     }
 
     private static String balanceMessage() {

@@ -182,13 +182,13 @@ final class BankWorkflowComponents extends WorkflowComponent {
                 String amount = text(values.get("amount"), String.valueOf(purchase.get("amount")));
                 // 扣款账户以工具实际收到的执行参数为准；工具未回传时才回落到会话标签。
                 String account = text(purchase.get("account"), text(values.get("accountLabel"), "当前账户"));
-                String receipt = "您的理财购买申请已受理。\n\n"
+                String receipt = "您的理财购买申请已受理（模拟）。\n\n"
                         + "产品名称：" + product + "\n"
                         + "购买金额：" + amount + " 元\n"
                         + "扣款账户：" + account + "\n"
                         + "订单编号：" + purchaseId + "\n"
                         + "订单状态：ACCEPTED\n\n"
-                        + "份额将在 T+1 确认，您可以在持仓中查看该产品。";
+                        + "此回执仅供演示。";
                 yield Map.of("errCode", 0, "data", Map.of("status", "COMPLETED", "product", product,
                         "amount", amount, "currency", String.valueOf(purchase.get("currency")),
                         "purchaseId", purchaseId, "message", receipt));

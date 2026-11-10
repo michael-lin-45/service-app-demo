@@ -329,9 +329,8 @@ public class WorkflowBankChatController {
     private final Map<String, PurchaseSession> purchaseSessions = new java.util.concurrent.ConcurrentHashMap<>();
     /** 已提交过的幂等键：同会话同参数重复确认不再产生第二笔演示订单（拒绝而非静默去重）。 */
     private final java.util.Set<String> submittedPurchaseKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
-    /** 确认词表：只有命中这些词才算「确认」，词表外输入一律不得当作确认。 */
-    private static final java.util.List<String> CONFIRM_TOKENS =
-            java.util.List.of("确认", "确定", "同意", "提交");
+    private static final String CONFIRMATION_SEPARATOR = "\\h*(?:[,，;；]\\h*)?";
+    private static final String CONFIRMATION_AMOUNT = "[0-9]+(?:\\.[0-9]+)?";
 
     private enum PurchaseStage { ASK_ACCOUNT, ASK_CONFIRM }
 
@@ -740,15 +739,21 @@ public class WorkflowBankChatController {
         if (!BankWorkflowComponents.knownAccountLabel(session.accountLabel)) {
             return "ACCOUNT_UNOWNED";
         }
-        if (!containsConfirmToken(message)) {
+        var confirmation = parsePurchaseRestatement(message == null ? "" : message.strip(), session);
+        if (confirmation == null) {
             return "UNCLEAR";
         }
-        String restated = restatedAmount(message);
-        if (restated != null && new java.math.BigDecimal(restated)
-                .compareTo(new java.math.BigDecimal(session.amount)) != 0) {
-            return "MISMATCH_AMOUNT";
+        String restatedAmount = confirmation.amount();
+        if (restatedAmount != null) {
+            var amount = new java.math.BigDecimal(restatedAmount);
+            if (confirmation.tenThousand()) {
+                amount = amount.scaleByPowerOfTen(4);
+            }
+            if (amount.compareTo(new java.math.BigDecimal(session.amount)) != 0) {
+                return "MISMATCH_AMOUNT";
+            }
         }
-        String restatedLast4 = restatedAccountLast4(message);
+        String restatedLast4 = confirmation.last4();
         String expectedLast4 = BankWorkflowComponents.accountLast4(session.accountLabel);
         if (restatedLast4 != null && expectedLast4 != null && !restatedLast4.equals(expectedLast4)) {
             return "MISMATCH_ACCOUNT";
@@ -756,37 +761,46 @@ public class WorkflowBankChatController {
         return "CONFIRM";
     }
 
-    /** 确认词表命中判定：词表是后端固定清单，不让模型或前端扩词。 */
-    static boolean containsConfirmToken(String message) {
-        String text = message == null ? "" : message;
-        for (String token : CONFIRM_TOKENS) {
-            if (text.contains(token)) {
-                return true;
-            }
-        }
-        return false;
-    }
+    private record PurchaseRestatement(String amount, boolean tenThousand, String last4) { }
 
-    /** 复述金额：只认带「元/块」的金额，避免把账户尾号或产品编号误当金额。 */
-    static String restatedAmount(String message) {
-        String text = message == null ? "" : message;
-        var matcher = java.util.regex.Pattern
-                .compile("([0-9]+(?:\\.[0-9]+)?)\\s*(万)?\\s*(?:元|块)").matcher(text);
-        if (!matcher.find()) {
+    private static PurchaseRestatement parsePurchaseRestatement(String text, PurchaseSession session) {
+        var explicit = purchaseConfirmationPattern(session).matcher(text);
+        if (explicit.matches()) {
+            return new PurchaseRestatement(explicit.group("amount"), explicit.group("tenThousand") != null,
+                    explicit.group("last4"));
+        }
+
+        // The shared mobile card restates all three fields without the free-text confirmation prefix.
+        String name = session.product.replaceAll("[（(][^）)]*[）)]", "").replaceAll("(?U)\\s+", " ").strip();
+        if (name.isEmpty()) {
             return null;
         }
-        var value = new java.math.BigDecimal(matcher.group(1));
-        if ("万".equals(matcher.group(2))) {
-            value = value.multiply(java.math.BigDecimal.valueOf(10000));
+        var chineseCard = Pattern.compile(Pattern.quote(name.replace(" ", "")) + "，购买("
+                + CONFIRMATION_AMOUNT + ")元，扣款账户尾号([0-9]{4})").matcher(text);
+        if (chineseCard.matches()) {
+            return new PurchaseRestatement(chineseCard.group(1), false, chineseCard.group(2));
         }
-        return value.stripTrailingZeros().toPlainString();
+        String englishProduct = Pattern.quote(name);
+        if (session.productCode != null && !session.productCode.isBlank()) {
+            englishProduct = "(?:" + englishProduct + "|" + Pattern.quote("fund " + session.productCode) + ")";
+        }
+        var englishCard = Pattern.compile("Buy " + englishProduct + " for CNY (" + CONFIRMATION_AMOUNT
+                + "), debit account ending ([0-9]{4})").matcher(text);
+        return englishCard.matches() ? new PurchaseRestatement(englishCard.group(1), false, englishCard.group(2)) : null;
     }
 
-    /** 复述的账户尾号；用户没提尾号时返回 null（不做一致性判定）。 */
-    static String restatedAccountLast4(String message) {
-        String text = message == null ? "" : message;
-        var matcher = java.util.regex.Pattern.compile("尾号[^0-9]{0,6}([0-9]{4})").matcher(text);
-        return matcher.find() ? matcher.group(1) : null;
+    /** 只接受完整肯定指令及所选订单的可选复述，避免截取否定或条件句中的确认词。 */
+    private static Pattern purchaseConfirmationPattern(PurchaseSession session) {
+        String product = Pattern.quote(session.product);
+        if (session.productCode != null && !session.productCode.isBlank()) {
+            product = "(?:" + product + "|" + Pattern.quote(session.productCode) + ")";
+        }
+        return Pattern.compile("(?:我\\h*)?(?:确认|确定|同意|提交)(?:\\h*(?:购买|买入|提交(?:购买)?))?"
+                + "(?:" + CONFIRMATION_SEPARATOR + "(?:(?:产品名称|产品|基金)\\h*[:：]?\\h*)?" + product + ")?"
+                + "(?:" + CONFIRMATION_SEPARATOR + "(?:(?:购买金额|金额)\\h*[:：]?\\h*)?"
+                + "(?<amount>" + CONFIRMATION_AMOUNT + ")\\h*(?<tenThousand>万)?\\h*(?:元|块))?"
+                + "(?:" + CONFIRMATION_SEPARATOR + "(?:扣款账户\\h*)?尾号\\h*[:：]?\\h*\\**(?<last4>[0-9]{4}))?"
+                + "\\h*[。.!！]?");
     }
 
     /** 订单身份：会话 + 产品 + 金额 + 账户；同键重复提交被拒绝，订单号由工具按此键派生。 */
