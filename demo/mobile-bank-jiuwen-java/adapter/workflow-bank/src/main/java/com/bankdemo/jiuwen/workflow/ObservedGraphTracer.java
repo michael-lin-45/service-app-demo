@@ -193,11 +193,19 @@ public final class ObservedGraphTracer implements AutoCloseable {
     /** Flushes and shuts the provider down. */
     @Override
     public void close() {
+        closeWithResults();
+    }
+
+    record CloseResult(boolean flushed, boolean shutdown) { }
+
+    CloseResult closeWithResults() {
         if (agentTelemetry != null) agentTelemetry.close();
-        if (provider != null) {
-            provider.forceFlush().join(10, TimeUnit.SECONDS);
-            provider.shutdown().join(10, TimeUnit.SECONDS);
+        if (provider == null) {
+            return new CloseResult(false, false);
         }
+        var flushed = provider.forceFlush().join(10, TimeUnit.SECONDS);
+        var shutdown = provider.shutdown().join(10, TimeUnit.SECONDS);
+        return new CloseResult(flushed.isSuccess(), shutdown.isSuccess());
     }
 
 }

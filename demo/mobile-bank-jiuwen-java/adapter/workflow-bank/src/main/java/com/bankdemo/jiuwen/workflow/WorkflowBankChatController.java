@@ -54,6 +54,12 @@ public class WorkflowBankChatController {
             2, 2, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(32),
             task -> { var thread = new Thread(task, "workflow-bank-chat"); thread.setDaemon(true); return thread; },
             new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+    private final WorkflowBankDrain drain = WorkflowBankDrain.fromEnvironment();
+    private final WorkflowAdmissionGate admission = drain == null ? null
+            : new WorkflowAdmissionGate(workers, java.time.Clock.systemUTC());
+    private final Object drainLock = new Object();
+    private Map<String, Object> stopReceipt;
+    private boolean resourcesClosed;
 
     public WorkflowBankChatController(
             @Value("${workflow.bank.owner-registered:false}") boolean ownerRegistered,
@@ -135,17 +141,61 @@ public class WorkflowBankChatController {
 
     @jakarta.annotation.PreDestroy
     void shutdownTracer() throws Exception {
-        workers.shutdown();
-        if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
-            workers.shutdownNow();
-            if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                throw new IllegalStateException("WORKFLOW_CHAT_STOP_TIMEOUT");
+        synchronized (drainLock) {
+            if (admission == null) {
+                workers.shutdown();
+            } else {
+                admission.stopInput();
             }
+            if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                if (admission == null) workers.shutdownNow();
+                else admission.forceStop();
+                if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("WORKFLOW_CHAT_STOP_TIMEOUT");
+                }
+            }
+            closeResources();
         }
+    }
+
+    private ObservedGraphTracer.CloseResult closeResources() throws Exception {
+        if (resourcesClosed) {
+            return null;
+        }
+        resourcesClosed = true;
         pipeline.close();
         if (sessionOutbox != null) sessionOutbox.close();
-        if (graphTracer != null) {
-            graphTracer.close();
+        return graphTracer == null ? null : graphTracer.closeWithResults();
+    }
+
+    @PostMapping("/internal/workflow-bank/drain")
+    ResponseEntity<?> drain(jakarta.servlet.http.HttpServletRequest request) {
+        if (drain == null) {
+            return ResponseEntity.notFound().build();
+        }
+        if (!drain.permits(request)) {
+            return ResponseEntity.status(403).body(Map.of("reason", "WORKFLOW_DRAIN_FORBIDDEN"));
+        }
+        synchronized (drainLock) {
+            if (stopReceipt == null) {
+                var sealed = admission.stopInput();
+                LOG.info("WORKFLOW_DRAIN_INPUT_SEALED accepted={} completed={}", sealed.accepted(), sealed.completed());
+                try {
+                    var workersState = admission.await(drain.timeout());
+                    ObservedGraphTracer.CloseResult trace = null;
+                    if (workersState.state() == WorkflowAdmissionGate.State.QUIESCED) {
+                        trace = closeResources();
+                    }
+                    stopReceipt = drain.record(workersState, trace);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return ResponseEntity.status(503).body(Map.of("reason", "WORKFLOW_DRAIN_INTERRUPTED"));
+                } catch (Exception failure) {
+                    LOG.warn("WORKFLOW_DRAIN_RECEIPT_UNAVAILABLE type={}", failure.getClass().getSimpleName());
+                    return ResponseEntity.status(503).body(Map.of("reason", "WORKFLOW_DRAIN_RECEIPT_UNAVAILABLE"));
+                }
+            }
+            return ResponseEntity.status("QUIESCED".equals(stopReceipt.get("status")) ? 200 : 503).body(stopReceipt);
         }
     }
 
@@ -190,6 +240,16 @@ public class WorkflowBankChatController {
             return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", "INPUT_INVALID"));
         }
         String requestId = java.util.UUID.randomUUID().toString();
+        WorkflowAdmissionGate.Input admissionIdentity = null;
+        if (admission != null) {
+            byte[] input = WorkflowDrainInputFilter.capturedBody(servletRequest);
+            if (input == null || input.length == 0) {
+                return ResponseEntity.status(503).contentType(MediaType.APPLICATION_JSON)
+                        .body(Map.of("reason", "WORKFLOW_DRAIN_INPUT_IDENTITY_UNAVAILABLE"));
+            }
+            admissionIdentity = new WorkflowAdmissionGate.Input(requestId, WorkflowBankDrain.sha256(input));
+        }
+        var durableSettlement = new java.util.concurrent.atomic.AtomicBoolean();
         SseEmitter emitter = new SseEmitter(executionMode.equals("agent") ? 180_000L : 60_000L);
         Runnable worker = () -> {
             WorkflowInputBoundary input = null;
@@ -264,6 +324,7 @@ public class WorkflowBankChatController {
                                 emitter.complete();
                             }
                         });
+                durableSettlement.set(delivery.settled());
                 P05RootDelivery.record(p05Journal,
                         journalTurn(wire, sid, requestId, traceId, "completed"), delivery);
                 if (root != null) {
@@ -299,6 +360,7 @@ public class WorkflowBankChatController {
                                     emitFailure(emitter, wire, failureEvent, eventSeq);
                                 }
                             });
+                    durableSettlement.set(delivery.settled());
                     P05RootDelivery.record(p05Journal,
                             journalTurn(wire, sid, requestId, traceId, "failed"), delivery);
                 } else {
@@ -318,9 +380,18 @@ public class WorkflowBankChatController {
                 if (root != null) root.end();
             }
         };
-        try { workers.execute(worker); }
-        catch (java.util.concurrent.RejectedExecutionException full) {
-            return ResponseEntity.status(503).contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", "WORKFLOW_CAPACITY_EXHAUSTED"));
+        if (admission != null) {
+            var admitted = admission.submit(admissionIdentity, worker, durableSettlement::get);
+            if (admitted != WorkflowAdmissionGate.Admission.ACCEPTED) {
+                String reason = admitted == WorkflowAdmissionGate.Admission.QUIESCING
+                        ? "WORKFLOW_INPUT_QUIESCING" : "WORKFLOW_CAPACITY_EXHAUSTED";
+                return ResponseEntity.status(503).contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", reason));
+            }
+        } else {
+            try { workers.execute(worker); }
+            catch (java.util.concurrent.RejectedExecutionException full) {
+                return ResponseEntity.status(503).contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", "WORKFLOW_CAPACITY_EXHAUSTED"));
+            }
         }
         return ResponseEntity.ok(emitter);
     }
