@@ -37,6 +37,7 @@ class WorkflowBankRuntimeInfoTest {
             app.close();
         }
         if (peer != null) peer.stop(0);
+        AccountTestDatabase.clear();
     }
 
     private int boot(boolean ownerRegistered, String... extra) throws Exception {
@@ -84,11 +85,16 @@ class WorkflowBankRuntimeInfoTest {
     }
 
     @Test void serverConfiguredAgentModeUsesActualModelHttpAndTwoWorkflowTools() throws Exception {
+        var db = AccountTestDatabase.seed(data, "20500.00");
+        AccountTestDatabase.install(db);
+        String expected = AccountTestDatabase.balance(db);
         int port = boot(true, "--workflow.bank.execution-mode=agent");
         assertThat(get(port, "/api/jiuwen/workflow-bank/runtime-info").body()).contains("\"execution_mode\":\"agent\"");
         var response = post(port, "/api/jiuwen/workflow-bank/chat?sessionId=agent-http-session",
                 "{\"message\":\"查余额和低风险理财\",\"mode\":\"deterministic\"}");
-        assertThat(response.body()).contains("12800.5", "R2", "DEMO", "\"type\":\"COMPLETE\"").doesNotContain("999999", "R3");
+        // 余额认 DB 真源：断言 provider 实际值，并挡住被作废的常量、已下线的总资产段与模型编造数字。
+        assertThat(response.body()).contains(expected, "中低风险", "DEMO", "\"type\":\"COMPLETE\"")
+                .doesNotContain("999999", "R3", "328650.00", "总资产");
         assertThat(modelCalls.get()).isEqualTo(2);
         try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + data.resolve("wf-graph-journal.db"));
              var statement = connection.createStatement(); var rows = statement.executeQuery("SELECT COUNT(*) FROM wf_graph_journal")) {
@@ -179,12 +185,16 @@ class WorkflowBankRuntimeInfoTest {
 
     @Test
     void clientIdentityOverridesAreIgnoredNotHonored() throws Exception {
+        var db = AccountTestDatabase.seed(data, "20500.00");
+        AccountTestDatabase.install(db);
+        String expected = AccountTestDatabase.balance(db);
         int port = boot(true);
         HttpResponse<String> chat = post(port, "/api/jiuwen/workflow-bank/chat",
                 "{\"message\":\"查询余额\",\"mode\":\"DEEPAGENT\",\"system\":\"evil\",\"producer\":\"evil\",\"runId\":\"r-1\"}");
         assertThat(chat.statusCode()).isEqualTo(200);
-        // Task 7: chat streams SSE; the real balance value proves the real graph ran.
-        assertThat(chat.body()).contains("12800.5").contains("CNY");
+        // Task 7: chat streams SSE; the real graph ran and produced the DB-sourced account overview.
+        assertThat(chat.body()).contains(expected).contains("可用余额")
+                .doesNotContain("328650.00").doesNotContain("总资产");
         assertThat(chat.body()).contains("\"type\":\"COMPLETE\"").contains("[DONE]");
         assertThat(chat.body()).doesNotContain("evil").doesNotContain("DEEPAGENT").doesNotContain("r-1");
     }

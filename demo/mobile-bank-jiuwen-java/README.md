@@ -146,6 +146,7 @@ pwsh -NoProfile -File scripts/observability/run-jiuwen-java-carrier-bank.ps1 -Ba
 |---|---|
 | `bank-intent-acceptance-demo` 六服务 | `intent-bank-router`、`balance-agent`、`transfer-agent`、`wealth-advisor-agent`、`wealth-purchase-agent`、`general-assistant-agent` |
 | `fast-intent-versatile-routing-demo` | 代码里按 `"fast-" + target` 生成，target 实测为 `balance` / `transfer` / `hotel` |
+| 本方 adapter `adapter/workflow-bank` | `mobile-bank-jiuwen-java-workflow`（`WorkflowBankApplication.PRODUCER`，同时是 OTLP 资源属性 `service.name` 与会话 producer） |
 
 上游 demo **默认不产业务遥测**：必须显式打开 `openjiuwen.service.otel.enabled=true` 并给出 OTLP 端点，
 否则"跑通了"但没有可观测证据。版本配对与依赖实测值见 `VENDOR.md` §2。
@@ -156,7 +157,7 @@ pwsh -NoProfile -File scripts/observability/run-jiuwen-java-carrier-bank.ps1 -Ba
 |---|---|---|
 | **Java 载体遥测 0 条到达平台** | **已解（2026-10-14 三次实跑）**：真因是 bank demo 的 fat jar 不含我方 ext（依赖缺失），不是 ext 缺陷也不是 Collector/协议；改"炸开 + 显式类路径"后 `balance-agent` 单服务对账 4/4 PASS。未动 `upstream/` 与我方 ext 任何代码 | `79 §13-P-25/P-28/P-29`、测试方案 §8-BL-7 |
 | 入口路由 `intent-bank-router` 与 transfer 续接场景 | **未跑**（评审门槛：balance 闭环后才单测入口；现已闭环，属下一步） | 阶段① 矩阵第 4-6 行，EVT/GRF/SCT 多数行仍 `NOT_RUN` |
-| 18203-18205 三个财富/助理服务 | 未起、**未登记**（`resource_service_names` 只登实测三个 agent-id，I-1 宁缺不造） | `test/observability/fixtures/mobile-bank-jiuwen-java-systems.sql` 注释 |
+| 18203-18205 三个财富/助理服务 | 未起、**未登记**（`resource_service_names` 只登实测名字：三个上游 agent-id + 本方 adapter 的 `mobile-bank-jiuwen-java-workflow`，I-1 宁缺不造） | `test/observability/fixtures/mobile-bank-jiuwen-java-systems.sql` 注释 |
 | `QueryChunk → StreamChunk` 适配器 | 未做（阶段②） | `79 §4` |
 | graph definition 导出 | 未做（阶段②），无定义时页面不得画业务路径 | `79 §5` |
 | 前端只读 `system_key` 徽标与 cards 直发 | 未做（阶段②） | `79 §6` |

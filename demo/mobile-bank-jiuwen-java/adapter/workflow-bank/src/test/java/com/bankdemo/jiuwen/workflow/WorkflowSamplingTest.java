@@ -34,7 +34,7 @@ class WorkflowSamplingTest {
             var root = tracer.inputSpan("sampling-session");
             var input = WorkflowInputBoundary.open(new InputTurnBoundaryFactory("owner", outbox, Clock.systemUTC()),
                     "bank", "owner", "sampling-session", "查询余额", Context.root().with(root));
-            var result = pipeline.handle(new WorkflowPlanCompiler(name -> BankTools.balance()),
+            var result = pipeline.handle(new WorkflowPlanCompiler(BankWorkflowTools::resolve),
                     BankWorkflowPlans.require(BankWorkflowPlans.BALANCE), Map.of("account", "工资卡"), input.request());
             input.complete(WorkflowBankChatController.render(result));
             root.end();

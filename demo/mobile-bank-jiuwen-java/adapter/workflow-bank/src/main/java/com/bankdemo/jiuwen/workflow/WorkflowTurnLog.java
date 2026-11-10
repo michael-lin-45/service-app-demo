@@ -1,0 +1,48 @@
+package com.bankdemo.jiuwen.workflow;
+
+import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.logs.JavaExecutionLogBridge;
+import io.opentelemetry.api.logs.Logger;
+import io.opentelemetry.api.logs.Severity;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.sdk.logs.SdkLoggerProvider;
+import java.time.Instant;
+import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+
+/** A content-free observation of the existing workflow turn, independent of delivery or settlement. */
+@Component
+@ConditionalOnProperty(prefix = "workflow.bank.logs", name = "enabled", havingValue = "true")
+final class WorkflowTurnLog {
+    private static final Pattern UUID = Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+    private static final String EVENT = "workflow.turn.observed";
+    private final Logger logger;
+
+    WorkflowTurnLog(SdkLoggerProvider provider, @Value("${openjiuwen.service.otel.service-name:}") String producer) {
+        if (!WorkflowBankApplication.PRODUCER.equals(producer)) {
+            throw new IllegalArgumentException("WORKFLOW_LOG_PRODUCER_MISMATCH");
+        }
+        logger = provider.get("bank-workflow.turn");
+    }
+
+    void observed(Span root, String turnId, String requestId) {
+        if (root == null || !root.getSpanContext().isValid() || !root.getSpanContext().isSampled()
+                || !validId(turnId) || !validId(requestId)) {
+            return;
+        }
+        try {
+            root.setAttribute("input.request.id", requestId);
+            logger.logRecordBuilder().setContext(Context.root().with(root)).setTimestamp(Instant.now())
+                    .setEventName(EVENT).setBody(EVENT).setSeverity(Severity.INFO)
+                    .setAttribute("turn.id", turnId).setAttribute("request.id", requestId).emit();
+        } catch (RuntimeException ignored) {
+            // The observation must not alter the business terminal or emit exception text.
+        }
+    }
+
+    private static boolean validId(String value) {
+        return JavaExecutionLogBridge.safeIdentity(value) && UUID.matcher(value).matches();
+    }
+}

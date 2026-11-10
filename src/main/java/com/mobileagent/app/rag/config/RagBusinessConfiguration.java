@@ -40,11 +40,17 @@ import org.springframework.retry.support.RetryTemplate;
 public class RagBusinessConfiguration {
 
     /**
-     * Embedding 兼容端点的相对路径；显式指定而非依赖框架默认值（设计 §4.1）。
+     * Embedding 兼容端点的默认相对路径；显式指定而非依赖框架默认值（设计 §4.1）。
      *
      * <p>声明为 {@code public} 是为了让 Provider 契约测试（{@code com.mobileagent.app.rag}
      * 包下的 {@code EmbeddingProviderContractTest}）能以同一常量构造真实客户端，
      * 避免测试与生产两条路径各写一份字面量、日后改一处漏一处。
+     *
+     * <p><b>为什么路径要可配</b>：Spring AI 的 {@code OpenAiApi} 把 {@code embeddingsPath}
+     * 直接作为相对 URI 拼到 {@code baseUrl} 之后（{@code RestClient.baseUrl(baseUrl).post().uri(embeddingsPath)}）。
+     * 因此换到「完整路径是 {@code /v2/embeddings}」的供应商时，把整段路径塞进 base-url 会得到
+     * {@code /v2/embeddings/v1/embeddings}。正确做法是 base-url 只到 host，路径由
+     * {@code models.rag-embedding.embeddings-path} 覆盖；不配置时仍走本常量，现有阿里云端点行为不变。
      */
     public static final String EMBEDDINGS_PATH = "/v1/embeddings";
 
@@ -58,14 +64,16 @@ public class RagBusinessConfiguration {
     public EmbeddingModel ragEmbeddingModel(
             @Value("${models.rag-embedding.base-url}") String baseUrl,
             @Value("${models.rag-embedding.api-key}") String apiKey,
-            @Value("${models.rag-embedding.model}") String model) {
+            @Value("${models.rag-embedding.model}") String model,
+            @Value("${models.rag-embedding.embeddings-path:" + EMBEDDINGS_PATH + "}") String embeddingsPath) {
         // 只记录非敏感定位信息；API Key 绝不进日志（CFG-001 / MET-007）。
-        log.info("[RagBusinessConfiguration] ragEmbeddingModel: baseUrl={}, model={}", baseUrl, model);
+        log.info("[RagBusinessConfiguration] ragEmbeddingModel: baseUrl={}, model={}, embeddingsPath={}",
+                baseUrl, model, embeddingsPath);
 
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(baseUrl)
                 .apiKey(ModelConfig.requireCredential("models.rag-embedding.api-key", apiKey))
-                .embeddingsPath(EMBEDDINGS_PATH)
+                .embeddingsPath(embeddingsPath)
                 .build();
 
         return new OpenAiEmbeddingModel(

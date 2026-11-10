@@ -4,6 +4,7 @@ import com.alibaba.cloud.ai.graph.*;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.mobileagent.app.execution.AgentCancellationInterceptors;
 import com.mobileagent.app.i18n.DisplayPhrases;
+import com.mobileagent.app.fixture.P10FixtureDataset;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -23,6 +24,7 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -86,6 +88,9 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
         this.subGraphRegistry = subGraphRegistry;
     }
 
+    @Autowired(required = false)
+    private P10FixtureDataset p10Fixture;
+
     /** 懒加载 SKILL.md 参数定义 */
     private List<SkillParamDef> getParamDefs() {
         if (paramDefs == null) {
@@ -130,6 +135,7 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
             strategies.put(param.stateKey(PARAM_PREFIX), new ReplaceStrategy());
         }
         strategies.putAll(RecommendationSourceGuard.keys());
+        strategies.put("__readonlyCards", new ReplaceStrategy());
         strategies.put("recommend_result", new ReplaceStrategy());  // ReactAgent outputKey
     }
 
@@ -163,7 +169,7 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
                 .interceptors(AgentCancellationInterceptors.systemPrompt(skillContent, englishSkillContent),
                         AgentCancellationInterceptors.model(com.mobileagent.app.i18n.PromptRole.USER_VISIBLE),
                         RecommendationSourceGuard.instructions(), AgentCancellationInterceptors.tool())
-                .hooks(new RecommendationSourceGuard.SourceHook())
+                .hooks(new RecommendationSourceGuard.SourceHook(p10Fixture))
                 .systemPrompt(skillContent)
                 .tools(new RecommendationSourceGuard.QueryTool(mockBankingService, observeRecommendProcess))
                 .outputKey("recommend_result")
@@ -179,10 +185,16 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
             if (param.isRequired()) {
                 graph.addNode(param.askNodeName(),
                         askNode(param.askNodeName(),
-                                state -> askLogicForParam(state, PARAM_PREFIX, params)));
+                                state -> fixtureAwareAnswer(state, param, params)));
                 log.info("[WealthRecommendGraph] Registered askNode: {} → route: {}",
                         param.askNodeName(), param.routeName());
             }
+        }
+
+        if (p10Fixture != null) {
+            paramEdges.put("FIXTURE_UNSUPPORTED", "fixtureUnsupported");
+            graph.addNode("fixtureUnsupported", node_async(this::fixtureUnsupportedNode))
+                    .addEdge("fixtureUnsupported", END);
         }
 
         graph.addNode("prepareRecommendInput", node_async(this::prepareRecommendInputNode))
@@ -239,7 +251,27 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
     private Map<String, Object> paramRouterNode(OverAllState state) {
         Map<String, Object> cancelResult = cancelAwareParamRouter(state);
         if (cancelResult != null) return cancelResult;
+        String risk = getStringValue(state, "wealthRecommend_riskLevel");
+        if (p10Fixture != null && risk != null && !risk.isBlank() && !p10Fixture.supportsRiskPreference(risk)) {
+            return Map.of("_paramName", "FIXTURE_UNSUPPORTED", "_question", "");
+        }
         return paramRouterFromParams(state, PARAM_PREFIX, getParamDefs());
+    }
+
+    private Map<String, Object> fixtureAwareAnswer(OverAllState state, SkillParamDef param, List<SkillParamDef> params) {
+        String input = getLatestInput(state);
+        if (p10Fixture != null && "riskLevel".equals(param.getName()) && input != null
+                && java.util.Set.of("激进", "稳健", "保守").contains(input.strip())) {
+            return Map.of(param.stateKey(PARAM_PREFIX), input.strip(), "_latestUserInput", "");
+        }
+        return askLogicForParam(state, PARAM_PREFIX, params);
+    }
+
+    private Map<String, Object> fixtureUnsupportedNode(OverAllState state) {
+        String locale = state.value("turn.locale", com.mobileagent.app.i18n.TurnContext.locale());
+        return Map.of("_outputContent", p10Fixture.unsupportedWealthMessage(locale),
+                "_outputType", "TEXT", "_isFinal", true, "_summaryContent", "WEALTH_RECOMMEND: fixture scope",
+                "__readonlyCards", List.of());
     }
 
     /** 构建给 ReactAgent 的用户消息 — 从 state 读取已收集参数 */
@@ -304,6 +336,7 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
 
         String locale = state.value("turn.locale", com.mobileagent.app.i18n.TurnContext.locale());
         var initial = RecommendationSourceGuard.project(state, content, locale);
+        result.put("__readonlyCards", RecommendationSourceGuard.cards(state));
         if (initial.rejected()) {
             result.put("streaming_output", verifiedText(initial.content()));
             result.put("_outputContent", initial.content());

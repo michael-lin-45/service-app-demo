@@ -1,6 +1,9 @@
 package com.mobileagent.app.mock;
 
 import com.mobileagent.app.banking.BankingPort;
+import com.mobileagent.app.fixture.P10FixtureDataset;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -13,6 +16,12 @@ import java.util.*;
  */
 @Service
 public class MockBankingService implements BankingPort {
+
+    @Autowired(required = false)
+    private P10FixtureDataset p10Fixture;
+
+    @Value("${banking.customer.customer-id:}")
+    private String demoCustomerId = "";
 
     /**
      * 模拟执行转账
@@ -128,6 +137,14 @@ public class MockBankingService implements BankingPort {
         }
         sb.append("，为您推荐以下产品：\n");
 
+        if (p10Fixture != null) {
+            String fixtureRisk = riskLevel == null || riskLevel.isBlank() ? "稳健" : riskLevel.strip();
+            if (java.util.Set.of("balanced", "moderate", "steady").contains(fixtureRisk.toLowerCase(java.util.Locale.ROOT))) {
+                fixtureRisk = "稳健";
+            }
+            return fixtureWealthFilter(fixtureRisk, normalizedType, normalizedArea, locale, observation);
+        }
+
         // 按产品类型×投资方向双层筛选
         switch (normalizedRisk) {
             case "激进" -> {
@@ -217,6 +234,37 @@ public class MockBankingService implements BankingPort {
             message = com.mobileagent.app.i18n.RecommendationProjector.withProductCodes(message);
         }
         return new WealthFilterResult(true, normalizedRisk, normalizedType, normalizedArea, message);
+    }
+
+    private WealthFilterResult fixtureWealthFilter(String risk, String type, String area, String locale,
+                                                    java.util.function.Consumer<WealthFilterFacts> observation) {
+        var products = p10Fixture.eligibleProducts().stream()
+                .filter(product -> "全部".equals(type) || ProductCatalog.find(product.id())
+                        .filter(entry -> entry.code().equals(product.id()) && type.equals(entry.type())).isPresent())
+                .toList();
+        if (!p10Fixture.supportsRiskPreference(risk) || !"全部".equals(area) || products.isEmpty()) {
+            if (observation != null) {
+                observation.accept(new WealthFilterFacts(risk, 0));
+            }
+            return new WealthFilterResult(false, risk, type, area, p10Fixture.unsupportedWealthMessage(locale));
+        }
+        boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
+        StringBuilder message = new StringBuilder(english ? "Products matching your risk preference:\n"
+                : "根据您的风险偏好，为您推荐以下产品：\n");
+        for (var product : products) {
+            String value = product.value().toPlainString() + (product.annual() ? "%" : "");
+            message.append("- ").append(product.name()).append("（").append(product.id()).append("）: ")
+                    .append(product.annual() ? (english ? "Annual return " : "年化收益") : (english ? "NAV " : "净值"))
+                    .append(value).append(english ? ", risk " : ", 风险").append(product.risk())
+                    .append(english ? ", minimum " : ", 起购").append(product.minAmount().toPlainString())
+                    .append(english ? " " : "元 ").append(product.currency()).append("\n");
+        }
+        if (observation != null) {
+            observation.accept(new WealthFilterFacts(risk, products.size()));
+        }
+        var items = products.stream().map(P10FixtureDataset.Product::readOnlyCard).toList();
+        return new WealthFilterResult(true, risk, type, area, message.toString(),
+                List.of(Map.of("kind", "products", "products", items)));
     }
 
     /** 指定主题时，未选产品类型也要进入理财、基金、股票里的主题分支。 */
@@ -446,88 +494,48 @@ public class MockBankingService implements BankingPort {
     }
 
     public AccountBalanceResult accountBalanceQuery(String locale) {
-        AccountBalanceResult zh = chineseAccountBalance();
-        if (!com.mobileagent.app.i18n.AppLocale.isEnglish(locale)) {
-            return zh;
+        if (p10Fixture != null) {
+            var account = p10Fixture.account();
+            var balance = account.availableBalance().setScale(2, java.math.RoundingMode.HALF_UP);
+            boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
+            String message = english
+                    ? "Account: %s\nAvailable balance: %s %s".formatted(account.label(), account.currency(), balance)
+                    : "【账户余额】\n- 账户：%s\n- 可用余额：%s元\n- 币种：%s"
+                            .formatted(account.label(), balance, account.currency());
+            var card = new java.util.LinkedHashMap<String, String>();
+            card.put("accountLabel", account.label());
+            card.put("currency", account.currency());
+            card.put("available", balance.toPlainString());
+            var total = account.totalBalance();
+            if (total != null) {
+                total = total.setScale(2, java.math.RoundingMode.HALF_UP);
+                card.put("total", total.toPlainString());
+                message += english ? "\nAccount balance: %s %s".formatted(account.currency(), total)
+                        : "\n- 账户余额：%s元".formatted(total);
+            }
+            return new AccountBalanceResult(true, total, balance, null, null, null, null, null, null, null, message,
+                    "ACCOUNT_BALANCE: available=" + balance + ", currency=" + account.currency() + ", source=customer_account",
+                    List.of(Map.of("kind", "account", "account", Map.copyOf(card))));
         }
-        String message = """
-                Account overview:
-
-                [Balances]
-                - Total assets: CNY %s
-                - Available balance: CNY %s
-                - Frozen or invested amount: CNY %s
-
-                [Holdings]
-                - Stock value: CNY %s
-                - Wealth products: CNY %s
-                - Funds: CNY %s
-                - Insurance: CNY %s
-
-                The currency of these balances remains CNY. A product-card dollar sign is only a demo symbol.
-                """.formatted(
-                zh.totalBalance(), zh.availableBalance(), zh.frozenAmount(),
-                zh.stockValue(), zh.wealthProductValue(), zh.fundValue(), zh.insuranceValue());
-        return new AccountBalanceResult(true, zh.totalBalance(), zh.availableBalance(), zh.frozenAmount(),
-                zh.stockValue(), zh.wealthProductValue(), zh.fundValue(), zh.insuranceValue(),
-                zh.threeMonthIncome(), zh.threeMonthExpense(), message, zh.summary());
-    }
-
-    private AccountBalanceResult chineseAccountBalance() {
-        BigDecimal totalBalance = new BigDecimal("328650.00");
-        BigDecimal availableBalance = new BigDecimal("78650.00");
-        BigDecimal frozenAmount = new BigDecimal("250000.00"); // in wealth products
-        // 各品类持仓
-        BigDecimal stockValue = new BigDecimal("85000.00");
-        BigDecimal wealthProductValue = new BigDecimal("120000.00");
-        BigDecimal fundValue = new BigDecimal("35000.00");
-        BigDecimal insuranceValue = new BigDecimal("10000.00");
-        // 近3个月应收（收入）
-        BigDecimal month1Income = new BigDecimal("15000.00");
-        BigDecimal month2Income = new BigDecimal("15000.00");
-        BigDecimal month3Income = new BigDecimal("15200.00");
-        BigDecimal month1Expense = new BigDecimal("8560.00");
-        BigDecimal month2Expense = new BigDecimal("9230.00");
-        BigDecimal month3Expense = new BigDecimal("7890.00");
-
-        LocalDate today = LocalDate.now();
-        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("yyyy年MM月");
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("您的账户综合信息：\n\n");
-        sb.append("【账户余额】\n");
-        sb.append("- 总资产：").append(totalBalance).append("元\n");
-        sb.append("- 可用余额：").append(availableBalance).append("元\n");
-        sb.append("- 冻结/持仓金额：").append(frozenAmount).append("元\n\n");
-
-        sb.append("【持仓明细】\n");
-        sb.append("- 股票市值：").append(stockValue).append("元（持仓：科技成长500股、新能源300股）\n");
-        sb.append("- 理财产品：").append(wealthProductValue).append("元（稳利宝5万、汇添富7万）\n");
-        sb.append("- 基金：").append(fundValue).append("元（沪深300指数基金2万、消费主题基金1.5万）\n");
-        sb.append("- 保险：").append(insuranceValue).append("元（年金险现金价值）\n\n");
-
-        sb.append("【近3个月应收情况】\n");
-        BigDecimal m3Net = month3Income.subtract(month3Expense);
-        BigDecimal m2Net = month2Income.subtract(month2Expense);
-        BigDecimal m1Net = month1Income.subtract(month1Expense);
-        sb.append("- ").append(today.minusMonths(3).format(fmt)).append("：收入 ").append(month3Income).append("元（工资15,000+理财收益200），支出 ").append(month3Expense).append("元，净收入 ").append(m3Net).append("元\n");
-        sb.append("- ").append(today.minusMonths(2).format(fmt)).append("：收入 ").append(month2Income).append("元（工资15,000），支出 ").append(month2Expense).append("元，净收入 ").append(m2Net).append("元\n");
-        sb.append("- ").append(today.minusMonths(1).format(fmt)).append("：收入 ").append(month1Income).append("元（工资15,000+奖金200），支出 ").append(month1Expense).append("元，净收入 ").append(m1Net).append("元\n");
-        BigDecimal totalIncome = month1Income.add(month2Income).add(month3Income);
-        BigDecimal totalExpense = month1Expense.add(month2Expense).add(month3Expense);
-        sb.append("- 3个月合计：收入 ").append(totalIncome).append("元，支出 ").append(totalExpense).append("元，净收入 ").append(totalIncome.subtract(totalExpense)).append("元\n");
-        sb.append("- 月均收入：").append(totalIncome.divide(new BigDecimal("3"), 2, java.math.RoundingMode.HALF_UP)).append("元\n");
-        sb.append("- 月均支出：").append(totalExpense.divide(new BigDecimal("3"), 2, java.math.RoundingMode.HALF_UP)).append("元\n");
-        sb.append("- 储蓄率：").append(totalIncome.subtract(totalExpense).multiply(new BigDecimal("100")).divide(totalIncome, 1, java.math.RoundingMode.HALF_UP)).append("%");
-
-        String summary = "ACCOUNT_BALANCE: total=" + totalBalance + ", available=" + availableBalance
-            + ", frozen=" + frozenAmount + ", stock=" + stockValue + ", wealth=" + wealthProductValue
-            + ", fund=" + fundValue + ", insurance=" + insuranceValue
-            + ", 3mIncome=" + totalIncome + ", 3mExpense=" + totalExpense;
-
-        return new AccountBalanceResult(true, totalBalance, availableBalance, frozenAmount,
-            stockValue, wealthProductValue, fundValue, insuranceValue,
-            totalIncome, totalExpense, sb.toString(), summary);
+        boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
+        AccountTruthProvider.AccountFacts facts = AccountTruthProvider.current(demoCustomerId);
+        if (facts == null) {
+            String message = english ? "Account balance is unavailable from the account source."
+                    : "【账户余额】\n- 可用余额：未接入账户真源（customer_account 不可达或该客户无可用账户）";
+            return new AccountBalanceResult(false, null, null, null, null, null, null, null, null, null,
+                    message, "ACCOUNT_BALANCE: source=UNAVAILABLE", List.of(), null);
+        }
+        BigDecimal balance = facts.availableBalance().setScale(2, java.math.RoundingMode.HALF_UP);
+        String message = english
+                ? "Account: %s\nAvailable balance: %s %s\nTotal assets and holdings are unavailable."
+                        .formatted(facts.label(), facts.currency(), balance)
+                : "【账户余额】\n- 账户：%s\n- 可用余额：%s元\n- 币种：%s\n- 资产合计与持仓数据尚未接入。"
+                        .formatted(facts.label(), balance, facts.currency());
+        var card = Map.of("accountLabel", facts.label(), "currency", facts.currency(),
+                "available", balance.toPlainString());
+        return new AccountBalanceResult(true, null, balance, facts.frozenAmount(), null, null, null, null,
+                null, null, message, "ACCOUNT_BALANCE: source=customer_account",
+                List.of(Map.of("kind", "account", "account", card)), facts.accountId());
     }
 
     /**
@@ -661,10 +669,21 @@ public class MockBankingService implements BankingPort {
 
     public record BillItem(String type, BigDecimal amount, LocalDate date) {}
 
-    public record WealthFilterResult(boolean success, String riskLevel, String productType, String focusArea, String message, String summary) {
+    public record WealthFilterResult(boolean success, String riskLevel, String productType, String focusArea,
+                                     String message, String summary, List<Map<String, Object>> cards) {
+        public WealthFilterResult(boolean success, String riskLevel, String productType, String focusArea,
+                                  String message, String summary) {
+            this(success, riskLevel, productType, focusArea, message, summary, List.of());
+        }
+
         public WealthFilterResult(boolean success, String riskLevel, String productType, String focusArea, String message) {
+            this(success, riskLevel, productType, focusArea, message, List.of());
+        }
+
+        private WealthFilterResult(boolean success, String riskLevel, String productType, String focusArea,
+                                   String message, List<Map<String, Object>> cards) {
             this(success, riskLevel, productType, focusArea, message,
-                 "WEALTH_FILTER: riskLevel=" + riskLevel + ", productType=" + productType + ", focusArea=" + focusArea);
+                    "WEALTH_FILTER: riskLevel=" + riskLevel + ", productType=" + productType + ", focusArea=" + focusArea, cards);
         }
     }
 
@@ -695,7 +714,25 @@ public class MockBankingService implements BankingPort {
                                         BigDecimal stockValue, BigDecimal wealthProductValue,
                                         BigDecimal fundValue, BigDecimal insuranceValue,
                                         BigDecimal threeMonthIncome, BigDecimal threeMonthExpense,
-                                        String message, String summary) {
+                                        String message, String summary, List<Map<String, Object>> cards,
+                                        String accountId) {
+        public AccountBalanceResult(boolean success, BigDecimal totalBalance, BigDecimal availableBalance,
+                                    BigDecimal frozenAmount, BigDecimal stockValue, BigDecimal wealthProductValue,
+                                    BigDecimal fundValue, BigDecimal insuranceValue, BigDecimal threeMonthIncome,
+                                    BigDecimal threeMonthExpense, String message, String summary,
+                                    List<Map<String, Object>> cards) {
+            this(success, totalBalance, availableBalance, frozenAmount, stockValue, wealthProductValue,
+                    fundValue, insuranceValue, threeMonthIncome, threeMonthExpense, message, summary, cards, null);
+        }
+
+        public AccountBalanceResult(boolean success, BigDecimal totalBalance, BigDecimal availableBalance,
+                                    BigDecimal frozenAmount, BigDecimal stockValue, BigDecimal wealthProductValue,
+                                    BigDecimal fundValue, BigDecimal insuranceValue, BigDecimal threeMonthIncome,
+                                    BigDecimal threeMonthExpense, String message, String summary) {
+            this(success, totalBalance, availableBalance, frozenAmount, stockValue, wealthProductValue,
+                    fundValue, insuranceValue, threeMonthIncome, threeMonthExpense, message, summary, List.of());
+        }
+
         public AccountBalanceResult(boolean success, BigDecimal totalBalance, BigDecimal availableBalance,
                                     BigDecimal frozenAmount, String message) {
             this(success, totalBalance, availableBalance, frozenAmount,

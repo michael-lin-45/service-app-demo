@@ -61,8 +61,12 @@ public class SubGraphProperties {
         /** 前置依赖意图列表 — SKILL 类型意图声明执行前必须完成的其他意图，PlannerAgent 据此展开多步骤计划 */
         private List<String> prerequisites = new ArrayList<>();
         /** 本意图能提供的数据字段列表 — 供 ConditionFieldProviderResolver 反查"条件字段→提供者意图"，
-         *  当条件引用了计划中不存在步骤所提供的字段时，自动编排该意图作为前置查询步骤 */
+         *  当条件引用了计划中不存在步骤所提供的字段时，自动编排该意图作为前置查询步骤。
+         *  只允许声明真实可提供、且同义同范围（同账户、同币种）的字段 */
         private List<String> providesFields = new ArrayList<>();
+        /** 本意图能识别、但当前数据源无法提供的字段（如总资产、持仓）—
+         *  条件引用这些字段时必须判为不可评估，不得被 provides-fields 的同义别名顶替 */
+        private List<String> unavailableFields = new ArrayList<>();
         /** 是否支持流式输出 — 仅 SKILL 类型意图有效。设为 true 时，ReactAgent 的推理过程逐 token 推送到前端 */
         private boolean streamable;
         /** C2 fix: 标记为 clarify-peer 步骤 — 绕过 decompose、触发 REPLANNING/complete 路由、排除出 PENDING 业务步骤计数 */

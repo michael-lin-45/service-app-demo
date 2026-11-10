@@ -25,7 +25,7 @@
         --upstream http://127.0.0.1:18200/query --port 18300 --system-key mobile-bank-jiuwen-java
 
 前端把 `API_BASE` 指到 `http://127.0.0.1:18300/api/bank/chat` 即可，
-请求体 `{message, userId, turnId?}`、`Accept: text/event-stream`（与 `api.ts:33-66` 同形）。
+请求体 `{message, userId, turnId?, locale?}`、`Accept: text/event-stream`（与 `api.ts` 同形）。
 
 合同测试：`test/observability/jiuwen_java_bank_chat_gateway_test.py`。
 """
@@ -50,8 +50,28 @@ SAFE_ERROR_MESSAGE = '服务暂时不可用，请稍后重试。'
 DEFAULT_AGENT_ID = 'intent-bank-router'      # 前端不填 agentId 时走的入口 agent（叶子名不写死）
 
 
-def _failure_message(code):
-    """与 source 端 `friendlyFailureMessage` 同源的安全文案；码值原样透出。"""
+def _canonical_locale(locale):
+    if not isinstance(locale, str) or len(locale) > 64:
+        return None
+    match = re.fullmatch(r'(en|zh)(?:[-_][a-z0-9]{1,8})*', locale.strip(), re.IGNORECASE | re.ASCII)
+    if match is None:
+        return None
+    return 'en-US' if match.group(1).lower() == 'en' else 'zh-CN'
+
+
+def _failure_message(code=None, locale=None):
+    """只翻译网关拥有的安全错误文案，保留上游业务码。"""
+    if _canonical_locale(locale) == 'en-US':
+        return {
+            None: 'The service is temporarily unavailable. Please try again later.',
+            'REMOTE_UNAVAILABLE': 'The service is temporarily unavailable. Please try again later.',
+            'REMOTE_TIMEOUT': 'The service timed out. Check the result before trying again.',
+            'REMOTE_RATE_LIMITED': 'The service is busy. Please try again later.',
+            'REMOTE_OVERLOADED': 'The service is busy. Please try again later.',
+            'REMOTE_BUSINESS_FAILURE': 'The request did not succeed. Check the details before trying again.',
+        }.get(code, 'The upstream service could not complete the request.')
+    if code is None:
+        return SAFE_ERROR_MESSAGE
     return {
         'REMOTE_UNAVAILABLE': '当前服务暂时不可用，请稍后重试。',
         'REMOTE_TIMEOUT': '服务响应超时，请稍后重试。',
@@ -73,7 +93,7 @@ def _money(value):
         return str(value)
 
 
-def cards_from_tool_output(content, interaction=None):
+def cards_from_tool_output(content, interaction=None, *, locale=None):
     """只从上游**结构化结果**出卡：`tool_output.payload.content` 是 dict 字面量时按量出卡。
 
     边界（刻意的）：不是 dict、或 dict 里没有可展示的量，就一律不出卡。
@@ -87,24 +107,28 @@ def cards_from_tool_output(content, interaction=None):
     parsed = _as_dict(content)
     if not parsed:
         return []
+    english = _canonical_locale(locale) == 'en-US'
     if 'balance' in parsed:
         currency = str(parsed.get('currency') or '').strip()
-        label = str(parsed.get('account') or '账户').strip()
+        label = str(parsed.get('account') or ('Account' if english else '账户')).strip()
+        unit = (' (%s)' if english else '（%s）') % currency if currency else ''
         return [_with_interaction({'kind': 'account', 'source': 'server', 'title': label,
                  'account': {'total': _money(parsed['balance']),
-                             'totalLabel': '%s%s' % (label, '（%s）' % currency if currency else '')},
+                             'totalLabel': label + unit},
                  # 查询卡的只读动作。send 复用已有余额问法，不办理、不确认、不转账。
-                 'actions': [{'label': '刷新余额', 'send': '查我的余额'}]},
+                 'actions': [{'label': 'Refresh balance' if english else '刷新余额', 'send': '查我的余额'}]},
                 interaction)]
     amount = parsed.get('amount')
     payee = parsed.get('to') or parsed.get('payee') or parsed.get('recipient')
     if amount is not None and payee:
-        fields = [{'label': '收款人', 'value': str(payee)},
-                  {'label': '金额', 'value': _money(amount)}]
-        for key, name in (('currency', '币种'), ('status', '状态'), ('account', '扣款账户')):
+        fields = [{'label': 'Payee' if english else '收款人', 'value': str(payee)},
+                  {'label': 'Amount' if english else '金额', 'value': _money(amount)}]
+        for key, zh, en in (('currency', '币种', 'Currency'), ('status', '状态', 'Transaction status'),
+                            ('account', '扣款账户', 'Debit account')):
             if parsed.get(key):
-                fields.append({'label': name, 'value': str(parsed[key])})
-        return [_with_interaction({'kind': 'spec', 'source': 'server', 'title': '交易结果',
+                fields.append({'label': en if english else zh, 'value': str(parsed[key])})
+        return [_with_interaction({'kind': 'spec', 'source': 'server',
+                                   'title': 'Transaction result' if english else '交易结果',
                                    'fields': fields}, interaction)]
     return []
 
@@ -298,8 +322,9 @@ class _Translator:
     （`tool_output` 里那句 "tool error: 请确认…" 是护栏话术，透出去就是双重误导）。
     """
 
-    def __init__(self, cards_fn=None):
+    def __init__(self, cards_fn=None, locale=None):
         self.cards_fn = cards_fn
+        self.locale = locale
         self.saw_delta = False                   # 走过 llm_output 增量 ⇒ answer 全文不再发
         self.saw_text = False
         self.tool_cards = []                     # 来自 tool_output 结构量的卡（只挂终结事件）
@@ -337,13 +362,13 @@ class _Translator:
                 if re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}', text):
                     code = text
             return [{'type': 'ERROR',
-                     'errorMessage': _failure_message(code) if code else SAFE_ERROR_MESSAGE,
+                     'errorMessage': _failure_message(code, self.locale),
                      'businessResultCode': code,
                      'outcomeReason': REASON_UPSTREAM,
                      'outcome': 'error', 'terminal': True}]
         if kind == 'answer' and payload.get('result_type') == 'error':
             self.done = True
-            return [{'type': 'ERROR', 'errorMessage': SAFE_ERROR_MESSAGE,
+            return [{'type': 'ERROR', 'errorMessage': _failure_message(locale=self.locale),
                      'outcomeReason': REASON_UPSTREAM, 'outcome': 'error', 'terminal': True}]
         dis = _disambiguation(raw)
         if dis is not None:
@@ -362,14 +387,14 @@ class _Translator:
             return [ev]
         if kind == 'tool_output':
             # 护栏话术（"tool error: 请确认…"）不是结构量，cards_from_tool_output 会直接给 []
-            for card in cards_from_tool_output(payload.get('content'), payload.get('interaction')):
+            for card in cards_from_tool_output(payload.get('content'), payload.get('interaction'), locale=self.locale):
                 _remember_card(self.tool_cards, card)
             return []
         forwarded = _forwarded_tool_output(raw)
         if forwarded is not None:
             # 入口那条路的业务结构量只出现在转发件里（顶层那条 tool_output 是委托回执），
             # 不认它就等于"上游把卡发到了、我方丢掉"⇒ 前端只能退回 richParse 按措辞猜卡。
-            for card in cards_from_tool_output(forwarded.get('content'), forwarded.get('interaction')):
+            for card in cards_from_tool_output(forwarded.get('content'), forwarded.get('interaction'), locale=self.locale):
                 _remember_card(self.tool_cards, card)
             return []
         text = payload.get('content') if kind in ('llm_reasoning', 'llm_output') else None
@@ -397,11 +422,11 @@ class _Translator:
                 ev['cards'] = list(self.tool_cards)
             return [ev]
         # 整轮没拿到任何可展示正文，也没拿到中断：这是"没结果"，不是"结果为空"（I-4）。
-        return [{'type': 'ERROR', 'errorMessage': SAFE_ERROR_MESSAGE,
+        return [{'type': 'ERROR', 'errorMessage': _failure_message(locale=self.locale),
                  'outcomeReason': REASON_NO_ANSWER, 'outcome': 'error', 'terminal': True}]
 
 
-def translate_stream(chunks, upstream_failed=False, cards_fn=None, done_marker=False):
+def translate_stream(chunks, upstream_failed=False, cards_fn=None, done_marker=False, locale=None):
     """把上游 `QueryChunk` 序列翻译成前端 `BankEvent` 序列（纯函数，便于断言）。
 
     入参 `chunks` 是已解析的事件 dict 列表，形状抄自真载体实测样本（见 `_Translator`）。
@@ -409,12 +434,12 @@ def translate_stream(chunks, upstream_failed=False, cards_fn=None, done_marker=F
     events = []
     if upstream_failed:
         # 失败只发 ERROR：不补 COMPLETE、不把失败写成"成功但空"（I-4）
-        events.append({'type': 'ERROR', 'errorMessage': SAFE_ERROR_MESSAGE,
+        events.append({'type': 'ERROR', 'errorMessage': _failure_message(locale=locale),
                        'outcomeReason': REASON_UPSTREAM, 'outcome': 'error',
                        'terminal': True})
         return events
 
-    tr = _Translator(cards_fn)
+    tr = _Translator(cards_fn, locale)
     for raw in chunks:
         events.extend(tr.feed(raw))
         if tr.done:
@@ -426,14 +451,14 @@ def translate_stream(chunks, upstream_failed=False, cards_fn=None, done_marker=F
     return events
 
 
-def stream_events(chunk_iter, emit, cards_fn=None):
+def stream_events(chunk_iter, emit, cards_fn=None, locale=None):
     """边消费边发出：读到一块就立刻翻成 SSE 帧回调 `emit`，**不整段缓冲**。
 
     上一版把上游 `resp.read()` 整段读完再翻译，前端拿不到逐字 CHUNK、长会话挂住
     （详设 79 §13-P-38 挂的账）。这里刻意做成"生成器 + 回调"，
     于是合同测试能直接断言"第 2 块产出之前第 1 块已经发出去了"。
     """
-    tr = _Translator(cards_fn)
+    tr = _Translator(cards_fn, locale)
     for raw in chunk_iter:
         for ev in tr.feed(raw):
             emit(_sse(ev))
@@ -470,6 +495,14 @@ def _read_sse(resp):
 
 class _DownstreamDisconnected(Exception):
     """The chat client disconnected during an SSE write."""
+
+
+class _RejectCredentialRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_credential_opener = urllib.request.build_opener(_RejectCredentialRedirect())
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -530,38 +563,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = raw_body if isinstance(raw_body, dict) else {}
         payload = build_payload(body, sid)
         try:
-            self._serve_chat(payload, sid)
+            self._serve_chat(payload, sid, body.get('locale'))
         except _DownstreamDisconnected:
             self.log_message('client disconnected while streaming chat')
 
-    def _serve_chat(self, payload, sid):
+    def _serve_chat(self, payload, sid, locale=None):
         self._begin_sse()
         if payload is None:
             # 入站没有正文（空 message / 缺字段 / 报文不是合法 JSON）：**不打上游**，直接 ERROR。
             # 上一版照样打，叶子回 `Input must contain 'query'`，本层再把它当 CHUNK 发出去
             # ⇒ 前端看到一条"成功"的回答，实际是本层把请求发坏了（I-4）。
             self.log_message('bad request: empty message (sid=%s)', sid)
-            self._emit(_sse({'type': 'ERROR', 'errorMessage': SAFE_ERROR_MESSAGE,
+            self._emit(_sse({'type': 'ERROR', 'errorMessage': _failure_message(locale=locale),
                              'outcomeReason': REASON_NO_ANSWER, 'outcome': 'error',
                              'terminal': True}))
             self._emit(DONE)
             return
+        headers = {'Content-Type': 'application/json'}
+        language = _canonical_locale(locale)
+        if language:
+            headers['Accept-Language'] = language
+        authorization = self.headers.get('Authorization')
+        if authorization:
+            headers['Authorization'] = authorization
+        # Caller credentials are scoped to the configured upstream.
+        open_upstream = _credential_opener.open if authorization else urllib.request.urlopen
         try:
-            with urllib.request.urlopen(
+            with open_upstream(
                     urllib.request.Request(
                         self.upstream, data=json.dumps(payload).encode('utf-8'), method='POST',
-                        # 对上游**只带 Content-Type**。实测：多带 `Accept: text/event-stream` 会让
+                        # `Accept: text/event-stream` 会让
                         # 叶子走另一条要求 `query` 字段的入口，回
-                        # `IllegalArgumentException: Input must contain 'query'`（本轮 E2E 抓到）；
-                        # 载体 runner 那套"只带 Content-Type"的传法能拿到 SSE 正文，本层与它对齐。
-                        headers={'Content-Type': 'application/json'}),
+                        # `IllegalArgumentException: Input must contain 'query'`。
+                        headers=headers),
                     timeout=self.timeout_sec) as resp:
-                stream_events(_read_sse(resp), emit=self._emit, cards_fn=self.cards_fn)
+                stream_events(_read_sse(resp), emit=self._emit, cards_fn=self.cards_fn, locale=locale)
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             # 上游不可达/超时 ⇒ 只发 ERROR + [DONE]，绝不补 COMPLETE（I-4 缺数不伪装）。
             # 真实异常只进服务端日志，不外泄给前端。
             self.log_message('upstream failed: %r', exc)
-            for ev in translate_stream([], upstream_failed=True):
+            for ev in translate_stream([], upstream_failed=True, locale=locale):
                 self._emit(_sse(ev))
             self._emit(DONE)
 

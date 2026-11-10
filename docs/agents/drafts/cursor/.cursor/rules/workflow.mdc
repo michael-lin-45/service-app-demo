@@ -1,0 +1,10 @@
+---
+description: "Read when selecting regression scope, planning behavior changes or reporting acceptance"
+alwaysApply: false
+---
+
+<!-- managed-rules: 2026-11-05.r2; source-sha256: 10cf018835aa85524d84e3ab891c4f0d0bc899563f17561de0c78dee71d94ad1; generator: 2.0
+units: (bridge; no inlined source units)
+Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
+
+选择验证范围时读取docs/agents/src/01-tier.md，报告结论时读取02-report.md，执行效率与特殊语义读取09-efficiency.md。已有正文不重复读取。

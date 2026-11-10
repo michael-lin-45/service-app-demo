@@ -91,7 +91,8 @@ class EmbeddingProviderContractTest {
     void transientEmbeddingFailureDoesNotRepeatTheProviderRequest() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         AtomicInteger calls = new AtomicInteger();
-        server.createContext(RagBusinessConfiguration.EMBEDDINGS_PATH, exchange -> {
+        String embeddingsPath = "/compatible/v1/embeddings";
+        server.createContext(embeddingsPath, exchange -> {
             try (exchange) {
                 int attempt = calls.incrementAndGet();
                 exchange.sendResponseHeaders(attempt == 1 ? 503 : 400, -1);
@@ -100,7 +101,7 @@ class EmbeddingProviderContractTest {
         server.start();
         try {
             EmbeddingModel model = new RagBusinessConfiguration().ragEmbeddingModel(
-                    "http://127.0.0.1:" + server.getAddress().getPort(), PLACEHOLDER_KEY, DEFAULT_MODEL);
+                    "http://127.0.0.1:" + server.getAddress().getPort(), PLACEHOLDER_KEY, DEFAULT_MODEL, embeddingsPath);
             assertThatThrownBy(() -> model.embed("sample")).isInstanceOf(RuntimeException.class);
             assertThat(calls).hasValue(1);
         } finally {

@@ -19,9 +19,7 @@ class WorkflowPublicationPipelineTest {
     private final ObjectMapper json = new ObjectMapper();
 
     private static WorkflowPlanCompiler compiler() {
-        return new WorkflowPlanCompiler(name -> BankTools.BALANCE.equals(name) ? BankTools.balance()
-                : BankTools.WEALTH_RECOMMEND.equals(name) ? BankTools.wealthRecommendation() : null,
-                BankWorkflowPlans::require);
+        return new WorkflowPlanCompiler(BankWorkflowTools::resolve, BankWorkflowPlans::require);
     }
 
     @Test void childExecutionsArePublishedUnderTheirOwnDefinitionAndRun() throws Exception {

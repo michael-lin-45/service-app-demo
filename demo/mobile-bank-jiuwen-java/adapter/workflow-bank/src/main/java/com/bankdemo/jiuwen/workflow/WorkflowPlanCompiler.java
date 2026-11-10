@@ -61,6 +61,7 @@ public final class WorkflowPlanCompiler {
     }
 
     private final ToolResolver toolResolver;
+    private final P10FixtureSeam fixture;
     private final java.util.function.Function<String, WorkflowPlan> childPlanResolver;
 
     public WorkflowPlanCompiler(ToolResolver toolResolver) {
@@ -69,6 +70,12 @@ public final class WorkflowPlanCompiler {
 
     public WorkflowPlanCompiler(ToolResolver toolResolver,
             java.util.function.Function<String, WorkflowPlan> childPlanResolver) {
+        this(toolResolver, childPlanResolver, null);
+    }
+
+    WorkflowPlanCompiler(ToolResolver toolResolver, java.util.function.Function<String, WorkflowPlan> childPlanResolver,
+                         P10FixtureSeam fixture) {
+        this.fixture = fixture;
         this.toolResolver = Objects.requireNonNull(toolResolver, "toolResolver");
         this.childPlanResolver = Objects.requireNonNull(childPlanResolver, "childPlanResolver");
     }
@@ -109,7 +116,7 @@ public final class WorkflowPlanCompiler {
                                     : new java.util.LinkedHashMap<>(node.inputsTemplate()),
                             null);
                 }
-                case TRANSFORM, ROUTER -> workflow.addWorkflowComp(node.id(), new BankWorkflowComponents(node.action()),
+                case TRANSFORM, ROUTER -> workflow.addWorkflowComp(node.id(), new BankWorkflowComponents(node.action(), fixture),
                         node.inputsTemplate() == null ? Map.of() : node.inputsTemplate(), null);
                 case SUB_WORKFLOW -> {
                     WorkflowPlan child = childPlanResolver.apply(node.childGraphId());
@@ -207,7 +214,7 @@ public final class WorkflowPlanCompiler {
                             toolResolver.apply(node.toolName()),
                             "tool not registered: " + node.toolName()));
                 }
-                case TRANSFORM, ROUTER -> new BankWorkflowComponents(node.action());
+                case TRANSFORM, ROUTER -> new BankWorkflowComponents(node.action(), fixture);
                 case SUB_WORKFLOW -> {
                     WorkflowPlan child = childPlanResolver.apply(node.childGraphId());
                     if (child == null) {

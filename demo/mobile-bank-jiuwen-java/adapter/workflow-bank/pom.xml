@@ -30,7 +30,7 @@
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-core-java</artifactId>
-            <version>0.1.16</version>
+            <version>0.1.17-obs-bank-consumer-1</version>
         </dependency>
         <dependency>
             <groupId>com.openjiuwen.example</groupId>

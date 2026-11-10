@@ -7,7 +7,9 @@ import com.openjiuwen.example.bankintent.agent.BankTools;
 import com.openjiuwen.core.workflow.WorkflowOutput;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -19,17 +21,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class BankWorkflowsTest {
 
+    @TempDir java.nio.file.Path temp;
+
+    @AfterEach
+    void clearAccountTruth() {
+        AccountTestDatabase.clear();
+    }
+
+    /** 可用余额期望值取自临时真源库，不写字面量。 */
+    private String seedAccountTruth() throws Exception {
+        java.nio.file.Path db = AccountTestDatabase.seed(temp, "20500.00");
+        AccountTestDatabase.install(db);
+        return AccountTestDatabase.balance(db);
+    }
+
     private static WorkflowBankHandler handler() {
-        WorkflowPlanCompiler compiler = new WorkflowPlanCompiler(
-                toolName -> BankTools.BALANCE.equals(toolName) ? BankTools.balance()
-                        : BankTools.WEALTH_RECOMMEND.equals(toolName) ? BankTools.wealthRecommendation()
-                        : null,
-                BankWorkflowPlans::require);
+        WorkflowPlanCompiler compiler = new WorkflowPlanCompiler(BankWorkflowTools::resolve, BankWorkflowPlans::require);
         return new WorkflowBankHandler(compiler, TestSessions::newSession);
     }
 
     @Test
-    void balanceGraphExecutesTheRealBankToolAndCarriesItsActualOutput() {
+    void balanceGraphExecutesTheRealBankToolAndCarriesItsActualOutput() throws Exception {
+        String expected = seedAccountTruth();
         WorkflowBankHandler.Result result = handler().handle(BankWorkflowPlans.BALANCE,
                 Map.of("account", "工资卡"));
 
@@ -39,8 +52,10 @@ class BankWorkflowsTest {
         WorkflowOutput output = result.output();
         assertThat(output).isNotNull();
         String rendered = String.valueOf(output);
-        // The real BankTools.balance values (upstream demo): status COMPLETED, 12800.5 CNY.
-        assertThat(rendered).contains("12800.5").contains("CNY");
+        // 账户与可用余额认 DB 真源：断言取 provider 实际值，并挡住常量回流（328650.00 / 78650.00）与已下线的总资产段。
+        assertThat(rendered).contains("可用余额").contains(expected)
+                .doesNotContain("328650.00").doesNotContain("78650.00")
+                .doesNotContain("总资产").doesNotContain("持仓明细");
     }
 
     @Test
@@ -49,8 +64,61 @@ class BankWorkflowsTest {
                 Map.of("query", "稳健理财推荐"));
         assertThat(result.output()).isNotNull();
         String rendered = String.valueOf(result.output());
-        // The real BankTools.wealthRecommendation products (upstream demo).
-        assertThat(rendered).contains("稳盈90天").contains("R2").contains("2.8%");
+        // B3 演示目录（R2 稳健档）替代上游 2 条样例做展示。
+        assertThat(rendered).contains("稳利宝稳健版").contains("R2").contains("3.5%");
+    }
+
+    @Test
+    void productExplainMatchesARealCatalogNameAndCarriesItsSpec() {
+        // B4 验收：真实存在的产品名必须命中并返回完整规格，而不是兜底话术。
+        WorkflowBankHandler.Result result = handler().handle(BankWorkflowPlans.PRODUCT,
+                Map.of("query", "产品解读 稳利宝稳健版", "product", "稳利宝稳健版"));
+        assertThat(result.output()).isNotNull();
+        String rendered = String.valueOf(result.output());
+        assertThat(rendered).contains("稳利宝稳健版").contains("WLB-WJ")
+                .contains("风险等级").contains("R2").contains("年化收益率").contains("3.5%")
+                .contains("起购金额").contains("底层资产");
+    }
+
+    @Test
+    void defaultQuestionsAndTabQuestionsRouteToAnExecutablePlan() {
+        assertThat(WorkflowBankChatController.route("查一下我的账户余额")).isEqualTo(BankWorkflowPlans.BALANCE);
+        assertThat(WorkflowBankChatController.route("我的持仓情况怎么样")).isEqualTo(BankWorkflowPlans.BALANCE);
+        assertThat(WorkflowBankChatController.route("查一下近3个月的收支明细")).isEqualTo(BankWorkflowPlans.BALANCE);
+        assertThat(WorkflowBankChatController.route("分析一下我的资产配置")).isEqualTo(BankWorkflowPlans.BALANCE);
+        assertThat(WorkflowBankChatController.route("我想转账")).isEqualTo(BankWorkflowPlans.TRANSFER);
+        assertThat(WorkflowBankChatController.route("看看有什么理财产品")).isEqualTo(BankWorkflowPlans.WEALTH);
+        assertThat(WorkflowBankChatController.route("评估一下我的投资风险")).isEqualTo(BankWorkflowPlans.WEALTH);
+        assertThat(WorkflowBankChatController.route("解读 活钱A ETF的收益")).isEqualTo(BankWorkflowPlans.PRODUCT);
+        assertThat(WorkflowBankChatController.extractProductName("解读 活钱A ETF的收益")).isEqualTo("活钱A ETF");
+        assertThat(WorkflowBankChatController.extractProductName("产品解读 稳利宝稳健版")).isEqualTo("稳利宝稳健版");
+    }
+
+    @Test
+    void renderedTextMatchesTheFrontendAccountAndProductParsers() throws Exception {
+        String expected = seedAccountTruth();
+        String account = WorkflowBankChatController.render(
+                handler().handle(BankWorkflowPlans.BALANCE, Map.of("account", "工资卡")));
+        // 可用余额断言取 provider 实际值；总资产段已下线，且不得出现任何被作废的演示常量。
+        assertThat(account).contains("可用余额：" + expected + "元")
+                .doesNotContain("总资产").doesNotContain("328650.00").doesNotContain("78650.00")
+                .doesNotContain("持仓明细").doesNotContain("近3个月应收情况");
+
+        String product = WorkflowBankChatController.render(handler().handle(BankWorkflowPlans.PRODUCT,
+                Map.of("query", "产品解读 稳利宝稳健版", "product", "稳利宝稳健版")));
+        assertThat(product).contains("【稳利宝稳健版 产品解读】")
+                .contains("- 产品代码: WLB-WJ").contains("- 年化收益率: 3.5%")
+                .contains("- 起购金额: 1万").contains("- 底层资产: 国债、政策性金融债、银行存款");
+    }
+
+    @Test
+    void productExplainUnknownNameFallsBackInsteadOfFailing() {
+        // 负向用例（活钱A ETF 不存在）：预期无数据，走可读兜底。
+        WorkflowBankHandler.Result result = handler().handle(BankWorkflowPlans.PRODUCT,
+                Map.of("query", "解读 活钱A ETF的收益", "product", "活钱A ETF"));
+        assertThat(result.output()).isNotNull();
+        String rendered = String.valueOf(result.output());
+        assertThat(rendered).contains("PRODUCT_NOT_FOUND").doesNotContain("WLB-WJ");
     }
 
     @Test

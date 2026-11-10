@@ -57,6 +57,17 @@ function Start-JiuwenIsolatedFixture([string]$Executable, [string[]]$Arguments, 
   return $process
 }
 
+function Get-LocalModelApiKey {
+  # 单点凭据：生成侧 key 只存在 config/application-local.yml（gitignore），env 文件不再复制一份。
+  $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+  $local = Join-Path $root 'config/application-local.yml'
+  if (!(Test-Path -LiteralPath $local)) { return '' }
+  foreach ($line in (Get-Content -LiteralPath $local)) {
+    if ($line -match '^\s+api-key:\s*(.+?)\s*$') { return ($Matches[1].Trim().Trim("'").Trim('"')) }
+  }
+  return ''
+}
+
 function Get-JiuwenBankModelSettings([string]$Mode, [string]$EnvironmentFile, [string]$ModelName, [int]$FixturePort) {
   if ($Mode -eq 'A') {
     if ($ModelName -or $FixturePort -lt 1 -or $FixturePort -gt 65535) { throw 'Mode A requires the fixed injected model and a valid loopback port' }
@@ -66,14 +77,19 @@ function Get-JiuwenBankModelSettings([string]$Mode, [string]$EnvironmentFile, [s
   if ($Mode -ne 'B') { throw 'Unknown bank model mode' }
   $raw = Get-Content -LiteralPath $EnvironmentFile -Raw -ErrorAction Stop
   $values=@{}
-  foreach ($name in @('OJ_MODEL_BASE','OJ_MODEL_NAME','OJ_MODEL_KEY')) {
+  foreach ($name in @('OJ_MODEL_BASE','OJ_MODEL_NAME')) {
     $match=[regex]::Match($raw, "(?m)^\s*(?:export\s+)?$name=(?<v>.+?)\s*$")
     $value=$match.Groups['v'].Value.Trim()
     if($value.Length -ge 2 -and (($value[0] -eq "'" -and $value[-1] -eq "'") -or ($value[0] -eq '"' -and $value[-1] -eq '"'))) {$value=$value.Substring(1,$value.Length-2)}
     if(!$value.Trim()) {throw 'Incomplete real model configuration'}
     $values[$name]=$value.Trim()
   }
-  return @{base=$values.OJ_MODEL_BASE;model=$(if($ModelName){$ModelName}else{$values.OJ_MODEL_NAME});key=$values.OJ_MODEL_KEY;
+  # key 优先 env 文件（历史轮次兼容），缺席则回落到 config/application-local.yml 单点来源。
+  $keyValue=[regex]::Match($raw, "(?m)^\s*(?:export\s+)?OJ_MODEL_KEY=(?<v>.+?)\s*$").Groups['v'].Value.Trim()
+  if($keyValue.Length -ge 2 -and (($keyValue[0] -eq "'" -and $keyValue[-1] -eq "'") -or ($keyValue[0] -eq '"' -and $keyValue[-1] -eq '"'))) {$keyValue=$keyValue.Substring(1,$keyValue.Length-2)}
+  if(!$keyValue.Trim()) { $keyValue = Get-LocalModelApiKey }
+  if(!$keyValue.Trim()) {throw 'Incomplete real model configuration'}
+  return @{base=$values.OJ_MODEL_BASE;model=$(if($ModelName){$ModelName}else{$values.OJ_MODEL_NAME});key=$keyValue.Trim();
     modelMode='B';modelNameSource=$(if($ModelName){'-ModelName override'}else{'env OJ_MODEL_NAME'});realModelQualityClaimed=$true}
 }
 

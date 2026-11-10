@@ -40,35 +40,34 @@ management:
 models:
   # L0 领域路由
   domain:
-    base-url: ${DOMAIN_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}    # L0 领域路由模型API地址
+    base-url: ${DOMAIN_BASE_URL:https://token.sensenova.cn}    # L0 领域路由模型API地址
     api-key: ${DOMAIN_API_KEY:}                  # L0 领域路由模型API密钥
-    model: ${DOMAIN_MODEL:qwen3.5-plus-2026-02-15}                                                 # L0 领域路由模型名称
+    model: ${DOMAIN_MODEL:sensenova-6.8-flash-lite}                                                 # L0 领域路由模型名称
   # L1 上下文路由 (FOLLOW/SWITCH/RESUME)
   context:
-    base-url: ${CONTEXT_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}    # L1 上下文路由模型API地址
+    base-url: ${CONTEXT_BASE_URL:https://token.sensenova.cn}    # L1 上下文路由模型API地址
     api-key: ${CONTEXT_API_KEY:}                  # L1 上下文路由模型API密钥
-    model: ${CONTEXT_MODEL:qwen3.5-plus-2026-02-15}                                                 # L1 上下文路由模型名称
+    model: ${CONTEXT_MODEL:sensenova-6.8-flash-lite}                                                 # L1 上下文路由模型名称
   # L1 意图路由+改写 (理财L1)
   intent:
-    base-url: ${INTENT_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}     # L1 意图路由模型API地址
+    base-url: ${INTENT_BASE_URL:https://token.sensenova.cn}     # L1 意图路由模型API地址
     api-key: ${INTENT_API_KEY:}                   # L1 意图路由模型API密钥
-    model: ${INTENT_MODEL:qwen3.5-plus-2026-02-15}                                                  # L1 意图路由模型名称
+    model: ${INTENT_MODEL:sensenova-6.8-flash-lite}                                                  # L1 意图路由模型名称
   # L2 子Graph提参
   param-extract:
-    base-url: ${PARAM_EXTRACT_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}  # L2 参数提取模型API地址
+    base-url: ${PARAM_EXTRACT_BASE_URL:https://token.sensenova.cn}  # L2 参数提取模型API地址
     api-key: ${PARAM_EXTRACT_API_KEY:}                # L2 参数提取模型API密钥
-    model: ${PARAM_EXTRACT_MODEL:qwen3.5-plus-2026-02-15}                                               # L2 参数提取模型名称
+    model: ${PARAM_EXTRACT_MODEL:sensenova-6.8-flash-lite}                                               # L2 参数提取模型名称
   # L1 闲聊 - 默认复用context配置(可改为32B+模型)
   chat:
-    base-url: ${CHAT_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}       # 闲聊模型API地址
+    base-url: ${CHAT_BASE_URL:https://token.sensenova.cn}       # 闲聊模型API地址
     api-key: ${CHAT_API_KEY:}                     # 闲聊模型API密钥
-    model: ${CHAT_MODEL:qwen3.5-plus-2026-02-15}                                                   # 闲聊模型名称(可用更快的turbo)
+    model: ${CHAT_MODEL:sensenova-6.8-flash-lite}                                                   # 闲聊模型名称(可用更快的turbo)
   # L2 理财产品解读 - 流式输出，需要较好的模型生成高质量解读内容
   wealth-interpret:
-    base-url: ${WEALTH_INTERPRET_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 理财解读模型API地址
+    base-url: ${WEALTH_INTERPRET_BASE_URL:https://token.sensenova.cn}  # 理财解读模型API地址
     api-key: ${WEALTH_INTERPRET_API_KEY:}                # 理财解读模型API密钥
-    model: ${WEALTH_INTERPRET_MODEL:qwen3.6-27b}                                               # 理财解读模型名称
-  # L2 理财产品购买 - ReactAgent Skill 节点使用，需要强指令遵循能力（多步工具调用 + l2_ask_user）
+    model: ${WEALTH_INTERPRET_MODEL:sensenova-6.8-flash-lite}                                               # 理财解读模型名称
   # 理财推荐的生成与重述保持较强模型，不跟随解读提速
   wealth-recommend:
     # 显式选择已核实的供应商字段路径。摘要另需匹配平台来源配置的实现 SHA-256。
@@ -79,28 +78,28 @@ models:
     model: ${WEALTH_RECOMMEND_MODEL:sensenova-6.8-flash-lite}
   # L2 理财产品购买 - ReactAgent Skill 节点使用，需要强指令遵循能力（多步工具调用 + l2_ask_user）
   wealth-purchase:
-    base-url: ${WEALTH_PURCHASE_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 理财购买模型API地址
+    base-url: ${WEALTH_PURCHASE_BASE_URL:https://token.sensenova.cn}  # 理财购买模型API地址
     api-key: ${WEALTH_PURCHASE_API_KEY:}                # 理财购买模型API密钥
-    model: ${WEALTH_PURCHASE_MODEL:qwen3.6-27b}                                             # 理财购买模型名称
+    model: ${WEALTH_PURCHASE_MODEL:sensenova-6.8-flash-lite}                                             # 理财购买模型名称
   # Orchestration Planner模型 - 多意图规划需要较强的推理能力
   orch-planner:
-    base-url: ${ORCH_PLANNER_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 编排规划模型API地址
+    base-url: ${ORCH_PLANNER_BASE_URL:https://token.sensenova.cn}  # 编排规划模型API地址
     api-key: ${ORCH_PLANNER_API_KEY:}                # 编排规划模型API密钥
-    model: ${ORCH_PLANNER_MODEL:qwen3.6-27b}                                               # 编排规划模型名称
+    model: ${ORCH_PLANNER_MODEL:sensenova-6.8-flash-lite}                                               # 编排规划模型名称
   # Orchestration Agent模型 - 域Agent和SummaryAgent使用
   orch:
-    base-url: ${ORCH_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 编排Agent模型API地址
+    base-url: ${ORCH_BASE_URL:https://token.sensenova.cn}  # 编排Agent模型API地址
     api-key: ${ORCH_API_KEY:}                # 编排Agent模型API密钥
-    model: ${ORCH_MODEL:qwen3.6-27b}                                               # 编排Agent模型名称
+    model: ${ORCH_MODEL:sensenova-6.8-flash-lite}                                               # 编排Agent模型名称
   # Decompose模型 - WAITING_USER时拆解用户输入为操作列表,需要强理解能力
   decompose:
-    base-url: ${DECOMPOSE_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}  # 拆解模型API地址
+    base-url: ${DECOMPOSE_BASE_URL:https://token.sensenova.cn}  # 拆解模型API地址
     api-key: ${DECOMPOSE_API_KEY:}                # 拆解模型API密钥
-    model: ${DECOMPOSE_MODEL:qwen3.6-27b}                                       # 拆解模型名称
+    model: ${DECOMPOSE_MODEL:sensenova-6.8-flash-lite}                                       # 拆解模型名称
   # RAG 文本嵌入模型 - 理财解读知识检索（设计 v1.1 §4.1）
   # 默认复用理财解读的兼容模式 BASE_URL 与 API Key，可用 RAG_EMBEDDING_* 独立覆盖
   rag-embedding:
-    base-url: ${RAG_EMBEDDING_BASE_URL:${models.wealth-interpret.base-url}}   # Embedding API地址
+    base-url: ${RAG_EMBEDDING_BASE_URL:https://ws-1ybv96b4yed0e1jk.cn-beijing.maas.aliyuncs.com/compatible-mode}   # Embedding API地址
     api-key: ${RAG_EMBEDDING_API_KEY:${models.wealth-interpret.api-key}}      # Embedding API密钥
     model: ${RAG_EMBEDDING_MODEL:qwen3.7-text-embedding-flash}                # Embedding 模型名称
   http:
@@ -184,12 +183,13 @@ routing:
     - name: BILL_ACCOUNT_QUERY
       domain: BILL
       graph-bean: accountBalanceGraph
-      description: "查询账户当前综合信息（余额、持仓、资产构成）"
+      description: "查询当前客户账户的可用余额（同账户、同币种范围）"
       param-schema: "无"
       is-write-op: false
       intent-type: QUERY
-      provides-fields: [余额, 可用余额, 剩余金额, 总资产, 持仓]
-      scope: "查账户此刻的状态快照——总资产、可用余额、持仓明细（股票/理财/基金/保险）；关键词：余额/账户/有多少钱/持仓/资产/总资产/存款；⚠️ 不查流水明细——'收入了多少钱'/'花了多少'是流水查询用 BILL_QUERY"
+      provides-fields: [余额, 可用余额, 剩余金额]
+      unavailable-fields: [总资产, 持仓]
+      scope: "查账户此刻的可用余额（同账户、同币种范围）；关键词：余额/账户/有多少钱/持仓/资产/总资产/存款——命中持仓或资产合计时如实回答数据尚未接入，不得用余额顶替；⚠️ 不查流水明细——'收入了多少钱'/'花了多少'是流水查询用 BILL_QUERY"
     - name: WEALTH_FILTER
       domain: WEALTH
       graph-bean: wealthFilterGraph
@@ -267,7 +267,7 @@ routing:
       intent-type: SKILL
       skill-name: account-asset-analysis
       streamable: true
-      scope: "综合分析用户账户资产配置、收支模式、储蓄能力与风险承受力。⚠️用户说'资产分析'、'财务分析'、'收支分析'、'分析一下我的资产/收入/支出'→一定是ACCOUNT_ASSET_ANALYSIS（分析型），不是BILL_ACCOUNT_QUERY（查询型）。前置步骤BILL_ACCOUNT_QUERY已提供近3个月收支概况和资产持仓数据，不需要额外编排BILL_QUERY"
+      scope: "综合分析用户账户资产配置、收支模式、储蓄能力与风险承受力。⚠️用户说'资产分析'、'财务分析'、'收支分析'、'分析一下我的资产/收入/支出'→一定是ACCOUNT_ASSET_ANALYSIS（分析型），不是BILL_ACCOUNT_QUERY（查询型）。前置步骤BILL_ACCOUNT_QUERY只提供可用余额：资产合计与持仓数据尚未接入，收支明细需另查BILL_QUERY，不得声称前置余额查询已提供这些数据"
       prerequisites: [BILL_ACCOUNT_QUERY]
 
     - name: CLARIFY_PENDING
@@ -297,7 +297,7 @@ routing:
       description: "资金转账 — 转账给他人或理财产品"
       keywords: ["转账", "转钱", "汇款", "打款", "付款", "转给", "打给", "赚钱给", "打钱给", "转", "汇给"]   # 转账领域关键词
     BILL:
-      description: "账单查询 — 账户余额与持仓、账单明细、收支模式分析"
+      description: "账单查询 — 账户可用余额、账单明细、收支模式分析"
       keywords: ["账单", "明细", "消费", "支出", "收入", "收支", "开销", "流水", "开支", "余额", "账户", "账户余额", "可用余额", "总资产"]                     # 账单领域关键词
     WEALTH:
       description: "理财 — 产品咨询解读与购买、风险评估、组合推荐、理财规划报告"
@@ -399,8 +399,9 @@ orchestration:
         ## ⚠️ 工具选择规则（最重要！）
         每个步骤只调用一个与意图匹配的工具，完成即停。不要调用与当前意图无关的工具。
 
-        - **bill_account_query**（账户综合查询）：查询账户当前状态——总资产、可用余额、持仓明细（股票/理财/基金/保险）、近3个月收支概况。
-          匹配意图：BILL_ACCOUNT_QUERY。用户说"查余额"、"账户有多少钱"、"持仓情况"时使用。
+        - **bill_account_query**（账户可用余额查询）：查询当前客户账户的可用余额（同账户、同币种范围）。
+          匹配意图：BILL_ACCOUNT_QUERY。用户说"查余额"、"账户有多少钱"、"持仓情况"、"总资产多少"时使用；
+          持仓、冻结、资产合计数据尚未接入，命中这类问法时如实说明数据未接入，不得用可用余额替代，也不得回答"无法理解"。
         - **bill_query**（账单明细查询）：查询账单收支明细——按时间段和收支类型筛选具体流水。
           匹配意图：BILL_QUERY。用户说"查账单"、"最近花了多少"、"收入明细"时使用。
         - **read_skill**（技能加载）：加载消费分析等方法论，按方法论指引执行。
@@ -460,7 +461,7 @@ orchestration:
         ## 风险评估工具调用规则（重要！）
         调用 wealth_risk_assessment 时，必须将输入中已有的用户画像信息一起传入，减少重复提问。
         示例：如果【已完成步骤摘要】中包含用户年龄、资产、收入等信息，调用时应改写为：
-        "用户45-60岁，总资产128650元，收入稳定，请进行风险评估"
+        "用户45-60岁，有存款12.8万元，收入稳定，请进行风险评估"
         而不是简单的"进行风险评估问卷"。传入的信息越多，L2问卷需要追问的就越少。
 
         【L1上下文合并规则】当用户输入中包含"L1上下文"时，你必须将其中的信息与当前任务合并改写后，再选择合适的方式调用。
@@ -506,3 +507,13 @@ transfer:
     params:
       environment: "111-小红_积分转账通用账户.json"
       node_check: "NO"
+
+# ==================== P10 双栈同数据接缝（默认关闭）====================
+# 仅在 P10 对照窗口显式打开；默认 false，关闭时行为与接入前一致（走原硬编码数据）。
+# 打开方式：P10_FIXTURE_ENABLED=true + P10_FIXTURE_DATASET=<repo>/tmp/test/.../dataset.json
+# 约束：只读；数据文件必须位于 <repo>/tmp/test/** 内，越界直接拒绝（P10_SEAM_OUTSIDE_TMP_TEST）；
+# 窗口收尾必须恢复 enabled: false 并把开关动作记入窗口证据。
+p10:
+  fixture:
+    enabled: false
+    dataset-path: ""

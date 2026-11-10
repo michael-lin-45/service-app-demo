@@ -36,7 +36,7 @@ class WorkflowAgentTelemetryTest {
              var pipeline = new WorkflowBankPipeline(temp.resolve("native.db"), new GraphPublisher((path, body) -> GraphReplies.reply(path, body, 200), "bank", "owner"), WorkflowBankSessions::newSession, tracer)) {
             var root = provider.get("input-test").spanBuilder("admitted-input").startSpan();
             var request = new WorkflowRequestContext("bank", "owner", "native-session", "native-turn", Context.root().with(root));
-            var compiler = new WorkflowPlanCompiler(name -> BankTools.BALANCE.equals(name) ? BankTools.balance() : BankTools.wealthRecommendation(), BankWorkflowPlans::require);
+            var compiler = new WorkflowPlanCompiler(BankWorkflowTools::resolve, BankWorkflowPlans::require);
             new WorkflowAgentHost(pipeline, compiler, () -> model, tracer).execute("余额和理财", request);
             root.end();
         }
@@ -63,7 +63,7 @@ class WorkflowAgentTelemetryTest {
         var spans = Collections.synchronizedList(new ArrayList<SpanData>());
         var provider = provider(spans);
         var barrier = new java.util.concurrent.CyclicBarrier(2);
-        var compiler = new WorkflowPlanCompiler(name -> BankTools.balance());
+        var compiler = new WorkflowPlanCompiler(BankWorkflowTools::resolve);
         try (var tracer = ObservedGraphTracer.forProvider(provider);
              var pipeline = new WorkflowBankPipeline(temp.resolve("native-overlap.db"), new GraphPublisher((path, body) -> GraphReplies.reply(path, body, 200), "bank", "owner"), WorkflowBankSessions::newSession, tracer)) {
             var host = new WorkflowAgentHost(pipeline, compiler, () -> {

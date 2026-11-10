@@ -4,9 +4,11 @@ import com.alibaba.cloud.ai.graph.*;
 import com.alibaba.cloud.ai.graph.agent.hook.*;
 import com.alibaba.cloud.ai.graph.agent.interceptor.*;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.execution.CancellationGuard;
+import com.mobileagent.app.fixture.P10FixtureDataset;
 import com.mobileagent.app.i18n.*;
 import com.mobileagent.app.mock.ProductCatalog;
 import com.mobileagent.app.tools.WealthProductQueryTool;
@@ -18,12 +20,16 @@ import java.util.concurrent.CompletableFuture;
 final class RecommendationSourceGuard {
     static final String SOURCES = "recommendation.productEvidence";
     static final String READY = "recommendation.evidenceReady";
+    private static final String READONLY_PRODUCTS = "__readonlyRecommendationProducts";
+    private static final String FIXTURE_PRODUCT_LABELS = "recommendation.fixtureProductLabels";
     private static final String BOUNDARY = "recommendation.inputMessageCount";
     private static final ObjectMapper JSON = new ObjectMapper();
     private RecommendationSourceGuard() {}
 
     static Map<String, KeyStrategy> keys() {
-        return Map.of(SOURCES, new ReplaceStrategy(), READY, new ReplaceStrategy(), BOUNDARY, new ReplaceStrategy());
+        return Map.of(SOURCES, new ReplaceStrategy(), READY, new ReplaceStrategy(),
+                BOUNDARY, new ReplaceStrategy(), READONLY_PRODUCTS, new ReplaceStrategy(),
+                FIXTURE_PRODUCT_LABELS, new ReplaceStrategy());
     }
 
     /** Tool-only wrapper: keeps the native query, adds identities without another query. */
@@ -40,8 +46,14 @@ final class RecommendationSourceGuard {
                 var actual = query(input);
                 String content = actual.message() == null ? "" : actual.message();
                 var codes = actual.success() ? codesInToolDisplay(content) : Set.<String>of();
-                return JSON.writeValueAsString(Map.of("success", actual.success(), "content", content,
-                        "verifiedProductCodes", codes));
+                var response = new LinkedHashMap<String, Object>();
+                response.put("success", actual.success());
+                response.put("content", content);
+                response.put("verifiedProductCodes", codes);
+                if (actual.success() && !actual.cards().isEmpty()) {
+                    response.put("readonlyProducts", actual.cards().get(0).get("products"));
+                }
+                return JSON.writeValueAsString(response);
             } catch (Exception failure) {
                 CancellationGuard.rethrowIfCancelled(failure);
                 return "{\"success\":false,\"content\":\"Product query unavailable\",\"verifiedProductCodes\":[]}";
@@ -67,16 +79,29 @@ final class RecommendationSourceGuard {
 
     @HookPositions({HookPosition.BEFORE_AGENT, HookPosition.AFTER_AGENT})
     static final class SourceHook extends AgentHook {
+        private final Map<String, P10FixtureDataset.Product> fixtureProducts = new HashMap<>();
+
+        SourceHook(P10FixtureDataset fixture) {
+            if (fixture != null) {
+                for (var product : fixture.eligibleProducts()) {
+                    if (product.annual()) fixtureProducts.put(product.id(), product);
+                }
+            }
+        }
+
         @Override public String getName() { return "RecommendationSources"; }
         @Override public Map<String, KeyStrategy> getKeyStrategys() { return keys(); }
         @Override public CompletableFuture<Map<String, Object>> beforeAgent(OverAllState state, RunnableConfig config) {
             int count = state.<List<?>>value("messages").orElse(List.of()).size();
-            return CompletableFuture.completedFuture(Map.of(BOUNDARY, count, SOURCES, List.of(), READY, false));
+            return CompletableFuture.completedFuture(Map.of(BOUNDARY, count, SOURCES, List.of(), READY, false,
+                    READONLY_PRODUCTS, List.of(), FIXTURE_PRODUCT_LABELS, List.of()));
         }
         @Override public CompletableFuture<Map<String, Object>> afterAgent(OverAllState state, RunnableConfig config) {
             List<?> messages = state.<List<?>>value("messages").orElse(List.of());
             int start = state.<Integer>value(BOUNDARY).orElse(messages.size());
             var actual = new ArrayList<Map<String, Object>>();
+            var products = new LinkedHashMap<String, Map<String, Object>>();
+            var fixtureLabels = new LinkedHashSet<String>();
             for (int i = Math.max(0, start); i < messages.size(); i++) {
                 if (!(messages.get(i) instanceof ToolResponseMessage message)) continue;
                 for (var response : message.getResponses()) {
@@ -91,20 +116,58 @@ final class RecommendationSourceGuard {
                             String code = value.asText();
                             if (supported.contains(code)) codes.add(code);
                         }
-                        if (!codes.isEmpty()) actual.add(Map.of("content", content, "codes", List.copyOf(codes)));
+                        if (!codes.isEmpty()) {
+                            actual.add(Map.of("content", content, "codes", List.copyOf(codes)));
+                            addVerifiedProducts(products, data.path("readonlyProducts"), codes);
+                        }
+                        // An annual fixture row has a separate, read-only identity.
+                        JsonNode rows = data.path("readonlyProducts");
+                        if (!rows.isArray()) continue;
+                        for (JsonNode row : rows) {
+                            var product = fixtureProducts.get(row.path("code").asText());
+                            if (product == null || !row.equals(JSON.valueToTree(product.readOnlyCard()))) continue;
+                            products.putIfAbsent(product.id(), product.readOnlyCard());
+                            fixtureLabels.add(product.name() + " (" + product.id() + ")");
+                        }
                     } catch (Exception malformedToolData) {
                         // Unparseable/missing evidence cannot authorize generated product identities.
                     }
                 }
             }
-            return CompletableFuture.completedFuture(Map.of(SOURCES, List.copyOf(actual), READY, true));
+            return CompletableFuture.completedFuture(Map.of(SOURCES, List.copyOf(actual), READY, true,
+                    READONLY_PRODUCTS, List.copyOf(products.values()), FIXTURE_PRODUCT_LABELS, List.copyOf(fixtureLabels)));
         }
+    }
+
+    private static void addVerifiedProducts(Map<String, Map<String, Object>> products, JsonNode rows, Set<String> codes) {
+        if (!rows.isArray()) return;
+        for (JsonNode row : rows) {
+            String code = row.path("code").asText();
+            if (!codes.contains(code) || !row.path("name").isTextual() || !row.path("riskLevel").isTextual()
+                    || !row.path("minInvest").isTextual()) continue;
+            String valueField = row.has("nav") ? "nav" : "yieldText";
+            if (!row.path(valueField).isTextual()) continue;
+            products.putIfAbsent(code, Map.of("code", code, "name", row.path("name").asText(),
+                    "riskLevel", row.path("riskLevel").asText(), "minInvest", row.path("minInvest").asText(),
+                    valueField, row.path(valueField).asText(), "buyEnabled", false));
+        }
+    }
+
+    static List<Map<String, Object>> cards(OverAllState state) {
+        if (!Boolean.TRUE.equals(state.value(READY).orElse(false))) return List.of();
+        var products = state.<List<Map<String, Object>>>value(READONLY_PRODUCTS).orElse(List.of());
+        return products.isEmpty() ? List.of() : List.of(Map.of("kind", "products", "products", products));
     }
 
     record Projection(String content, boolean rejected) {}
     static Projection project(OverAllState state, String generated, String locale) {
         var allowed = new HashSet<String>(); var recorded = new LinkedHashSet<String>();
         if (Boolean.TRUE.equals(state.value(READY).orElse(false))) {
+            var fixtureLabels = state.<List<String>>value(FIXTURE_PRODUCT_LABELS).orElse(List.of());
+            if (!fixtureLabels.isEmpty()) {
+                return new Projection(Messages.get("recommendation.verifiedResults", locale) + "\n\n- "
+                        + String.join("\n- ", fixtureLabels), true);
+            }
             for (Object value : state.<List<?>>value(SOURCES).orElse(List.of())) {
                 if (!(value instanceof Map<?, ?> source) || !(source.get("content") instanceof String text)
                         || !(source.get("codes") instanceof List<?> codes)) continue;

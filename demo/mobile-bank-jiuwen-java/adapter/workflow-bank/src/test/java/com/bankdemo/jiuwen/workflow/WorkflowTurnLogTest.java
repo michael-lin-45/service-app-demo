@@ -1,0 +1,81 @@
+package com.bankdemo.jiuwen.workflow;
+
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.sdk.common.CompletableResultCode;
+import io.opentelemetry.sdk.logs.SdkLoggerProvider;
+import io.opentelemetry.sdk.logs.data.LogRecordData;
+import io.opentelemetry.sdk.logs.export.LogRecordExporter;
+import io.opentelemetry.sdk.logs.export.SimpleLogRecordProcessor;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.samplers.Sampler;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class WorkflowTurnLogTest {
+    @Test
+    void onlyValidSampledRequestEmitsTheGovernedRecord() {
+        List<LogRecordData> records = new ArrayList<>();
+        try (var logs = SdkLoggerProvider.builder()
+                     .addLogRecordProcessor(SimpleLogRecordProcessor.create(capture(records))).build();
+             var sampled = SdkTracerProvider.builder().setSampler(Sampler.alwaysOn()).build();
+             var dropped = SdkTracerProvider.builder().setSampler(Sampler.alwaysOff()).build()) {
+            var observer = new WorkflowTurnLog(logs, WorkflowBankApplication.PRODUCER);
+            String turn = UUID.randomUUID().toString();
+            String request = UUID.randomUUID().toString();
+            Span active = sampled.get("sampled").spanBuilder("workflow.input").setParent(Context.root()).startSpan();
+            Span unsampled = dropped.get("dropped").spanBuilder("workflow.input").setParent(Context.root()).startSpan();
+            try {
+                assertThat(unsampled.getSpanContext().isValid()).isTrue();
+                assertThat(unsampled.getSpanContext().isSampled()).isFalse();
+                observer.observed(Span.getInvalid(), turn, request);
+                observer.observed(null, turn, request);
+                observer.observed(unsampled, turn, request);
+                observer.observed(active, turn, "forged-request");
+                assertThat(records).isEmpty();
+
+                observer.observed(active, turn, request);
+                assertThat(records).singleElement().satisfies(record -> {
+                    assertThat(record.getSpanContext()).isEqualTo(active.getSpanContext());
+                    assertThat(record.getEventName()).isEqualTo("workflow.turn.observed");
+                    assertThat(record.getBodyValue().asString()).isEqualTo("workflow.turn.observed");
+                    assertThat(record.getAttributes()).isEqualTo(Attributes.of(
+                            AttributeKey.stringKey("turn.id"), turn, AttributeKey.stringKey("request.id"), request));
+                });
+                assertThatThrownBy(() -> new WorkflowTurnLog(logs, "wrong-producer"))
+                        .hasMessage("WORKFLOW_LOG_PRODUCER_MISMATCH");
+            } finally {
+                active.end();
+                unsampled.end();
+            }
+        }
+    }
+
+    private static LogRecordExporter capture(List<LogRecordData> records) {
+        return new LogRecordExporter() {
+            @Override
+            public CompletableResultCode export(Collection<LogRecordData> batch) {
+                records.addAll(batch);
+                return CompletableResultCode.ofSuccess();
+            }
+
+            @Override
+            public CompletableResultCode flush() {
+                return CompletableResultCode.ofSuccess();
+            }
+
+            @Override
+            public CompletableResultCode shutdown() {
+                return CompletableResultCode.ofSuccess();
+            }
+        };
+    }
+}

@@ -98,6 +98,10 @@ dist-bak-*/
 # 由 application.yml 的 spring.config.import 可选加载）
 ############################################################
 config/application-local.yml
+# 旧供应商 key 的本地备份副本（文件名含空格，按字面精确忽略，不用通配以免吞掉同目录其它配置）
+config/application-local - ali.yml
+# 备选 RAG 配置快照（含备选供应商 key，同样按字面精确忽略，不改文件内容）
+config/application-local - RAG.yml
 
 ############################################################
 # 运行时数据库 / 本地存储运行时产物（dev-obs 节点核心痛点）

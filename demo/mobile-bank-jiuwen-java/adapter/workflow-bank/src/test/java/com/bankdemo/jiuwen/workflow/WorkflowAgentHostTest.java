@@ -7,6 +7,7 @@ import com.openjiuwen.example.bankintent.agent.BankTools;
 import io.opentelemetry.context.Context;
 import java.nio.file.Path;
 import java.util.*;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.assertj.core.api.Assertions.*;
@@ -16,6 +17,11 @@ import static org.mockito.ArgumentMatchers.any;
 /** Model boundary is replaced; real ReActAgent, Workflow tools, compiler and durable pipeline execute. */
 class WorkflowAgentHostTest {
     @TempDir Path temp;
+
+    @AfterEach
+    void clearAccountTruth() {
+        AccountTestDatabase.clear();
+    }
 
     private static AssistantMessage calls(String... names) {
         List<ToolCall> calls = new ArrayList<>();
@@ -28,6 +34,9 @@ class WorkflowAgentHostTest {
     }
 
     @Test void modelReallyInvokesTwoReadonlyWorkflowsUnderOneAdmittedInput() throws Exception {
+        var db = AccountTestDatabase.seed(temp, "20500.00");
+        AccountTestDatabase.install(db);
+        String expected = AccountTestDatabase.balance(db);
         Model model = mock(Model.class);
         when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(calls("run_balance_workflow", "run_wealth_workflow"), AssistantMessage.builder().content("invented balance 999999").build());
@@ -37,7 +46,9 @@ class WorkflowAgentHostTest {
             var result = host.execute("查余额再推荐低风险理财", request());
             assertThat(result.runs()).hasSize(2).extracting(WorkflowBankHandler.Result::planId)
                     .containsExactlyInAnyOrder(BankWorkflowPlans.BALANCE, BankWorkflowPlans.WEALTH);
-            assertThat(result.summary()).contains("12800.5", "R2", "DEMO").doesNotContain("999999", "R3");
+            // 余额取 DB 真源：断言 provider 实际值，并挡住被作废的常量、已下线的总资产段与模型编造数字。
+            assertThat(result.summary()).contains(expected, "中低风险", "DEMO")
+                    .doesNotContain("999999", "R3", "328650.00", "总资产");
             assertThat(runs).hasSize(3); // two top-level runs plus the real wealth child
         }
     }
@@ -125,7 +136,7 @@ class WorkflowAgentHostTest {
         }, "bank", "owner"), WorkflowBankSessions::newSession);
     }
     private static WorkflowPlanCompiler compiler() {
-        return new WorkflowPlanCompiler(name -> BankTools.BALANCE.equals(name) ? BankTools.balance() : BankTools.wealthRecommendation(), BankWorkflowPlans::require);
+        return new WorkflowPlanCompiler(BankWorkflowTools::resolve, BankWorkflowPlans::require);
     }
     private static WorkflowRequestContext request() { return new WorkflowRequestContext("bank", "owner", "model-session", "server-input-turn", Context.root()); }
 }

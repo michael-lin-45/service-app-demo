@@ -97,3 +97,6 @@ docs/tests/observability/evidence/r37-e01-e03-integration-1102/** -text -diff
 # Preserve audit originals byte-for-byte, including CRLF.
 /docs/agents/audit/**/blobs/*.snapshot -text
 /docs/agents/audit/**/recovered/*.txt -text
+
+# Audit receipts and snapshots retain their recorded bytes in Git.
+/docs/agents/audit/** -text
