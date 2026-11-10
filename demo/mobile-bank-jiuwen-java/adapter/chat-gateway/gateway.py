@@ -7,14 +7,14 @@
 
 为什么必须有这一层：上游 `agent-runtime-java` 的 `/query` 只给
 `QueryChunk(conversation_id, message, stream)`，承载不了前端
-`mobile-ai-bank-ui/src/types/chat.ts` 声明的 6 类终结态
-（CHUNK / COMPLETE / INTERRUPTED / DISAMBIGUATION / ERROR / THINK）与结构化 cards。
+`mobile-ai-bank-ui/src/types/chat.ts` 声明的普通银行事件
+（CHUNK / COMPLETE / INTERRUPTED / DISAMBIGUATION / ERROR）与结构化 cards。
 不补这层，前端只能靠 `lib/richParse.ts` 从纯文本里**猜**卡片与中断，
-消歧、人工确认、思考流、失败态在 Java 后端上全都对不上。
+消歧、人工确认、失败态在 Java 后端上全都对不上。
 
 两条硬规矩（本仓不变式）：
 * **I-4 缺数不伪装** —— 没有真实信号就**不发**该类事件：
-  没有推理钩子不发 THINK，没有多候选不发 DISAMBIGUATION，
+  普通手机入口不转发供应商原文，没有多候选不发 DISAMBIGUATION，
   下游失败只发 ERROR（绝不发"COMPLETE + 空正文"），也不得拿展示文案反推 `outcomeReason`；
 * **一个边界一个 owner** —— 本层只负责**事件形状**，不再产一份 span；
   LLM/工具的 span 归 tracerotel，会话事实归会话事件腿（见详设 79 §4 的 owner 规则）。
@@ -300,8 +300,7 @@ def _forwarded_tool_output(raw):
     （`{'balance': 12800.5, 'currency': 'CNY', 'account': '当前账户', 'status': 'COMPLETED'}`）。
     顶层那条 `tool_output` 是入口自己的委托回执（`"tool error: 查我的余额"`），不是业务结果。
 
-    刻意**只认 `tool_output`**：转发件里的 `llm_output` / `llm_reasoning` 与顶层是同句重复，
-    认了就会把正文铺两遍（回放测试第 3 组钉着）。
+    只接收 `tool_output`。转发的 `llm_output` 会重复正文，`llm_reasoning` 属于供应商原文。
     """
     agent_event = (raw.get('metadata') or {}).get('agentEvent') or {}
     if agent_event.get('type') != 'output':
@@ -316,7 +315,7 @@ class _Translator:
     """逐块翻译，两份出口（纯函数 `translate_stream` / 流式 `stream_events`）共用一套规则。
 
     上游实测的分块语义（`tmp/test/jiuwen-bank-run/*/turn-balance.json`）：
-    `llm_reasoning.payload.content` = 模型推理、`llm_output.payload.content` = 答案增量、
+    `llm_reasoning` 是普通入口丢弃的供应商原文，`llm_output.payload.content` = 答案增量、
     `answer.payload.output` = 答案全文（有时只来这一条）、`__interaction__` = HITL 中断、
     `tool_output` / `controller_output` / `llm_usage` / `task_output` = 过程件，不给用户看
     （`tool_output` 里那句 "tool error: 请确认…" 是护栏话术，透出去就是双重误导）。
@@ -342,8 +341,10 @@ class _Translator:
     def feed(self, raw):
         if self.done:
             return []                            # 中断之后同一轮的剩余块不再翻译（防重复 INTERRUPTED）
-        payload = raw.get('payload') or {}
         kind = raw.get('type')
+        if kind == 'llm_reasoning':
+            return []
+        payload = raw.get('payload') or {}
         if kind == 'error':
             # 上游业务失败的终止事件（`{"type":"error","failure":{"code":…}}`）：
             # UI 必须收到 ERROR 且带同一业务码，不能把兜底话术当成功补 COMPLETE（EVT-06）。
@@ -397,10 +398,8 @@ class _Translator:
             for card in cards_from_tool_output(forwarded.get('content'), forwarded.get('interaction'), locale=self.locale):
                 _remember_card(self.tool_cards, card)
             return []
-        text = payload.get('content') if kind in ('llm_reasoning', 'llm_output') else None
-        if kind == 'llm_reasoning':
-            return [{'type': 'THINK', 'content': text, 'terminal': False}] if text else []
         if kind == 'llm_output':
+            text = payload.get('content')
             if not text:
                 return []
             self.saw_delta = True
