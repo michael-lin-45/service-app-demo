@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.*;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * Condition evaluator — extracted from OrchestrationCondition (God Class decomposition).
@@ -44,6 +45,9 @@ import java.util.function.Supplier;
 @Slf4j
 @Component
 public class ConditionEvaluator {
+
+    private static final Pattern UNBOUND_STEP_RESULT = Pattern.compile(
+            "(?i)\\bsteps?\\s*(?:\\d+|\\[\\s*\\d+\\s*\\])\\s*\\.\\s*[A-Za-z_$]");
 
     private final DomainOutputKeyResolver domainOutputKeyResolver;
     private final ConditionFieldProviderResolver conditionFieldProviderResolver;
@@ -382,6 +386,10 @@ public class ConditionEvaluator {
                                               Supplier<Map<String, Object>> accountResults) {
         if (condition == null || condition.isEmpty()) return ConditionResult.MET;
 
+        if (UNBOUND_STEP_RESULT.matcher(condition).find()) {
+            log.warn("[ConditionEvaluator] Unsupported planner step-result expression");
+            return ConditionResult.NOT_EVALUABLE;
+        }
         ConditionType type = ConditionClassifier.classify(condition);
         log.info("[ConditionEvaluator.evaluateCondition] Classified: condition='{}' → type={}", condition, type);
 

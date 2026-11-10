@@ -160,6 +160,12 @@ class B746PrivateCandidateTest {
                 null, List.of(a, bill), Map.of("bill_result", high));
         checkScoped(evaluator, modelCalls, ConditionResult.NOT_EVALUABLE, "unbound-legacy-domain-cache", condition,
                 null, List.of(), Map.of("bill_result", high));
+        checkScoped(evaluator, modelCalls, ConditionResult.NOT_EVALUABLE, "unbound-step-result-expression",
+                "steps[0].result.availableBalance > 1000", "s-a", List.of(a), Map.of("s-a_display", high));
+        checkScoped(evaluator, modelCalls, ConditionResult.NOT_EVALUABLE, "unbound-step-number-expression",
+                "step1.result.balance > 1000", "s-a", List.of(a), Map.of("s-a_display", high));
+        checkScoped(evaluator, modelCalls, ConditionResult.NOT_EVALUABLE, "unbound-step-field-expression",
+                "step1.balance > 1000", "s-a", List.of(a), Map.of("s-a_display", high));
         a.setStatus(StepStatus.CANCELLED);
         checkScoped(evaluator, modelCalls, ConditionResult.NOT_EVALUABLE, "cancelled-target", condition,
                 "s-a", List.of(a), Map.of("s-a_display", high, "bill_result", high));

@@ -139,6 +139,11 @@ public class PlanParser {
                 }
                 // condition: null if absent or explicitly null
                 JsonNode condNode = stepNode.get("condition");
+                if (condNode != null && !condNode.isNull() && !condNode.isTextual()) {
+                    log.warn("[PlanParser] Rejecting planner condition with unsupported type: plannerIndex={} type={}",
+                            plannerIndex, condNode.getNodeType());
+                    return null;
+                }
                 step.setCondition((condNode == null || condNode.isNull() || condNode.asText("").isEmpty())
                     ? null : condNode.asText());
                 step.setStatus(StepStatus.PENDING);
@@ -177,6 +182,11 @@ public class PlanParser {
             // e.g. planner index 2 → plannerIndexToStepId.get(2) → "s-1" (0-based)
             for (OrchestrationStep step : steps) {
                 String raw = step.getDependsOnStepIds();
+                if (step.getCondition() != null && !hasConditionDependencies(raw, step, plannerIndexToStepId)) {
+                    log.warn("[PlanParser] Rejecting conditional step with an unresolved dependency: stepId={}",
+                            step.getStepId());
+                    return null;
+                }
                 if (raw != null && !raw.isEmpty()) {
                     step.setDependsOnStepIds(remapDependsOnStepIds(raw, plannerIndexToStepId));
                 }
@@ -198,6 +208,25 @@ public class PlanParser {
             log.error("[PlanParser] Failed to parse orch_plan into steps", e);
             return null;
         }
+    }
+
+    private static boolean hasConditionDependencies(String raw, OrchestrationStep step,
+                                                     Map<Integer, String> plannerIndexToStepId) {
+        if (raw == null || raw.isBlank()) {
+            return false;
+        }
+        for (String entry : raw.split(",", -1)) {
+            String id = entry.strip();
+            try {
+                id = plannerIndexToStepId.get(Integer.parseInt(id));
+            } catch (NumberFormatException ignored) {
+                // Existing callers may already emit a remapped step ID.
+            }
+            if (id == null || id.equals(step.getStepId()) || !plannerIndexToStepId.containsValue(id)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     String stripMarkdownFence(String json) {
