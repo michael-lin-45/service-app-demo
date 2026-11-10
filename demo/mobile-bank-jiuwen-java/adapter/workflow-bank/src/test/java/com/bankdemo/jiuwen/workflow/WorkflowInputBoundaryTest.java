@@ -24,7 +24,7 @@ class WorkflowInputBoundaryTest {
              var pipeline = new WorkflowBankPipeline(temp.resolve("graph.db"), new GraphPublisher((path, body) -> GraphReplies.reply(path, body, 200), "bank", "owner"), WorkflowBankSessions::newSession)) {
             var factory = new InputTurnBoundaryFactory("owner", outbox, Clock.systemUTC());
             var input = WorkflowInputBoundary.open(factory, "bank", "owner", "same-session", "查询余额并推荐理财", Context.root());
-            var compiler = new WorkflowPlanCompiler(name -> BankTools.BALANCE.equals(name) ? BankTools.balance() : BankTools.wealthRecommendation(), BankWorkflowPlans::require);
+            var compiler = new WorkflowPlanCompiler(BankWorkflowTools::resolve, BankWorkflowPlans::require);
             var balance = pipeline.handle(compiler, BankWorkflowPlans.require(BankWorkflowPlans.BALANCE), Map.of("account", "工资卡"), input.request());
             var wealth = pipeline.handle(compiler, BankWorkflowPlans.require(BankWorkflowPlans.WEALTH), Map.of("query", "低风险"), input.request());
             assertThat(balance.runId()).isNotEqualTo(wealth.runId());

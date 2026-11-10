@@ -13,7 +13,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -25,16 +27,22 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class WorkflowExecutionEvidenceTest {
 
+    @TempDir java.nio.file.Path temp;
+
+    @AfterEach
+    void clearAccountTruth() {
+        AccountTestDatabase.clear();
+    }
+
     private static WorkflowPlanCompiler observedCompiler() {
-        return new WorkflowPlanCompiler(
-                toolName -> BankTools.BALANCE.equals(toolName) ? BankTools.balance()
-                        : BankTools.WEALTH_RECOMMEND.equals(toolName) ? BankTools.wealthRecommendation()
-                        : null,
-                BankWorkflowPlans::require);
+        return new WorkflowPlanCompiler(BankWorkflowTools::resolve, BankWorkflowPlans::require);
     }
 
     @Test
-    void transferTokenFlowsThroughRealMappingAndClaimsExactlyOncePerEdge() {
+    void transferTokenFlowsThroughRealMappingAndClaimsExactlyOncePerEdge() throws Exception {
+        var db = AccountTestDatabase.seed(temp, "20500.00");
+        AccountTestDatabase.install(db);
+        String expected = AccountTestDatabase.balance(db);
         WorkflowPlanCompiler compiler = observedCompiler();
         WorkflowRunScope scope = WorkflowRunScope.minimal("evt-run-1");
         EdgeTransferRegistry registry = new EdgeTransferRegistry();
@@ -53,8 +61,9 @@ class WorkflowExecutionEvidenceTest {
         assertThat(evidence).hasSize(6).allSatisfy(row -> assertThat(row.success()).isTrue());
         assertThat(registry.unknowns(scope.runId())).isEmpty();
         assertThat(registry.outstanding(scope.runId())).isEmpty();
-        // Business value survived the observed wrapping; the token did not.
-        assertThat(String.valueOf(output.getResult())).contains("12800.5");
+        // Business value survived the observed wrapping; the token did not. 金额取 DB 真源实际值。
+        assertThat(String.valueOf(output.getResult())).contains("可用余额").contains(expected)
+                .doesNotContain("328650.00").doesNotContain("总资产");
         assertThat(String.valueOf(output.getResult())).doesNotContain(EdgeTransferRegistry.TOKEN_KEY_PREFIX);
     }
 

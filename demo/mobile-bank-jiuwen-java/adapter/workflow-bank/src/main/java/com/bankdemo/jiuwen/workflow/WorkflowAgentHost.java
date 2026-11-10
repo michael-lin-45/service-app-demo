@@ -18,9 +18,10 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
-/** Real ReAct orchestration. Only two read-only Workflow tools are registered; no keyword fallback. */
+/** Real ReAct orchestration. Only the four demo Workflow tools are registered; no keyword fallback. */
 final class WorkflowAgentHost {
-    static final Set<String> TOOLS = Set.of("run_balance_workflow", "run_wealth_workflow");
+    static final Set<String> TOOLS = Set.of("run_balance_workflow", "run_wealth_workflow",
+            "run_product_workflow", "run_transfer_workflow");
     private static final ObjectMapper JSON = new ObjectMapper();
     private final WorkflowBankPipeline pipeline;
     private final WorkflowPlanCompiler compiler;
@@ -73,9 +74,10 @@ final class WorkflowAgentHost {
         var agent = new ReActAgent(AgentCard.builder().id("workflow-host-" + UUID.randomUUID())
                 .name("readonly-workflow-bank").description("Read-only DEMO Workflow host").build());
         agent.configure(ReActAgentConfig.builder().maxIterations(4).promptTemplate(List.of(Map.of("role", "system", "content",
-                "你是只读银行演示助手。余额必须调用run_balance_workflow；理财必须调用run_wealth_workflow。"
-                + "一次输入有两项需求时真实调用两个工具。默认账户为当前账户，默认低风险为R2。"
-                + "仅允许余额与理财推荐，不执行转账或购买，不编造余额、产品或收益。不要把已完成的工具重复调用。"))).build());
+                "你是银行演示助手。余额必须调用run_balance_workflow；理财推荐必须调用run_wealth_workflow；"
+                + "产品解读必须调用run_product_workflow；模拟转账必须调用run_transfer_workflow。"
+                + "一次输入有多项需求时真实调用对应工具。默认账户为当前账户，默认低风险为R2。"
+                + "只允许余额、理财推荐、产品解读与模拟转账，不购买、不编造余额、产品或流水号。不要把已完成的工具重复调用。"))).build());
         List<WorkflowBankHandler.Result> executed = Collections.synchronizedList(new ArrayList<>());
         AtomicReference<String> failure = new AtomicReference<>();
         agent.registerCallback(AgentCallbackEvent.AFTER_MODEL_CALL, context -> {
@@ -95,11 +97,8 @@ final class WorkflowAgentHost {
         try {
             agent.setLlm(models.get());
             for (String name : TOOLS) {
-                boolean balance = name.equals("run_balance_workflow");
-                Map<String,Object> properties = balance ? Map.of("account", Map.of("type", "string"))
-                        : Map.of("query", Map.of("type", "string"), "risk", Map.of("type", "string"));
-                ToolCard card = ToolCard.builder().id(name).name(name).description(balance ? "执行真实只读余额Workflow" : "执行真实只读理财Workflow，默认风险R2")
-                        .inputParams(Map.of("type", "object", "properties", properties, "required", balance ? List.of() : List.of("query"), "additionalProperties", false)).build();
+                ToolCard card = ToolCard.builder().id(name).name(name).description(description(name))
+                        .inputParams(parameterSchema(name)).build();
                 var tool = new LocalFunction(card, arguments -> {
                     try {
                         var observation = Context.current();
@@ -107,7 +106,8 @@ final class WorkflowAgentHost {
                         var root = Span.fromContext(request.observationContext()).getSpanContext();
                         var call = active.isValid() && root.isValid() && active.getTraceId().equals(root.getTraceId())
                                 ? new WorkflowRequestContext(request.systemKey(), request.producer(), request.sessionId(), request.inputTurnId(), observation) : request;
-                        var result = pipeline.handle(compiler, BankWorkflowPlans.require(balance ? BankWorkflowPlans.BALANCE : BankWorkflowPlans.WEALTH), arguments, call);
+                        var result = pipeline.handle(compiler, BankWorkflowPlans.require(planId(name)),
+                                planInputs(name, arguments), call);
                         if (result.output() == null || result.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
                             throw new Failure("WORKFLOW_EXECUTION_FAILED");
                         }
@@ -140,17 +140,86 @@ final class WorkflowAgentHost {
         return new Result(executed.stream().map(WorkflowBankChatController::render).collect(java.util.stream.Collectors.joining("\n")), executed);
     }
 
+    private static String planId(String tool) {
+        return switch (tool) {
+            case "run_balance_workflow" -> BankWorkflowPlans.BALANCE;
+            case "run_wealth_workflow" -> BankWorkflowPlans.WEALTH;
+            case "run_product_workflow" -> BankWorkflowPlans.PRODUCT;
+            default -> BankWorkflowPlans.TRANSFER;
+        };
+    }
+
+    private static Set<String> argumentNames(String tool) {
+        return switch (tool) {
+            case "run_balance_workflow" -> Set.of("account");
+            case "run_wealth_workflow" -> Set.of("query", "risk");
+            case "run_product_workflow" -> Set.of("query", "product");
+            default -> Set.of("recipient", "amount");
+        };
+    }
+
+    private static String description(String tool) {
+        return switch (tool) {
+            case "run_balance_workflow" -> "执行真实余额Workflow";
+            case "run_wealth_workflow" -> "执行真实理财推荐Workflow，默认风险R2";
+            case "run_product_workflow" -> "解读指定演示理财产品（复用真实推荐结果）";
+            default -> "执行模拟转账（上游确定性演示流水）";
+        };
+    }
+
+    private static Map<String,Object> parameterSchema(String tool) {
+        Map<String,Object> properties = switch (tool) {
+            case "run_balance_workflow" -> Map.of("account", Map.of("type", "string"));
+            case "run_wealth_workflow" -> Map.of("query", Map.of("type", "string"), "risk", Map.of("type", "string"));
+            case "run_product_workflow" -> Map.of("query", Map.of("type", "string"), "product", Map.of("type", "string"));
+            default -> Map.of("recipient", Map.of("type", "string"), "amount", Map.of("type", "string"));
+        };
+        List<String> required = switch (tool) {
+            case "run_balance_workflow" -> List.of();
+            case "run_wealth_workflow" -> List.of("query");
+            case "run_product_workflow" -> List.of("product");
+            default -> List.of("recipient", "amount");
+        };
+        return Map.of("type", "object", "properties", properties, "required", required, "additionalProperties", false);
+    }
+
+    /** 只把该工具声明的字段传给真实 Workflow，未知字段已在 validArguments 拦截。 */
+    private static Map<String,Object> planInputs(String tool, Object arguments) {
+        Map<String,Object> inputs = new LinkedHashMap<>();
+        if (!(arguments instanceof Map<?,?> values)) {
+            return inputs;
+        }
+        for (String name : argumentNames(tool)) {
+            Object value = values.get(name);
+            if (value == null) {
+                continue;
+            }
+            inputs.put(name, value instanceof String text ? text : String.valueOf(value));
+        }
+        return inputs;
+    }
+
     private static boolean validArguments(ToolCall call) {
         try {
             var arguments = JSON.readTree(call.getArguments());
             if (arguments == null || !arguments.isObject()) return false;
-            Set<String> allowed = call.getName().equals("run_balance_workflow") ? Set.of("account") : Set.of("query", "risk");
+            Set<String> allowed = argumentNames(call.getName());
             var names = arguments.fieldNames();
             while (names.hasNext()) {
                 String name = names.next();
-                if (!allowed.contains(name) || !arguments.path(name).isTextual() || arguments.path(name).asText().length() > 4096) return false;
+                if (!allowed.contains(name)) return false;
+                var value = arguments.path(name);
+                boolean textual = value.isTextual() && value.asText().length() <= 4096;
+                // 转账金额允许 JSON number，其余字段一律字符串，避免隐式结构注入。
+                boolean numericAmount = value.isNumber() && call.getName().equals("run_transfer_workflow") && name.equals("amount");
+                if (!textual && !numericAmount) return false;
             }
-            return call.getName().equals("run_balance_workflow") || !arguments.path("query").asText().isBlank();
+            return switch (call.getName()) {
+                case "run_balance_workflow" -> true;
+                case "run_wealth_workflow" -> !arguments.path("query").asText().isBlank();
+                case "run_product_workflow" -> !arguments.path("product").asText().isBlank();
+                default -> !arguments.path("recipient").asText().isBlank() && !arguments.path("amount").asText().isBlank();
+            };
         } catch (Exception invalid) { return false; }
     }
 }
