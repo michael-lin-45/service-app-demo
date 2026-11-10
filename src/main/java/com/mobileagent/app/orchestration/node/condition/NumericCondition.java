@@ -38,9 +38,13 @@ public record NumericCondition(String fieldName, String operator, double thresho
 
     /** Chinese prefix patterns to strip before parsing */
     private static final String PREFIX_PATTERN = "^(如果|若|假如|要是|倘若)";
+    private static final Pattern COMPARISON_OPERATOR = Pattern.compile(">=|<=|==|>|<");
 
     /** Unit conversion patterns */
     private static final Pattern UNIT_PATTERN = Pattern.compile("([\\d,]+\\.?\\d*)\\s*(万元|万|元|%|个点)?");
+    private static final Pattern CNY_THRESHOLD = Pattern.compile(
+            "(?:(?:CNY|RMB)\\h+)?([+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)(?:\\h*(万元|万|元|CNY|RMB))?",
+            Pattern.CASE_INSENSITIVE);
 
     /**
      * Compare a step result value against this condition's threshold.
@@ -72,6 +76,20 @@ public record NumericCondition(String fieldName, String operator, double thresho
      * @return parsed NumericCondition, or null if not a simple numeric condition
      */
     public static NumericCondition parse(String condition) {
+        return parse(condition, false);
+    }
+
+    static NumericCondition parseCny(String condition) {
+        return parse(condition, true);
+    }
+
+    static String comparisonField(String condition) {
+        String normalized = normalizeComparison(condition.trim());
+        Matcher operator = COMPARISON_OPERATOR.matcher(normalized);
+        return operator.find() ? normalized.substring(0, operator.start()).strip() : "";
+    }
+
+    private static NumericCondition parse(String condition, boolean cnyOnly) {
         if (condition == null || condition.isEmpty()) return null;
 
         String normalized = condition.trim();
@@ -85,13 +103,7 @@ public record NumericCondition(String fieldName, String operator, double thresho
             return null;
         }
 
-        // Strip Chinese prefix: "如果" / "若" / "假如" etc.
-        normalized = normalized.replaceAll(PREFIX_PATTERN, "").trim();
-
-        // Normalize Chinese operators to symbolic form
-        for (String[] opDef : OPERATOR_PATTERNS) {
-            normalized = normalized.replaceAll(opDef[2], opDef[1]);
-        }
+        normalized = normalizeComparison(normalized);
 
         // Try each operator in priority order (>= before >, <= before <)
         for (String[] opDef : OPERATOR_PATTERNS) {
@@ -106,13 +118,21 @@ public record NumericCondition(String fieldName, String operator, double thresho
             if (fieldPart.isEmpty()) continue;
 
             // Parse threshold with unit conversion
-            Double threshold = parseThreshold(thresholdPart);
+            Double threshold = cnyOnly ? parseCnyThreshold(thresholdPart) : parseThreshold(thresholdPart);
             if (threshold == null) continue;
 
             return new NumericCondition(fieldPart, symbolicOp, threshold);
         }
 
         return null;
+    }
+
+    private static String normalizeComparison(String condition) {
+        String normalized = condition.replaceAll(PREFIX_PATTERN, "").trim();
+        for (String[] opDef : OPERATOR_PATTERNS) {
+            normalized = normalized.replaceAll(opDef[2], opDef[1]);
+        }
+        return normalized;
     }
 
     /**
@@ -144,6 +164,18 @@ public record NumericCondition(String fieldName, String operator, double thresho
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    private static Double parseCnyThreshold(String text) {
+        Matcher matcher = CNY_THRESHOLD.matcher(text);
+        if (!matcher.matches()) {
+            return null;
+        }
+        double value = Double.parseDouble(matcher.group(1).replace(",", ""));
+        if ("万".equals(matcher.group(2)) || "万元".equals(matcher.group(2))) {
+            value *= 10_000;
+        }
+        return Double.isFinite(value) ? value : null;
     }
 
     @Override

@@ -16,6 +16,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
+import java.util.function.Supplier;
 
 /**
  * Condition evaluator — extracted from OrchestrationCondition (God Class decomposition).
@@ -208,9 +209,7 @@ public class ConditionEvaluator {
                                             List<Object> allSteps, Map<String, Object> allResults) {
         log.info("[ConditionEvaluator.evaluateStepCondition] stepId={}, intent={}, condition='{}', dependsOnStepIds='{}'",
             step.getStepId(), step.getIntent(), step.getCondition(), step.getDependsOnStepIds());
-        Map<String, Object> filteredResults = filterResultsByDependency(
-            step.getDependsOnStepIds(), allSteps, allResults);
-        return evaluateCondition(step.getCondition(), filteredResults);
+        return evaluateScopedCondition(step.getCondition(), step.getDependsOnStepIds(), allSteps, allResults);
     }
 
     /**
@@ -220,9 +219,58 @@ public class ConditionEvaluator {
      */
     private ConditionResult evaluateConditionalAnswerCondition(ConditionalAnswer ca,
                                                          List<Object> allSteps, Map<String, Object> allResults) {
-        Map<String, Object> filteredResults = filterResultsByDependency(
-            ca.getDependsOnStepId(), allSteps, allResults);
-        return evaluateCondition(ca.getCondition(), filteredResults);
+        return evaluateScopedCondition(ca.getCondition(), ca.getDependsOnStepId(), allSteps, allResults);
+    }
+
+    private ConditionResult evaluateScopedCondition(String condition, String dependsOn, List<Object> steps,
+                                                     Map<String, Object> results) {
+        return evaluateCondition(condition, filterResultsByDependency(dependsOn, steps, results),
+                () -> accountResults(dependsOn, steps, results));
+    }
+
+    private Map<String, Object> accountResults(String dependsOn, List<Object> steps, Map<String, Object> results) {
+        boolean explicit = dependsOn != null && !dependsOn.isBlank();
+        if (explicit && !StepFinder.areDependenciesResolved(dependsOn, steps)) {
+            return Map.of();
+        }
+        List<String> ids = explicit ? Arrays.stream(dependsOn.split(",")).map(String::strip).toList() : List.of();
+        List<OrchestrationStep> accountSteps = StepFinder.stream(steps)
+                .filter(step -> "BILL_ACCOUNT_QUERY".equals(step.getIntent()))
+                .filter(step -> !explicit || ids.contains(step.getStepId()))
+                .toList();
+        if (accountSteps.size() != 1 || accountSteps.get(0).getStatus() != StepStatus.COMPLETED) {
+            return Map.of();
+        }
+        OrchestrationStep source = accountSteps.get(0);
+        String id = source.getStepId();
+        if (id == null || id.isBlank()) {
+            return Map.of();
+        }
+        Map<String, Object> owned = new LinkedHashMap<>();
+        copyResultPair(results, owned, id);
+        if (!owned.isEmpty() || explicit || source.getDomain() == null) {
+            return owned;
+        }
+
+        // A legacy domain-only checkpoint has an identifiable owner only in a single-step domain.
+        String domain = source.getDomain();
+        if (StepFinder.stream(steps).filter(step -> domain.equals(step.getDomain())).count() == 1) {
+            String key = domainOutputKeyResolver.getOutputKey(domain);
+            if (key != null) {
+                copyResultPair(results, owned, key);
+            }
+        }
+        return owned;
+    }
+
+    private static void copyResultPair(Map<String, Object> source, Map<String, Object> target, String key) {
+        if (source.containsKey(key)) {
+            target.put(key, source.get(key));
+        }
+        String displayKey = key + "_display";
+        if (source.containsKey(displayKey)) {
+            target.put(displayKey, source.get(displayKey));
+        }
     }
 
     /**
@@ -330,16 +378,24 @@ public class ConditionEvaluator {
      * depended-on steps. Calling this directly with all stepResults may
      * produce false matches from unrelated step results.
      */
-    private ConditionResult evaluateCondition(String condition, Map<String, Object> stepResults) {
+    private ConditionResult evaluateCondition(String condition, Map<String, Object> stepResults,
+                                              Supplier<Map<String, Object>> accountResults) {
         if (condition == null || condition.isEmpty()) return ConditionResult.MET;
 
         ConditionType type = ConditionClassifier.classify(condition);
         log.info("[ConditionEvaluator.evaluateCondition] Classified: condition='{}' → type={}", condition, type);
 
         return switch (type) {
-            case COMPOUND -> evaluateCompoundCondition(condition, stepResults);
-            case NUMERIC  -> evaluateNumericCondition(condition, stepResults);
-            case SEMANTIC -> evaluateWithLLM(condition, stepResults);
+            case COMPOUND -> evaluateCompoundCondition(condition, stepResults, accountResults);
+            case NUMERIC  -> evaluateNumericCondition(condition, stepResults, accountResults);
+            case SEMANTIC -> {
+                String field = NumericCondition.comparisonField(condition);
+                if (conditionFieldProviderResolver.isDeclaredUnavailable(field)
+                        || conditionFieldProviderResolver.resolveAccountAmountLabels(field).isPresent()) {
+                    yield evaluateNumericCondition(condition, stepResults, accountResults);
+                }
+                yield evaluateWithLLM(condition, stepResults);
+            }
         };
     }
 
@@ -360,7 +416,8 @@ public class ConditionEvaluator {
      * (e.g., condition="剩余金额>0" → L2 outputs "可用余额：78650.00元" → alias "可用余额" matches),
      * then returns NOT_EVALUABLE instead of falling back to LLM guessing.
      */
-    private ConditionResult evaluateNumericCondition(String condition, Map<String, Object> stepResults) {
+    private ConditionResult evaluateNumericCondition(String condition, Map<String, Object> stepResults,
+                                                     Supplier<Map<String, Object>> accountResults) {
         NumericCondition parsed = NumericCondition.parse(condition);
         if (parsed == null) {
             // Parse failed — should not happen if classifier said NUMERIC, but defensive
@@ -376,6 +433,19 @@ public class ConditionEvaluator {
             log.info("[ConditionEvaluator.evaluateNumericCondition] Field '{}' is declared unavailable for condition '{}', returning NOT_EVALUABLE",
                 fieldName, condition);
             return ConditionResult.NOT_EVALUABLE;
+        }
+
+        Optional<List<String>> accountLabels = conditionFieldProviderResolver.resolveAccountAmountLabels(fieldName);
+        if (accountLabels.isPresent()) {
+            NumericCondition cnyCondition = NumericCondition.parseCny(condition);
+            if (cnyCondition == null) {
+                return ConditionResult.NOT_EVALUABLE;
+            }
+            Double amount = FieldTargetedExtractor.extractConsistentAccountAmount(accountLabels.get(), accountResults.get());
+            if (amount == null) {
+                return ConditionResult.NOT_EVALUABLE;
+            }
+            return cnyCondition.compare(amount) ? ConditionResult.MET : ConditionResult.NOT_MET;
         }
 
         Double value = FieldTargetedExtractor.extract(fieldName, stepResults);
@@ -424,7 +494,8 @@ public class ConditionEvaluator {
      *
      * <p>This saves LLM calls when the result is already determined by a code-evaluated part.
      */
-    private ConditionResult evaluateCompoundCondition(String condition, Map<String, Object> stepResults) {
+    private ConditionResult evaluateCompoundCondition(String condition, Map<String, Object> stepResults,
+                                                      Supplier<Map<String, Object>> accountResults) {
         CompoundParts parts = ConditionClassifier.splitCompound(condition);
         List<String> subConditions = parts.subConditions();
         boolean isAnd = parts.isAnd();
@@ -433,7 +504,7 @@ public class ConditionEvaluator {
 
         boolean sawNotEvaluable = false;
         for (String subCondition : subConditions) {
-            ConditionResult subResult = evaluateCondition(subCondition, stepResults);  // recursive — each part is classified independently
+            ConditionResult subResult = evaluateCondition(subCondition, stepResults, accountResults);
 
             if (isAnd) {
                 // AND: short-circuit on NOT_MET or NOT_EVALUABLE

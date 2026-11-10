@@ -173,6 +173,8 @@ public class StepLifecycleManager {
         @SuppressWarnings("unchecked")
         Map<String, String> stepSummaries = (Map<String, String>) state.value(OrchestrationStateKeys.STEP_SUMMARIES).orElse(new LinkedHashMap<>());
         String summary = stepSummaries.get(currentStep.getStepId());
+        boolean missingAccountToolResult = "BILL_ACCOUNT_QUERY".equals(currentStep.getIntent())
+                && (summary == null || summary.isBlank());
 
         // SKILL/L2 步骤 fallback: STEP_SUMMARIES 只有 L2GraphTool 写入。
         // 当 L2GraphTool 未被调用时（如 ReactAgent 直接输出不调工具），从 outputKey 读取。
@@ -191,6 +193,17 @@ public class StepLifecycleManager {
                         outputKey, currentStep.getStepId(), summary != null ? summary.length() : 0);
                 }
             }
+        }
+
+        if (missingAccountToolResult) {
+            // The domain output may still support the public reply, but cannot satisfy a balance condition.
+            Map<String, Object> scopedResults = new LinkedHashMap<>(state.<Map<String, Object>>value(
+                    OrchestrationStateKeys.STEP_RESULTS).orElse(Map.of()));
+            String stepId = currentStep.getStepId();
+            scopedResults.put(stepId, "");
+            scopedResults.remove(stepId + "_display");
+            updates.put(OrchestrationStateKeys.STEP_RESULTS, scopedResults);
+            return summary;
         }
 
         if (summary != null && !summary.isEmpty()) {

@@ -103,6 +103,28 @@ public class ConditionFieldProviderResolver {
         return Optional.empty();
     }
 
+
+    /** Account numeric conditions use exact declared synonyms and the available-amount projection. */
+    Optional<List<String>> resolveAccountAmountLabels(String fieldName) {
+        return resolveProviderIntent(fieldName)
+                .filter("BILL_ACCOUNT_QUERY"::equals)
+                .map(intent -> {
+                    boolean declared = fieldToIntent.entrySet().stream().anyMatch(
+                            entry -> intent.equals(entry.getValue()) && fieldName.equalsIgnoreCase(entry.getKey()));
+                    if (!declared) {
+                        return List.of();
+                    }
+                    // A request may use the common term "account balance". The P10 display can
+                    // also use it for the distinct total, so that output label is excluded here.
+                    return fieldToIntent.entrySet().stream()
+                            .filter(entry -> intent.equals(entry.getValue()))
+                            .map(Map.Entry::getKey)
+                            .filter(label -> !label.equalsIgnoreCase("account balance") && !label.equals("账户余额"))
+                            .filter(label -> !isDeclaredUnavailable(label))
+                            .toList();
+                });
+    }
+
     /**
      * Resolve alias field names from the same provider intent.
      *

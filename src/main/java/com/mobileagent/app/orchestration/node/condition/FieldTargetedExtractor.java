@@ -2,9 +2,12 @@ package com.mobileagent.app.orchestration.node.condition;
 
 import org.springframework.ai.chat.messages.Message;
 
+import java.math.BigDecimal;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Field-targeted value extractor — replaces the old scan-all-numbers approach.
@@ -62,6 +65,55 @@ public class FieldTargetedExtractor {
      * </ul>
      */
     private static final String VALUE_PATTERN_TEMPLATE = "%s[^\\d]*?([\\d,]+\\.?\\d*)";
+
+
+    private static final String STRICT_LABEL_VALUE_TEMPLATE =
+            "(?m)(?:^|[，；;])\\h*(?:[-*]\\h+)?(?:\\*\\*)?(?:%s)(?:\\*\\*)?\\h*[:：=]\\h*([^\\r\\n，；;]*)";
+    private static final Pattern AVAILABLE_AMOUNT = Pattern.compile(
+            "(?:(?:CNY|RMB)\\h+)?([+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)(?:\\h*(?:元|CNY|RMB))?",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern DISPLAY_CURRENCY = Pattern.compile(
+            "(?mi)(?:^|[，；;])\\h*(?:[-*]\\h+)?(?:\\*\\*)?(?:币种|Currency)(?:\\*\\*)?\\h*[:：=]\\h*([^\\r\\n，；;]*)");
+
+    /**
+     * Account amount labels must contain one valid scalar. Repeated values may agree,
+     * but a malformed value or any disagreement makes the result unavailable.
+     */
+    static Double extractConsistentAccountAmount(List<String> labels, Map<String, Object> results) {
+        if (labels.isEmpty()) {
+            return null;
+        }
+        String alternatives = labels.stream().map(Pattern::quote).collect(Collectors.joining("|"));
+        Pattern labelPattern = Pattern.compile(
+                String.format(STRICT_LABEL_VALUE_TEMPLATE, alternatives), Pattern.CASE_INSENSITIVE);
+        BigDecimal value = null;
+        for (Object result : results.values()) {
+            String text = extractTextValue(result);
+            if (text == null) {
+                continue;
+            }
+            Matcher currency = DISPLAY_CURRENCY.matcher(text);
+            while (currency.find()) {
+                String code = currency.group(1).strip();
+                if (!"CNY".equalsIgnoreCase(code) && !"RMB".equalsIgnoreCase(code)) {
+                    return null;
+                }
+            }
+            Matcher label = labelPattern.matcher(text);
+            while (label.find()) {
+                Matcher amount = AVAILABLE_AMOUNT.matcher(label.group(1).strip());
+                if (!amount.matches()) {
+                    return null;
+                }
+                BigDecimal next = new BigDecimal(amount.group(1).replace(",", ""));
+                if (value != null && value.compareTo(next) != 0) {
+                    return null;
+                }
+                value = next;
+            }
+        }
+        return value != null && Double.isFinite(value.doubleValue()) ? value.doubleValue() : null;
+    }
 
     private FieldTargetedExtractor() {} // utility class
 

@@ -187,8 +187,8 @@ routing:
       param-schema: "无"
       is-write-op: false
       intent-type: QUERY
-      provides-fields: [余额, 可用余额, 剩余金额]
-      unavailable-fields: [总资产, 持仓]
+      provides-fields: [余额, 可用余额, 剩余金额, 账户余额, 账户可用余额, account balance, available balance, remaining amount]
+      unavailable-fields: [总资产, 持仓, 冻结余额, 冻结金额, total assets, holdings, frozen balance, frozen amount]
       scope: "查账户此刻的可用余额（同账户、同币种范围）；关键词：余额/账户/有多少钱/持仓/资产/总资产/存款——命中持仓或资产合计时如实回答数据尚未接入，不得用余额顶替；⚠️ 不查流水明细——'收入了多少钱'/'花了多少'是流水查询用 BILL_QUERY"
     - name: WEALTH_FILTER
       domain: WEALTH
