@@ -30,34 +30,51 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class StepResultSinkRegistry {
 
-    private final ConcurrentHashMap<String, Sinks.Many<StreamChunk>> sinks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, StepStream> streams = new ConcurrentHashMap<>();
+
+    private record StepStream(Sinks.Many<StreamChunk> sink, ConcurrentHashMap<String, Boolean> balanceCalls) { }
+
+    public enum BalanceCall { ALLOW, REJECT, ALREADY_ALLOWED }
+
+    /** The first balance invocation decides this step. Framework tool updates are isolated per invocation. */
+    public BalanceCall claimBalanceCall(String graphThreadId, String stepId, boolean reject) {
+        StepStream stream = streams.get(graphThreadId);
+        if (stream == null) {
+            return BalanceCall.REJECT;
+        }
+        Boolean existing = stream.balanceCalls().putIfAbsent(stepId, reject);
+        if (Boolean.TRUE.equals(existing) || (existing == null && reject)) {
+            return BalanceCall.REJECT;
+        }
+        return existing == null ? BalanceCall.ALLOW : BalanceCall.ALREADY_ALLOWED;
+    }
 
     /** 注册一个sink，返回sink引用供OrchestrationAgent使用 */
     public Sinks.Many<StreamChunk> register(String graphThreadId) {
         Sinks.Many<StreamChunk> sink = Sinks.many().replay().limit(1024);
-        sinks.put(graphThreadId, sink);
+        streams.put(graphThreadId, new StepStream(sink, new ConcurrentHashMap<>()));
         log.info("[StepResultSinkRegistry] Registered sink for graphThreadId={}", graphThreadId);
         return sink;
     }
 
     /** 注销sink */
     public void unregister(String graphThreadId) {
-        Sinks.Many<StreamChunk> sink = sinks.remove(graphThreadId);
-        if (sink != null) {
-            sink.tryEmitComplete();
+        StepStream stream = streams.remove(graphThreadId);
+        if (stream != null) {
+            stream.sink().tryEmitComplete();
             log.info("[StepResultSinkRegistry] Unregistered sink for graphThreadId={}", graphThreadId);
         }
     }
 
     /** 获取sink，供L2GraphTool使用 */
     public Sinks.Many<StreamChunk> getSink(String graphThreadId) {
-        Sinks.Many<StreamChunk> sink = sinks.get(graphThreadId);
-        return sink;
+        StepStream stream = streams.get(graphThreadId);
+        return stream == null ? null : stream.sink();
     }
 
     /** 获取sink的Flux，供OrchestrationAgent合并到主管道 */
     public Flux<StreamChunk> getFlux(String graphThreadId) {
-        Sinks.Many<StreamChunk> sink = sinks.get(graphThreadId);
+        Sinks.Many<StreamChunk> sink = getSink(graphThreadId);
         return sink != null ? sink.asFlux() : Flux.empty();
     }
 }

@@ -81,13 +81,26 @@ public class OrchestrationCondition {
         List<Object> stepsRaw = (List<Object>) state.value(OrchestrationStateKeys.STEPS).orElse(List.of());
         String threadId = (String) state.value(OrchestrationStateKeys.GRAPH_THREAD_ID).orElse("");
 
+        OrchestrationStep currentStep = StepFinder.findAtIndex(stepsRaw, currentIdx).orElse(null);
+        String rejectedStep = state.value(OrchestrationStateKeys.REJECTED_BALANCE_TOOL_STEP, "");
+        if (currentStep != null && !rejectedStep.isEmpty() && rejectedStep.equals(currentStep.getStepId())) {
+            currentStep.reject(state.value(OrchestrationStateKeys.TURN_ID, ""));
+        }
+        if (currentStep != null && currentStep.getStatus() == StepStatus.REJECTED) {
+            updates.put(OrchestrationStateKeys.REJECTED_BALANCE_TOOL_STEP, "");
+            updates.put(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, "");
+            var stepResults = conditionEvaluator.collectStepResults(state, updates);
+            stepRouter.advanceToNextStep(stepsRaw, currentStep, stepResults, threadId, updates);
+            updates.put(OrchestrationStateKeys.STEP_STATUS, StepStatus.REJECTED.name());
+            return updates;
+        }
+
         // ── 1. 检查 L2 子图 interrupt → 标记 INTERRUPTED ──
         if (stepLifecycleManager.handleL2Interrupt(state, stepsRaw, currentIdx, threadId, updates)) {
             return updates;
         }
 
         // ── 2. 标记当前步骤 COMPLETED 或 CANCELLED + 发射 SSE ──
-        OrchestrationStep currentStep = StepFinder.findAtIndex(stepsRaw, currentIdx).orElse(null);
         log.debug("[OrchestrationCondition] conditionCheckNode invoked: currentIdx={}, stepId={}, intent={}, domain={}",
             currentIdx,
             currentStep != null ? currentStep.getStepId() : "null",

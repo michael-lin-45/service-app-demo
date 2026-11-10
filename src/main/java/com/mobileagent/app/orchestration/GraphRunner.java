@@ -5,13 +5,17 @@ import com.alibaba.cloud.ai.graph.GraphResponse;
 import com.alibaba.cloud.ai.graph.NodeOutput;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.mobileagent.app.banking.BalanceAccountSelector;
+import com.mobileagent.app.data.ChunkType;
 import com.mobileagent.app.data.StreamChunk;
+import com.mobileagent.app.i18n.Messages;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
 import com.mobileagent.app.orchestration.model.OrchestrationStep;
 import com.mobileagent.app.orchestration.model.StepFinder;
+import com.mobileagent.app.orchestration.model.StepStatus;
 import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
 import com.mobileagent.app.router.domain.DomainRouter;
 import lombok.extern.slf4j.Slf4j;
@@ -103,6 +107,7 @@ public class GraphRunner {
         Map<String, Object> inputs = new LinkedHashMap<>();
         inputs.put("messages", plannerMessages);
         inputs.put(OrchestrationStateKeys.ORIGINAL_REQUEST, userInput);
+        inputs.put(OrchestrationStateKeys.RAW_TURN_INPUT, userInput);
         inputs.put(OrchestrationStateKeys.LATEST_USER_INPUT, userInput);
         inputs.put(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.PLANNING.name());
         inputs.put(OrchestrationStateKeys.ORCH_PLAN_FAILED, false);
@@ -156,10 +161,7 @@ public class GraphRunner {
             .doOnError(e -> sink.tryEmitComplete());
 
         return Flux.merge(graphFlux, sinkRegistry.getFlux(threadId))
-            .concatWith(Flux.defer(() -> {
-                StreamChunk finalChunk = extractFinalResult(sessionId, threadId);
-                return finalChunk != null ? Flux.just(finalChunk) : Flux.empty();
-            }))
+            .concatWith(Flux.defer(() -> Flux.fromIterable(extractFinalResult(sessionId, threadId))))
             .doFinally(sig -> {
                 finishOrchestrationTrace(config, sig);
                 sinkRegistry.unregister(threadId);
@@ -182,6 +184,7 @@ public class GraphRunner {
             try {
                 orchestrationGraph.updateState(config, Map.of(
                         OrchestrationStateKeys.TURN_ID, frozen.turnId(),
+                        OrchestrationStateKeys.RAW_TURN_INPUT, userInput == null ? "" : userInput,
                         OrchestrationStateKeys.TURN_LOCALE, frozen.locale(),
                         OrchestrationStateKeys.PRODUCT_CODE, frozen.productCode() == null ? "" : frozen.productCode(),
                         OrchestrationStateKeys.PRODUCT_CODES, frozen.productCodes()), null);
@@ -211,10 +214,7 @@ public class GraphRunner {
             });
 
         return Flux.merge(graphFlux, sinkRegistry.getFlux(graphThreadId))
-            .concatWith(Flux.defer(() -> {
-                StreamChunk finalChunk = extractFinalResult(sessionId, graphThreadId);
-                return finalChunk != null ? Flux.just(finalChunk) : Flux.empty();
-            }))
+            .concatWith(Flux.defer(() -> Flux.fromIterable(extractFinalResult(sessionId, graphThreadId))))
             .doFinally(sig -> {
                 finishOrchestrationTrace(config, sig);
                 sinkRegistry.unregister(graphThreadId);
@@ -309,19 +309,27 @@ public class GraphRunner {
         throw reactor.core.Exceptions.propagate(error);
     }
 
-    private StreamChunk extractFinalResult(String sessionId, String threadId) {
+    private List<StreamChunk> extractFinalResult(String sessionId, String threadId) {
         try {
             RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
             var snapshot = orchestrationGraph.getState(config);
             if (snapshot != null) {
                 OverAllState state = snapshot.state();
                 if (state != null) {
+                    List<?> steps = state.<List<?>>value(OrchestrationStateKeys.STEPS).orElse(List.of());
+                    String turnId = state.value(OrchestrationStateKeys.TURN_ID, "");
+                    boolean balanceRejected = steps.stream()
+                            .anyMatch(item -> item instanceof OrchestrationStep step
+                                    && step.getStatus() == StepStatus.REJECTED
+                                    && Objects.equals(step.getRejectionTurnId(), turnId));
+                    StreamChunk refusal = balanceRejected ? balanceRefusal(state) : null;
                     String waitingQuestion = extractTextFromState(state, OrchestrationStateKeys.WAITING_QUESTION);
                     if (waitingQuestion != null && !waitingQuestion.isEmpty()) {
                         log.info("[GraphRunner] L2 interrupt detected: questionChars={} — emitting INTERRUPTED",
                             waitingQuestion.length());
                         saveWaitingQuestionToStep(state);
-                        return StreamChunk.interrupted("ORCHESTRATION", waitingQuestion);
+                        StreamChunk interruption = StreamChunk.interrupted("ORCHESTRATION", waitingQuestion);
+                        return refusal == null ? List.of(interruption) : List.of(stepRefusalNotice(refusal), interruption);
                     }
 
                     // 编排到达 END（正常完成 / CANCEL_ALL 全部取消后结束 / 规划失败）
@@ -338,35 +346,75 @@ public class GraphRunner {
 
                     clearOrchestrationCheckpoint(sessionId, threadId);
 
+                    if (hasRejectedBalanceStep(state)) {
+                        Map<?, ?> results = state.<Map<?, ?>>value(OrchestrationStateKeys.STEP_PUBLIC_RESULTS).orElse(Map.of());
+                        List<String> completed = steps.stream()
+                                .filter(OrchestrationStep.class::isInstance).map(OrchestrationStep.class::cast)
+                                .filter(step -> step.getStatus() == StepStatus.COMPLETED)
+                                .map(step -> results.get(step.getStepId()))
+                                .filter(String.class::isInstance).map(String.class::cast)
+                                .filter(body -> !body.isBlank()).toList();
+                        if (completed.isEmpty() && refusal != null) {
+                            return List.of(refusal);
+                        }
+                        String body = String.join("\n\n", completed);
+                        if (refusal != null) {
+                            // COMPLETE replaces the current bubble in the mobile UI.
+                            body = refusal.getErrorMessage() + "\n\n" + body;
+                        }
+                        StreamChunk result = OrchestrationBusinessResultBridge.attach(
+                                StreamChunk.complete("ORCHESTRATION", body), state);
+                        return refusal == null ? List.of(result) : List.of(stepRefusalNotice(refusal), result);
+                    }
+
                     // 规划失败 → 返回 StreamChunk.error()，让前端展示错误提示
                     Boolean planFailed = (Boolean) state.value(OrchestrationStateKeys.ORCH_PLAN_FAILED).orElse(false);
                     if (planFailed) {
                         log.info("[GraphRunner] Returning ERROR: planFailed, contentLen={}", content != null ? content.length() : 0);
-                        return StreamChunk.builder()
-                            .type(com.mobileagent.app.data.ChunkType.ERROR)
+                        return List.of(StreamChunk.builder()
+                            .type(ChunkType.ERROR)
                             .intent("ORCHESTRATION")
                             .errorMessage(content)
-                            .build();
+                            .build());
                     }
 
                     var projection = SummaryReferenceGuard.project(state, content);
                     if (projection.rejected()) {
                         log.warn("[GraphRunner] Summary reference rejected: reason=UNGROUNDED_REFERENCE, resultsUnavailable={}",
                                 projection.unavailable());
-                        if (projection.unavailable()) return StreamChunk.error(projection.content());
+                        if (projection.unavailable()) return List.of(StreamChunk.error(projection.content()));
                     }
                     content = projection.content();
                     log.info("[GraphRunner] Returning COMPLETE: contentLen={}", content != null ? content.length() : 0);
-                    return OrchestrationBusinessResultBridge.attach(
-                            StreamChunk.complete("ORCHESTRATION", content), state);
+                    return List.of(OrchestrationBusinessResultBridge.attach(
+                            StreamChunk.complete("ORCHESTRATION", content), state));
                 }
             }
         } catch (Exception e) {
             log.error("[GraphRunner.extractFinalResult] Error reading final state", e);
-            return StreamChunk.error("编排执行异常: " + e.getMessage());
+            return List.of(StreamChunk.error("编排执行异常: " + e.getMessage()));
         }
         // Fallback: no valid content found in state
-        return StreamChunk.complete("ORCHESTRATION", "");
+        return List.of(StreamChunk.complete("ORCHESTRATION", ""));
+    }
+
+    static boolean hasRejectedBalanceStep(OverAllState state) {
+        return state.<List<?>>value(OrchestrationStateKeys.STEPS).orElse(List.of()).stream()
+                .anyMatch(item -> item instanceof OrchestrationStep step
+                        && BalanceAccountSelector.INTENT.equals(step.getIntent()) && step.getStatus() == StepStatus.REJECTED);
+    }
+
+    private static StreamChunk stepRefusalNotice(StreamChunk refusal) {
+        // ERROR terminates client timing. Keep this reason scoped to the refused step in a mixed turn.
+        return StreamChunk.chunk(refusal.getIntent(), refusal.getErrorMessage())
+                .withOutcome(null, refusal.getOutcomeReason());
+    }
+
+    private static StreamChunk balanceRefusal(OverAllState state) {
+        String locale = state.value(OrchestrationStateKeys.TURN_LOCALE, "zh-CN");
+        return StreamChunk.builder().type(ChunkType.ERROR).intent(BalanceAccountSelector.INTENT)
+                .errorMessage(Messages.get(BalanceAccountSelector.MESSAGE_KEY, locale)).build()
+                .withOutcome("error", BalanceAccountSelector.REASON);
     }
 
     private void saveWaitingQuestionToStep(OverAllState state) {

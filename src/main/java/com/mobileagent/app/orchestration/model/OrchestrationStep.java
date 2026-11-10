@@ -22,6 +22,13 @@ public class OrchestrationStep implements Serializable {
     private StepStatus status;
     private String dependsOnStepIds;
     private String cancelReason;
+    private String rejectionTurnId;
+
+    public void reject(String turnId) {
+        status = StepStatus.REJECTED;
+        rejectionTurnId = turnId;
+    }
+
     private StepType stepType;            // P2 — Step type for explicit L2/SKILL distinction (replaces l2ThreadId proxy)
 
     // Phase 2A — stepId线程管理 + 打岔恢复

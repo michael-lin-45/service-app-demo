@@ -28,6 +28,9 @@ public final class OrchestrationStateKeys {
     // Exact customer-visible COMPLETE body captured per step; never a machine summary.
     public static final String STEP_PUBLIC_RESULTS = "_stepPublicResults";
     public static final String ORIGINAL_REQUEST = "orch_originalRequest";
+    // Raw caller input set by GraphRunner. LATEST_USER_INPUT may be synthesized by a graph node.
+    public static final String RAW_TURN_INPUT = "_rawTurnInput";
+    public static final String REJECTED_BALANCE_TOOL_STEP = "_rejectedBalanceToolStep";
     public static final String LATEST_USER_INPUT = "orch_latestUserInput";
     public static final String ORCH_STATUS = "orch_status";  // PLANNING / EXECUTING / WAITING_USER / REPLANNING / DONE
     public static final String WAITING_QUESTION = "orch_waitingQuestion";

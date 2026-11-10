@@ -1,6 +1,7 @@
 package com.mobileagent.app.orchestration.node;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.mobileagent.app.banking.BalanceAccountSelector;
 
 import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
 import com.mobileagent.app.orchestration.model.OrchestrationStatus;
@@ -117,6 +118,16 @@ public class StepPreparator {
         if (step == null) {
             log.warn("[StepPreparator.prepareStep] No step at index {}, cannot prepare", currentIndex);
             return Map.of(OrchestrationStateKeys.ORCH_STATUS, OrchestrationStatus.DONE.name());
+        }
+
+        if (BalanceAccountSelector.INTENT.equals(step.getIntent()) && !step.isCancelSignal()
+                && BalanceAccountSelector.rejectsOrchestratedBalance(
+                        state.value(OrchestrationStateKeys.ORIGINAL_REQUEST, ""),
+                        state.value(OrchestrationStateKeys.RAW_TURN_INPUT, ""),
+                        step.getRewrittenInput())) {
+            step.reject(state.value(OrchestrationStateKeys.TURN_ID, ""));
+            updates.put(OrchestrationStateKeys.STEPS, existingSteps);
+            return updates;
         }
 
         // ===== 5. Cancel signal handling — cancelSignal 步骤必须走 cancel 执行路径 =====

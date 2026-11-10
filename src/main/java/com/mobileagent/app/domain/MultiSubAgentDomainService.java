@@ -1,5 +1,6 @@
 package com.mobileagent.app.domain;
 
+import com.mobileagent.app.banking.BalanceAccountSelector;
 import com.mobileagent.app.data.RoutingResolution;
 import com.mobileagent.app.data.RoutingResult;
 import com.mobileagent.app.data.StreamChunk;
@@ -342,11 +343,11 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
                     return Flux.just(StreamChunk.reroute(effectiveIntent, null));
                 }
                 // Decide the intent before rejecting an explicit selector in the user's original input.
-                if ("BILL_ACCOUNT_QUERY".equals(effectiveIntent) && userInput != null
-                        && EXPLICIT_BALANCE_ACCOUNT.matcher(userInput).find()) {
+                if (BalanceAccountSelector.INTENT.equals(effectiveIntent)
+                        && BalanceAccountSelector.hasExplicitSelection(userInput)) {
                     String locale = com.mobileagent.app.i18n.TurnContext.locale();
                     return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get(
-                            "error.account.unsupported", locale)).withOutcome("error", "UNSUPPORTED_ACCOUNT"));
+                            BalanceAccountSelector.MESSAGE_KEY, locale)).withOutcome("error", BalanceAccountSelector.REASON));
                 }
             }
 
@@ -581,11 +582,6 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
         }
         return false;
     }
-
-    private static final java.util.regex.Pattern EXPLICIT_BALANCE_ACCOUNT = java.util.regex.Pattern.compile(
-            "(?<![A-Z0-9_])ACC_[A-Z0-9_-]+|(?:尾号|卡号|账户号|账号|account\\s+(?:number|no\\.?|id)|card\\s+(?:number|no\\.?|id)"
-                    + "|ending\\s+(?:in|with))\\s*[:：#]?\\s*[A-Z0-9*]|(?<!\\d)\\d{13,19}(?!\\d)",
-            java.util.regex.Pattern.CASE_INSENSITIVE);
 
     private static final java.util.regex.Pattern DEBIT_ACCOUNT_LABEL = java.util.regex.Pattern.compile(
             "(?s).*(?:尾号|\\*{2,}\\d{2,}|ending\\s+(?:in\\s+)?\\d{3,4}).*",

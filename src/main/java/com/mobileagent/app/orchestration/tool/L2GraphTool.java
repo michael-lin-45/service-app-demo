@@ -1,5 +1,6 @@
 package com.mobileagent.app.orchestration.tool;
 
+import com.mobileagent.app.banking.BalanceAccountSelector;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
@@ -124,6 +125,27 @@ public class L2GraphTool implements StateAwareToolCallback {
             if (currentStepId != null && !currentStepId.isEmpty() && accessor.isCancelStep(toolContext, currentStepId)) {
                 log.info("[L2GraphTool] Cancel step detected: stepId={}", currentStepId);
                 return executeCancelStep(toolContext, currentStepId, traceId, actualInput);
+            }
+
+            if (BalanceAccountSelector.INTENT.equalsIgnoreCase(toolName)) {
+                String stepIntent = accessor.readStepIntent(toolContext, currentStepId).orElse("");
+                if (!BalanceAccountSelector.INTENT.equals(stepIntent)) {
+                    return BalanceAccountSelector.REASON;
+                }
+                boolean reject = accessor.withState(toolContext, state -> BalanceAccountSelector.rejectsOrchestratedBalance(
+                        state.value(OrchestrationStateKeys.ORIGINAL_REQUEST, ""),
+                        state.value(OrchestrationStateKeys.RAW_TURN_INPUT, ""),
+                        actualInput)).orElse(true);
+                var claim = sinkRegistry == null ? StepResultSinkRegistry.BalanceCall.REJECT
+                        : sinkRegistry.claimBalanceCall(traceId, currentStepId, reject);
+                if (claim == StepResultSinkRegistry.BalanceCall.REJECT) {
+                    ToolContextHelper.getStateForUpdate(toolContext).orElseThrow()
+                            .put(OrchestrationStateKeys.REJECTED_BALANCE_TOOL_STEP, currentStepId);
+                    return BalanceAccountSelector.REASON;
+                }
+                if (claim == StepResultSinkRegistry.BalanceCall.ALREADY_ALLOWED) {
+                    return "BALANCE_ALREADY_REQUESTED";
+                }
             }
 
             // 4. Resume or new?

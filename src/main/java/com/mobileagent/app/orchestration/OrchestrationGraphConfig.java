@@ -219,6 +219,7 @@ public class OrchestrationGraphConfig {
             // 加入 planFailure 映射，防止 routeByIntent 返回空字符串时图崩溃
             Map<String, String> routingMap = new LinkedHashMap<>(intentToAgentMap);
             routingMap.put("planFailure", "planFailureNode");
+            routingMap.put("rejectedStep", "conditionCheckNode");
             graph.addConditionalEdges("executeStepNode",
                 edge_async(this::routeByIntent),
                 routingMap);
@@ -232,7 +233,8 @@ public class OrchestrationGraphConfig {
             Map.of("nextStep", "executeStepNode",
                    "replan", "planNode",
                    "waitUser", "waitUserNode",
-                   "complete", "prepareSummary"));
+                   "complete", "prepareSummary",
+                   "completeRejected", END));
 
         // waitUserNode → 条件路由: 简化为2路径 (decomposeByIntent refactor)
         //   answer → executeStepNode (恢复当前步骤)
@@ -333,6 +335,9 @@ public class OrchestrationGraphConfig {
         if (currentIndex >= 0 && currentIndex < steps.size()) {
             OrchestrationStep step = StepFinder.findAtIndex(steps, currentIndex).orElse(null);
             if (step != null) {
+                if (step.getStatus() == StepStatus.REJECTED) {
+                    return "rejectedStep";
+                }
                 String domain = step.getDomain(); // e.g. "TRANSFER" — maps via intentToAgentMap
                 log.info("[OrchestrationGraphConfig.routeByIntent] Step index={}, domain={}", currentIndex, domain);
                 return domain;
@@ -380,7 +385,7 @@ public class OrchestrationGraphConfig {
         //    all steps are completed.
         if (OrchestrationStatus.DONE.name().equals(orchStatus)) {
             log.info("[OrchestrationGraphConfig.routeAfterCondition] Orchestration DONE → complete");
-            return "complete";
+            return GraphRunner.hasRejectedBalanceStep(state) ? "completeRejected" : "complete";
         }
 
         // 1.5 Phase 2D: AUTO_RESUME — 条件性回答评估通过，自动恢复步骤（不暂停）
@@ -416,7 +421,7 @@ public class OrchestrationGraphConfig {
         }
 
         log.info("[OrchestrationGraphConfig.routeAfterCondition] No pending steps → complete");
-        return "complete";
+        return GraphRunner.hasRejectedBalanceStep(state) ? "completeRejected" : "complete";
     }
 
     // ==================== KeyStrategy Factory ====================
@@ -451,6 +456,8 @@ public class OrchestrationGraphConfig {
             strategies.put(OrchestrationStateKeys.STEP_RESULTS, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.STEP_PUBLIC_RESULTS, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.ORIGINAL_REQUEST, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.RAW_TURN_INPUT, new ReplaceStrategy());
+            strategies.put(OrchestrationStateKeys.REJECTED_BALANCE_TOOL_STEP, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.LATEST_USER_INPUT, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.ORCH_STATUS, new ReplaceStrategy());
             strategies.put(OrchestrationStateKeys.WAITING_QUESTION, new ReplaceStrategy());
