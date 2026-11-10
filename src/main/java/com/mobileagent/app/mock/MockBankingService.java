@@ -1,6 +1,8 @@
 package com.mobileagent.app.mock;
 
 import com.mobileagent.app.banking.BankingPort;
+import com.mobileagent.app.fixture.P10FixtureDataset;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -13,6 +15,43 @@ import java.util.*;
  */
 @Service
 public class MockBankingService implements BankingPort {
+
+    /**
+     * P10 接缝开关（默认关闭）：false 时完全走原硬编码路径，行为与接入前一致。
+     */
+    @Value("${p10.fixture.enabled:false}")
+    private boolean p10FixtureEnabled = false;
+
+    /**
+     * P10 数据集路径；仅当开关打开且文件位于 tmp/test 内才读取，越界直接拒绝。
+     */
+    @Value("${p10.fixture.dataset-path:}")
+    private String p10FixtureDatasetPath = "";
+
+    /**
+     * 取 P10 数据集；开关关闭返回 null，调用方保持原硬编码路径。
+     */
+    private P10FixtureDataset p10FixtureDataset() {
+        return P10FixtureDataset.load(p10FixtureEnabled, p10FixtureDatasetPath);
+    }
+
+    /**
+     * 产品行收益口径：夹具产品有年化 → {@code 年化收益X%}；db-truth 真目录无年化列 →
+     * {@code 净值X}（单位净值）。两栈同一规则，保证双栈展示一致（2026-11-10）。
+     */
+    private static String rateOrNav(P10FixtureDataset.Product product) {
+        if (product.annualRatePct() != null) {
+            return "年化收益" + product.annualRatePct().toPlainString() + "%";
+        }
+        return "净值" + product.nav().toPlainString();
+    }
+
+    /**
+     * 可信客户身份（当前 demo 的客户级身份，来自配置而非请求体里的 userId）。
+     * 与 {@code BankingCustomerProperties} 绑定同一配置键；为空时账户不可用，不猜客户。
+     */
+    @Value("${banking.customer.customer-id:}")
+    private String demoCustomerId = "";
 
     /**
      * 模拟执行转账
@@ -105,6 +144,26 @@ public class MockBankingService implements BankingPort {
             sb.append("、投资方向（").append(normalizedArea).append("）");
         }
         sb.append("，为您推荐以下产品：\n");
+
+        // P10 接缝（默认关闭）：开关打开时按夹具/db-truth 产品清单输出；
+        // 关闭时先尝试 OFF 态真源装载（P10_TRUTH_DATASET，2026-11-10 裁决2），
+        // 两者都未配置才走下方原硬编码推荐（独立演示兜底）。
+        P10FixtureDataset p10Fixture = p10FixtureDataset();
+        if (p10Fixture == null) {
+            p10Fixture = P10FixtureDataset.loadTruthIfConfigured();
+        }
+        if (p10Fixture != null) {
+            for (P10FixtureDataset.Product product : p10Fixture.products()) {
+                sb.append("- ").append(product.name())
+                        .append("（").append(product.id()).append("）")
+                        .append(": ").append(rateOrNav(product))
+                        .append(", 风险").append(product.risk())
+                        .append(", 起购").append(product.minAmount().toPlainString())
+                        .append("元 ").append(product.currency()).append("\n");
+            }
+            sb.append("\n温馨提示: 理财有风险,投资需谨慎。过往收益不代表未来表现。");
+            return new WealthFilterResult(true, normalizedRisk, normalizedType, normalizedArea, sb.toString());
+        }
 
         // 按产品类型×投资方向双层筛选
         switch (normalizedRisk) {
@@ -290,63 +349,37 @@ public class MockBankingService implements BankingPort {
     }
 
     /**
-     * 模拟账户余额查询 — 包含各品类持仓 + 近3个月应收情况
+     * 账户余额查询 — 账户与可用余额只认 DB 唯一真源（与 Jiuwen 侧共用同一份 SQLite
+     * {@code scripts/wealth/db/customer_risk.db} 的 {@code customer_account}）。
+     *
+     * <p>按裁定：总资产暂不展示；该库没有冻结列、也没有持仓表，因此不渲染冻结/持仓/收支分项，
+     * 也不再保留任何演示金额常量（此前 328650.00/78650.00/250000 与持仓、近3个月应收常量已删除）。
+     * 库不可达时显式返回「未接入账户真源」，不回退成任何假数字。</p>
      */
     public AccountBalanceResult accountBalanceQuery() {
-        BigDecimal totalBalance = new BigDecimal("328650.00");
-        BigDecimal availableBalance = new BigDecimal("78650.00");
-        BigDecimal frozenAmount = new BigDecimal("250000.00"); // in wealth products
-        // 各品类持仓
-        BigDecimal stockValue = new BigDecimal("85000.00");
-        BigDecimal wealthProductValue = new BigDecimal("120000.00");
-        BigDecimal fundValue = new BigDecimal("35000.00");
-        BigDecimal insuranceValue = new BigDecimal("10000.00");
-        // 近3个月应收（收入）
-        BigDecimal month1Income = new BigDecimal("15000.00");
-        BigDecimal month2Income = new BigDecimal("15000.00");
-        BigDecimal month3Income = new BigDecimal("15200.00");
-        BigDecimal month1Expense = new BigDecimal("8560.00");
-        BigDecimal month2Expense = new BigDecimal("9230.00");
-        BigDecimal month3Expense = new BigDecimal("7890.00");
-
-        LocalDate today = LocalDate.now();
-        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("yyyy年MM月");
+        AccountTruthProvider.AccountFacts facts = AccountTruthProvider.current(demoCustomerId);
 
         StringBuilder sb = new StringBuilder();
         sb.append("您的账户综合信息：\n\n");
         sb.append("【账户余额】\n");
-        sb.append("- 总资产：").append(totalBalance).append("元\n");
-        sb.append("- 可用余额：").append(availableBalance).append("元\n");
-        sb.append("- 冻结/持仓金额：").append(frozenAmount).append("元\n\n");
+        if (facts == null) {
+            sb.append("- 可用余额：未接入账户真源（customer_account 不可达或该客户无可用账户）");
+            return new AccountBalanceResult(false, null, null, null, null, sb.toString(),
+                    "ACCOUNT_BALANCE: source=UNAVAILABLE");
+        }
+        sb.append("- 账户：").append(facts.label()).append("\n");
+        sb.append("- 可用余额：").append(money(facts.availableBalance())).append("元\n");
+        sb.append("- 币种：").append(facts.currency()).append("\n");
+        sb.append("- 数据范围：当前仅提供可用余额；资产合计与持仓数据尚未接入，无法提供。");
+        return new AccountBalanceResult(true, facts.accountId(), facts.label(),
+                facts.availableBalance(), facts.frozenAmount(), sb.toString(),
+                "ACCOUNT_BALANCE: account=" + facts.accountId()
+                        + ", available=" + money(facts.availableBalance())
+                        + ", currency=" + facts.currency() + ", source=customer_account");
+    }
 
-        sb.append("【持仓明细】\n");
-        sb.append("- 股票市值：").append(stockValue).append("元（持仓：科技成长500股、新能源300股）\n");
-        sb.append("- 理财产品：").append(wealthProductValue).append("元（稳利宝5万、汇添富7万）\n");
-        sb.append("- 基金：").append(fundValue).append("元（沪深300指数基金2万、消费主题基金1.5万）\n");
-        sb.append("- 保险：").append(insuranceValue).append("元（年金险现金价值）\n\n");
-
-        sb.append("【近3个月应收情况】\n");
-        BigDecimal m3Net = month3Income.subtract(month3Expense);
-        BigDecimal m2Net = month2Income.subtract(month2Expense);
-        BigDecimal m1Net = month1Income.subtract(month1Expense);
-        sb.append("- ").append(today.minusMonths(3).format(fmt)).append("：收入 ").append(month3Income).append("元（工资15,000+理财收益200），支出 ").append(month3Expense).append("元，净收入 ").append(m3Net).append("元\n");
-        sb.append("- ").append(today.minusMonths(2).format(fmt)).append("：收入 ").append(month2Income).append("元（工资15,000），支出 ").append(month2Expense).append("元，净收入 ").append(m2Net).append("元\n");
-        sb.append("- ").append(today.minusMonths(1).format(fmt)).append("：收入 ").append(month1Income).append("元（工资15,000+奖金200），支出 ").append(month1Expense).append("元，净收入 ").append(m1Net).append("元\n");
-        BigDecimal totalIncome = month1Income.add(month2Income).add(month3Income);
-        BigDecimal totalExpense = month1Expense.add(month2Expense).add(month3Expense);
-        sb.append("- 3个月合计：收入 ").append(totalIncome).append("元，支出 ").append(totalExpense).append("元，净收入 ").append(totalIncome.subtract(totalExpense)).append("元\n");
-        sb.append("- 月均收入：").append(totalIncome.divide(new BigDecimal("3"), 2, java.math.RoundingMode.HALF_UP)).append("元\n");
-        sb.append("- 月均支出：").append(totalExpense.divide(new BigDecimal("3"), 2, java.math.RoundingMode.HALF_UP)).append("元\n");
-        sb.append("- 储蓄率：").append(totalIncome.subtract(totalExpense).multiply(new BigDecimal("100")).divide(totalIncome, 1, java.math.RoundingMode.HALF_UP)).append("%");
-
-        String summary = "ACCOUNT_BALANCE: total=" + totalBalance + ", available=" + availableBalance
-            + ", frozen=" + frozenAmount + ", stock=" + stockValue + ", wealth=" + wealthProductValue
-            + ", fund=" + fundValue + ", insurance=" + insuranceValue
-            + ", 3mIncome=" + totalIncome + ", 3mExpense=" + totalExpense;
-
-        return new AccountBalanceResult(true, totalBalance, availableBalance, frozenAmount,
-            stockValue, wealthProductValue, fundValue, insuranceValue,
-            totalIncome, totalExpense, sb.toString(), summary);
+    private static String money(BigDecimal amount) {
+        return amount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
     }
 
     /**
@@ -502,19 +535,14 @@ public class MockBankingService implements BankingPort {
         }
     }
 
-    public record AccountBalanceResult(boolean success, BigDecimal totalBalance, BigDecimal availableBalance,
-                                        BigDecimal frozenAmount,
-                                        BigDecimal stockValue, BigDecimal wealthProductValue,
-                                        BigDecimal fundValue, BigDecimal insuranceValue,
-                                        BigDecimal threeMonthIncome, BigDecimal threeMonthExpense,
+    /**
+     * 账户余额结果。字段只保留 DB 真源能给出的语义：账户身份、可用余额，以及独立的冻结金额
+     * （当前库无该列，恒为 {@code null}）；总资产、持仓分项、收支分项已按裁定不再提供，
+     * 避免残留第二份数值来源。
+     */
+    public record AccountBalanceResult(boolean success, String accountId, String accountLabel,
+                                        BigDecimal availableBalance, BigDecimal frozenAmount,
                                         String message, String summary) {
-        public AccountBalanceResult(boolean success, BigDecimal totalBalance, BigDecimal availableBalance,
-                                    BigDecimal frozenAmount, String message) {
-            this(success, totalBalance, availableBalance, frozenAmount,
-                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
-                BigDecimal.ZERO, BigDecimal.ZERO, message,
-                "ACCOUNT_BALANCE: total=" + totalBalance + ", available=" + availableBalance + ", frozen=" + frozenAmount);
-        }
     }
 
     public record RiskAssessmentResult(boolean success, String riskLevel, int score,

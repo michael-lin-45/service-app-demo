@@ -369,6 +369,15 @@ public class ConditionEvaluator {
         }
 
         String fieldName = parsed.fieldName();
+
+        // 被意图显式声明为「识别但不提供」的字段（如总资产、持仓）→ 直接不可评估：
+        // 不得用 provides-fields 的同义别名（余额）顶替，也不进入依赖该条件的购买步骤。
+        if (conditionFieldProviderResolver.isDeclaredUnavailable(fieldName)) {
+            log.info("[ConditionEvaluator.evaluateNumericCondition] Field '{}' is declared unavailable for condition '{}', returning NOT_EVALUABLE",
+                fieldName, condition);
+            return ConditionResult.NOT_EVALUABLE;
+        }
+
         Double value = FieldTargetedExtractor.extract(fieldName, stepResults);
 
         // Field not found — try alias fields from the same provider intent
