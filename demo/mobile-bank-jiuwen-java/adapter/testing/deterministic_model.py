@@ -1,14 +1,14 @@
 """CAR-13 mode A: loopback-only deterministic model dependency, never banking truth.
 
-Only selects existing read-only tools, then returns their actual result. It does not
+Only selects existing demo tools, then returns their actual result. It does not
 execute tools, emit observability events, use real credentials or contact a provider.
-Unknown tools/models fail closed. Never log prompts, headers or model results.
+Unknown tools/models/inputs fail closed. Never log prompts, headers or model results.
 
-工具名白名单覆盖两侧已声明的只读工具：
+工具名白名单覆盖两侧已声明的工具：
   - Python 适配器（CAR-13）：intent_match / query_balance
-  - workflow-bank agent 模式：run_balance_workflow / run_wealth_workflow
-工具清单由服务端在请求里声明，模型只能从中选择；因此这两套名字都属于服务端契约，
-本夹具按请求里实际出现的名字选择，不偏向任何一侧。理财工具不在本夹具支持范围。
+  - workflow-bank agent 模式：run_balance_workflow / run_wealth_workflow /
+    run_product_workflow / run_transfer_workflow
+固定四场景的输入→工具映射在 FIXED_TOOL_SCENARIOS；其余输入一律拒绝，不做猜意图。
 审计文件只记状态码、错误码、请求声明的工具名与输入类别，不记 prompt、header 或模型结果。
 """
 import argparse
@@ -21,6 +21,26 @@ MODEL = 'bank-fixture-a'
 LIMIT = 1048576
 BALANCE_INPUTS = ('查我的余额', '再查一次余额', '查询余额', '再查余额', '余额')
 SELECTABLE_TOOLS = ('intent_match', 'query_balance', 'run_balance_workflow')
+# 固定演示场景：输入必须逐字匹配，缺省不扩展。值为 (工具名, 参数)，参数只含该工具声明的字段。
+FIXED_TOOL_SCENARIOS = (
+    ('推荐理财产品', 'run_wealth_workflow', {'query': '推荐理财产品', 'risk': 'R2'}),
+    ('产品解读 稳利宝', 'run_product_workflow', {'query': '产品解读 稳利宝', 'product': '稳利宝'}),
+    # 负向用例：目录里没有的产品名，用于验证产品域走可读兜底而不是报错/空响应/串工作流。
+    ('解读 活钱A ETF的收益', 'run_product_workflow', {'query': '解读 活钱A ETF的收益', 'product': '活钱A ETF的收益'}),
+    ('给张三转账100元', 'run_transfer_workflow', {'recipient': '张三', 'amount': '100'}),
+)
+
+
+def select_tool(query, tools):
+    """返回 (工具名, 参数, 输入类别)；不支持即 (None, {}, 'not_demo')，由调用方 fail closed。"""
+    stripped = query.strip()
+    if stripped in BALANCE_INPUTS:
+        selected = next((name for name in SELECTABLE_TOOLS if name in tools), None)
+        return selected, ({'query': query} if selected == 'intent_match' else {}), 'balance_allowed'
+    for text, tool, arguments in FIXED_TOOL_SCENARIOS:
+        if stripped == text and tool in tools:
+            return tool, dict(arguments), 'fixed_demo'
+    return None, {}, 'not_demo'
 
 
 def build_reply(request):
@@ -31,23 +51,18 @@ def build_reply(request):
     query = messages[last_user].get('content') if last_user >= 0 else None
     if not isinstance(query, str) or not query.strip():
         raise ValueError('USER_INPUT_REQUIRED')
-    # intent_match can route writes too: a tool-name allowlist alone is not a
-    # read-only boundary. This fixture supports only its explicit balance probes.
-    if query.strip() not in BALANCE_INPUTS:
-        raise LookupError('READ_ONLY_BALANCE_INPUT_REQUIRED')
     tools = {item.get('function', {}).get('name') for item in request.get('tools') or []}
-    selected = next((name for name in SELECTABLE_TOOLS if name in tools), None)
+    selected, arguments, category = select_tool(query, tools)
     if not selected:
-        raise LookupError('READ_ONLY_TOOL_REQUIRED')
+        raise LookupError('READ_ONLY_TOOL_REQUIRED' if category == 'balance_allowed' else 'UNSUPPORTED_DEMO_INPUT')
     results = [message for message in messages[last_user + 1:] if message.get('role') == 'tool']
     if results:
         content = results[-1].get('content')
         if not isinstance(content, str) or not content.strip():
             raise ValueError('TOOL_RESULT_REQUIRED')
         return {'role': 'assistant', 'content': content}, 'stop', selected
-    arguments = {'query': query} if selected == 'intent_match' else {}
     return {'role': 'assistant', 'content': None, 'tool_calls': [
-        {'id': 'fixture-read-only', 'type': 'function', 'function': {
+        {'id': 'fixture-demo', 'type': 'function', 'function': {
             'name': selected, 'arguments': json.dumps(arguments, ensure_ascii=False)}}]}, 'tool_calls', selected
 
 
@@ -59,10 +74,8 @@ def request_facts(request):
     query = messages[last_user].get('content') if last_user >= 0 else None
     if not isinstance(query, str) or not query.strip():
         query_class = 'missing'
-    elif query.strip() in BALANCE_INPUTS:
-        query_class = 'balance_allowed'
     else:
-        query_class = 'not_balance'
+        query_class = select_tool(query, set(tools))[2]
     return {'toolNames': tools, 'queryClass': query_class}
 
 
@@ -130,10 +143,10 @@ class Handler(BaseHTTPRequestHandler):
             facts = request_facts(request)
             message, finish, tool = build_reply(request)
         except LookupError as error:
-            code = str(error) or 'READ_ONLY_TOOL_REQUIRED'
-            body = {'error': 'READ_ONLY_TOOL_REQUIRED', 'detail': code}
+            code = str(error) or 'UNSUPPORTED_DEMO_INPUT'
+            body = {'error': 'DEMO_INPUT_UNSUPPORTED', 'detail': code}
             self.reply_json(422, body)
-            self.audit(facts, 422, 'READ_ONLY_TOOL_REQUIRED', None, None, body)
+            self.audit(facts, 422, 'DEMO_INPUT_UNSUPPORTED', None, None, body)
             return
         except (ValueError, TypeError, AttributeError) as error:
             code = str(error) or 'INVALID_TEST_REQUEST'
@@ -141,8 +154,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(400, body)
             self.audit(facts, 400, 'INVALID_TEST_REQUEST', None, None, body)
             return
-        with self.server.audit_lock:
-            self.server.tool_requests[tool] = self.server.tool_requests.get(tool, 0) + 1
+        # 工具体调用计数只记“模型要求执行工具”的响应（finish=tool_calls）；
+        # 工具结果回填后的收尾响应仍会选中同一工具名，但它不触发任何执行，不能重复计数。
+        if finish == 'tool_calls':
+            with self.server.audit_lock:
+                self.server.tool_requests[tool] = self.server.tool_requests.get(tool, 0) + 1
         self.audit(facts, 200, None, tool, finish)
         common = {'id': 'bank-fixture-a', 'model': MODEL, 'created': 1792281600}
         if request.get('stream'):

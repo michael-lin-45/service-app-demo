@@ -32,7 +32,9 @@ param(
     'agent-service-adapters-agentcore-ext-0.1.2.jar',
     'agent-service-spec-ext-0.1.2.jar'
   ),
-  [string]$RedisPath = 'D:/Tools/Redis/bin/redis-server.exe'
+  [string]$RedisPath = 'D:/Tools/Redis/bin/redis-server.exe',
+  [string]$SdkScopeInventoryPath = '',
+  [string]$AdapterScopePrefix = 'bank.'
 )
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($Repo)) { $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
@@ -42,6 +44,7 @@ if ([string]::IsNullOrWhiteSpace($EvidenceRoot)) { $EvidenceRoot = Join-Path $Re
 if ([string]::IsNullOrWhiteSpace($ReleaseId)) {
   $ReleaseId = 'jiuwen-' + $RoundTag + '-' + (Get-Date -Format 'MMdd') + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 }
+if ([string]::IsNullOrWhiteSpace($SdkScopeInventoryPath)) { $SdkScopeInventoryPath = Join-Path $Repo 'test/observability/p06_sdk_scope_inventory.json' }
 . (Join-Path $Repo 'test/observability/p06_evidence_bind.ps1')
 
 if (-not (Test-Path -LiteralPath (Join-Path $Repo $CollectorConfigSource) -PathType Leaf) -and $CollectorConfigSource -notmatch '^[A-Za-z]:') { $CollectorConfigSource = Join-Path $Repo $CollectorConfigSource }
@@ -183,6 +186,28 @@ Write-Output ('BASELINE_SELF_SHA256=' + ([string]$baseline['baselineSha256']))
 $hashOf = { param($p) (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash }
 $artifact = { param($p) [ordered]@{ path = $p; sha256 = (& $hashOf $p) } }
 $redisSha = if (Test-Path -LiteralPath $RedisPath) { (& $hashOf $RedisPath) } else { '' }
+
+# SDK span scope 允许清单：只从源码结构静态穷举，不从运行期 span 回填。
+if (-not (Test-Path -LiteralPath $SdkScopeInventoryPath -PathType Leaf)) { throw ('sdk scope inventory source missing: ' + $SdkScopeInventoryPath) }
+$inventory = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($SdkScopeInventoryPath))
+$spanScopes = New-Object System.Collections.Generic.List[string]
+$scopeEvidence = @()
+foreach ($entry in @($inventory.entries)) {
+  $scope = [string]$entry.scope
+  if ([string]::IsNullOrWhiteSpace($scope)) { throw 'sdk scope inventory entry without scope' }
+  if ([string]::IsNullOrWhiteSpace([string]$entry.sourceFile) -or [int]$entry.line -le 0) { throw ('sdk scope inventory entry lacks sourceFile/line: ' + $scope) }
+  if ($spanScopes.Contains($scope)) { throw ('sdk scope inventory duplicate scope: ' + $scope) }
+  $spanScopes.Add($scope) | Out-Null
+  $scopeEvidence += [pscustomobject][ordered]@{ scope = $scope; sourceFile = [string]$entry.sourceFile; line = [int]$entry.line; kind = [string]$entry.kind; definition = [string]$entry.definition; usedAt = [string]$entry.usedAt }
+}
+if ($spanScopes.Count -eq 0) { throw 'sdk scope inventory is empty; an empty allowlist cannot prove adapter zero increment' }
+Write-Output ('SDK_SCOPE_COUNT=' + $spanScopes.Count)
+$inventoryRel = $SdkScopeInventoryPath
+if ($SdkScopeInventoryPath.StartsWith($Repo, [System.StringComparison]::OrdinalIgnoreCase)) { $inventoryRel = $SdkScopeInventoryPath.Substring($Repo.Length).TrimStart('\', '/') }
+$inventorySha = (& $hashOf $SdkScopeInventoryPath)
+$tapClassArtifacts = @(foreach ($c in $tapClasses) { (& $artifact $c.FullName) })
+$extArtifacts = @(foreach ($e in $extPaths) { (& $artifact $e) })
+
 $manifest = [ordered]@{
   releaseId = $ReleaseId
   generatedAt = (Get-Date).ToString('o')
@@ -215,8 +240,8 @@ $manifest = [ordered]@{
   collectorExe = (& $artifact $collectorDst)
   h2Jar = (& $artifact $h2Dst)
   schemaSource = (& $artifact $TapSource)
-  extJars = @(foreach ($p in $extPaths) { (& $artifact $p) })
-  tapClasses = @(foreach ($c in $tapClasses) { (& $artifact $c.FullName) })
+  extJars = $extArtifacts
+  tapClasses = $tapClassArtifacts
   externalAux = @(
     [ordered]@{ name = 'redis-server'; path = $RedisPath; sha256 = $redisSha },
     [ordered]@{ name = 'java'; path = $java; sha256 = (& $hashOf $java) },
@@ -224,6 +249,15 @@ $manifest = [ordered]@{
   )
   ports = [ordered]@{ backend = 19090; management = 19091; redis = 16379; exportTap = 14318; ingestTap = 14320; collector = 19319; prometheus = 19321; agent = 18201; fixtureModel = 19299; mockReranker = 18099 }
   ownedDb = 'NOT_IN_RELEASE：每轮 H2 库固定建在本轮 run 目录下，不进入可复用 release'
+  adapterScopePrefix = $AdapterScopePrefix
+  sdkScopeInventory = @($spanScopes)
+  sdkScopeInventoryMethod = 'static-source-enumeration'
+  sdkScopeInventorySource = [ordered]@{
+    path = $inventoryRel
+    sha256 = $inventorySha
+    excluded = @($inventory.excluded)
+  }
+  sdkScopeInventoryEvidence = @($scopeEvidence)
   executionInputsBaseline = [ordered]@{
     path = $baselinePath
     baselineSha256 = $baselineFileSha

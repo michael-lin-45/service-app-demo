@@ -343,6 +343,8 @@ Flux<StreamChunk> source = isForceErrorTurn(userInput)
 | `riskAssessment` | `:353-397` | **自己发明的风险评分算法**，阈值 `>=10` 判激进、`>=7` 判稳健——与真实风测评卷无关 |
 | `portfolioCompare` | `:402-443` | 8 个硬编码产品（`:434` 稳利宝 `R2/3.0%~3.8%/灵活申赎/0/1万`；`:440` 稳利宝稳健版）；`getOrDefault` 兜底 `new ProductInfo("R2","3.5%","灵活","0","1万","债券、货币")`（`:410-411`） |
 
+> **作废标注（2026-11-08）**：上表 `accountBalanceQuery` 行的 328650.00 / 78650.00 / 250000.00 与 `frozenAmount` 旧语义已按账户口径裁定作废（认 DB `customer_account`，总资产暂不展示、`frozenAmount` 待拆分）；本条仅作历史代码事实记录，不代表现行业务口径。
+
 ### B. 后端 — 客户 / 环境 / 路径硬编码
 
 | 位置 | 写死内容 | 风险 |
