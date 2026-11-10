@@ -1,6 +1,7 @@
 """Real loopback controls for the opt-in workflow identity routes."""
 
 import http.client
+import socket
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -66,15 +67,20 @@ class GatewayIdentityTest(unittest.TestCase):
         self.disabled_gateway = self.serve(Disabled)
         self.body = b'{"creationRequest": "same-reference"}'
 
-    def post(self, path, credentials=(), port=None):
+    def post(self, path, credentials=(), port=None, framing=None, truncated=False):
         conn = http.client.HTTPConnection("127.0.0.1", port or self.gateway, timeout=5)
         try:
             conn.putrequest("POST", path)
             conn.putheader("Content-Type", "application/json")
-            conn.putheader("Content-Length", str(len(self.body)))
+            if framing is None:
+                framing = [("Content-Length", str(len(self.body)))]
+            for name, value in framing:
+                conn.putheader(name, value)
             for credential in credentials:
                 conn.putheader("Authorization", credential)
             conn.endheaders(self.body)
+            if truncated:
+                conn.sock.shutdown(socket.SHUT_WR)
             with conn.getresponse() as response:
                 return response.status, response.read()
         finally:
@@ -105,6 +111,33 @@ class GatewayIdentityTest(unittest.TestCase):
             self.status = status
             self.assertEqual((status, b'{"owner":"upstream"}'), self.post(path, [self.credential]))
         self.assertEqual([(path, self.credential, self.body)] * 2, self.upstream_seen)
+
+    def test_ambiguous_framing_is_rejected_before_any_upstream_request(self):
+        length = ("Content-Length", str(len(self.body)))
+        for headers in ([length, length], [length, ("Transfer-Encoding", "chunked")],
+                        [("Transfer-Encoding", "chunked")]):
+            with self.subTest(headers=headers):
+                status, body = self.post(f"{BASE}/sessions", [self.credential], framing=headers)
+                self.assertEqual(400, status)
+                self.assertIn(b"INVALID_REQUEST_FRAMING", body)
+        self.assertEqual([], self.upstream_seen)
+
+    def test_invalid_content_length_is_rejected_without_upstream_request(self):
+        for value in ("-1", "+1", "1, 1", "not-a-number", "9999999999999999999999999"):
+            with self.subTest(value=value):
+                status, body = self.post(f"{BASE}/sessions", [self.credential],
+                                         framing=[("Content-Length", value)])
+                self.assertEqual(400, status)
+                self.assertIn(b"INVALID_REQUEST_FRAMING", body)
+        self.assertEqual([], self.upstream_seen)
+
+    def test_truncated_authenticated_body_is_not_forwarded(self):
+        length = ("Content-Length", str(len(self.body) + 1))
+        status, body = self.post(f"{BASE}/chat?sessionId=example", [self.credential],
+                                 framing=[length], truncated=True)
+        self.assertEqual(400, status)
+        self.assertIn(b"INVALID_REQUEST_FRAMING", body)
+        self.assertEqual([], self.upstream_seen)
 
     def test_redirect_never_sends_credentials_to_another_origin(self):
         self.status = 307

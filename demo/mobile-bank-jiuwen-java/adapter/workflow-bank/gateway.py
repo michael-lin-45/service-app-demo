@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import math
+import sys
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,10 +41,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # 安静模式：不把请求体打进日志
         pass
 
-    def _proxy(self, method: str, target: str, authorization=None):
+    def _proxy(self, method: str, target: str, authorization=None, *, body_length=None):
         url = self.upstream + target
-        length = int(self.headers.get("Content-Length") or 0)
+        length = int(self.headers.get("Content-Length") or 0) if body_length is None else body_length
         body = self.rfile.read(length) if length else None
+        if body_length is not None and length and len(body) != length:
+            self._reject_identity_framing()
+            return
         request = urllib.request.Request(url, data=body, method=method)
         for header in ("Content-Type", "Accept"):
             if self.headers.get(header):
@@ -72,6 +76,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
                               "UPSTREAM_TIMEOUT" if timeout else "UPSTREAM_UNREACHABLE")
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.close_connection = True
+
+    def _reject_identity_framing(self):
+        self.close_connection = True
+        self._unavailable(400, "INVALID_REQUEST_FRAMING")
 
     def _unavailable(self, status, reason):
         payload = json.dumps({"ready": False, "reason": reason}).encode()
@@ -133,7 +141,21 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._relay(400, {"Content-Type": "application/json"}, b'{"error":"INVALID_REQUEST_TARGET"}')
             self.close_connection = True
             return
-        self._proxy("POST", self.path, authorization[0])
+        lengths = self.headers.get_all("Content-Length", [])
+        length_text = lengths[0].strip(" \t") if lengths else "0"
+        if (len(lengths) > 1 or self.headers.get_all("Transfer-Encoding")
+                or not length_text.isascii() or not length_text.isdecimal()):
+            self._reject_identity_framing()
+            return
+        try:
+            length = int(length_text)
+        except ValueError:
+            self._reject_identity_framing()
+            return
+        if length > sys.maxsize:
+            self._reject_identity_framing()
+            return
+        self._proxy("POST", self.path, authorization[0], body_length=length)
 
     def _route_path(self) -> str:
         return urlsplit(self.path).path
