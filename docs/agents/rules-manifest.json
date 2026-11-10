@@ -1,0 +1,123 @@
+{
+  "counts": {
+    "checked": 49,
+    "records": 48,
+    "self": 1
+  },
+  "files": {
+    ".codebuddy/CODEBUDDY.md": "df63ae9437c612b8cd135c4d1360860e297e72524b41069735fbd0f6d15d12a7",
+    ".codebuddy/rules/core.md": "2c5ef06972ca17fa02f74ff008f4fadd6ed176cd20bd2f732ce41901b9d26078",
+    ".codebuddy/rules/project-obs.md": "e5c5a1e60161c472cd90b3898174a63da2d3091a4180d9ec3332976b69cc3209",
+    ".cursor/rules/core.mdc": "af8bd11ecedf0d6b3c575aeb6466a9a413a21d8288ed48639c39400b952bed47",
+    ".cursor/rules/dev-lifecycle.mdc": "4e8197aef75bf2f2b746be4317489f661010aa637904d589f20616a90779d5e1",
+    ".cursor/rules/pwsh-coreutils.mdc": "d5a4cb7ad9f691278848a6e24ac73ee11ffb8e34a50588fb508fdc4ca1425aa3",
+    ".cursor/rules/shell-escaping.mdc": "e8341a32361579f4a9ce2cd8fbc3a20a3fe5b045f54dab371f9c44f0861b47fc",
+    ".cursor/rules/signoff-evidence-gates.mdc": "55d58350208b1a59f1641d888b38eae8464bbd1a80f9a5bffb36b5e428768269",
+    ".cursor/rules/tools.mdc": "f8ffa08cfa467e03f5606eff2787ae56113509ca89f2f116776e045a74cc7793",
+    ".qoder/rules/core.md": "f1ba2942bcf64573c7000b21b717821cd61dfe7ef2d61b5dfade7d8dc66a7c17",
+    ".qoder/rules/project-obs.md": "55d58350208b1a59f1641d888b38eae8464bbd1a80f9a5bffb36b5e428768269",
+    ".trae/rules/obs-signoff.md": "55d58350208b1a59f1641d888b38eae8464bbd1a80f9a5bffb36b5e428768269",
+    ".trae/rules/project_rules.md": "f1ba2942bcf64573c7000b21b717821cd61dfe7ef2d61b5dfade7d8dc66a7c17",
+    "AGENTS.md": "eae37890ba731d9db7f5259770f875e04ed9d9042e58b6a5d1cb35246b9c455e",
+    "docs/agents/drafts/codex/AGENTS.global.md": "2fc68d238035d74d008df67c58709103dd24c4fb43067f7f63cda12d3e9d7cfa",
+    "docs/agents/drafts/codex/AGENTS.md": "eae37890ba731d9db7f5259770f875e04ed9d9042e58b6a5d1cb35246b9c455e",
+    "docs/agents/drafts/cursor/.cursor/rules/core.mdc": "af8bd11ecedf0d6b3c575aeb6466a9a413a21d8288ed48639c39400b952bed47",
+    "docs/agents/drafts/cursor/.cursor/rules/obs-signoff.mdc": "55d58350208b1a59f1641d888b38eae8464bbd1a80f9a5bffb36b5e428768269",
+    "docs/agents/drafts/cursor/.cursor/rules/workflow.mdc": "4e8197aef75bf2f2b746be4317489f661010aa637904d589f20616a90779d5e1",
+    "docs/agents/drafts/cursor/user-rules.md": "c6b1decbc6dbe76cc67333a0db737ed5c1e3c248f0ed25d55931aa4686ddab08",
+    "docs/agents/drafts/memory/project-memory-entry.md": "56d069be62222d46cca91c442800bb55e4deab0d15dca07d01a94a116b86b4d4",
+    "docs/agents/drafts/memory/user-profile-entry.md": "695d391d49309f898fab836d725cde79f1269b26bb412fe4f80b03e3d66b3933",
+    "docs/agents/drafts/qoder/.qoder/rules/core.md": "f1ba2942bcf64573c7000b21b717821cd61dfe7ef2d61b5dfade7d8dc66a7c17",
+    "docs/agents/drafts/qoder/.qoder/rules/project-obs.md": "55d58350208b1a59f1641d888b38eae8464bbd1a80f9a5bffb36b5e428768269",
+    "docs/agents/drafts/trae/project_rules.md": "f1ba2942bcf64573c7000b21b717821cd61dfe7ef2d61b5dfade7d8dc66a7c17",
+    "docs/agents/drafts/trae/user_rules.md": "db03ce424ea24d38933edbe121d59040f54b84b4a3dab8a10cbab317338767c2",
+    "docs/agents/drafts/workbuddy/.codebuddy/rules/core.md": "2c5ef06972ca17fa02f74ff008f4fadd6ed176cd20bd2f732ce41901b9d26078",
+    "docs/agents/drafts/workbuddy/.codebuddy/rules/project-obs.md": "e5c5a1e60161c472cd90b3898174a63da2d3091a4180d9ec3332976b69cc3209",
+    "docs/agents/references/context7.md": "7a855b46f6b4bf5b943a0116769a8b33cfceae98dca4fcc3895f5a4aa7a1b942",
+    "docs/agents/references/shell-escaping.md": "7e57595874f9a24757333eb0a78ef8a0408c11271a32085c4610f14f7a6231bf",
+    "docs/agents/rules.json": "3056b8145c770ea39802c29af515d8f1e6050ae79b9533672692037dd29436a6",
+    "docs/agents/src/00-core.md": "9d8c86d6ad27646cbe405588015c32e047864588401348c8159feb00a7c50d8a",
+    "docs/agents/src/01-tier.md": "95145d4ce38589fb7afc395ac6b8c4e212213b8a149dad5d56e4142a730274fa",
+    "docs/agents/src/02-report.md": "cc53bb992b18b0a086cccbf0bb29eff092acf6aaa89c9c3c0427201cac5bc21f",
+    "docs/agents/src/03-terminal.md": "8ae1f6719044e4b728f1f01953b1515a8fa19f599fa6931a91c846a94acbde0c",
+    "docs/agents/src/04-context7.md": "67dfb3e41c0a8b82a314c1d9144b782739830e54d5bd01988016856b8be1b03e",
+    "docs/agents/src/05-shell-escaping.md": "cc0a5c58c35e5687c7be47a133e092b8b8b33105a7438214f9be67c828b159dd",
+    "docs/agents/src/06-obs-project.md": "31d0b0196b1ae1a0626704e01f687f3a968b021f71e976b1fa15464c160a445a",
+    "docs/agents/src/07-signoff-hardstop.md": "0a3bbf2adbe00ed5dfd10d1feff3844fdb8eac14b3c36b07ddd5b27617f06bab",
+    "docs/agents/src/08-skill-routing.md": "19ee4c72386b0475276ec846a8f9146b5a766b92262503d11fa55f2446c79c3a",
+    "docs/agents/src/09-efficiency.md": "63b35c80f2961db002a36980bc88a896252411a36ade54447b20075f208b42b3",
+    "docs/agents/src/10-bank-i18n.md": "b9014281553934a40cf3a87adcda49eaf935311a5dc8423876489e1d80a373ba",
+    "docs/agents/src/11-ui-entry.md": "b7dba7029f3d2b999e5f90358c9ec24c102cfa632fca088766c01b504e695a2a",
+    "docs/agents/src/12-workspace-entry.md": "7360c5673a838054713517ce4ba8a17fb461e2c79fc2f0a1276395d7dec3d48e",
+    "docs/agents/src/13-transition.md": "d1497f785c62c2d8d5412ea74eabd8ed370769ee08934bb2a56894ba0ffafb51",
+    "docs/agents/src/14-obs-entry.md": "fb97e68235f16cf38559883d3dc984d9311197d5084fa961cfafb09ab80061d3",
+    "docs/agents/src/15-common-entry.md": "a665e6b7826dce5e57e448bf857d7adff324396753867351007d37f317cc617e",
+    "scripts/agents/rules_gen.py": "929adbb45e9e1bdaadb9692bac931b01bacd2d4d9ddc8dd5da5cad25e98e0216"
+  },
+  "identity": {
+    "config": "3056b8145c770ea39802c29af515d8f1e6050ae79b9533672692037dd29436a6",
+    "generator": "929adbb45e9e1bdaadb9692bac931b01bacd2d4d9ddc8dd5da5cad25e98e0216",
+    "references": {
+      "context7.md": "7a855b46f6b4bf5b943a0116769a8b33cfceae98dca4fcc3895f5a4aa7a1b942",
+      "shell-escaping.md": "7e57595874f9a24757333eb0a78ef8a0408c11271a32085c4610f14f7a6231bf"
+    },
+    "units": {
+      "00-core.md": "9d8c86d6ad27646cbe405588015c32e047864588401348c8159feb00a7c50d8a",
+      "01-tier.md": "95145d4ce38589fb7afc395ac6b8c4e212213b8a149dad5d56e4142a730274fa",
+      "02-report.md": "cc53bb992b18b0a086cccbf0bb29eff092acf6aaa89c9c3c0427201cac5bc21f",
+      "03-terminal.md": "8ae1f6719044e4b728f1f01953b1515a8fa19f599fa6931a91c846a94acbde0c",
+      "04-context7.md": "67dfb3e41c0a8b82a314c1d9144b782739830e54d5bd01988016856b8be1b03e",
+      "05-shell-escaping.md": "cc0a5c58c35e5687c7be47a133e092b8b8b33105a7438214f9be67c828b159dd",
+      "06-obs-project.md": "31d0b0196b1ae1a0626704e01f687f3a968b021f71e976b1fa15464c160a445a",
+      "07-signoff-hardstop.md": "0a3bbf2adbe00ed5dfd10d1feff3844fdb8eac14b3c36b07ddd5b27617f06bab",
+      "08-skill-routing.md": "19ee4c72386b0475276ec846a8f9146b5a766b92262503d11fa55f2446c79c3a",
+      "09-efficiency.md": "63b35c80f2961db002a36980bc88a896252411a36ade54447b20075f208b42b3",
+      "10-bank-i18n.md": "b9014281553934a40cf3a87adcda49eaf935311a5dc8423876489e1d80a373ba",
+      "11-ui-entry.md": "b7dba7029f3d2b999e5f90358c9ec24c102cfa632fca088766c01b504e695a2a",
+      "12-workspace-entry.md": "7360c5673a838054713517ce4ba8a17fb461e2c79fc2f0a1276395d7dec3d48e",
+      "13-transition.md": "d1497f785c62c2d8d5412ea74eabd8ed370769ee08934bb2a56894ba0ffafb51",
+      "14-obs-entry.md": "fb97e68235f16cf38559883d3dc984d9311197d5084fa961cfafb09ab80061d3",
+      "15-common-entry.md": "a665e6b7826dce5e57e448bf857d7adff324396753867351007d37f317cc617e"
+    }
+  },
+  "profile": "obs",
+  "rule_version": "2026-11-05.r2",
+  "source_sha256": "8bb8c9e7982c3d32704e5d3e422218e1e6486a84ee7e28d8f9884b25df5d4c30",
+  "target_dependencies": {
+    ".codebuddy/rules/core.md": [],
+    ".codebuddy/rules/project-obs.md": [
+      "07-signoff-hardstop.md"
+    ],
+    ".cursor/rules/core.mdc": [],
+    ".cursor/rules/dev-lifecycle.mdc": [],
+    ".cursor/rules/pwsh-coreutils.mdc": [],
+    ".cursor/rules/shell-escaping.mdc": [
+      "05-shell-escaping.md"
+    ],
+    ".cursor/rules/signoff-evidence-gates.mdc": [
+      "07-signoff-hardstop.md"
+    ],
+    ".cursor/rules/tools.mdc": [
+      "04-context7.md"
+    ],
+    ".qoder/rules/core.md": [],
+    ".qoder/rules/project-obs.md": [
+      "07-signoff-hardstop.md"
+    ],
+    ".trae/rules/obs-signoff.md": [
+      "07-signoff-hardstop.md"
+    ],
+    ".trae/rules/project_rules.md": [],
+    "AGENTS.md": [
+      "00-core.md",
+      "15-common-entry.md",
+      "14-obs-entry.md",
+      "13-transition.md"
+    ],
+    "docs/agents/drafts/cursor/user-rules.md": [
+      "00-core.md",
+      "15-common-entry.md",
+      "08-skill-routing.md"
+    ]
+  }
+}

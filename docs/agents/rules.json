@@ -1,0 +1,88 @@
+{
+  "rule_version": "2026-11-05.r2",
+  "generator_version": "2.0",
+  "authority": "docs/agents/src",
+  "maintenance": "Edit source units, render native projections; check never overwrites hand edits.",
+  "units": {
+    "00-core.md": {
+      "scope": "common",
+      "loading": "常驻",
+      "topic": "授权与并行边界"
+    },
+    "01-tier.md": {
+      "scope": "common",
+      "loading": "按需",
+      "topic": "分档与复用"
+    },
+    "02-report.md": {
+      "scope": "common",
+      "loading": "按需",
+      "topic": "报告真实性"
+    },
+    "03-terminal.md": {
+      "scope": "common",
+      "loading": "环境触发",
+      "topic": "入口与环境，复杂命令转05"
+    },
+    "04-context7.md": {
+      "scope": "common",
+      "loading": "文档任务/能力触发",
+      "topic": "文档能力与各工具映射"
+    },
+    "05-shell-escaping.md": {
+      "scope": "common",
+      "loading": "复杂命令触发",
+      "topic": "12条引号与转义规则"
+    },
+    "06-obs-project.md": {
+      "scope": "obs",
+      "loading": "专项触发",
+      "topic": "项目目录、载体与正式准出"
+    },
+    "07-signoff-hardstop.md": {
+      "scope": "obs",
+      "loading": "专项路径触发",
+      "topic": "正式签收硬停摘要"
+    },
+    "08-skill-routing.md": {
+      "scope": "common",
+      "loading": "常驻",
+      "topic": "显式Skill选择与路由"
+    },
+    "09-efficiency.md": {
+      "scope": "common",
+      "loading": "按需",
+      "topic": "执行、fixture与恢复语义"
+    },
+    "10-bank-i18n.md": {
+      "scope": "bank",
+      "loading": "项目入口",
+      "topic": "i18n职责与既有产品方向"
+    },
+    "11-ui-entry.md": {
+      "scope": "ui",
+      "loading": "项目入口",
+      "topic": "UI授权与验证触发"
+    },
+    "12-workspace-entry.md": {
+      "scope": "workspace",
+      "loading": "项目入口",
+      "topic": "旧主仓通用边界"
+    },
+    "13-transition.md": {
+      "scope": "common",
+      "loading": "常驻",
+      "topic": "版本与在途过渡"
+    },
+    "14-obs-entry.md": {
+      "scope": "obs",
+      "loading": "项目入口",
+      "topic": "专项读取入口"
+    },
+    "15-common-entry.md": {
+      "scope": "common",
+      "loading": "常驻",
+      "topic": "最小触发摘要与读取路径"
+    }
+  }
+}

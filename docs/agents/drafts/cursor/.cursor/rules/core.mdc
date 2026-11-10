@@ -1,0 +1,14 @@
+---
+description: "Authorization, validation triggers and project entry"
+alwaysApply: true
+---
+
+<!-- managed-rules: 2026-11-05.r2; source-sha256: 92e28442d0de6a8a11a3e43b9e4d2e3b0a0216f5574837635efb9f22d31f8faf; generator: 2.0
+units: (bridge; no inlined source units)
+Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
+
+
+
+# 兼容入口（不重复通用正文）
+
+本项目通用规则唯一正文为仓根AGENTS.md。若该正文已经在本次上下文中，不重复读取；若尚未加载，开工前主动读取AGENTS.md。路径引用不是自动include。
