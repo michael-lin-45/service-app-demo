@@ -67,24 +67,23 @@ class GatewayIdentityTest(unittest.TestCase):
         self.disabled_gateway = self.serve(Disabled)
         self.body = b'{"creationRequest": "same-reference"}'
 
+    def request_head(self, path, credentials, framing):
+        headers = [("Host", "127.0.0.1"), ("Content-Type", "application/json"),
+                   *framing, *(("Authorization", value) for value in credentials)]
+        return (f"POST {path} HTTP/1.1\r\n"
+                + "".join(f"{name}: {value}\r\n" for name, value in headers)
+                + "\r\n").encode("ascii")
+
     def post(self, path, credentials=(), port=None, framing=None, truncated=False):
-        conn = http.client.HTTPConnection("127.0.0.1", port or self.gateway, timeout=5)
-        try:
-            conn.putrequest("POST", path)
-            conn.putheader("Content-Type", "application/json")
-            if framing is None:
-                framing = [("Content-Length", str(len(self.body)))]
-            for name, value in framing:
-                conn.putheader(name, value)
-            for credential in credentials:
-                conn.putheader("Authorization", credential)
-            conn.endheaders(self.body)
+        if framing is None:
+            framing = [("Content-Length", str(len(self.body)))]
+        with socket.create_connection(("127.0.0.1", port or self.gateway), timeout=5) as stream:
+            stream.sendall(self.request_head(path, credentials, framing) + self.body)
             if truncated:
-                conn.sock.shutdown(socket.SHUT_WR)
-            with conn.getresponse() as response:
+                stream.shutdown(socket.SHUT_WR)
+            with http.client.HTTPResponse(stream) as response:
+                response.begin()
                 return response.status, response.read()
-        finally:
-            conn.close()
 
     def test_creation_body_and_authorization_are_exact_for_new_and_replayed(self):
         path = f"{BASE}/sessions"
@@ -129,6 +128,22 @@ class GatewayIdentityTest(unittest.TestCase):
                                          framing=[("Content-Length", value)])
                 self.assertEqual(400, status)
                 self.assertIn(b"INVALID_REQUEST_FRAMING", body)
+        self.assertEqual([], self.upstream_seen)
+
+    def test_split_ambiguous_request_closes_before_the_body_is_sent(self):
+        length = ("Content-Length", str(len(self.body)))
+        header = self.request_head(f"{BASE}/sessions", [self.credential], [length, length])
+        with socket.create_connection(("127.0.0.1", self.gateway), timeout=5) as stream:
+            stream.sendall(header)
+            with http.client.HTTPResponse(stream) as response:
+                response.begin()
+                self.assertEqual(400, response.status)
+                self.assertIn(b"INVALID_REQUEST_FRAMING", response.read())
+            try:
+                remaining = stream.recv(1)
+            except (ConnectionResetError, ConnectionAbortedError):
+                remaining = b""
+            self.assertEqual(b"", remaining)
         self.assertEqual([], self.upstream_seen)
 
     def test_truncated_authenticated_body_is_not_forwarded(self):
