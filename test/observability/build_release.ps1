@@ -55,6 +55,16 @@ $head = (& git -C $Repo rev-parse HEAD | Out-String).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'cannot resolve repository HEAD' }
 if (-not $SourceCommit) { $SourceCommit = $head }
 $tapPin = Get-P06PinnedGitSource -Repo $Repo -Entry @{ sourceCommit = $SourceCommit; sourceRef = $tapRef }
+# Older source commits keep their vendor blob. New commits lock the adapter fixture in the same commit.
+$adapterRerankerRel = 'demo/mobile-bank-jiuwen-java/adapter/testing/mock_reranker.py'
+$rerankerTreeEntry = & git -C $Repo ls-tree $SourceCommit -- $adapterRerankerRel
+if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve mock reranker in the declared commit' }
+$rerankerRel = if ($rerankerTreeEntry) {
+  if ($rerankerTreeEntry -notmatch '^100(644|755) blob ') { throw 'Mock reranker must be a regular Git blob' }
+  $adapterRerankerRel
+} else {
+  'demo/mobile-bank-jiuwen-java/upstream/bank-intent-acceptance-demo/mock_reranker.py'
+}
 $dirty = @(& git -C $Repo status --porcelain | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
 
 function Get-LinkCount([string]$Path) {
@@ -141,7 +151,6 @@ $toolchainJava = (((& $java -version 2>&1 | Out-String).Trim() -split "`r?`n")[0
 $python = (Get-Command python).Source
 $toolchainPython = (((& python --version 2>&1 | Out-String).Trim() -split "`r?`n")[0])
 $fixtureRel = 'demo/mobile-bank-jiuwen-java/adapter/testing/deterministic_model.py'
-$rerankerRel = 'demo/mobile-bank-jiuwen-java/upstream/bank-intent-acceptance-demo/mock_reranker.py'
 $releaseRef = 'release=' + $ReleaseId
 
 $entries = New-Object System.Collections.Generic.List[object]
