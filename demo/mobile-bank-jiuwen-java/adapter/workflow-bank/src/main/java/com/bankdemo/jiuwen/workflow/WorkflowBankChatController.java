@@ -168,7 +168,12 @@ public class WorkflowBankChatController {
 
     @PostMapping(value = "/api/jiuwen/workflow-bank/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     ResponseEntity<?> chat(@RequestParam(value = "sessionId", required = false) String sessionId,
-            @RequestBody(required = false) Map<String, Object> payload) {
+            @RequestBody(required = false) Map<String, Object> payload,
+            jakarta.servlet.http.HttpServletRequest servletRequest) {
+        if (readOnlyContext != null && !readOnlyContext.admits(servletRequest)) {
+            return ResponseEntity.status(403).contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("reason", "WORKFLOW_READ_ONLY_CONTEXT_GATEWAY_REQUIRED"));
+        }
         if (!ownerRegistered) {
             Map<String, Object> refusal = new LinkedHashMap<>();
             refusal.put("ready", false);
@@ -217,6 +222,7 @@ public class WorkflowBankChatController {
                         new P05RootDelivery.Transport() {
                             @Override
                             public void confirmed() throws Exception {
+                                rememberReadOnlyRecommendations(sid, result);
                                 if (result.question() != null) {
                                     // 需要用户选择/复述时发 INTERRUPTED + question，前端据此渲染选项卡或确认卡。
                                     Map<String, Object> ask = event("INTERRUPTED", result.intent(),
@@ -320,7 +326,15 @@ public class WorkflowBankChatController {
     }
 
     private record Execution(String intent, String summary, String businessType, List<Map<String, Object>> cards,
-            String question) { }
+            String question, java.util.Optional<List<String>> readonlyRecommendations) {
+        private Execution(String intent, String summary, String businessType, List<Map<String, Object>> cards,
+                String question) {
+            this(intent, summary, businessType, cards, question, java.util.Optional.empty());
+        }
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private WorkflowReadOnlyContext readOnlyContext;
 
     private final String modelApiBase;
     private final String modelApiKey;
@@ -406,6 +420,9 @@ public class WorkflowBankChatController {
 
     private Execution executeRequest(String message, WorkflowRequestContext request, List<String> productCodes)
             throws Exception {
+        if (readOnlyContext != null && WorkflowReadOnlyContext.asksForFirstRecommendation(message)) {
+            return explainFirstRecommendation(message, request);
+        }
         if (P10FixtureCatalog.matches(message)) {
             boolean english = P10FixtureCatalog.ENGLISH_COMMAND.equals(message);
             var cards = P10FixtureCatalog.read(fixture, java.time.Clock.systemDefaultZone(), english);
@@ -442,7 +459,8 @@ public class WorkflowBankChatController {
                 var result = agentHost.execute(message, request);
                 result.runs().forEach(WorkflowBankChatController::requireAccountSuccess);
                 return new Execution("workflow_readonly", result.summary(), "readonly_workflows",
-                        result.runs().stream().flatMap(run -> cardsFor(run).stream()).distinct().toList(), null);
+                        result.runs().stream().flatMap(run -> cardsFor(run).stream()).distinct().toList(), null,
+                        recommendationsFrom(result.runs()));
             } catch (WorkflowAgentHost.Failure failure) {
                 String code = failure.getMessage();
                 // 裁定 2：输入未被演示支持（负控）或模型侧不可用时给可读引导，不把异常/5xx 当兜底结果。
@@ -458,7 +476,53 @@ public class WorkflowBankChatController {
             throw new WorkflowAgentHost.Failure("WORKFLOW_NOT_COMPLETED");
         }
         requireAccountSuccess(result);
-        return new Execution(planId, render(result), businessType(planId), cardsFor(result), null);
+        return new Execution(planId, render(result), businessType(planId), cardsFor(result), null,
+                recommendationsFrom(List.of(result)));
+    }
+
+    private java.util.Optional<List<String>> recommendationsFrom(List<WorkflowBankHandler.Result> runs) {
+        if (readOnlyContext == null || fixture != null || P10BusinessFixture.current() != null) {
+            return java.util.Optional.empty();
+        }
+        var recommendations = runs.stream().filter(run -> BankWorkflowPlans.WEALTH.equals(run.planId())).toList();
+        return switch (recommendations.size()) {
+            case 0 -> java.util.Optional.empty();
+            case 1 -> WorkflowReadOnlyContext.recommendationCodes(recommendations.get(0));
+            default -> java.util.Optional.of(List.of());
+        };
+    }
+
+    private void rememberReadOnlyRecommendations(String sessionId, Execution result) {
+        if (readOnlyContext == null || result.readonlyRecommendations().isEmpty()) {
+            return;
+        }
+        try {
+            readOnlyContext.remember(sessionId, result.readonlyRecommendations().get());
+        } catch (RuntimeException unavailable) {
+            LOG.warn("Workflow read-only recommendation context could not be stored");
+        }
+    }
+
+    private Execution explainFirstRecommendation(String message, WorkflowRequestContext request) throws Exception {
+        java.util.Optional<String> selected = java.util.Optional.empty();
+        try {
+            if (fixture == null && P10BusinessFixture.current() == null) {
+                selected = readOnlyContext.firstCode(request.sessionId());
+            }
+        } catch (RuntimeException unavailable) {
+            selected = java.util.Optional.empty();
+        }
+        if (selected.isEmpty()) {
+            return new Execution("workflow_readonly", "没有可继续解读的本会话推荐，请先获取理财推荐。",
+                    "read_only_context_unavailable", List.of(), null);
+        }
+        String plan = BankWorkflowPlans.PRODUCT;
+        var result = pipeline.handle(compiler, BankWorkflowPlans.require(plan),
+                Map.of("product", selected.get(), "query", message), request);
+        if (result.output() == null || result.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
+            throw new WorkflowAgentHost.Failure("WORKFLOW_NOT_COMPLETED");
+        }
+        return new Execution(plan, render(result), businessType(plan), cardsFor(result), null);
     }
 
     /** 购买入口：挂起会话优先，其次识别新的购买意图；返回 null 表示不属于购买链。 */

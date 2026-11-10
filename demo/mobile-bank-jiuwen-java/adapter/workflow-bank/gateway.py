@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import math
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -22,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 BASE = "/api/jiuwen/workflow-bank"
+READONLY_GATEWAY_HEADER = "X-Workflow-Readonly-Gateway"
 
 
 class RejectIdentityRedirect(urllib.request.HTTPRedirectHandler):
@@ -37,6 +39,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
     upstream_timeout = 210.0  # Java agent request budget is 180 seconds.
     protocol_version = "HTTP/1.1"
     identity_routes = False
+    readonly_gateway_token = None
 
     def log_message(self, fmt, *args):  # 安静模式：不把请求体打进日志
         pass
@@ -53,6 +56,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             if self.headers.get(header):
                 request.add_header(header, self.headers[header])
         opener = urllib.request.urlopen
+        if self.readonly_gateway_token is not None:
+            # Never pass through a caller's copy of this header.
+            request.add_header(READONLY_GATEWAY_HEADER, self.readonly_gateway_token)
+            opener = _identity_opener.open
         if authorization is not None:
             request.add_header("Authorization", authorization)
             opener = _identity_opener.open
@@ -64,7 +71,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     self._relay(response.status, response.headers, response.read())
         except urllib.error.HTTPError as error:
             with error:
-                if authorization is not None and 300 <= error.code < 400:
+                if (authorization is not None or self.readonly_gateway_token is not None) and 300 <= error.code < 400:
                     self._unavailable(502, "UPSTREAM_REDIRECT_REJECTED")
                 else:
                     self._relay(error.code, error.headers, error.read())
@@ -127,12 +134,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if route.path != f"{BASE}/chat" and not (self.identity_routes and is_creation):
             self.send_error(404)
             return
-        if not self.identity_routes:
+        if not self.identity_routes and self.readonly_gateway_token is None:
             self._proxy("POST", self.path)
             return
 
         authorization = self.headers.get_all("Authorization", [])
-        if len(authorization) != 1 or not authorization[0].strip():
+        if self.identity_routes and (len(authorization) != 1 or not authorization[0].strip()):
             self._relay(401, {"Content-Type": "application/json"},
                         b'{"error":"CALLER_UNAUTHENTICATED"}')
             self.close_connection = True
@@ -155,7 +162,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if length > sys.maxsize:
             self._reject_identity_framing()
             return
-        self._proxy("POST", self.path, authorization[0], body_length=length)
+        self._proxy("POST", self.path, authorization[0] if self.identity_routes else None, body_length=length)
 
     def _route_path(self) -> str:
         return urlsplit(self.path).path
@@ -172,17 +179,27 @@ def main() -> int:
                         default=float(os.environ.get("WORKFLOW_GATEWAY_TIMEOUT", "210")))
     parser.add_argument("--identity-routes", action="store_true",
                         help="Enable authenticated session creation and chat on the fixed local workflow origin")
+    parser.add_argument("--private-readonly-context", action="store_true",
+                        help="Use a process-local gateway credential for the isolated read-only context")
     args = parser.parse_args()
-    if args.identity_routes:
+    if args.private_readonly_context and args.identity_routes:
+        parser.error("private read-only context and identity routes are separate modes")
+    if args.identity_routes or args.private_readonly_context:
         origin = urlsplit(args.upstream)
         if (origin.scheme != "http" or origin.hostname != "127.0.0.1" or origin.username is not None
                 or origin.password is not None or origin.path or origin.query or origin.fragment or not origin.port):
-            parser.error("identity routes require an explicit http://127.0.0.1:PORT workflow origin")
+            parser.error("protected routes require an explicit http://127.0.0.1:PORT workflow origin")
+    token = None
+    if args.private_readonly_context:
+        token = os.environ.get("WORKFLOW_BANK_READONLY_CONTEXT_GATEWAY_TOKEN", "")
+        if re.fullmatch(r"[0-9a-f]{64}", token) is None:
+            parser.error("private read-only context requires a gateway credential")
     if not math.isfinite(args.upstream_timeout) or args.upstream_timeout <= 0:
         parser.error("upstream timeout must be finite and positive")
     GatewayHandler.upstream = args.upstream
     GatewayHandler.upstream_timeout = args.upstream_timeout
     GatewayHandler.identity_routes = args.identity_routes
+    GatewayHandler.readonly_gateway_token = token
     server = ThreadingHTTPServer(("127.0.0.1", args.port), GatewayHandler)
     # Print the actually bound port (an ephemeral port when --port 0 is requested).
     print(f"workflow gateway on 127.0.0.1:{server.server_address[1]} -> {args.upstream}", flush=True)
