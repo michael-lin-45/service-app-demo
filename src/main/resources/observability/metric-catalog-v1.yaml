@@ -3189,10 +3189,10 @@ metrics:
     minimum_sample_count: null
     legacy_canonical_names: []
     evidence_type: "BUSINESS_EVENT_PROJECTION"
-    producer_ref: "src/main/java/com/mobileagent/app/controller/BankController.java;src/main/java/com/mobileagent/app/domain/ChatService.java;src/main/java/com/mobileagent/app/data/StreamChunk.java;mobile-ui/src/hooks/useChat.ts;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
+    producer_ref: "src/main/java/com/mobileagent/app/controller/BankController.java;src/main/java/com/mobileagent/app/domain/ChatService.java;src/main/java/com/mobileagent/app/data/StreamChunk.java;../mobile-ai-bank-ui/src/hooks/useChat.ts;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
     source_signal: "mbank_question_submit turn_id denominator + latest mbank_turn_outcome structured fallback/error outcome_reason"
     query_ref: "observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQueryAdapter.java;observability/backend/src/main/java/com/observability/service/MetricsQueryService.java"
-    test_ref: "observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java;src/test/java/com/mobileagent/app/controller/BankControllerObservabilityTest.java;src/test/java/com/mobileagent/app/data/StreamChunkBusinessOutcomeContractTest.java;mobile-ui/src/lib/track.test.ts"
+    test_ref: "observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java;src/test/java/com/mobileagent/app/controller/BankControllerObservabilityTest.java;src/test/java/com/mobileagent/app/data/StreamChunkBusinessOutcomeContractTest.java;../mobile-ai-bank-ui/src/lib/track.test.ts"
     dependency_owner: "N/A"
     missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
@@ -3945,10 +3945,10 @@ metrics:
     minimum_sample_count: null
     legacy_canonical_names: ["ai.agent.business.button.click.count"]
     evidence_type: "BUSINESS_EVENT_PROJECTION"
-    producer_ref: "mobile-ui/src/lib/track.ts;mobile-ui/src/components/ChatView.tsx;observability/backend/src/main/java/com/observability/service/BusinessEventMetricProjector.java"
+    producer_ref: "../mobile-ai-bank-ui/src/lib/track.ts;../mobile-ai-bank-ui/src/components/ChatView.tsx;observability/backend/src/main/java/com/observability/service/BusinessEventMetricProjector.java"
     source_signal: "mbank_suggestion_click one event per prompt click; mbank_card_click is excluded"
     query_ref: "observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQueryAdapter.java;observability/backend/src/main/java/com/observability/service/MetricsQueryService.java"
-    test_ref: "mobile-ui/src/lib/track.test.ts;observability/backend/src/test/java/com/observability/service/BusinessEventMetricProjectorTest.java;observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java"
+    test_ref: "../mobile-ai-bank-ui/src/lib/track.test.ts;observability/backend/src/test/java/com/observability/service/BusinessEventMetricProjectorTest.java;observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java"
     dependency_owner: "N/A"
     missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
@@ -3999,10 +3999,10 @@ metrics:
     minimum_sample_count: null
     legacy_canonical_names: ["ai.agent.business.button.click.rate"]
     evidence_type: "BUSINESS_EVENT_PROJECTION"
-    producer_ref: "mobile-ui/src/lib/track.ts;mobile-ui/src/components/ChatView.tsx;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
+    producer_ref: "../mobile-ai-bank-ui/src/lib/track.ts;../mobile-ai-bank-ui/src/components/ChatView.tsx;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
     source_signal: "mbank_suggestion_click count / distinct mbank_suggestion_impression exposure_id count"
     query_ref: "observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQueryAdapter.java;observability/backend/src/main/java/com/observability/service/MetricsQueryService.java"
-    test_ref: "mobile-ui/src/lib/track.test.ts;observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java"
+    test_ref: "../mobile-ai-bank-ui/src/lib/track.test.ts;observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java"
     dependency_owner: "N/A"
     missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
@@ -4053,10 +4053,10 @@ metrics:
     minimum_sample_count: null
     legacy_canonical_names: []
     evidence_type: "BUSINESS_EVENT_PROJECTION"
-    producer_ref: "mobile-ui/src/components/cards/ProductCardList.tsx;mobile-ui/src/hooks/useChat.ts;mobile-ui/src/lib/track.ts;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
+    producer_ref: "../mobile-ai-bank-ui/src/components/cards/ProductCardList.tsx;../mobile-ai-bank-ui/src/hooks/useChat.ts;../mobile-ai-bank-ui/src/lib/track.ts;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
     source_signal: "card-attributed mbank_business_flow_started distinct user_id"
     query_ref: "observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQueryAdapter.java;observability/backend/src/main/java/com/observability/service/MetricsQueryService.java"
-    test_ref: "mobile-ui/src/lib/track.test.ts;mobile-ui/src/lib/cardTracking.test.ts;observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java"
+    test_ref: "../mobile-ai-bank-ui/src/lib/track.test.ts;../mobile-ai-bank-ui/src/lib/cardTracking.test.ts;observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java"
     dependency_owner: "N/A"
     missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
@@ -4107,10 +4107,10 @@ metrics:
     minimum_sample_count: null
     legacy_canonical_names: []
     evidence_type: "BUSINESS_EVENT_PROJECTION"
-    producer_ref: "src/main/java/com/mobileagent/app/execution/GraphExecutionEngine.java;src/main/java/com/mobileagent/app/workflow/TransferGraphConfig.java;src/main/java/com/mobileagent/app/workflow/WealthPurchaseGraphConfig.java;mobile-ui/src/hooks/useChat.ts;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
+    producer_ref: "src/main/java/com/mobileagent/app/execution/GraphExecutionEngine.java;src/main/java/com/mobileagent/app/workflow/TransferGraphConfig.java;src/main/java/com/mobileagent/app/workflow/WealthPurchaseGraphConfig.java;../mobile-ai-bank-ui/src/hooks/useChat.ts;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
     source_signal: "mbank_business_flow_completed result SUCCESS/ACCEPTED joined to started flow_id within 24 hours"
     query_ref: "observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQueryAdapter.java;observability/backend/src/main/java/com/observability/service/MetricsQueryService.java"
-    test_ref: "observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java;src/test/java/com/mobileagent/app/data/StreamChunkBusinessOutcomeContractTest.java;mobile-ui/src/lib/track.test.ts"
+    test_ref: "observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java;src/test/java/com/mobileagent/app/data/StreamChunkBusinessOutcomeContractTest.java;../mobile-ai-bank-ui/src/lib/track.test.ts"
     dependency_owner: "N/A"
     missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
@@ -4215,10 +4215,10 @@ metrics:
     minimum_sample_count: null
     legacy_canonical_names: []
     evidence_type: "BUSINESS_EVENT_PROJECTION"
-    producer_ref: "mobile-ui/src/components/cards/ProductCardList.tsx;mobile-ui/src/lib/track.ts;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
+    producer_ref: "../mobile-ai-bank-ui/src/components/cards/ProductCardList.tsx;../mobile-ai-bank-ui/src/lib/track.ts;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
     source_signal: "distinct visible mbank_result_card_impression exposure_id with attributable mbank_result_card_click"
     query_ref: "observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQueryAdapter.java;observability/backend/src/main/java/com/observability/service/MetricsQueryService.java"
-    test_ref: "mobile-ui/src/lib/track.test.ts;mobile-ui/src/lib/cardTracking.test.ts;observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java"
+    test_ref: "../mobile-ai-bank-ui/src/lib/track.test.ts;../mobile-ai-bank-ui/src/lib/cardTracking.test.ts;observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java"
     dependency_owner: "N/A"
     missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
@@ -4269,10 +4269,10 @@ metrics:
     minimum_sample_count: null
     legacy_canonical_names: []
     evidence_type: "BUSINESS_EVENT_PROJECTION"
-    producer_ref: "mobile-ui/src/components/cards/ProductCardList.tsx;mobile-ui/src/hooks/useChat.ts;mobile-ui/src/lib/track.ts;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
+    producer_ref: "../mobile-ai-bank-ui/src/components/cards/ProductCardList.tsx;../mobile-ai-bank-ui/src/hooks/useChat.ts;../mobile-ai-bank-ui/src/lib/track.ts;observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQuery.java"
     source_signal: "card-attributed mbank_business_flow_started distinct flow_id"
     query_ref: "observability/backend/src/main/java/com/observability/metrics/BusinessEventFunnelQueryAdapter.java;observability/backend/src/main/java/com/observability/service/MetricsQueryService.java"
-    test_ref: "mobile-ui/src/lib/track.test.ts;mobile-ui/src/lib/cardTracking.test.ts;observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java"
+    test_ref: "../mobile-ai-bank-ui/src/lib/track.test.ts;../mobile-ai-bank-ui/src/lib/cardTracking.test.ts;observability/backend/src/test/java/com/observability/metrics/BusinessEventFunnelQueryTest.java"
     dependency_owner: "N/A"
     missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"

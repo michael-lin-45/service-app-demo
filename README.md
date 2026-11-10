@@ -94,14 +94,17 @@ $env:OBS_BOOTSTRAP_ADMIN_PASSWORD = '<至少 12 位，且不同于用户名>'
 
 ```powershell
 npm ci --prefix observability/frontend
-npm ci --prefix mobile-ui
 ```
 
-手机银行前端位于 `mobile-ui/`，可用 `npm --prefix mobile-ui run dev` 启动，
-并用 `npm --prefix mobile-ui run build` 生成 `mobile-ui/dist/`。Vite 默认转发至本机 8080，
+手机银行前端由独立 `mobile-ai-bank-ui` 仓的 `dev-obs` 分支维护。本机目录是 `D:/GitHub/mobile-ai-bank-ui`。
+在该目录运行 `npm ci` 安装依赖，使用 `npm run dev` 启动或 `npm run build` 生成 `dist/`。
+Vite 默认转发至本机 8080，
 可用 `VITE_BACKEND_HOST`、`VITE_BACKEND_PORT` 与 `VITE_API_PATH` 指定后端。
 页面的语言选项随聊天请求发送 locale，Spring AI 手机银行后端按该语言处理可见回复与卡片。
 切到 Jiuwen 高码网关时，后端业务回复仍以该网关和运行时所提供的内容为准。
+
+可用 `python scripts/deploy/deploy-ui.py --plan-only` 在本机检查独立 UI 仓 `dist/` 的文件及哈希。
+`--dist` 可指定已验证的其他制品目录。`--dry-run` 会实际上传并校验远端临时目录。
 
 ### 6. 大模型配置
 

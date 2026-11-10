@@ -7,9 +7,10 @@
 用法
 ----
     # 本地先构建
-    cd D:\\GitHub\\mobile-ai-bank-ui && npm run build
+    npm --prefix D:/GitHub/mobile-ai-bank-ui run build
 
-    python scripts/deploy/deploy-ui.py                 # 用默认 dist 路径
+    python scripts/deploy/deploy-ui.py --plan-only     # 本地列出文件及哈希
+    python scripts/deploy/deploy-ui.py                 # 使用独立 UI 仓的 dist
     python scripts/deploy/deploy-ui.py --dist D:/path/to/dist
     python scripts/deploy/deploy-ui.py --dry-run       # 只校验上传，不切换
 
@@ -35,6 +36,7 @@ import importlib.util
 import os
 import sys
 import time
+from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -48,9 +50,13 @@ def _load_srv():
     return mod
 
 
-srv = _load_srv()
-
-DEFAULT_DIST = "D:/GitHub/mobile-ai-bank-ui/dist"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+UI_CHECKOUT = next(
+    (parent / "mobile-ai-bank-ui" for parent in REPO_ROOT.parents
+     if (parent / "mobile-ai-bank-ui" / "package.json").is_file()),
+    REPO_ROOT.parent / "mobile-ai-bank-ui",
+)
+DEFAULT_DIST = str(UI_CHECKOUT / "dist")
 DEFAULT_REMOTE = "/opt/bank/ui"
 REMOTE_TMP = "/tmp/ui-new"
 
@@ -65,7 +71,7 @@ def collect(dist):
     items = []
     index = os.path.join(dist, "index.html")
     if not os.path.isfile(index):
-        raise SystemExit("找不到 %s —— 请先在 UI 仓执行 npm run build" % index)
+        raise SystemExit("找不到 %s —— 请先在独立 UI 仓执行 npm run build，或用 --dist 指定制品" % index)
     items.append(("index.html", index))
     for root, _dirs, files in os.walk(dist):
         for name in sorted(files):
@@ -77,7 +83,7 @@ def collect(dist):
     return items
 
 
-def show(label, cmd, sudo=True, timeout=180):
+def show(srv, label, cmd, sudo=True, timeout=180):
     print("\n-- " + label)
     r = srv.ssh(cmd, sudo=sudo, timeout=timeout)
     if r.stdout:
@@ -91,9 +97,10 @@ def show(label, cmd, sudo=True, timeout=180):
 
 def main():
     ap = argparse.ArgumentParser(description="部署 UI 产物到云端静态目录（原子替换）")
-    ap.add_argument("--dist", default=DEFAULT_DIST, help="本地 dist 目录")
+    ap.add_argument("--dist", default=DEFAULT_DIST, help="本地 dist 目录（默认 %(default)s）")
     ap.add_argument("--remote", default=DEFAULT_REMOTE, help="云端静态目录")
     ap.add_argument("--dry-run", action="store_true", help="只上传+校验，不切换")
+    ap.add_argument("--plan-only", action="store_true", help="只在本地检查构建产物并列出哈希")
     args = ap.parse_args()
 
     dist = args.dist.replace("\\", "/")
@@ -111,9 +118,14 @@ def main():
         expect[rel] = local_sha(full)
         print("  %-40s %8d  %s" % (rel, os.path.getsize(full), expect[rel][:16]))
 
+    if args.plan_only:
+        return 0
+
+    srv = _load_srv()
+
     # 1. 清理 + 以 ubuntu 身份建临时目录（不要 sudo，见模块 docstring）
-    show("清理旧临时目录", f"rm -rf {REMOTE_TMP} && echo cleaned")
-    show("建临时目录（ubuntu 身份）",
+    show(srv, "清理旧临时目录", f"rm -rf {REMOTE_TMP} && echo cleaned")
+    show(srv, "建临时目录（ubuntu 身份）",
          f"mkdir -p {REMOTE_TMP} && id -un && ls -lad {REMOTE_TMP}", sudo=False)
 
     # 2. 上传（保持相对目录结构）
@@ -146,7 +158,7 @@ def main():
         return 0
 
     # 4. 原子替换 + HTTP 层探测
-    show("原子替换",
+    show(srv, "原子替换",
          f"set -e; rm -rf {args.remote}.new; mv {REMOTE_TMP} {args.remote}.new; "
          f"chmod -R a+rX {args.remote}.new; "
          f"if [ -e {args.remote} ]; then mv {args.remote} {args.remote}.bak-{stamp}; fi; "
@@ -157,7 +169,7 @@ def main():
     probe += ("for f in $(cd %s && find . -type f | sed 's|^\\./||'); do "
               "case \"$f\" in index.html) u=/;; *) u=/$f;; esac; "
               "curl -s -o /dev/null -w \"$f=%{http_code}\\n\" http://127.0.0.1$u; done") % args.remote
-    show("HTTP 可达性", probe)
+    show(srv, "HTTP 可达性", probe)
 
     print("\n" + "=" * 72)
     print("回滚命令：mv %s.bak-%s %s" % (args.remote, stamp, args.remote))
