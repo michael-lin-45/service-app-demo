@@ -26,8 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from p05_timeline import NOT_RUN, PASS, evaluate_run  # noqa: E402
 
-HERE = Path(__file__).resolve().parent
-DEFAULT_UI_REPO = HERE.parents[2] / 'mobile-ai-bank-ui-observation-1102'
+DEFAULT_UI_REPO = Path('D:/GitHub/mobile-ai-bank-ui')
 
 
 def _run_capture(ui_repo: Path, out_path: Path) -> dict:
