@@ -151,20 +151,25 @@ public class WorkflowBankChatController {
 
     @jakarta.annotation.PreDestroy
     void shutdownTracer() throws Exception {
-        synchronized (drainLock) {
-            if (admission == null) {
-                workers.shutdown();
-            } else {
-                admission.stopInput();
-            }
-            if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                if (admission == null) workers.shutdownNow();
-                else admission.forceStop();
-                if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                    throw new IllegalStateException("WORKFLOW_CHAT_STOP_TIMEOUT");
+        try {
+            synchronized (drainLock) {
+                if (admission == null) {
+                    workers.shutdown();
+                } else {
+                    admission.stopInput();
                 }
+                if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    if (admission == null) workers.shutdownNow();
+                    else admission.forceStop();
+                    if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("WORKFLOW_CHAT_STOP_TIMEOUT");
+                    }
+                }
+                closeResources();
             }
-            closeResources();
+        } finally {
+            // This standalone bank process owns all Core executors; only context destruction stops them.
+            com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors.shutdownAll();
         }
     }
 
@@ -316,7 +321,7 @@ public class WorkflowBankChatController {
                 var observation = root == null ? io.opentelemetry.context.Context.root()
                         : io.opentelemetry.context.Context.root().with(root);
                 input = WorkflowInputBoundary.open(inputFactory, WorkflowBankApplication.SYSTEM_KEY,
-                        WorkflowBankApplication.PRODUCER, sid, message, observation);
+                        WorkflowBankApplication.PRODUCER, sid, message, observation, root);
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
                         traceId, null, traceSampled);
                 if (root != null) root.setAttribute("input.turn.id", input.request().inputTurnId());

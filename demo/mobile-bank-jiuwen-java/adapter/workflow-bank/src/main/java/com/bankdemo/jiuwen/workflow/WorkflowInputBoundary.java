@@ -23,10 +23,16 @@ final class WorkflowInputBoundary {
 
     static WorkflowInputBoundary open(InputTurnBoundaryFactory factory, String system, String producer,
             String session, String message, Context observationContext) {
+        return open(factory, system, producer, session, message, observationContext, null);
+    }
+
+    /** The caller supplies the actual input root before execution; never derives a link from wire metadata. */
+    static WorkflowInputBoundary open(InputTurnBoundaryFactory factory, String system, String producer,
+            String session, String message, Context observationContext, io.opentelemetry.api.trace.Span inputRoot) {
         var serve = new ServeRequest();
         serve.setConversationId(session);
         serve.setMessages(List.of(Map.of("role", "user", "content", message)));
-        serve.setObservationContext(observationContext);
+        serve.setObservationContext(inputRoot == null ? observationContext : inputRoot);
         var boundary = factory.open(serve);
         serve.setInputTurnContext(boundary);
         String turn = InputTurnBoundaryFactory.currentTurnId(serve);
