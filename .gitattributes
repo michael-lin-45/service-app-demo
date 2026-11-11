@@ -105,3 +105,8 @@ docs/tests/observability/evidence/r37-e01-e03-integration-1102/** -text -diff
 docs/tests/observability/evidence/p05-frames-20261106/**/*.bin -text -diff
 docs/tests/observability/evidence/p05-frames-20261106/**/*.json -text -diff
 docs/tests/observability/evidence/p05-frames-20261106/**/*.log -text -diff
+
+# Preserve W1-02 original report bytes.
+docs/tests/observability/evidence/agent2-platform-1110/w1-d97-wire-r4-1111-02-index.json -text whitespace=cr-at-eol
+docs/tests/observability/evidence/jiuwen-m1-agent3-1111/d97-wire-r4-02-bank.json -text whitespace=cr-at-eol
+docs/tests/observability/evidence/jiuwen-m1-agent3-1111/d97-wire-r4-02-root-identity.json -text whitespace=cr-at-eol
