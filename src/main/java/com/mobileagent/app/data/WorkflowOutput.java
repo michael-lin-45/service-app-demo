@@ -3,6 +3,7 @@ package com.mobileagent.app.data;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Builder;
 import lombok.Data;
+import java.util.Map;
 
 import java.util.List;
 
@@ -15,6 +16,8 @@ import java.util.List;
  * SSE模式不使用此类，直接序列化StreamChunk
  */
 @Data
+@lombok.NoArgsConstructor
+@lombok.AllArgsConstructor
 @Builder
 public class WorkflowOutput {
 
@@ -55,6 +58,15 @@ public class WorkflowOutput {
     /** Domain-owned structured result; safe for the client funnel contract. */
     private String businessType;
     private String businessResultCode;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Map<String, Object> knowledgeEvidence;
+    public Map<String, Object> getKnowledgeEvidence() {
+        return status == WorkflowStatus.COMPLETED ? com.mobilebank.contract.KnowledgeEvidence.project(knowledgeEvidence) : null;
+    }
+    public WorkflowOutput withKnowledgeEvidence(Map<?, ?> value) {
+        this.knowledgeEvidence = status == WorkflowStatus.COMPLETED ? com.mobilebank.contract.KnowledgeEvidence.project(value) : null;
+        return this;
+    }
 
     public static WorkflowOutput completed(String intent, String content) {
         return WorkflowOutput.builder()

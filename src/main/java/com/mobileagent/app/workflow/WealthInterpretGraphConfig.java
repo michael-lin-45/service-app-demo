@@ -131,6 +131,7 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
     @Override
     protected void registerCustomKeys(Map<String, KeyStrategy> strategies) {
         strategies.put("wealthInterpret.productName", new ReplaceStrategy());
+        strategies.put("_knowledgeEvidence", new ReplaceStrategy());
     }
 
     @Bean("wealthInterpretGraph")
@@ -261,7 +262,8 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
         String productName = selected == null ? getStringValue(state, "wealthInterpret.productName") : selected.name();
         String locale = AppLocale.orDefault(getStringValue(state, "turn.locale"));
         RagKnowledgeResult knowledge = resolveKnowledge(state, productName);
-        ProductKnowledgeEvidence.from(productName, knowledge).record("spring");
+        ProductKnowledgeEvidence publicKnowledge = ProductKnowledgeEvidence.from(productName, knowledge);
+        publicKnowledge.record("spring");
         log.info("[WealthInterpretGraph.executeWealthInterpret] productName={}, businessOutcome={}, "
                         + "retrievalOutcome={}, evidenceSource={}, mode=STREAMING",
                 productName, knowledge.businessOutcome(), knowledge.retrievalOutcome(),
@@ -270,6 +272,17 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
         Map<String, Object> result = new HashMap<>();
         result.put("_outputType", "TEXT");
         result.put("_isFinal", true);
+        Map<String, Object> sourceFields = new java.util.LinkedHashMap<>();
+        sourceFields.put("retrievalOutcome", publicKnowledge.retrievalOutcome() == null ? null : publicKnowledge.retrievalOutcome().name());
+        sourceFields.put("businessOutcome", publicKnowledge.businessOutcome() == null ? null : publicKnowledge.businessOutcome().name());
+        sourceFields.put("knowledgeVersion", publicKnowledge.knowledgeVersion());
+        sourceFields.put("evidenceSource", publicKnowledge.evidenceSource());
+        sourceFields.put("references", publicKnowledge.references().stream().map(ref -> {
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("documentId", ref.documentId()); row.put("productCode", ref.productCode()); row.put("sourceVersion", ref.sourceVersion()); return row;
+        }).toList());
+        Map<String, Object> publicEvidence = com.mobilebank.contract.KnowledgeEvidence.project(sourceFields, com.mobileagent.app.mock.ProductCatalog.find(productName).map(com.mobileagent.app.mock.ProductCatalog.Product::code).orElse(null));
+        result.put("_knowledgeEvidence", publicEvidence == null ? Map.of() : publicEvidence);
 
         if (!knowledge.hasEvidence()) {
             result.putAll(noEvidenceNodeOutput(productName, locale));
@@ -293,6 +306,9 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
                 responseFlux = textFlux(card + "\n\n").concatWith(boundedSupplement(responseFlux, locale));
             }
 
+            String citation = com.mobilebank.contract.KnowledgeEvidence.footnote(publicEvidence, AppLocale.isEnglish(locale));
+            if (!citation.isBlank()) responseFlux = responseFlux.concatWith(textFlux("\n\n" + citation));
+
             // Map中的Flux值会被NodeExecutor.getEmbedFlux()自动检测
             // 每个ChatResponse → StreamingOutput(GRAPH_NODE_STREAMING) → StreamChunk.chunk()
             result.put("streaming_output", responseFlux);
@@ -305,6 +321,7 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
             // 这里必须同时投递流式单块：流式路径的 COMPLETE 块不带 content
             // （见 GraphExecutionEngine#buildStreamingTerminalChunk 注释），只写 _outputContent
             // 会让 SSE 客户端收到一条空回复。
+            result.put("_knowledgeEvidence", Map.of());
             result.put("streaming_output", textFlux(interpretResult.message()));
             result.put("_outputContent", interpretResult.message());
             result.put("_summaryContent", interpretResult.summary());

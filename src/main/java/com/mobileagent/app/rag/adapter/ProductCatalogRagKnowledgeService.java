@@ -46,6 +46,9 @@ public class ProductCatalogRagKnowledgeService implements RagKnowledgeService {
 
     /** 诊断键：本轮依据来自哪里。 */
     public static final String DIAG_EVIDENCE_SOURCE = "evidence_source";
+    public static final String DIAG_FALLBACK_DOCUMENT_ID = "fallback_document_id";
+    public static final String DIAG_FALLBACK_PRODUCT_CODE = "fallback_product_code";
+    public static final String DIAG_FALLBACK_SOURCE_VERSION = "fallback_source_version";
 
     /** 依据来自向量检索结果。 */
     public static final String EVIDENCE_SOURCE_RAG = "RAG_KNOWLEDGE_BASE";
@@ -144,8 +147,20 @@ public class ProductCatalogRagKnowledgeService implements RagKnowledgeService {
         diagnostics.put(DIAG_EVIDENCE_SOURCE, EVIDENCE_SOURCE_PRODUCT_CATALOG);
         diagnostics.put(DIAG_BUSINESS_OUTCOME, RagOutcome.FALLBACK_HIT.name());
         diagnostics.put(DIAG_TARGET_PRODUCT_CODE, target.code());
+        RagDocument fallbackDocument = documentSource.toDocument(target);
+        recordFallbackReference(diagnostics, fallbackDocument);
         return new RagKnowledgeResult(null, RagOutcome.FALLBACK_HIT, List.of(), 0, knowledgeVersion,
-                documentSource.toDocument(target).getContent(), diagnostics);
+                fallbackDocument.getContent(), diagnostics);
+    }
+
+    /** The same catalog document supplies both the evidence body and its reference metadata. */
+    private static void recordFallbackReference(Map<String, Object> diagnostics, RagDocument document) {
+        if (document == null || document.getMetadata() == null) return;
+        diagnostics.put(DIAG_FALLBACK_DOCUMENT_ID, document.getId());
+        diagnostics.put(DIAG_FALLBACK_PRODUCT_CODE,
+                document.getMetadata().get(ProductCatalogDocumentSource.METADATA_PRODUCT_CODE));
+        diagnostics.put(DIAG_FALLBACK_SOURCE_VERSION,
+                document.getMetadata().get(ProductCatalogDocumentSource.METADATA_SOURCE_VERSION));
     }
 
     // ==================== 判定 ====================
@@ -193,9 +208,11 @@ public class ProductCatalogRagKnowledgeService implements RagKnowledgeService {
             // EMPTY / ERROR → 受控回退：只用结构化目录事实。
             diagnostics.put(DIAG_EVIDENCE_SOURCE, EVIDENCE_SOURCE_PRODUCT_CATALOG);
             diagnostics.put(DIAG_BUSINESS_OUTCOME, RagOutcome.FALLBACK_HIT.name());
+            RagDocument fallbackDocument = documentSource.toDocument(target);
+            recordFallbackReference(diagnostics, fallbackDocument);
             return new RagKnowledgeResult(retrievalOutcome, RagOutcome.FALLBACK_HIT, List.of(),
                     retrieved.getCandidateCount(), knowledgeVersion,
-                    documentSource.toDocument(target).getContent(), diagnostics);
+                    fallbackDocument.getContent(), diagnostics);
         }
 
         RagDocument targetDoc = targetDocument(target, retrievedDocs);

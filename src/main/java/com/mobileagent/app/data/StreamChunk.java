@@ -6,6 +6,7 @@ import lombok.Builder;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 流式传输单元 — L0/L1/GES之间的唯一数据载体
@@ -19,7 +20,10 @@ import java.util.List;
  * - 流式Graph: 终结chunk不带content，完整文本从累积的CHUNK拼接
  * - 非流式Graph: 终结chunk带content，直接使用
  */
+@com.fasterxml.jackson.annotation.JsonIgnoreProperties(value = {"terminal", "streamingComplete"}, allowGetters = true)
 @Data
+@lombok.NoArgsConstructor
+@lombok.AllArgsConstructor
 @Builder(toBuilder = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class StreamChunk {
@@ -52,6 +56,13 @@ public class StreamChunk {
     /** Domain-owned business result used by the card-origin conversion funnel. */
     private String businessType;
     private String businessResultCode;
+    private Map<String, Object> knowledgeEvidence;
+    public Map<String, Object> getKnowledgeEvidence() {
+        return type == ChunkType.COMPLETE ? com.mobilebank.contract.KnowledgeEvidence.project(knowledgeEvidence) : null;
+    }
+    public StreamChunk withKnowledgeEvidence(Map<?, ?> value) {
+        return type == ChunkType.COMPLETE ? toBuilder().knowledgeEvidence(com.mobilebank.contract.KnowledgeEvidence.project(value)).build() : this;
+    }
 
     /** 候选意图 (DISAMBIGUATION时) */
     private List<String> candidateIntents;
@@ -164,7 +175,7 @@ public class StreamChunk {
     public WorkflowOutput toWorkflowOutput() {
         return switch (type) {
             case COMPLETE -> WorkflowOutput.completed(
-                    intent, content, summary, businessType, businessResultCode);
+                    intent, content, summary, businessType, businessResultCode).withKnowledgeEvidence(getKnowledgeEvidence());
             case INTERRUPTED -> WorkflowOutput.interrupted(intent, question);
             case DISAMBIGUATION -> WorkflowOutput.disambiguation(question, candidateIntents);
             case ERROR -> WorkflowOutput.error(errorMessage, outcomeReason);
@@ -178,7 +189,7 @@ public class StreamChunk {
     public static StreamChunk fromWorkflowOutput(WorkflowOutput output) {
         return switch (output.getStatus()) {
             case COMPLETED -> complete(output.getIntent(), output.getContent(), output.getSummary())
-                    .withBusinessResult(output.getBusinessType(), output.getBusinessResultCode());
+                    .withBusinessResult(output.getBusinessType(), output.getBusinessResultCode()).withKnowledgeEvidence(output.getKnowledgeEvidence());
             case INTERRUPTED -> interrupted(output.getIntent(), output.getQuestion());
             case DISAMBIGUATION -> disambiguation(output.getQuestion(), output.getCandidateIntents());
             case ERROR -> error(output.getErrorMessage()).withOutcome("error", output.getErrorCode());

@@ -23,12 +23,19 @@ final class GraphStreamingTerminal {
                 .intent(intent)
                 .content(content != null && !content.isBlank() ? content : null)
                 .summary(summary != null && !summary.isBlank() ? summary : null)
+                .knowledgeEvidence(knowledge(state, intent))
                 .build();
         if (businessType != null && !businessType.isBlank()
                 && businessResultCode != null && !businessResultCode.isBlank()) {
             return chunk.withBusinessResult(businessType, businessResultCode);
         }
         return chunk;
+    }
+
+    static java.util.Map<String, Object> knowledge(OverAllState state, String intent) {
+        if (state == null || !"WEALTH_INTERPRET".equals(intent)) return null;
+        Object value = state.value("_knowledgeEvidence").orElse(null);
+        return value instanceof java.util.Map<?, ?> map ? com.mobilebank.contract.KnowledgeEvidence.project(map) : null;
     }
 
     private static String text(OverAllState state, String key) {

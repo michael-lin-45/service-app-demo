@@ -583,10 +583,10 @@ public class GraphExecutionEngine {
             // D16: 传播 summaryContent 到 WorkflowOutput，供 AbstractDomainService 写 Memory
             if (summaryContent != null && !summaryContent.isEmpty()) {
                 return WorkflowOutput.completed(
-                        intent, content, summaryContent, businessType, businessResultCode);
+                        intent, content, summaryContent, businessType, businessResultCode).withKnowledgeEvidence(GraphStreamingTerminal.knowledge(currentState, intent));
             }
             return WorkflowOutput.completed(
-                    intent, content, null, businessType, businessResultCode);
+                    intent, content, null, businessType, businessResultCode).withKnowledgeEvidence(GraphStreamingTerminal.knowledge(currentState, intent));
 
         } catch (Exception e) {
             com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);

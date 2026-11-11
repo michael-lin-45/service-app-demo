@@ -29,8 +29,15 @@ public record ProductKnowledgeEvidence(String productName, RagOutcome retrievalO
                 references = List.of(new Reference(document.getId(), code, version));
             }
         } else if (result.businessOutcome() == RagOutcome.FALLBACK_HIT && product.isPresent()) {
-            String code = product.get().code();
-            references = List.of(new Reference("product:" + code, code, result.knowledgeVersion()));
+            var diagnostics = result.diagnostics();
+            if (diagnostics.get(ProductCatalogRagKnowledgeService.DIAG_FALLBACK_DOCUMENT_ID) instanceof String id
+                    && !id.isBlank()
+                    && diagnostics.get(ProductCatalogRagKnowledgeService.DIAG_FALLBACK_PRODUCT_CODE) instanceof String code
+                    && code.equals(product.get().code())
+                    && diagnostics.get(ProductCatalogRagKnowledgeService.DIAG_FALLBACK_SOURCE_VERSION) instanceof String version
+                    && !version.isBlank()) {
+                references = List.of(new Reference(id, code, version));
+            }
         }
         return new ProductKnowledgeEvidence(product.map(ProductCatalog.Product::name).orElse(productName),
                 result.retrievalOutcome(), result.businessOutcome(), result.knowledgeVersion(),

@@ -61,11 +61,14 @@ final class SharedProductKnowledgeClient {
         }
 
         Map<String, Object> receipt() {
-            return Map.of("retrievalOutcome", retrievalOutcome, "businessOutcome", businessOutcome,
-                    "knowledgeVersion", knowledgeVersion, "evidenceSource", evidenceSource,
-                    "references", references.stream().map(ref -> Map.of(
-                            "documentId", ref.documentId(), "productCode", ref.productCode(),
-                            "sourceVersion", ref.sourceVersion())).toList());
+            Map<String, Object> value = new java.util.LinkedHashMap<>();
+            value.put("retrievalOutcome", retrievalOutcome); value.put("businessOutcome", businessOutcome);
+            value.put("knowledgeVersion", knowledgeVersion); value.put("evidenceSource", evidenceSource);
+            value.put("references", references == null ? List.of() : references.stream().map(ref -> {
+                Map<String, Object> row = new java.util.LinkedHashMap<>();
+                row.put("documentId", ref.documentId()); row.put("productCode", ref.productCode()); row.put("sourceVersion", ref.sourceVersion()); return row;
+            }).toList());
+            return com.mobilebank.contract.KnowledgeEvidence.project(value, BankProductCatalog.find(productName).map(BankProductCatalog.Product::code).orElse(null));
         }
     }
 

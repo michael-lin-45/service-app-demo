@@ -302,11 +302,7 @@ public class WorkflowBankChatController {
                                     }
                                 }
                                 emit(emitter, wire.attach(chunk, eventSeq.incrementAndGet()));
-                                Map<String, Object> complete = event("COMPLETE", result.intent(), null, null, null);
-                                complete.put("streamingComplete", true);
-                                complete.put("terminal", true);
-                                complete.put("outcome", "completed");
-                                complete.put("businessType", result.businessType());
+                                Map<String, Object> complete = completeEvent(result);
                                 emit(emitter, wire.attach(complete, eventSeq.incrementAndGet()));
                                 emitter.send(SseEmitter.event().data("[DONE]"));
                                 emitter.complete();
@@ -397,7 +393,11 @@ public class WorkflowBankChatController {
     }
 
     private record Execution(String intent, String summary, String businessType, List<Map<String, Object>> cards,
-            String question, java.util.Optional<List<String>> readonlyRecommendations) {
+            String question, java.util.Optional<List<String>> readonlyRecommendations, Map<String, Object> knowledgeEvidence) {
+        private Execution(String intent, String summary, String businessType, List<Map<String, Object>> cards,
+                String question, java.util.Optional<List<String>> readonlyRecommendations) {
+            this(intent, summary, businessType, cards, question, readonlyRecommendations, null);
+        }
         private Execution(String intent, String summary, String businessType, List<Map<String, Object>> cards,
                 String question) {
             this(intent, summary, businessType, cards, question, java.util.Optional.empty());
@@ -531,7 +531,7 @@ public class WorkflowBankChatController {
                 result.runs().forEach(WorkflowBankChatController::requireAccountSuccess);
                 return new Execution("workflow_readonly", result.summary(), "readonly_workflows",
                         result.runs().stream().flatMap(run -> cardsFor(run).stream()).distinct().toList(), null,
-                        recommendationsFrom(result.runs()));
+                        recommendationsFrom(result.runs()), knowledgeFrom(result.runs()));
             } catch (WorkflowAgentHost.Failure failure) {
                 String code = failure.getMessage();
                 // 裁定 2：输入未被演示支持（负控）或模型侧不可用时给可读引导，不把异常/5xx 当兜底结果。
@@ -548,7 +548,26 @@ public class WorkflowBankChatController {
         }
         requireAccountSuccess(result);
         return new Execution(planId, render(result), businessType(planId), cardsFor(result), null,
-                recommendationsFrom(List.of(result)));
+                recommendationsFrom(List.of(result)), knowledgeFrom(List.of(result)));
+    }
+
+    private static Map<String, Object> completeEvent(Execution result) {
+        Map<String, Object> complete = event("COMPLETE", result.intent(), null, null, null);
+        complete.put("streamingComplete", true); complete.put("terminal", true);
+        complete.put("outcome", "completed"); complete.put("businessType", result.businessType());
+        Map<String, Object> knowledge = com.mobilebank.contract.KnowledgeEvidence.project(result.knowledgeEvidence());
+        if (knowledge != null) complete.put("knowledgeEvidence", knowledge);
+        return complete;
+    }
+
+    private static Map<String, Object> knowledgeFrom(List<WorkflowBankHandler.Result> runs) {
+        var products = runs.stream().filter(run -> BankWorkflowPlans.PRODUCT.equals(run.planId())).toList();
+        if (products.size() != 1 || products.get(0).output() == null || products.get(0).output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) return null;
+        Object value = products.get(0).output().getResult();
+        if (value instanceof Map<?, ?> end && end.get("result") instanceof Map<?, ?> envelope
+                && envelope.get("data") instanceof Map<?, ?> data && data.get("ragEvidence") instanceof Map<?, ?> evidence)
+            return com.mobilebank.contract.KnowledgeEvidence.project(evidence);
+        return null;
     }
 
     private java.util.Optional<List<String>> recommendationsFrom(List<WorkflowBankHandler.Result> runs) {

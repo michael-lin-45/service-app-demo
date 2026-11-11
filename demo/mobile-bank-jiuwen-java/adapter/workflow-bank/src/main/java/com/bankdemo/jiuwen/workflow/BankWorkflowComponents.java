@@ -207,15 +207,16 @@ final class BankWorkflowComponents extends WorkflowComponent {
         }
         String message = "暂无有依据的产品解读。请确认产品名称或产品代码。";
         if (knowledge.hasEvidence()) {
-            String references = knowledge.references().stream()
-                    .map(SharedProductKnowledgeClient.Reference::documentId).collect(java.util.stream.Collectors.joining("、"));
-            message = knowledge.evidenceText() + "\n\n参考资料：Demo 产品目录（"
-                    + knowledge.knowledgeVersion() + "，" + references + "）";
+            String citation = com.mobilebank.contract.KnowledgeEvidence.footnote(knowledge.receipt(), false);
+            message = knowledge.evidenceText() + (citation.isBlank() ? "" : "\n\n" + citation);
         }
-        return Map.of("errCode", 0, "data", Map.of(
-                "status", knowledge.hasEvidence() ? "COMPLETED" : "NO_DATA",
-                "product", knowledge.productName(), "sourceTool", "shared_product_knowledge",
-                "ragEvidence", knowledge.receipt(), "message", message));
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("status", knowledge.hasEvidence() ? "COMPLETED" : "NO_DATA");
+        data.put("product", knowledge.productName()); data.put("sourceTool", "shared_product_knowledge");
+        Map<String, Object> safeKnowledge = knowledge.receipt();
+        if (safeKnowledge != null) data.put("ragEvidence", safeKnowledge);
+        data.put("message", message);
+        return Map.of("errCode", 0, "data", data);
     }
 
     /**
