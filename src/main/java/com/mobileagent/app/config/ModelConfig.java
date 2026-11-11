@@ -376,7 +376,10 @@ public class ModelConfig {
             if (!rawSourceEnabled || rawSourceFactories == null) return capture;
             try {
                 var factory = rawSourceFactories.getIfUnique();
-                return factory == null ? capture : capture.withRawFactory(factory);
+                if (factory == null) return capture;
+                capture = capture.withRawFactory(factory);
+                var preparation = factory.preparation();
+                return preparation == null ? capture : capture.withRawPreparation(preparation);
             } catch (RuntimeException unavailableFactory) {
                 log.warn("[ModelConfig] RAW source unavailable; keeping ordinary model output");
                 return capture;

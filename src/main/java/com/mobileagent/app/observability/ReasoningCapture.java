@@ -41,6 +41,7 @@ public final class ReasoningCapture {
     private static final ThreadLocal<Sink> CURRENT = new ThreadLocal<>();
     private final ReasoningProfileRegistry registry;
     private final RawFactory rawFactory;
+    private final RawPreparation rawPreparation;
 
     public record RawInvocation(String traceId,String spanId,String invocationId) { }
     public record RawProfile(String id,String revision,String vendor,String protocol,URI endpoint,String model,String mode,String dialect) {
@@ -61,8 +62,14 @@ public final class ReasoningCapture {
         /** Must be bounded/nonblocking, use trusted invocation/profile, and consume at most one approved source claim. */
         RawLease claim(RawInvocation invocation,RawProfile profile);
     }
+    public interface RawPreparation {RawSetup begin(RawInvocation invocation,RawProfile profile);}
+    public interface RawSetup {
+        java.util.concurrent.CompletableFuture<Boolean> signal();java.time.Duration remaining();
+        void unavailable();void userCancelled();boolean isUserCancelled();void handoff(boolean leaseAccepted);
+    }
+    public ReasoningCapture withRawPreparation(RawPreparation preparation){if(rawFactory==null)throw new IllegalStateException("RAW factory required");return new ReasoningCapture(registry,rawFactory,java.util.Objects.requireNonNull(preparation));}
     /** Explicit private integration seam. Default construction never installs a RAW source. */
-    public ReasoningCapture withRawFactory(RawFactory factory){return new ReasoningCapture(registry,java.util.Objects.requireNonNull(factory));}
+    public ReasoningCapture withRawFactory(RawFactory factory){return new ReasoningCapture(registry,java.util.Objects.requireNonNull(factory),rawPreparation);}
 
 
     public ReasoningCapture() {
@@ -71,7 +78,10 @@ public final class ReasoningCapture {
 
     private ReasoningCapture(ReasoningProfileRegistry registry) { this(registry,null); }
     private ReasoningCapture(ReasoningProfileRegistry registry,RawFactory rawFactory) {
-        this.registry = registry;this.rawFactory=rawFactory;
+        this(registry,rawFactory,null);
+    }
+    private ReasoningCapture(ReasoningProfileRegistry registry,RawFactory rawFactory,RawPreparation preparation){
+        this.registry=registry;this.rawFactory=rawFactory;this.rawPreparation=preparation;
     }
 
     public static ReasoningCapture disabled() {
@@ -400,7 +410,10 @@ public final class ReasoningCapture {
         return (request, body, execution) -> {
             Sink sink=CURRENT.get();String model=registry==null||sink==null||sink.owner!=this?null:requestModel(body);
             Admission admission=accept(sink,request.getURI(),model,ReasoningProfileRegistry.Mode.SYNC);
-            RawLease lease=reserveRaw(sink,admission.binding());
+            RawAttempt attempt=reserveRawAttempt(sink,admission.binding());
+            RawSetup setup=prepareRaw(attempt);boolean ready=awaitBlocking(setup);if(setup!=null&&setup.isUserCancelled())throw new java.io.IOException("Model request cancelled");
+            RawLease lease=ready?findRaw(attempt):null;if(setup!=null)setup.handoff(lease!=null);
+            if(Thread.currentThread().isInterrupted()||(setup!=null&&setup.isUserCancelled())){rawCancelled(lease);throw new java.io.IOException("Model request cancelled");}
             ClientHttpResponse response;
             try{response=execution.execute(request,body);}catch(java.io.IOException|RuntimeException failure){rawFailed(lease);throw failure;}
             if(!admission.accepted())return response;
@@ -417,7 +430,12 @@ public final class ReasoningCapture {
         return (request,next)->Mono.deferContextual(context->{
             Sink sink=context.getOrDefault(CONTEXT_KEY,null);
             Admission admission=accept(sink,request.url(),sink==null?null:sink.requestedModel,ReasoningProfileRegistry.Mode.STREAM);
-            RawLease lease=reserveRaw(sink,admission.binding());
+            RawAttempt attempt=reserveRawAttempt(sink,admission.binding());RawSetup setup=prepareRaw(attempt);
+            return awaitReactive(setup).flatMap(ready->{
+                if(setup!=null&&setup.isUserCancelled())return Mono.empty();
+                RawLease lease=ready?findRaw(attempt):null;if(setup!=null)setup.handoff(lease!=null);
+                return Mono.defer(()->{
+                    if(setup!=null&&setup.isUserCancelled()){rawCancelled(lease);return Mono.empty();}
             Mono<ClientResponse> responseMono;
             try{responseMono=next.exchange(request);}catch(RuntimeException failure){rawFailed(lease);return Mono.error(failure);}
             if(!admission.accepted())return responseMono;
@@ -428,6 +446,8 @@ public final class ReasoningCapture {
                 if(!response.statusCode().is2xxSuccessful()){rawFailed(lease);return response;}
                 if(!admission.accepted())return response;
                 return rebuild(response,sink,lease==null?null:rawHop(sink,admission.binding(),lease));
+            });
+                });
             });
         });
     }
@@ -442,7 +462,8 @@ public final class ReasoningCapture {
         }catch(IllegalArgumentException ignored){ }
         sink.reject();return new Admission(false,null);
     }
-    private RawLease reserveRaw(Sink sink,ReasoningProfileRegistry.Binding binding){
+    private record RawAttempt(RawInvocation invocation,RawProfile profile){}
+    private RawAttempt reserveRawAttempt(Sink sink,ReasoningProfileRegistry.Binding binding){
         if(sink==null||sink.owner!=this)return null;
         RawInvocation invocation;RawTerminalControl previous=null;boolean repeated;
         synchronized(sink){
@@ -454,8 +475,23 @@ public final class ReasoningCapture {
         if(rawFactory==null||invocation==null||binding==null||binding.route().protocol()!=ReasoningProfileRegistry.Protocol.CHAT
                 ||binding.dialect().chatKind!=ReasoningFrameDecoder.Kind.RAW_REASONING)return null;
         var route=binding.route();
-        try{return rawFactory.claim(invocation,new RawProfile(binding.id(),binding.revision(),route.vendor().name(),route.protocol().name(),route.endpoint(),route.model(),route.mode().name(),binding.dialect().name()));}
-        catch(RuntimeException ignored){return null;}
+        return new RawAttempt(invocation,new RawProfile(binding.id(),binding.revision(),route.vendor().name(),route.protocol().name(),route.endpoint(),route.model(),route.mode().name(),binding.dialect().name()));
+    }
+    private RawLease findRaw(RawAttempt attempt){if(attempt==null)return null;try{return rawFactory.claim(attempt.invocation(),attempt.profile());}catch(RuntimeException ignored){return null;}}
+    private RawSetup prepareRaw(RawAttempt attempt){if(attempt==null||rawPreparation==null)return null;try{return rawPreparation.begin(attempt.invocation(),attempt.profile());}catch(RuntimeException ignored){return new RawSetup(){public java.util.concurrent.CompletableFuture<Boolean> signal(){return java.util.concurrent.CompletableFuture.completedFuture(false);}public java.time.Duration remaining(){return java.time.Duration.ZERO;}public void unavailable(){}public void userCancelled(){}public boolean isUserCancelled(){return false;}public void handoff(boolean accepted){}};}}
+    private static java.time.Duration safeRemaining(RawSetup setup){try{return setup.remaining();}catch(RuntimeException failure){try{setup.unavailable();}catch(RuntimeException ignored){}return java.time.Duration.ZERO;}}
+    private static boolean awaitBlocking(RawSetup setup)throws java.io.IOException{
+        if(setup==null)return true;java.time.Duration remaining=safeRemaining(setup);if(remaining.isZero()){setup.unavailable();return false;}
+        try{return Boolean.TRUE.equals(setup.signal().get(remaining.toNanos(),java.util.concurrent.TimeUnit.NANOSECONDS));}
+        catch(InterruptedException cancelled){setup.userCancelled();Thread.currentThread().interrupt();throw new java.io.IOException("Model request interrupted",cancelled);}
+        catch(java.util.concurrent.TimeoutException|java.util.concurrent.ExecutionException unavailable){setup.unavailable();return false;}
+        catch(RuntimeException unavailable){setup.unavailable();return false;}
+    }
+    private static Mono<Boolean> awaitReactive(RawSetup setup){
+        if(setup==null)return Mono.just(true);java.time.Duration remaining=safeRemaining(setup);if(remaining.isZero()){setup.unavailable();return Mono.just(false);}
+        return Mono.fromFuture(setup.signal(),true).timeout(remaining)
+                .onErrorResume(unavailable->{setup.unavailable();return Mono.just(false);})
+                .doOnCancel(setup::userCancelled);
     }
     private static SpringRawResponseHop rawHop(Sink sink,ReasoningProfileRegistry.Binding binding,RawLease lease){
         var hop=new SpringRawResponseHop(binding,lease,sink.rawSdkOwner);boolean stale;

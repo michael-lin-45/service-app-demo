@@ -28,6 +28,8 @@ public final class RawSourceProducerFactory implements ReasoningCapture.RawFacto
     private final GrantLookup lookup;
     private final Clock clock;
     public RawSourceProducerFactory(Clock clock,GrantLookup lookup){this.clock=Objects.requireNonNull(clock);this.lookup=Objects.requireNonNull(lookup);}
+    /** Optional setup is selected from the same lookup object; no independent preparer bean or default budget. */
+    public ReasoningCapture.RawPreparation preparation(){return lookup instanceof ReasoningCapture.RawPreparation p?p:null;}
     @Override public ReasoningCapture.RawLease claim(ReasoningCapture.RawInvocation invocation,ReasoningCapture.RawProfile profile){
         try{
             if(invocation==null||profile==null)return null;
