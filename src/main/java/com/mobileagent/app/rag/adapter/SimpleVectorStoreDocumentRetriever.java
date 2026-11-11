@@ -39,6 +39,72 @@ import java.util.function.Supplier;
  */
 @Slf4j
 public class SimpleVectorStoreDocumentRetriever implements DocumentRetriever {
+    private static final com.fasterxml.jackson.databind.ObjectMapper SOURCE_JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final java.util.concurrent.atomic.AtomicLong SOURCE_SEQUENCE = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Read-only evidence. Raw vector score remains nullable; post-conversion score is named separately. */
+    private void sourceEvidence(String stage, long invocation, String query, int topK,
+                                List<?> docs, String entityCode, boolean supplemented, String errorType) {
+        try {
+            var context = io.opentelemetry.api.trace.Span.current().getSpanContext();
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put("stage", stage);
+            evidence.put("pid", ProcessHandle.current().pid());
+            evidence.put("retrievalInvocation", invocation);
+            evidence.put("traceId", context.isValid() ? context.getTraceId() : null);
+            evidence.put("spanId", context.isValid() ? context.getSpanId() : null);
+            evidence.put("querySha256", java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(query.getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+            evidence.put("knowledgeVersion", collection);
+            evidence.put("requestedTopK", topK);
+            evidence.put("resolvedEntityCode", entityCode);
+            evidence.put("entitySupplemented", supplemented);
+            evidence.put("errorType", errorType);
+            List<Map<String, Object>> hits = new ArrayList<>();
+            if (docs != null) for (Object value : docs) {
+                if (value == null) continue;
+                String id; Map<String, Object> metadata; Double rawScore = null; Double businessScore = null;
+                if (value instanceof Document doc) {
+                    id = doc.getId(); metadata = doc.getMetadata(); rawScore = doc.getScore();
+                } else if (value instanceof RagDocument doc) {
+                    id = doc.getId(); metadata = doc.getMetadata(); businessScore = doc.getScore();
+                } else continue;
+                Map<String, Object> hit = new LinkedHashMap<>();
+                hit.put("rank", hits.size() + 1);
+                hit.put("documentId", id);
+                hit.put("productCode", metadata == null ? null : metadata.get(ProductCatalogDocumentSource.METADATA_PRODUCT_CODE));
+                hit.put("rawVectorScoreEvidence", sourceScoreEvidence(rawScore));
+                hit.put("businessScoreEvidence", sourceScoreEvidence(businessScore));
+                hit.put("matchType", MatchType.of(metadata).name());
+                hit.put("sourceVersion", metadata == null ? null : metadata.get(ProductCatalogDocumentSource.METADATA_SOURCE_VERSION));
+                hits.add(hit);
+            }
+            evidence.put("documents", docs == null ? null : hits);
+            log.info("rag.source.stage {}", SOURCE_JSON.writeValueAsString(evidence));
+        } catch (Exception unavailable) {
+            log.warn("rag.source.stage unavailable errorType={}", unavailable.getClass().getSimpleName());
+        }
+    }
+
+    /** Display-only precision plus a digest of the original nullable score. No original precision is exported.
+     * Existing content/PII filters remain authoritative; this method only receives technical Double values. */
+    private static Map<String, Object> sourceScoreEvidence(Double value) throws Exception {
+        Map<String, Object> score = new LinkedHashMap<>();
+        String kind = value == null ? "NULL" : Double.isNaN(value) ? "NAN"
+                : value == Double.POSITIVE_INFINITY ? "POSITIVE_INFINITY"
+                : value == Double.NEGATIVE_INFINITY ? "NEGATIVE_INFINITY" : "FINITE";
+        score.put("valueKind", kind);
+        score.put("displayScore", value != null && Double.isFinite(value)
+                ? java.math.BigDecimal.valueOf(value).setScale(4, java.math.RoundingMode.HALF_UP).doubleValue() : null);
+        score.put("displayPrecision", "DECIMAL_SCALE_4_HALF_UP");
+        score.put("canonicalEncoding", "JAVA_DOUBLE_TO_HEX_STRING_V1");
+        score.put("canonicalSha256Base64Url", value == null ? null : java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(
+                        ("JAVA_DOUBLE_TO_HEX_STRING_V1:" + Double.toHexString(value))
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        score.put("originalValueExported", false);
+        return score;
+    }
 
     /** 调用方未指定 topK 时的兜底候选数（与 {@code rag.candidate-k} 默认值一致）。 */
     private static final int DEFAULT_CANDIDATE_K = 8;
@@ -110,11 +176,23 @@ public class SimpleVectorStoreDocumentRetriever implements DocumentRetriever {
         }
 
         int candidateK = (topK > 0) ? topK : DEFAULT_CANDIDATE_K;
-        List<RagDocument> candidates = new ArrayList<>(vectorSearch(query, candidateK));
+        long sourceInvocation = SOURCE_SEQUENCE.incrementAndGet();
+        sourceEvidence("VECTOR_INPUT", sourceInvocation, query, candidateK, null, null, false, null);
+        List<RagDocument> candidates;
+        try {
+            candidates = new ArrayList<>(vectorSearch(query, candidateK, sourceInvocation));
+        } catch (RuntimeException failure) {
+            sourceEvidence("VECTOR_ERROR", sourceInvocation, query, candidateK, null, null, false,
+                    failure.getClass().getSimpleName());
+            throw failure;
+        }
+        boolean sourceEntityAdded = false;
+        String sourceEntityCode = null;
 
         Optional<ProductCatalog.Product> entity = ProductCatalog.find(query);
         if (entity.isPresent()) {
             ProductCatalog.Product product = entity.get();
+            sourceEntityCode = product.code();
             MatchType entityMatch = classifyEntityMatch(query, product);
 
             boolean alreadyPresent = false;
@@ -126,6 +204,7 @@ public class SimpleVectorStoreDocumentRetriever implements DocumentRetriever {
             }
             if (!alreadyPresent) {
                 candidates.add(withMatchType(documentSource.toDocument(product), entityMatch));
+                sourceEntityAdded = true;
                 log.debug("[SimpleVectorStoreDocumentRetriever] backfilled catalog entity: code={}, matchType={}",
                         product.code(), entityMatch);
             }
@@ -143,6 +222,9 @@ public class SimpleVectorStoreDocumentRetriever implements DocumentRetriever {
             }
         }
 
+        sourceEvidence("POST_ENTITY_AUGMENTATION", sourceInvocation, query, candidateK, candidates,
+                sourceEntityCode, sourceEntityAdded, null);
+
         if (log.isDebugEnabled()) {
             // 检索可复核性：候选、向量分、匹配方式逐条留痕（不含正文，避免把知识库内容写进日志）。
             List<String> trace = candidates.stream()
@@ -157,7 +239,7 @@ public class SimpleVectorStoreDocumentRetriever implements DocumentRetriever {
 
     // ==================== 向量召回 ====================
 
-    private List<RagDocument> vectorSearch(String query, int candidateK) {
+    private List<RagDocument> vectorSearch(String query, int candidateK, long sourceInvocation) {
         VectorStore store = storeSupplier.get();
         if (store == null) {
             // 索引未就绪（INITIALIZING/DEGRADED）时显式失败，而不是"安静地返回空候选"：
@@ -168,6 +250,7 @@ public class SimpleVectorStoreDocumentRetriever implements DocumentRetriever {
         }
         List<Document> raw = store.similaritySearch(
                 SearchRequest.builder().query(query).topK(candidateK).build());
+        sourceEvidence("VECTOR_OUTPUT", sourceInvocation, query, candidateK, raw, null, false, null);
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
