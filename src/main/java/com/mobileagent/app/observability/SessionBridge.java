@@ -132,6 +132,21 @@ public class SessionBridge {
         }
     }
 
+    /** Freeze only keys already accepted by this request; never allocate an SSE-only id. */
+    public BankTurnIdentity freezeAcceptedTurn(String sessionId, String acceptedTurnId,
+            String eventTraceId, String actualRootTraceId) {
+        return BankTurnIdentity.freezeAccepted(sessionId, acceptedTurnId, eventTraceId, actualRootTraceId);
+    }
+
+    /** Original finally still creates/publishes the event; these keys are not a delivery receipt. */
+    public void reportFrozenSession(BankTurnIdentity identity, String userInput, String aiResponse,
+            String intent, String agentPath, double confidence, long durationMs, Integer tokens,
+            String status, boolean reRouted, String originalQuery, String userId, String attemptId) {
+        reportSession(identity.sessionId(), userInput, aiResponse, intent, agentPath, confidence,
+                durationMs, tokens, identity.traceId(), status, reRouted, originalQuery, userId,
+                identity.turnId(), attemptId);
+    }
+
     private String storePayload(
             String sessionId,
             String turnId,

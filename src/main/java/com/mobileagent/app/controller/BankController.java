@@ -198,6 +198,7 @@ public class BankController {
             String sessionId, String userInput, String userId, String turnId,
             String attemptId, String requestTraceId) {
         String attemptTraceId = requestTraceId.isBlank() ? getCurrentTraceId() : requestTraceId;
+        final var wireIdentity = sessionBridge.freezeAcceptedTurn(sessionId, turnId, attemptTraceId, getCurrentTraceId());
         long pipelineStartMs = System.currentTimeMillis();
         Set<String> excludedDomains = new HashSet<>();
         AtomicInteger rerouteCount = new AtomicInteger(0);
@@ -239,6 +240,7 @@ public class BankController {
                     return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.chat.unavailable", locale))
                             .withOutcome("error", "UPSTREAM_ERROR"));
                 })
+                .map(chunk -> chunk.withBankTurnIdentity(wireIdentity))
                 .doOnNext(accumulator::onChunk)
                 .doOnNext(chunk -> {
                     if (chunk.isTerminal() && chunk.getOutcome() != null) {
@@ -273,8 +275,8 @@ public class BankController {
                             && reply != null && !reply.contains(terminalQuestion)) {
                         reply = reply.isBlank() ? terminalQuestion : reply + "\n\n" + terminalQuestion;
                     }
-                    sessionBridge.reportSession(
-                            sessionId,
+                    sessionBridge.reportFrozenSession(
+                            wireIdentity,
                             userInput,
                             reply,
                             intent,
@@ -282,12 +284,10 @@ public class BankController {
                             0.0,
                             System.currentTimeMillis() - pipelineStartMs,
                             0,
-                            attemptTraceId,
                             reportStatus,
                             rerouteCount.get() > 0,
                             userInput,
                             userId,
-                            turnId,
                             attemptId);
                     if (signal == reactor.core.publisher.SignalType.CANCEL) {
                         observabilityMetrics.recordSessionAbandoned();

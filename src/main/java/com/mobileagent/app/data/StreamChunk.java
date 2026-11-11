@@ -77,6 +77,25 @@ public class StreamChunk {
     @JsonIgnore
     private String summary;
 
+    @com.fasterxml.jackson.annotation.JsonProperty("session_id")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String serverSessionId;
+    @com.fasterxml.jackson.annotation.JsonProperty("turn_id")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String serverTurnId;
+    @com.fasterxml.jackson.annotation.JsonProperty("trace_id")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String serverTraceId;
+
+    public StreamChunk withWireIdentity(String session, String turn, String trace) {
+        return toBuilder().serverSessionId(session).serverTurnId(turn).serverTraceId(trace).build();
+    }
+    public StreamChunk withBankTurnIdentity(com.mobileagent.app.observability.BankTurnIdentity identity) {
+        boolean visible = type != null && type != ChunkType.THINK && type != ChunkType.REROUTE;
+        if (!visible || identity == null || !identity.hasAcceptedKeys()) return withWireIdentity(null, null, null);
+        return withWireIdentity(identity.sessionId(), identity.turnId(), identity.wireTraceId());
+    }
+
     // ==================== 工厂方法 ====================
 
     /** 流式文本增量 — content承载增量文本 */
@@ -173,7 +192,7 @@ public class StreamChunk {
 
     /** 转换为WorkflowOutput — 仅用于Accept: application/json场景 */
     public WorkflowOutput toWorkflowOutput() {
-        return switch (type) {
+        WorkflowOutput converted = switch (type) {
             case COMPLETE -> WorkflowOutput.completed(
                     intent, content, summary, businessType, businessResultCode).withKnowledgeEvidence(getKnowledgeEvidence());
             case INTERRUPTED -> WorkflowOutput.interrupted(intent, question);
@@ -183,11 +202,12 @@ public class StreamChunk {
             case CHUNK -> WorkflowOutput.completed(intent, content);
             case THINK -> WorkflowOutput.completed(intent, content);
         };
+        return converted.withWireIdentity(serverSessionId, serverTurnId, serverTraceId);
     }
 
     /** 从WorkflowOutput转换 — 非流式路径GES内部使用 */
     public static StreamChunk fromWorkflowOutput(WorkflowOutput output) {
-        return switch (output.getStatus()) {
+        StreamChunk converted = switch (output.getStatus()) {
             case COMPLETED -> complete(output.getIntent(), output.getContent(), output.getSummary())
                     .withBusinessResult(output.getBusinessType(), output.getBusinessResultCode()).withKnowledgeEvidence(output.getKnowledgeEvidence());
             case INTERRUPTED -> interrupted(output.getIntent(), output.getQuestion());
@@ -195,5 +215,6 @@ public class StreamChunk {
             case ERROR -> error(output.getErrorMessage()).withOutcome("error", output.getErrorCode());
             case REROUTE -> reroute(output.getRerouteIntent(), output.getRerouteHint());
         };
+        return converted.withWireIdentity(output.getServerSessionId(), output.getServerTurnId(), output.getServerTraceId());
     }
 }

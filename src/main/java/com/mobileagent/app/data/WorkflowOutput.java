@@ -68,6 +68,23 @@ public class WorkflowOutput {
         return this;
     }
 
+    @com.fasterxml.jackson.annotation.JsonProperty("session_id")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String serverSessionId;
+    @com.fasterxml.jackson.annotation.JsonProperty("turn_id")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String serverTurnId;
+    @com.fasterxml.jackson.annotation.JsonProperty("trace_id")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String serverTraceId;
+
+    public WorkflowOutput withWireIdentity(String session, String turn, String trace) {
+        this.serverSessionId = session;
+        this.serverTurnId = turn;
+        this.serverTraceId = trace;
+        return this;
+    }
+
     public static WorkflowOutput completed(String intent, String content) {
         return WorkflowOutput.builder()
                 .status(WorkflowStatus.COMPLETED)
