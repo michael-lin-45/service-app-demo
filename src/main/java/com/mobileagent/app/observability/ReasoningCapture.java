@@ -40,13 +40,38 @@ public final class ReasoningCapture {
             System.getenv("OBS_REASONING_FRAGMENT_EVIDENCE_ENABLED"));
     private static final ThreadLocal<Sink> CURRENT = new ThreadLocal<>();
     private final ReasoningProfileRegistry registry;
+    private final RawFactory rawFactory;
+
+    public record RawInvocation(String traceId,String spanId,String invocationId) { }
+    public record RawProfile(String id,String revision,String vendor,String protocol,URI endpoint,String model,String mode,String dialect) {
+        @Override public String toString(){return "RawProfile[id="+id+", revision="+revision+", mode="+mode+"]";}
+    }
+    public enum RawEndProof { PROVIDER_HTTP_BODY_COMPLETE, PROVIDER_PROTOCOL_WITH_SDK_COMPLETE }
+    public interface RawLease {
+        boolean text(String text);
+        void complete();
+        default void complete(RawEndProof proof){complete();}
+        void failed();
+        void cancelled();
+    }
+    interface RawTerminalControl {
+        void sdkTerminalConsumed();void sdkSucceeded();void sdkFailed();void sdkCancelled();
+    }
+    public interface RawFactory {
+        /** Must be bounded/nonblocking, use trusted invocation/profile, and consume at most one approved source claim. */
+        RawLease claim(RawInvocation invocation,RawProfile profile);
+    }
+    /** Explicit private integration seam. Default construction never installs a RAW source. */
+    public ReasoningCapture withRawFactory(RawFactory factory){return new ReasoningCapture(registry,java.util.Objects.requireNonNull(factory));}
+
 
     public ReasoningCapture() {
         this(null);
     }
 
-    private ReasoningCapture(ReasoningProfileRegistry registry) {
-        this.registry = registry;
+    private ReasoningCapture(ReasoningProfileRegistry registry) { this(registry,null); }
+    private ReasoningCapture(ReasoningProfileRegistry registry,RawFactory rawFactory) {
+        this.registry = registry;this.rawFactory=rawFactory;
     }
 
     public static ReasoningCapture disabled() {
@@ -120,6 +145,21 @@ public final class ReasoningCapture {
         private String requestedModel;
         private String expectedResponseModel;
         private boolean rejected;
+        private RawInvocation rawInvocation;
+        private boolean rawAttemptSeen,rawRetrySeen,rawSdkOwner;
+        private RawTerminalControl rawOutcome;
+        synchronized void bindRawSdkInvocation(io.opentelemetry.api.trace.SpanContext span){bindRawInvocation(span);rawSdkOwner=rawInvocation!=null;}
+        private RawTerminalControl outcome(){synchronized(this){return rawOutcome;}}
+        void rawSdkSucceeded(){var c=outcome();if(c!=null)c.sdkSucceeded();}
+        void rawSdkFailed(){var c=outcome();if(c!=null)c.sdkFailed();}
+        void rawSdkCancelled(){var c=outcome();if(c!=null)c.sdkCancelled();}
+        void rawSdkTerminalConsumed(){var c=outcome();if(c!=null)c.sdkTerminalConsumed();}
+
+        synchronized void bindRawInvocation(io.opentelemetry.api.trace.SpanContext span) {
+            if(rawAttemptSeen||rawInvocation!=null||span==null||!span.isValid())return;
+            rawInvocation=new RawInvocation(span.getTraceId(),span.getSpanId(),span.getTraceId()+span.getSpanId());
+        }
+
 
         public Sink(Provider provider, boolean streaming, boolean summarize) {
             this(provider, streaming, summarize, null);
@@ -358,44 +398,75 @@ public final class ReasoningCapture {
     /** RestClient 旁路嗅探：正文按字节流原样转发，仅旁路累计推理字段元数据。 */
     public ClientHttpRequestInterceptor restClientInterceptor() {
         return (request, body, execution) -> {
-            Sink sink = CURRENT.get();
-            if (!accept(sink, request.getURI(), registry == null || sink == null || sink.owner != this ? null : requestModel(body),
-                    ReasoningProfileRegistry.Mode.SYNC)) {
-                return execution.execute(request, body);
-            }
-            ClientHttpResponse response = execution.execute(request, body);
-            return response.getStatusCode().is2xxSuccessful() ? new CapturingResponse(response, sink) : response;
+            Sink sink=CURRENT.get();String model=registry==null||sink==null||sink.owner!=this?null:requestModel(body);
+            Admission admission=accept(sink,request.getURI(),model,ReasoningProfileRegistry.Mode.SYNC);
+            RawLease lease=reserveRaw(sink,admission.binding());
+            ClientHttpResponse response;
+            try{response=execution.execute(request,body);}catch(java.io.IOException|RuntimeException failure){rawFailed(lease);throw failure;}
+            if(!admission.accepted())return response;
+            boolean success;
+            try{success=response.getStatusCode().is2xxSuccessful();}catch(java.io.IOException|RuntimeException failure){rawFailed(lease);throw failure;}
+            if(!success){rawFailed(lease);return response;}
+            SpringRawResponseHop hop=lease==null?null:rawHop(sink,admission.binding(),lease);
+            return new CapturingResponse(response,sink,hop);
         };
     }
 
-    /** WebClient 旁路嗅探：从 Reactor Context 取 Sink；未绑定则完全透传。 */
+    /** Per-subscription/per-actual-response RAW decoder; the shared metadata Sink never owns its parser. */
     public ExchangeFilterFunction webClientFilter() {
-        return (request, next) -> Mono.deferContextual(contextView -> {
-            Sink sink = contextView.getOrDefault(CONTEXT_KEY, null);
-            if (!accept(sink, request.url(), sink == null ? null : sink.requestedModel,
-                    ReasoningProfileRegistry.Mode.STREAM)) {
-                return next.exchange(request);
-            }
-            return next.exchange(request).map(response -> response.statusCode().is2xxSuccessful()
-                    ? rebuild(response, sink) : response);
+        return (request,next)->Mono.deferContextual(context->{
+            Sink sink=context.getOrDefault(CONTEXT_KEY,null);
+            Admission admission=accept(sink,request.url(),sink==null?null:sink.requestedModel,ReasoningProfileRegistry.Mode.STREAM);
+            RawLease lease=reserveRaw(sink,admission.binding());
+            Mono<ClientResponse> responseMono;
+            try{responseMono=next.exchange(request);}catch(RuntimeException failure){rawFailed(lease);return Mono.error(failure);}
+            if(!admission.accepted())return responseMono;
+            var delivered=new java.util.concurrent.atomic.AtomicBoolean();
+            return responseMono.doOnNext(response->delivered.set(true))
+                    .doOnError(error->{if(!delivered.get())rawFailed(lease);})
+                    .doOnCancel(()->{if(!delivered.get())rawCancelled(lease);}).map(response->{
+                if(!response.statusCode().is2xxSuccessful()){rawFailed(lease);return response;}
+                if(!admission.accepted())return response;
+                return rebuild(response,sink,lease==null?null:rawHop(sink,admission.binding(),lease));
+            });
         });
     }
-
-    private boolean accept(Sink sink, URI endpoint, String model, ReasoningProfileRegistry.Mode mode) {
-        if (sink == null || (sink.owner != null && sink.owner.registry != null && sink.owner != this)) return false;
-        if (registry == null) return true;
-        if (sink.owner != this) return false;
-        try {
-            if (registry.select(route(endpoint, model, mode)).state() == ReasoningProfileRegistry.State.BOUND) {
-                sink.expectModel(model);
-                return true;
-            }
-        } catch (IllegalArgumentException invalidIdentity) {
-            // The HTTP request still follows the original business path.
-        }
-        sink.reject();
-        return false;
+    private record Admission(boolean accepted,ReasoningProfileRegistry.Binding binding){ }
+    private Admission accept(Sink sink,URI endpoint,String model,ReasoningProfileRegistry.Mode mode){
+        if(sink==null||(sink.owner!=null&&sink.owner.registry!=null&&sink.owner!=this))return new Admission(false,null);
+        if(registry==null)return new Admission(true,null);
+        if(sink.owner!=this)return new Admission(false,null);
+        try{
+            var selected=registry.select(route(endpoint,model,mode));
+            if(selected.state()==ReasoningProfileRegistry.State.BOUND){sink.expectModel(model);return new Admission(true,selected.binding().orElseThrow());}
+        }catch(IllegalArgumentException ignored){ }
+        sink.reject();return new Admission(false,null);
     }
+    private RawLease reserveRaw(Sink sink,ReasoningProfileRegistry.Binding binding){
+        if(sink==null||sink.owner!=this)return null;
+        RawInvocation invocation;RawTerminalControl previous=null;boolean repeated;
+        synchronized(sink){
+            repeated=sink.rawAttemptSeen;
+            if(repeated){sink.rawRetrySeen=true;previous=sink.rawOutcome;sink.rawOutcome=null;invocation=null;}
+            else{sink.rawAttemptSeen=true;invocation=sink.rawInvocation;}
+        }
+        if(repeated){if(previous!=null)previous.sdkCancelled();return null;}
+        if(rawFactory==null||invocation==null||binding==null||binding.route().protocol()!=ReasoningProfileRegistry.Protocol.CHAT
+                ||binding.dialect().chatKind!=ReasoningFrameDecoder.Kind.RAW_REASONING)return null;
+        var route=binding.route();
+        try{return rawFactory.claim(invocation,new RawProfile(binding.id(),binding.revision(),route.vendor().name(),route.protocol().name(),route.endpoint(),route.model(),route.mode().name(),binding.dialect().name()));}
+        catch(RuntimeException ignored){return null;}
+    }
+    private static SpringRawResponseHop rawHop(Sink sink,ReasoningProfileRegistry.Binding binding,RawLease lease){
+        var hop=new SpringRawResponseHop(binding,lease,sink.rawSdkOwner);boolean stale;
+        synchronized(sink){stale=sink.rawRetrySeen;if(!stale)sink.rawOutcome=hop;}
+        if(stale)hop.sdkCancelled();return hop;
+    }
+    static void sdkTerminalConsumed(reactor.util.context.ContextView context){
+        Sink sink=context.getOrDefault(CONTEXT_KEY,null);if(sink!=null)sink.rawSdkTerminalConsumed();
+    }
+    private static void rawFailed(RawLease lease){if(lease!=null)try{lease.failed();}catch(RuntimeException ignored){}}
+    private static void rawCancelled(RawLease lease){if(lease!=null)try{lease.cancelled();}catch(RuntimeException ignored){}}
 
     private static String requestModel(byte[] body) {
         try {
@@ -411,17 +482,20 @@ public final class ReasoningCapture {
         return sink == null ? context : context.put(CONTEXT_KEY, sink);
     }
 
-    private static ClientResponse rebuild(ClientResponse response, Sink sink) {
-        return response.mutate().body(body -> body.doOnNext(buffer -> sniff(buffer, sink))).build();
+    private static ClientResponse rebuild(ClientResponse response,Sink sink,SpringRawResponseHop hop) {
+        return response.mutate().body(body->body.doOnNext(buffer->sniff(buffer,sink,hop))
+                .doOnComplete(()->{if(hop!=null)hop.bodyComplete();})
+                .doOnError(error->{if(hop!=null)hop.failed();})
+                .doOnCancel(()->{if(hop!=null)hop.bodyCancelled();})).build();
     }
 
-    private static void sniff(DataBuffer buffer, Sink sink) {
+    private static void sniff(DataBuffer buffer,Sink sink,SpringRawResponseHop hop) {
         try (var views = buffer.readableByteBuffers()) {
             while (views.hasNext()) {
                 ByteBuffer view = views.next().asReadOnlyBuffer();
                 byte[] copy = new byte[view.remaining()];
                 view.get(copy);
-                sink.feed(copy);
+                try{sink.feed(copy);if(hop!=null)hop.feed(copy,0,copy.length);}finally{Arrays.fill(copy,(byte)0);}
             }
         }
     }
@@ -430,11 +504,12 @@ public final class ReasoningCapture {
     private static final class CapturingResponse implements ClientHttpResponse {
         private final ClientHttpResponse delegate;
         private final Sink sink;
+        private final SpringRawResponseHop hop;
         private volatile InputStream body;
 
-        private CapturingResponse(ClientHttpResponse delegate, Sink sink) {
+        private CapturingResponse(ClientHttpResponse delegate,Sink sink,SpringRawResponseHop hop) {
             this.delegate = delegate;
-            this.sink = sink;
+            this.sink = sink;this.hop=hop;
         }
 
         @Override
@@ -449,7 +524,7 @@ public final class ReasoningCapture {
 
         @Override
         public void close() {
-            delegate.close();
+            if(hop!=null)hop.bodyClosed();delegate.close();
         }
 
         @Override
@@ -458,7 +533,7 @@ public final class ReasoningCapture {
             if (stream == null) {
                 synchronized (this) {
                     if (body == null) {
-                        body = new SniffingStream(delegate.getBody(), sink);
+                        try{body=new SniffingStream(delegate.getBody(),sink,hop);}catch(java.io.IOException|RuntimeException failure){if(hop!=null)hop.failed();throw failure;}
                     }
                     stream = body;
                 }
@@ -476,30 +551,24 @@ public final class ReasoningCapture {
     private static final class SniffingStream extends FilterInputStream {
         private final Sink sink;
 
-        private SniffingStream(InputStream delegate, Sink sink) {
+        private final SpringRawResponseHop hop;
+        private SniffingStream(InputStream delegate,Sink sink,SpringRawResponseHop hop) {
             super(delegate);
-            this.sink = sink;
+            this.sink = sink;this.hop=hop;
         }
 
-        @Override
-        public int read() throws java.io.IOException {
-            int b = super.read();
-            if (b >= 0) {
-                sink.feed(new byte[]{(byte) b});
-            }
-            return b;
+        @Override public int read() throws java.io.IOException {
+            int value;try{value=super.read();}catch(java.io.IOException|RuntimeException failure){if(hop!=null)hop.failed();throw failure;}
+            if(value>=0){byte[] one={(byte)value};try{sink.feed(one);if(hop!=null)hop.feed(one,0,1);}finally{Arrays.fill(one,(byte)0);}}
+            else if(hop!=null)hop.bodyComplete();return value;
         }
+        @Override public int read(byte[] bytes,int offset,int length)throws java.io.IOException {
+            int count;try{count=super.read(bytes,offset,length);}catch(java.io.IOException|RuntimeException failure){if(hop!=null)hop.failed();throw failure;}
+            if(count>0){byte[] copy=Arrays.copyOfRange(bytes,offset,offset+count);try{sink.feed(copy);if(hop!=null)hop.feed(copy,0,copy.length);}finally{Arrays.fill(copy,(byte)0);}}
+            else if(count<0&&hop!=null)hop.bodyComplete();return count;
+        }
+        @Override public void close()throws java.io.IOException{if(hop!=null)hop.bodyClosed();super.close();}
 
-        @Override
-        public int read(byte[] buffer, int offset, int length) throws java.io.IOException {
-            int read = super.read(buffer, offset, length);
-            if (read > 0) {
-                byte[] copy = new byte[read];
-                System.arraycopy(buffer, offset, copy, 0, read);
-                sink.feed(copy);
-            }
-            return read;
-        }
     }
 
     /** 仅用于单测：直接对文本做一次嗅探，不经过 HTTP。 */

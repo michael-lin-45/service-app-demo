@@ -228,6 +228,7 @@ public class ObsChatModel implements ChatModel {
         }
         Scope scope = openScope(span, rc);
         ReasoningCapture.Sink sink = beginReasoningCapture();
+        if(sink!=null&&span!=null)sink.bindRawSdkInvocation(span.getSpanContext());
         boolean ended = false;
         try {
             // v1.3 D1：治理通道——开启时把完整 prompt 原文（系统提示词/上下文/用户输入）写入 span
@@ -287,8 +288,10 @@ public class ObsChatModel implements ChatModel {
                 recordEstimatedMetrics(0, estimatedOutputTokens, ttftMs, ttftMs, tpotMs, agentLevel, agentName, intent);
             }
 
+            if(sink!=null)sink.rawSdkSucceeded();
             return response;
         } catch (Exception e) {
+            if(sink!=null)sink.rawSdkFailed();
             recordError(e, failureRecorded);
             if (span != null) {
                 setSpanAttribute(span, "error.type", e.getClass().getSimpleName());
@@ -370,6 +373,7 @@ public class ObsChatModel implements ChatModel {
                 ? reasoningCapture.streamingSink(requestedModel == null || requestedModel.isBlank() ? modelName : requestedModel,
                         !summaryImplementationRef.isEmpty())
                 : null;
+        if(sink!=null&&span!=null)sink.bindRawSdkInvocation(span.getSpanContext());
 
         Flux<ChatResponse> responseFlux;
         try {
@@ -442,6 +446,7 @@ public class ObsChatModel implements ChatModel {
                 }
             })
             .doOnComplete(() -> {
+                if(sink!=null)sink.rawSdkSucceeded();
                 long totalNs = System.nanoTime() - start;
                 ReasoningCapture.Snapshot reasoning = sink == null ? null : sink.snapshot();
                 long ttftMs = ttftNs.get() > 0
@@ -492,6 +497,7 @@ public class ObsChatModel implements ChatModel {
                 }
             })
             .doOnError(e -> {
+                if(sink!=null)sink.rawSdkFailed();
                 recordError(e, failureRecorded);
                 if (span != null) {
                     setSpanAttribute(span, "error.type", e.getClass().getSimpleName());
@@ -501,6 +507,7 @@ public class ObsChatModel implements ChatModel {
                 }
             })
             .doOnCancel(() -> {
+                if(sink!=null)sink.rawSdkCancelled();
                 // SSE 客户端提前断开时会触发 cancel 而非 complete/error；
                 // 若不结束 span 会造成 span 悬挂(永不上报/永不结束)。此处兜底结束。
                 if (span != null) {

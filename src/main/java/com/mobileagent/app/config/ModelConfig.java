@@ -92,6 +92,14 @@ public class ModelConfig {
 
     private final ReasoningCapture reasoningCapture = new ReasoningCapture();
 
+    /** Bank-side switch only; a separately approved live grant and platform RAW window are still mandatory. */
+    @Value("${observability.reasoning.raw-source.enabled:false}")
+    private boolean rawSourceEnabled;
+
+    @Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<com.mobileagent.app.observability.RawSourceProducerFactory> rawSourceFactories;
+
+
     /** Spring AI auto-configured retry policy derived from spring.ai.retry.*. */
     @Autowired
     private RetryTemplate retryTemplate;
@@ -363,8 +371,16 @@ public class ModelConfig {
         if (reasoningProfileId.isBlank() && reasoningProfileRevision.isBlank()
                 && reasoningProfileEndpoint.isBlank() && reasoningProfileModel.isBlank()) return reasoningCapture;
         try {
-            return ReasoningCapture.boundSenseNovaChat(reasoningProfileId, reasoningProfileRevision,
+            ReasoningCapture capture = ReasoningCapture.boundSenseNovaChat(reasoningProfileId, reasoningProfileRevision,
                     reasoningProfileEndpoint, reasoningProfileModel);
+            if (!rawSourceEnabled || rawSourceFactories == null) return capture;
+            try {
+                var factory = rawSourceFactories.getIfUnique();
+                return factory == null ? capture : capture.withRawFactory(factory);
+            } catch (RuntimeException unavailableFactory) {
+                log.warn("[ModelConfig] RAW source unavailable; keeping ordinary model output");
+                return capture;
+            }
         } catch (IllegalArgumentException invalidProfile) {
             log.warn("[ModelConfig] recommendation reasoning capture disabled: invalid fixed profile");
             return ReasoningCapture.disabled();

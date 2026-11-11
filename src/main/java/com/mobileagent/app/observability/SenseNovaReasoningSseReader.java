@@ -30,7 +30,7 @@ public final class SenseNovaReasoningSseReader extends ServerSentEventHttpMessag
     public Flux<Object> read(ResolvableType type, ReactiveHttpInputMessage message, Map<String, Object> hints) {
         return super.read(type, message, hints)
                 .transformDeferredContextual((data, context) -> context.hasKey(ReasoningCapture.CONTEXT_KEY)
-                        ? data.map(event -> alias((String) event)) : data);
+                        ? data.map(event -> {String value=(String)event;if("[DONE]".equals(value.trim()))ReasoningCapture.sdkTerminalConsumed(context);return alias(value);}) : data);
     }
 
     private static String alias(String event) {
