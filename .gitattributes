@@ -100,3 +100,8 @@ docs/tests/observability/evidence/r37-e01-e03-integration-1102/** -text -diff
 
 # Audit receipts and snapshots retain their recorded bytes in Git.
 /docs/agents/audit/** -text
+
+# Keep the archived P05 HTTP/SSE frames and their SHA-bound sidecars byte-for-byte.
+docs/tests/observability/evidence/p05-frames-20261106/**/*.bin -text -diff
+docs/tests/observability/evidence/p05-frames-20261106/**/*.json -text -diff
+docs/tests/observability/evidence/p05-frames-20261106/**/*.log -text -diff
