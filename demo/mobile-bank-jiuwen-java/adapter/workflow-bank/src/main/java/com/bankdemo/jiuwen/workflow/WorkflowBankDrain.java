@@ -22,6 +22,7 @@ import java.util.Set;
 final class WorkflowBankDrain {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String TOKEN = "WORKFLOW_BANK_DRAIN_TOKEN";
+    private static final String SESSION_DISPATCH = "WORKFLOW_BANK_DRAIN_SESSION_DISPATCH";
     private static final Set<String> TERMINALS = Set.of("ACKNOWLEDGED", "PARTIAL_REJECTION",
             "MALFORMED_RESPONSE", "GRPC_ERROR", "TRANSPORT_ERROR", "REQUEST_UNVERIFIED");
     private final byte[] token;
@@ -30,6 +31,7 @@ final class WorkflowBankDrain {
     private final Path senderJournal;
     private final Path receipt;
     private final Duration timeout;
+    private final boolean sessionDispatch;
     private final long bankPid = ProcessHandle.current().pid();
 
     static boolean enabled() {
@@ -38,6 +40,9 @@ final class WorkflowBankDrain {
 
     static WorkflowBankDrain fromEnvironment() {
         if (!enabled()) {
+            if (Boolean.parseBoolean(System.getenv(SESSION_DISPATCH))) {
+                throw new IllegalArgumentException("WORKFLOW_DRAIN_SESSION_DISPATCH_REQUIRES_CONTROL");
+            }
             return null;
         }
         return new WorkflowBankDrain();
@@ -60,6 +65,7 @@ final class WorkflowBankDrain {
             throw new IllegalArgumentException("WORKFLOW_DRAIN_TIMEOUT_INVALID");
         }
         timeout = Duration.ofMillis(millis);
+        sessionDispatch = Boolean.parseBoolean(System.getenv(SESSION_DISPATCH));
         token = configuredToken.getBytes(StandardCharsets.UTF_8);
     }
 
@@ -75,6 +81,10 @@ final class WorkflowBankDrain {
         return timeout;
     }
 
+    boolean sessionDispatch() {
+        return sessionDispatch;
+    }
+
     static String sha256(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
@@ -83,7 +93,8 @@ final class WorkflowBankDrain {
         }
     }
 
-    Map<String, Object> record(WorkflowAdmissionGate.Snapshot workers, ObservedGraphTracer.CloseResult trace)
+    Map<String, Object> record(WorkflowAdmissionGate.Snapshot workers, ObservedGraphTracer.CloseResult trace,
+                               Map<String, Object> sessionDelivery)
             throws IOException {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("schemaVersion", 1);
@@ -101,6 +112,9 @@ final class WorkflowBankDrain {
         result.put("lastInputSha256", last == null ? null : last.sha256());
         var seal = trace != null && trace.flushed() && trace.shutdown() ? readSeal() : null;
         result.put("senderSeal", seal);
+        if (sessionDelivery != null) {
+            result.put("sessionDispatch", sessionDelivery);
+        }
         boolean stopped = workers.state() == WorkflowAdmissionGate.State.QUIESCED
                 && workers.accepted() == workers.settled() && last != null && seal != null;
         result.put("status", stopped ? "QUIESCED" : "NOT_PROVEN");

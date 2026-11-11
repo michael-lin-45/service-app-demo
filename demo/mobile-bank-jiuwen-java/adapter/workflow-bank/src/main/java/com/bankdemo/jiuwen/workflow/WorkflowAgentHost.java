@@ -49,13 +49,17 @@ final class WorkflowAgentHost {
 
     static WorkflowAgentHost configured(WorkflowBankPipeline pipeline, WorkflowPlanCompiler compiler,
             String apiBase, String apiKey, String modelName, ObservedGraphTracer tracer) {
+        return configured(pipeline, compiler, apiBase, apiKey, modelName, tracer,
+                java.util.function.UnaryOperator.identity());
+    }
+
+    static WorkflowAgentHost configured(WorkflowBankPipeline pipeline, WorkflowPlanCompiler compiler,
+            String apiBase, String apiKey, String modelName, ObservedGraphTracer tracer,
+            java.util.function.UnaryOperator<Model> observation) {
         validateConfiguration(apiBase, apiKey, modelName);
         if (tracer != null) tracer.agentTelemetry();
-        try {
-            Model model = new Model(ModelClientConfig.builder().clientProvider("openai").apiBase(apiBase)
-                    .apiKey(apiKey).timeout(30.0).build(), ModelRequestConfig.builder().modelName(modelName).build());
-            return new WorkflowAgentHost(pipeline, compiler, () -> model, tracer);
-        } catch (RuntimeException invalid) { throw new Failure("MODEL_CONFIGURATION_INVALID"); }
+        return new WorkflowAgentHost(pipeline, compiler,
+                WorkflowModelFactory.configured(apiBase, apiKey, modelName, observation), tracer);
     }
 
     static void validateConfiguration(String apiBase, String apiKey, String modelName) {

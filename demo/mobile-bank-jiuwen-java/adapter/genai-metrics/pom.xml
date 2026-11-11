@@ -1,0 +1,30 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>4.0.7</version><relativePath/></parent>
+    <groupId>com.bankdemo.jiuwen</groupId><artifactId>genai-metrics</artifactId><version>0.1.2-owned-workflow-genai-1112-01</version>
+    <name>Owned canonical GenAI metrics module</name>
+    <properties><java.version>17</java.version><opentelemetry.version>1.64.0</opentelemetry.version></properties>
+    <dependencies>
+        <dependency><groupId>com.openjiuwen</groupId><artifactId>agent-core-java</artifactId><version>0.1.17-owned-workflow-genai-provider-observer-1111-01</version><scope>provided</scope></dependency>
+        <dependency><groupId>org.springframework</groupId><artifactId>spring-context</artifactId></dependency>
+        <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-api</artifactId><version>${opentelemetry.version}</version></dependency>
+        <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-sdk-metrics</artifactId><version>${opentelemetry.version}</version></dependency>
+        <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-exporter-otlp</artifactId><version>${opentelemetry.version}</version></dependency>
+    </dependencies>
+    <build>
+        <sourceDirectory>${project.basedir}/../business-result/src/main/java</sourceDirectory>
+        <plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId>
+            <configuration><includes>
+                        <include>com/bankdemo/jiuwen/result/meter/GenAiModelMeter.java</include>
+                        <include>com/bankdemo/jiuwen/result/meter/NativeModelMeterObservation.java</include>
+                        <include>com/bankdemo/jiuwen/result/meter/NativeExecutionMeter.java</include>
+                        <include>com/bankdemo/jiuwen/result/meter/TrustedExecution.java</include>
+                        <include>com/bankdemo/jiuwen/result/meter/OwnedSdkNativeMeterSource.java</include>
+                        <include>com/bankdemo/jiuwen/result/meter/HealthTrackingMetricExporter.java</include>
+                        <include>com/bankdemo/jiuwen/result/meter/NativeMeterSource.java</include>
+                        <include>com/bankdemo/jiuwen/result/meter/OtelNativeExecutionMeter.java</include>
+                        <include>com/bankdemo/jiuwen/result/meter/NativeMeterScopes.java</include>
+            </includes><implicit>none</implicit></configuration>
+        </plugin></plugins>
+    </build>
+</project>

@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -50,6 +51,8 @@ public class WorkflowBankChatController {
     private final P05EvidenceJournal p05Journal;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private WorkflowTurnLog turnLog;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private WorkflowGenAiOwner genAiOwner;
     private final java.util.concurrent.ThreadPoolExecutor workers = new java.util.concurrent.ThreadPoolExecutor(
             2, 2, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(32),
             task -> { var thread = new Thread(task, "workflow-bank-chat"); thread.setDaemon(true); return thread; },
@@ -58,6 +61,7 @@ public class WorkflowBankChatController {
     private final WorkflowAdmissionGate admission = drain == null ? null
             : new WorkflowAdmissionGate(workers, java.time.Clock.systemUTC());
     private final Object drainLock = new Object();
+    private final AtomicReference<StopTarget> stopTarget = new AtomicReference<>();
     private Map<String, Object> stopReceipt;
     private boolean resourcesClosed;
 
@@ -84,6 +88,10 @@ public class WorkflowBankChatController {
         if (!java.util.Set.of("agent", "deterministic").contains(this.executionMode)) throw new IllegalArgumentException("WORKFLOW_EXECUTION_MODE_INVALID");
         if (this.executionMode.equals("agent")) WorkflowAgentHost.validateConfiguration(modelApiBase, modelApiKey, modelName);
         this.ownerRegistered = ownerRegistered && ingestToken != null && !ingestToken.isBlank();
+        if (drain != null && drain.sessionDispatch()
+                && (!this.ownerRegistered || !"deterministic".equals(this.executionMode))) {
+            throw new IllegalArgumentException("WORKFLOW_DRAIN_SESSION_DISPATCH_MODE_INVALID");
+        }
         this.closureFingerprint = closureFingerprint;
         String accountDb = configuredAccountDb();
         this.fixture = P10FixtureSeam.load(accountDb);
@@ -109,9 +117,11 @@ public class WorkflowBankChatController {
             createdOutbox = this.ownerRegistered ? new SessionEventOutbox(data.resolve("wf-session-events.db"),
                     WorkflowBankApplication.PRODUCER, new HttpSessionEventTransport(java.net.URI.create(baseUrl + "/api/v1/sessions/events"),
                             token, java.time.Duration.ofSeconds(10), true), java.time.Clock.systemUTC(),
-                    java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(30), true, java.time.Duration.ofSeconds(1)) : null;
+                    java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(30),
+                    drain == null || !drain.sessionDispatch(), java.time.Duration.ofSeconds(1)) : null;
             createdHost = this.executionMode.equals("agent") ? WorkflowAgentHost.configured(createdPipeline, compiler,
-                    modelApiBase, modelApiKey, modelName, createdTracer) : null;
+                    modelApiBase, modelApiKey, modelName, createdTracer,
+                    model -> genAiOwner == null ? model : genAiOwner.observe(model)) : null;
         } catch (Exception failure) {
             for (AutoCloseable resource : new AutoCloseable[] {createdOutbox, createdPipeline, createdTracer}) {
                 if (resource != null) try { resource.close(); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
@@ -178,26 +188,69 @@ public class WorkflowBankChatController {
         }
         synchronized (drainLock) {
             if (stopReceipt == null) {
+                boolean dispatch = drain.sessionDispatch();
+                long deadline = dispatch ? System.nanoTime() + drain.timeout().toNanos() : 0L;
                 var sealed = admission.stopInput();
                 LOG.info("WORKFLOW_DRAIN_INPUT_SEALED accepted={} completed={}", sealed.accepted(), sealed.completed());
                 try {
-                    var workersState = admission.await(drain.timeout());
+                    var wait = dispatch ? java.time.Duration.ofNanos(Math.max(0, deadline - System.nanoTime()))
+                            : drain.timeout();
+                    var workersState = admission.await(wait);
+                    var sessionDelivery = dispatch ? dispatchStoppedSession(workersState, deadline) : null;
                     ObservedGraphTracer.CloseResult trace = null;
                     if (workersState.state() == WorkflowAdmissionGate.State.QUIESCED) {
                         trace = closeResources();
                     }
-                    stopReceipt = drain.record(workersState, trace);
+                    stopReceipt = drain.record(workersState, trace, sessionDelivery);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                    return ResponseEntity.status(503).body(Map.of("reason", "WORKFLOW_DRAIN_INTERRUPTED"));
+                    var failureReceipt = Map.<String, Object>of("reason", "WORKFLOW_DRAIN_INTERRUPTED");
+                    if (!dispatch) {
+                        return ResponseEntity.status(503).body(failureReceipt);
+                    }
+                    stopReceipt = failureReceipt;
                 } catch (Exception failure) {
                     LOG.warn("WORKFLOW_DRAIN_RECEIPT_UNAVAILABLE type={}", failure.getClass().getSimpleName());
-                    return ResponseEntity.status(503).body(Map.of("reason", "WORKFLOW_DRAIN_RECEIPT_UNAVAILABLE"));
+                    var failureReceipt = Map.<String, Object>of("reason", "WORKFLOW_DRAIN_RECEIPT_UNAVAILABLE");
+                    if (!dispatch) {
+                        return ResponseEntity.status(503).body(failureReceipt);
+                    }
+                    stopReceipt = failureReceipt;
                 }
             }
             return ResponseEntity.status("QUIESCED".equals(stopReceipt.get("status")) ? 200 : 503).body(stopReceipt);
         }
     }
+
+    private Map<String, Object> dispatchStoppedSession(WorkflowAdmissionGate.Snapshot workersState, long deadline) {
+        StopTarget selected = stopTarget.get();
+        var last = workersState.lastAccepted();
+        if (workersState.state() != WorkflowAdmissionGate.State.QUIESCED || workersState.accepted() != 1
+                || workersState.completed() != 1 || workersState.settled() != 1 || last == null
+                || selected == null || !last.requestId().equals(selected.requestId())) {
+            return Map.of("status", "NOT_PROVEN", "reason", "UNIQUE_TERMINAL_TARGET_UNVERIFIED");
+        }
+        var outcome = sessionOutbox.dispatchTerminal(selected.terminal(), deadline);
+        return Map.of("status", outcome.status().name(), "requestId", selected.requestId(),
+                "target", selected.terminal(), "delivery", outcome);
+    }
+
+    private void rememberStopTarget(P05RootDelivery.Result delivery, P05WireIdentity wire, String session, String requestId) {
+        if (drain == null || !drain.sessionDispatch() || !delivery.settled()
+                || wire.turnId() == null || wire.traceId() == null) {
+            return;
+        }
+        var receipt = delivery.receipt();
+        if (!receipt.eventId().matches("[0-9a-f]{64}") || receipt.sequence() < 1
+                || !wire.traceId().matches("[0-9a-f]{32}")) {
+            return;
+        }
+        stopTarget.compareAndSet(null, new StopTarget(requestId,
+                new SessionEventOutbox.TerminalTarget(receipt.eventId(), WorkflowBankApplication.PRODUCER,
+                        session, wire.turnId(), wire.traceId(), receipt.sequence())));
+    }
+
+    private record StopTarget(String requestId, SessionEventOutbox.TerminalTarget terminal) { }
 
     private final String closureFingerprint;
 
@@ -321,6 +374,7 @@ public class WorkflowBankChatController {
                             }
                         });
                 durableSettlement.set(delivery.settled());
+                rememberStopTarget(delivery, wire, sid, requestId);
                 P05RootDelivery.record(p05Journal,
                         journalTurn(wire, sid, requestId, traceId, "completed"), delivery);
                 if (root != null) {
@@ -357,6 +411,7 @@ public class WorkflowBankChatController {
                                 }
                             });
                     durableSettlement.set(delivery.settled());
+                    rememberStopTarget(delivery, wire, sid, requestId);
                     P05RootDelivery.record(p05Journal,
                             journalTurn(wire, sid, requestId, traceId, "failed"), delivery);
                 } else {
