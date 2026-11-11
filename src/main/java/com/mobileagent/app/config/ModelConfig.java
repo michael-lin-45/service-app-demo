@@ -3,6 +3,7 @@ package com.mobileagent.app.config;
 import com.mobilebank.memory.advisor.MemoryAutoSaveAdvisor;
 import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.ObsChatModel;
+import com.mobileagent.app.observability.ReasoningCapture;
 import com.mobileagent.app.observability.WealthPosthocExplanation;
 import com.mobileagent.app.observability.SenseNovaReasoningCallCodec;
 import com.mobileagent.app.observability.SenseNovaReasoningSseReader;
@@ -68,6 +69,18 @@ public class ModelConfig {
     @Value("${models.wealth-recommend.reasoning-provider:}")
     private String reasoningProvider;
 
+    @Value("${models.wealth-recommend.reasoning-profile-id:}")
+    private String reasoningProfileId = "";
+
+    @Value("${models.wealth-recommend.reasoning-profile-revision:}")
+    private String reasoningProfileRevision = "";
+
+    @Value("${models.wealth-recommend.reasoning-profile-endpoint:}")
+    private String reasoningProfileEndpoint = "";
+
+    @Value("${models.wealth-recommend.reasoning-profile-model:}")
+    private String reasoningProfileModel = "";
+
     @Value("${models.wealth-recommend.summary-implementation-ref:}")
     private String summaryImplementationRef;
 
@@ -77,8 +90,7 @@ public class ModelConfig {
     @Autowired
     private WealthPosthocExplanation posthocExplanation;
 
-    private final com.mobileagent.app.observability.ReasoningCapture reasoningCapture =
-            new com.mobileagent.app.observability.ReasoningCapture();
+    private final ReasoningCapture reasoningCapture = new ReasoningCapture();
 
     /** Spring AI auto-configured retry policy derived from spring.ai.retry.*. */
     @Autowired
@@ -291,27 +303,28 @@ public class ModelConfig {
     private static final java.time.Duration LLM_STREAM_RESPONSE_TIMEOUT = java.time.Duration.ofSeconds(180);
 
     /** 阻塞调用路径(RestClient)的读/连接超时 */
-    private org.springframework.web.client.RestClient.Builder llmRestClientBuilder() {
+    private org.springframework.web.client.RestClient.Builder llmRestClientBuilder(ReasoningCapture capture) {
         var settings = org.springframework.boot.http.client.ClientHttpRequestFactorySettings
                 .defaults()
                 .withConnectTimeout(LLM_CONNECT_TIMEOUT)
                 .withReadTimeout(LLM_READ_TIMEOUT);
         var factory = org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder.jdk()
                 .build(settings);
-        return org.springframework.web.client.RestClient.builder()
-                .requestFactory(factory)
-                .requestInterceptor(reasoningCapture.restClientInterceptor());
+        var builder = org.springframework.web.client.RestClient.builder().requestFactory(factory);
+        if (capture != null) builder.requestInterceptor(capture.restClientInterceptor());
+        return builder;
     }
 
     /** 流式调用路径(WebClient/reactor-netty)的响应超时（理财解读/推荐等 streamable 意图） */
-    private org.springframework.web.reactive.function.client.WebClient.Builder llmWebClientBuilder() {
+    private org.springframework.web.reactive.function.client.WebClient.Builder llmWebClientBuilder(ReasoningCapture capture) {
         reactor.netty.http.client.HttpClient httpClient = reactor.netty.http.client.HttpClient.create()
                 .option(io.netty.channel.ChannelOption.CONNECT_TIMEOUT_MILLIS,
                         (int) LLM_CONNECT_TIMEOUT.toMillis())
                 .responseTimeout(LLM_STREAM_RESPONSE_TIMEOUT);
-        return org.springframework.web.reactive.function.client.WebClient.builder()
-                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(httpClient))
-                .filter(reasoningCapture.webClientFilter());
+        var builder = org.springframework.web.reactive.function.client.WebClient.builder()
+                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(httpClient));
+        if (capture != null) builder.filter(capture.webClientFilter());
+        return builder;
     }
 
     private ChatModel buildChatModel(String baseUrl, String apiKey, String model, String role) {
@@ -319,9 +332,10 @@ public class ModelConfig {
                 && modelThinkingProperties != null && modelThinkingProperties.thinkingEnabledFor(role);
         log.info("[ModelConfig] role={} thinking={}", role, thinking);
         boolean captureReasoning = thinking && "wealth-recommend".equals(role) && "sensenova".equals(reasoningProvider);
-        var restClient = llmRestClientBuilder();
-        var webClient = llmWebClientBuilder();
-        if (captureReasoning) {
+        ReasoningCapture capture = captureReasoning ? recommendationCapture() : null;
+        var restClient = llmRestClientBuilder(capture);
+        var webClient = llmWebClientBuilder(capture);
+        if (capture != null) {
             SenseNovaReasoningCallCodec.configure(restClient);
             webClient.codecs(codecs -> codecs.customCodecs()
                     .registerWithDefaultConfig(new SenseNovaReasoningSseReader()));
@@ -340,9 +354,21 @@ public class ModelConfig {
                         .extraBody(Map.of("enable_thinking", thinking))
                         .build())
                 .build();
-        ChatModel explanation = captureReasoning && posthocExplanationEnabled && meterRegistry != null
+        ChatModel explanation = capture != null && posthocExplanationEnabled && meterRegistry != null
                 ? buildPosthocModel(baseUrl, apiKey, model) : null;
-        return observe(delegate, model, captureReasoning, explanation);
+        return observe(delegate, model, capture, explanation);
+    }
+
+    private ReasoningCapture recommendationCapture() {
+        if (reasoningProfileId.isBlank() && reasoningProfileRevision.isBlank()
+                && reasoningProfileEndpoint.isBlank() && reasoningProfileModel.isBlank()) return reasoningCapture;
+        try {
+            return ReasoningCapture.boundSenseNovaChat(reasoningProfileId, reasoningProfileRevision,
+                    reasoningProfileEndpoint, reasoningProfileModel);
+        } catch (IllegalArgumentException invalidProfile) {
+            log.warn("[ModelConfig] recommendation reasoning capture disabled: invalid fixed profile");
+            return ReasoningCapture.disabled();
+        }
     }
 
     private ChatModel buildPosthocModel(String baseUrl, String apiKey, String model) {
@@ -360,10 +386,10 @@ public class ModelConfig {
     }
 
     private ChatModel observe(ChatModel delegate, String modelName) {
-        return observe(delegate, modelName, false, null);
+        return observe(delegate, modelName, null, null);
     }
 
-    private ChatModel observe(ChatModel delegate, String modelName, boolean thinking, ChatModel explanation) {
+    private ChatModel observe(ChatModel delegate, String modelName, ReasoningCapture capture, ChatModel explanation) {
         if (meterRegistry == null) {
             return delegate;
         }
@@ -378,8 +404,8 @@ public class ModelConfig {
                     includePrompt, includeCompletion);
         }
         return new ObsChatModel(delegate, meterRegistry, modelName, "LLM", modelName,
-                includePrompt, includeCompletion, metricsRegistry, thinking,
-                thinking ? reasoningCapture : null, thinking ? summaryImplementationRef : "",
+                includePrompt, includeCompletion, metricsRegistry, capture != null,
+                capture, capture != null ? summaryImplementationRef : "",
                 posthocExplanation, explanation);
     }
 

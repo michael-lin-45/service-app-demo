@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -45,6 +46,92 @@ class RecommendationReasoningTransportTest {
                 ObsChatModel.installReasoningTracer(null);
             }
         }
+    }
+
+    @Test
+    void fixedProfileGuardsActualModelFactoryCallAndStreamWithoutChangingReplies() throws Exception {
+        var requests = new CopyOnWriteArrayList<String>();
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                var request = JSON.readTree(exchange.getRequestBody());
+                String model = request.path("model").asText();
+                boolean stream = request.path("stream").asBoolean();
+                requests.add((stream ? "stream:" : "call:") + model);
+                boolean wrongEcho = request.toString().contains("WRONG_ECHO");
+                String finalModel = wrongEcho ? "substituted" : model;
+                String content = stream
+                        ? fixedChunk(model, "{\"role\":\"assistant\",\"reasoning\":\"" + RAW_MARKER + "\"}", "null")
+                          + fixedChunk(model, "{\"content\":\"answer\"}", "null")
+                          + fixedChunk(finalModel, "{}", "\"stop\"") + "data: [DONE]\n\n"
+                        : completion("stop", "{\"role\":\"assistant\",\"reasoning\":\"" + RAW_MARKER
+                            + "\",\"content\":\"answer\"}").replace("\"model\":\"fixture\"", "\"model\":\"" + finalModel + "\"");
+                byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", stream ? "text/event-stream" : "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        upstream.start();
+        var exporter = InMemorySpanExporter.create();
+        var meter = new SimpleMeterRegistry();
+        try (var sdk = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+            ObsChatModel.installReasoningTracer(sdk.get(SCOPE, "1"));
+            var factory = new ModelConfig();
+            var thinking = new ModelThinkingProperties();
+            thinking.setRoles(Map.of("wealth-recommend", true));
+            ReflectionTestUtils.setField(factory, "modelThinkingProperties", thinking);
+            ReflectionTestUtils.setField(factory, "reasoningProvider", "sensenova");
+            ReflectionTestUtils.setField(factory, "retryTemplate", new RetryTemplate());
+            ReflectionTestUtils.setField(factory, "meterRegistry", meter);
+            ReflectionTestUtils.setField(factory, "reasoningProfileId", "fixed-recommend");
+            ReflectionTestUtils.setField(factory, "reasoningProfileRevision", "v1");
+            ReflectionTestUtils.setField(factory, "reasoningProfileModel", "fixture");
+            String base = "http://127.0.0.1:" + upstream.getAddress().getPort();
+            ReflectionTestUtils.setField(factory, "reasoningProfileEndpoint", base + "/v1/chat/completions");
+            var model = factory.wealthRecommendChatModel(base, "test-only", "fixture");
+
+            assertReplyAndObservation(model, new Prompt("positive"), exporter, true);
+            assertReplyAndObservation(model, new Prompt("WRONG_ECHO"), exporter, false);
+            var override = new Prompt(List.of(new UserMessage("override")), OpenAiChatOptions.builder().model("overridden").build());
+            assertReplyAndObservation(model, override, exporter, false);
+            ReflectionTestUtils.setField(factory, "reasoningProfileEndpoint", base + "/wrong/chat/completions");
+            assertReplyAndObservation(factory.wealthRecommendChatModel(base, "test-only", "fixture"),
+                    new Prompt("wrong-endpoint"), exporter, false);
+            ReflectionTestUtils.setField(factory, "reasoningProfileRevision", "");
+            assertReplyAndObservation(factory.wealthRecommendChatModel(base, "test-only", "fixture"),
+                    new Prompt("incomplete-profile"), exporter, false);
+            assertThat(requests).containsExactly("call:fixture", "stream:fixture", "call:fixture", "stream:fixture",
+                    "call:overridden", "stream:overridden", "call:fixture", "stream:fixture", "call:fixture", "stream:fixture");
+        } finally {
+            ObsChatModel.installReasoningTracer(null);
+            upstream.stop(0);
+            meter.close();
+        }
+    }
+
+    private static void assertReplyAndObservation(org.springframework.ai.chat.model.ChatModel model, Prompt prompt,
+                                                  InMemorySpanExporter exporter, boolean capture) {
+        long before = reasoningEvents(exporter);
+        assertThat(model.call(prompt).getResult().getOutput().getText()).isEqualTo("answer");
+        assertThat(reasoningEvents(exporter) - before).isEqualTo(capture ? 1 : 0);
+        var replies = model.stream(prompt).collectList().block(Duration.ofSeconds(10));
+        assertThat(replies).anySatisfy(reply -> assertThat(reply.getResult().getOutput().getText()).isEqualTo("answer"));
+        assertThat(replies).allSatisfy(reply -> assertThat(reply.getResult().getOutput().getMetadata().toString())
+                .doesNotContain(RAW_MARKER));
+        assertThat(reasoningEvents(exporter) - before).isEqualTo(capture ? 2 : 0);
+    }
+
+    private static long reasoningEvents(InMemorySpanExporter exporter) {
+        return exporter.getFinishedSpanItems().stream().flatMap(span -> span.getEvents().stream())
+                .filter(event -> "obs.process.record.v1".equals(event.getName()))
+                .filter(event -> event.getAttributes().get(AttributeKey.stringKey("obs.process.payload"))
+                        .contains("REASONING_OBSERVED")).count();
+    }
+
+    private static String fixedChunk(String model, String delta, String finish) {
+        return "data: {\"id\":\"fixture\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"" + model
+                + "\",\"choices\":[{\"index\":0,\"delta\":" + delta + ",\"finish_reason\":" + finish + "}]}\n\n";
     }
 
     /** Called in a separate TEST_ONLY JVM with the production javaagent and an isolated OTLP target. */

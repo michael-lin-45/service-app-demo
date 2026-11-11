@@ -15,6 +15,7 @@ import reactor.util.context.Context;
 import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -38,14 +39,49 @@ public final class ReasoningCapture {
     private static final boolean EVIDENCE_ENABLED = "true".equalsIgnoreCase(
             System.getenv("OBS_REASONING_FRAGMENT_EVIDENCE_ENABLED"));
     private static final ThreadLocal<Sink> CURRENT = new ThreadLocal<>();
+    private final ReasoningProfileRegistry registry;
+
+    public ReasoningCapture() {
+        this(null);
+    }
+
+    private ReasoningCapture(ReasoningProfileRegistry registry) {
+        this.registry = registry;
+    }
+
+    public static ReasoningCapture disabled() {
+        return new ReasoningCapture(new ReasoningProfileRegistry(List.of()));
+    }
+
+    public static ReasoningCapture boundSenseNovaChat(String id, String revision, String endpoint, String model) {
+        if (id == null || id.isBlank()) throw new IllegalArgumentException("Profile identifier required");
+        URI uri = URI.create(endpoint);
+        return new ReasoningCapture(new ReasoningProfileRegistry(List.of(
+                chatBinding(id + "-call", revision, uri, model, ReasoningProfileRegistry.Mode.SYNC),
+                chatBinding(id + "-stream", revision, uri, model, ReasoningProfileRegistry.Mode.STREAM))));
+    }
+
+    private static ReasoningProfileRegistry.Binding chatBinding(String id, String revision, URI endpoint,
+                                                               String model, ReasoningProfileRegistry.Mode mode) {
+        return new ReasoningProfileRegistry.Binding(id, revision, route(endpoint, model, mode),
+                ReasoningFrameDecoder.Profile.SENSENOVA_CHAT, true, null);
+    }
+
+    private static ReasoningProfileRegistry.Route route(URI endpoint, String model, ReasoningProfileRegistry.Mode mode) {
+        return new ReasoningProfileRegistry.Route(ReasoningProfileRegistry.Vendor.SENSENOVA,
+                ReasoningProfileRegistry.Protocol.CHAT, endpoint, model, mode);
+    }
 
     public enum Provider {
-        SENSENOVA("reasoning"), OPENAI_COMPAT_REASONING_CONTENT("reasoning_content");
+        SENSENOVA(ReasoningFrameDecoder.Profile.SENSENOVA_CHAT),
+        OPENAI_COMPAT_REASONING_CONTENT(ReasoningFrameDecoder.Profile.QWEN_CHAT);
 
+        private final ReasoningFrameDecoder.Profile dialect;
         private final String field;
 
-        Provider(String field) {
-            this.field = field;
+        Provider(ReasoningFrameDecoder.Profile dialect) {
+            this.dialect = dialect;
+            this.field = dialect.chatField;
         }
     }
 
@@ -80,6 +116,10 @@ public final class ReasoningCapture {
         private String wireCallId;
         private String sdkCallId;
         private boolean conflictingCallId;
+        private ReasoningCapture owner;
+        private String requestedModel;
+        private String expectedResponseModel;
+        private boolean rejected;
 
         public Sink(Provider provider, boolean streaming, boolean summarize) {
             this(provider, streaming, summarize, null);
@@ -132,8 +172,9 @@ public final class ReasoningCapture {
         }
 
         synchronized void feed(byte[] bytes) {
-            if (finished) return;
+            if (finished || rejected) return;
             for (byte value : bytes) {
+                if (rejected) break;
                 if (streaming && value == '\n') {
                     finishLine();
                 } else if (!oversized) {
@@ -183,8 +224,11 @@ public final class ReasoningCapture {
             try {
                 JsonNode root = JSON.readTree(bytes);
                 if (root == null) return;
-                JsonNode field = root.path("choices").path(0)
-                        .path(streaming ? "delta" : "message").get(provider.field);
+                if (expectedResponseModel != null && !ReasoningFrameDecoder.matchesResponseModel(root, expectedResponseModel)) {
+                    reject();
+                    return;
+                }
+                JsonNode field = ReasoningFrameDecoder.chatChoiceField(root, 0, streaming, provider.dialect);
                 if (evidence != null) {
                     boolean textual = field != null && field.isTextual();
                     evidence.accept(new FrameShape("choices[0]." + (streaming ? "delta." : "message.") + provider.field,
@@ -219,6 +263,7 @@ public final class ReasoningCapture {
         }
 
         public synchronized Snapshot snapshot() {
+            if (rejected) return new Snapshot(false, 0, 0, -1, -1, null, null);
             if (!finished) {
                 if (streaming) {
                     if (line.size() > 0) finishLine();
@@ -239,6 +284,25 @@ public final class ReasoningCapture {
                     ? new FragmentEvidence("choices[0]." + (streaming ? "delta." : "message.") + provider.field,
                             sdkCallId, List.copyOf(digests)) : null;
             return new Snapshot(sawField, fragments, emptyFragments, firstOffsetMs, lastOffsetMs, summary, evidence);
+        }
+
+        private synchronized void expectModel(String model) {
+            expectedResponseModel = model;
+        }
+
+        private synchronized void reject() {
+            rejected = true;
+            fragments = 0;
+            emptyFragments = 0;
+            sawField = false;
+            firstOffsetMs = -1;
+            lastOffsetMs = -1;
+            line.reset();
+            frame.reset();
+            topics.clear();
+            topicTail = "";
+            digests.clear();
+            fragmentMac = null;
         }
     }
 
@@ -265,6 +329,23 @@ public final class ReasoningCapture {
         return sink;
     }
 
+    public Sink bindBlocking(boolean summarize) {
+        Sink sink = modelSink(false, null, summarize);
+        CURRENT.set(sink);
+        return sink;
+    }
+
+    public Sink streamingSink(String requestedModel, boolean summarize) {
+        return modelSink(true, requestedModel, summarize);
+    }
+
+    private Sink modelSink(boolean streaming, String requestedModel, boolean summarize) {
+        Sink sink = new Sink(Provider.SENSENOVA, streaming, summarize);
+        sink.owner = this;
+        sink.requestedModel = requestedModel;
+        return sink;
+    }
+
     public static void unbindBlocking() {
         CURRENT.remove();
     }
@@ -278,7 +359,8 @@ public final class ReasoningCapture {
     public ClientHttpRequestInterceptor restClientInterceptor() {
         return (request, body, execution) -> {
             Sink sink = CURRENT.get();
-            if (sink == null) {
+            if (!accept(sink, request.getURI(), registry == null || sink == null || sink.owner != this ? null : requestModel(body),
+                    ReasoningProfileRegistry.Mode.SYNC)) {
                 return execution.execute(request, body);
             }
             ClientHttpResponse response = execution.execute(request, body);
@@ -290,12 +372,38 @@ public final class ReasoningCapture {
     public ExchangeFilterFunction webClientFilter() {
         return (request, next) -> Mono.deferContextual(contextView -> {
             Sink sink = contextView.getOrDefault(CONTEXT_KEY, null);
-            if (sink == null) {
+            if (!accept(sink, request.url(), sink == null ? null : sink.requestedModel,
+                    ReasoningProfileRegistry.Mode.STREAM)) {
                 return next.exchange(request);
             }
             return next.exchange(request).map(response -> response.statusCode().is2xxSuccessful()
                     ? rebuild(response, sink) : response);
         });
+    }
+
+    private boolean accept(Sink sink, URI endpoint, String model, ReasoningProfileRegistry.Mode mode) {
+        if (sink == null || (sink.owner != null && sink.owner.registry != null && sink.owner != this)) return false;
+        if (registry == null) return true;
+        if (sink.owner != this) return false;
+        try {
+            if (registry.select(route(endpoint, model, mode)).state() == ReasoningProfileRegistry.State.BOUND) {
+                sink.expectModel(model);
+                return true;
+            }
+        } catch (IllegalArgumentException invalidIdentity) {
+            // The HTTP request still follows the original business path.
+        }
+        sink.reject();
+        return false;
+    }
+
+    private static String requestModel(byte[] body) {
+        try {
+            JsonNode node = JSON.readTree(body);
+            return node == null ? null : node.path("model").textValue();
+        } catch (java.io.IOException invalid) {
+            return null;
+        }
     }
 
     /** 供 ObsChatModel 在流式装配时写入 Reactor Context。 */

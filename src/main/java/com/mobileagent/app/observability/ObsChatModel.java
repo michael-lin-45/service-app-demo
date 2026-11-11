@@ -365,8 +365,10 @@ public class ObsChatModel implements ChatModel {
         java.util.Set<String> seenToolCallIds = new java.util.LinkedHashSet<>();
         var finishReason = new java.util.concurrent.atomic.AtomicReference<String>();
         AtomicBoolean toolCallSeen = new AtomicBoolean(false);
+        String requestedModel = originalPrompt.getOptions() == null ? null : originalPrompt.getOptions().getModel();
         ReasoningCapture.Sink sink = thinkingEnabled && reasoningCapture != null
-                ? new ReasoningCapture.Sink(ReasoningCapture.Provider.SENSENOVA, true, !summaryImplementationRef.isEmpty())
+                ? reasoningCapture.streamingSink(requestedModel == null || requestedModel.isBlank() ? modelName : requestedModel,
+                        !summaryImplementationRef.isEmpty())
                 : null;
 
         Flux<ChatResponse> responseFlux;
@@ -1083,7 +1085,7 @@ public class ObsChatModel implements ChatModel {
         if (!thinkingEnabled || reasoningCapture == null) {
             return null;
         }
-        return ReasoningCapture.bindBlocking(ReasoningCapture.Provider.SENSENOVA, !summaryImplementationRef.isEmpty());
+        return reasoningCapture.bindBlocking(!summaryImplementationRef.isEmpty());
     }
 
     /** 取快照并解绑；可重复调用。 */
