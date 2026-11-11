@@ -62,6 +62,8 @@ public class WorkflowBankChatController {
             : new WorkflowAdmissionGate(workers, java.time.Clock.systemUTC());
     private final Object drainLock = new Object();
     private final AtomicReference<StopTarget> stopTarget = new AtomicReference<>();
+    private final java.util.concurrent.atomic.AtomicBoolean sessionCloseTargetAmbiguous = new java.util.concurrent.atomic.AtomicBoolean();
+    private WorkflowSessionOutboxClose.Result sessionOutboxCloseObservation;
     private Map<String, Object> stopReceipt;
     private boolean resourcesClosed;
 
@@ -179,7 +181,10 @@ public class WorkflowBankChatController {
         }
         resourcesClosed = true;
         pipeline.close();
-        if (sessionOutbox != null) sessionOutbox.close();
+        var target = stopTarget.get();
+        sessionOutboxCloseObservation = WorkflowSessionOutboxClose.close(sessionOutbox,
+                sessionCloseTargetAmbiguous.get() || target == null ? null : target.terminal(),
+                java.time.Duration.ofSeconds(2));
         return graphTracer == null ? null : graphTracer.closeWithResults();
     }
 
@@ -206,7 +211,8 @@ public class WorkflowBankChatController {
                     if (workersState.state() == WorkflowAdmissionGate.State.QUIESCED) {
                         trace = closeResources();
                     }
-                    stopReceipt = drain.record(workersState, trace, sessionDelivery);
+                    stopReceipt = new LinkedHashMap<>(drain.record(workersState, trace, sessionDelivery));
+                    stopReceipt.put("sessionCloseObservation", sessionOutboxCloseObservation);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     var failureReceipt = Map.<String, Object>of("reason", "WORKFLOW_DRAIN_INTERRUPTED");
@@ -241,7 +247,7 @@ public class WorkflowBankChatController {
     }
 
     private void rememberStopTarget(P05RootDelivery.Result delivery, P05WireIdentity wire, String session, String requestId) {
-        if (drain == null || !drain.sessionDispatch() || !delivery.settled()
+        if (!delivery.settled()
                 || wire.turnId() == null || wire.traceId() == null) {
             return;
         }
@@ -250,9 +256,11 @@ public class WorkflowBankChatController {
                 || !wire.traceId().matches("[0-9a-f]{32}")) {
             return;
         }
-        stopTarget.compareAndSet(null, new StopTarget(requestId,
+        var candidate = new StopTarget(requestId,
                 new SessionEventOutbox.TerminalTarget(receipt.eventId(), WorkflowBankApplication.PRODUCER,
-                        session, wire.turnId(), wire.traceId(), receipt.sequence())));
+                        session, wire.turnId(), wire.traceId(), receipt.sequence()));
+        var previous = stopTarget.compareAndExchange(null, candidate);
+        if (previous != null && !previous.equals(candidate)) sessionCloseTargetAmbiguous.set(true);
     }
 
     private record StopTarget(String requestId, SessionEventOutbox.TerminalTarget terminal) { }
