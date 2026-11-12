@@ -335,7 +335,7 @@ public class WorkflowBankChatController {
                 if (root != null) root.setAttribute("input.turn.id", input.request().inputTurnId());
                 var result = executeRequest(message, input.request(), productCodes);
                 if (turnLog != null) {
-                    turnLog.observed(root, input.request().inputTurnId(), requestId);
+                    turnLog.observed(root, input.request(), requestId);
                 }
                 // P05 turn 级绑定：只打身份键与路由结果，不打用户原文；turn 用治理后的 identity.turnId()。
                 LOG.info("p05.turn session={} turn={} request={} intent={} businessType={} trace={} sampled={}",

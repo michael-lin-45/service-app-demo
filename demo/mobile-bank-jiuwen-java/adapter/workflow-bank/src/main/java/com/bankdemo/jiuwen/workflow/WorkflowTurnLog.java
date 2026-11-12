@@ -27,16 +27,39 @@ final class WorkflowTurnLog {
         logger = provider.get("bank-workflow.turn");
     }
 
+    /** Source identities are from the same admitted bank input, not client metadata or SDK-native labels. */
+    void observed(Span root, WorkflowRequestContext request, String requestId) {
+        if (request == null || root == null
+                || !WorkflowBankApplication.SYSTEM_KEY.equals(request.systemKey())
+                || !WorkflowBankApplication.PRODUCER.equals(request.producer())
+                || !JavaExecutionLogBridge.safeIdentity(request.sessionId())
+                || !root.getSpanContext().equals(Span.fromContext(request.observationContext()).getSpanContext())) {
+            return;
+        }
+        emit(root, request.inputTurnId(), requestId, request);
+    }
+
+    /** Compatibility path: a real trace log without a session remains a valid trace log. */
     void observed(Span root, String turnId, String requestId) {
+        emit(root, turnId, requestId, null);
+    }
+
+    private void emit(Span root, String turnId, String requestId, WorkflowRequestContext request) {
         if (root == null || !root.getSpanContext().isValid() || !root.getSpanContext().isSampled()
                 || !validId(turnId) || !validId(requestId)) {
             return;
         }
         try {
             root.setAttribute("input.request.id", requestId);
-            logger.logRecordBuilder().setContext(Context.root().with(root)).setTimestamp(Instant.now())
+            var record = logger.logRecordBuilder().setContext(Context.root().with(root)).setTimestamp(Instant.now())
                     .setEventName(EVENT).setBody(EVENT).setSeverity(Severity.INFO)
-                    .setAttribute("turn.id", turnId).setAttribute("request.id", requestId).emit();
+                    .setAttribute("turn.id", turnId).setAttribute("request.id", requestId);
+            if (request != null) {
+                record.setAttribute("session.id", request.sessionId())
+                        .setAttribute("system.key", request.systemKey())
+                        .setAttribute("producer", request.producer());
+            }
+            record.emit();
         } catch (RuntimeException ignored) {
             // The observation must not alter the business terminal or emit exception text.
         }
