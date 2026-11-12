@@ -27,6 +27,9 @@ final class WorkflowAgentHost {
     private final WorkflowPlanCompiler compiler;
     private final Supplier<Model> models;
     private final ObservedGraphTracer tracer;
+    private final WorkflowToolBodyLedger toolBodies = new WorkflowToolBodyLedger();
+
+    WorkflowToolBodyLedger toolBodyLedger() { return toolBodies; }
 
     record Result(String summary, List<WorkflowBankHandler.Result> runs) {
         Result { runs = List.copyOf(runs); }
@@ -103,7 +106,7 @@ final class WorkflowAgentHost {
             for (String name : TOOLS) {
                 ToolCard card = ToolCard.builder().id(name).name(name).description(description(name))
                         .inputParams(parameterSchema(name)).build();
-                var tool = new LocalFunction(card, arguments -> {
+                var tool = observedTool(card, toolBodies, (arguments, kwargs) -> {
                     try {
                         var observation = Context.current();
                         var active = Span.fromContext(observation).getSpanContext();
@@ -145,6 +148,22 @@ final class WorkflowAgentHost {
         if (executed.isEmpty()) throw new Failure("MODEL_NO_WORKFLOW_CALL");
         // Model prose is not a source of business truth. Replay and UI receive actual Workflow results.
         return new Result(executed.stream().map(WorkflowBankChatController::render).collect(java.util.stream.Collectors.joining("\n")), executed);
+    }
+
+    /** The production registered function entry, shared with the no-model public-path probe. */
+    static LocalFunction observedTool(ToolCard card, WorkflowToolBodyLedger ledger,
+            java.util.function.BiFunction<Map<String, Object>, Map<String, Object>, Object> actualBody) {
+        return new LocalFunction(card, (arguments, kwargs) -> {
+            var body = ledger.enter(kwargs); // First real function-body statement; never a BEFORE count.
+            try {
+                return actualBody.apply(arguments, kwargs);
+            } catch (RuntimeException | Error error) {
+                body.threw(error);
+                throw error;
+            } finally {
+                body.close();
+            }
+        });
     }
 
     private static String planId(String tool) {

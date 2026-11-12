@@ -43,7 +43,7 @@
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-core-java</artifactId>
-            <version>0.1.17-owned-workflow-genai-provider-observer-1111-01</version>
+            <version>0.1.17-owned-workflow-genai-tool-body-1112-01</version>
         </dependency>
         <dependency>
             <groupId>com.openjiuwen.example</groupId>
