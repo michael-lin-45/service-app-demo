@@ -69,7 +69,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
                 if (scope.parentRunId() != null) {
                     Span actualParent = nodeSpans.get(scope.parentRunId() + ":" + definition.parentNodeId());
                     if (actualParent == null) throw new IllegalStateException("CHILD_PARENT_EXECUTION_MISSING");
-                    parent = parent.with(actualParent);
+                    parent = OwnedSpanContexts.with(parent, actualParent);
                 }
                 var builder = tracer.spanBuilder("graph.run").setParent(parent)
                         .setAttribute("ai.span.kind", "GRAPH_RUN")
@@ -87,14 +87,14 @@ public final class ObservedGraphTracer implements AutoCloseable {
             });
         }
         public Observation start(WorkflowRunScope scope, String nodeId, String executionId) {
-            Span span = tracer.spanBuilder("graph.node." + nodeId).setParent(request.observationContext().with(run(scope)))
+            Span span = tracer.spanBuilder("graph.node." + nodeId).setParent(OwnedSpanContexts.with(request.observationContext(), run(scope)))
                     .setAttribute("ai.span.kind", "GRAPH_NODE").setAttribute("graph.id", definitions.get(scope.runId()).plan().graphId())
                     .setAttribute("graph.run.id", scope.runId()).setAttribute("graph.node.id", nodeId)
                     .setAttribute("graph.node.execution.id", executionId).setAttribute("session.id", scope.sessionId())
                     .setAttribute("input.turn.id", scope.inputTurnId()).startSpan();
             nodeSpans.put(scope.runId() + ":" + nodeId, span);
             nodeExecutions.put(scope.runId() + ":" + nodeId, executionId);
-            var current = span.makeCurrent();
+            var current = OwnedSpanContexts.alias(span).makeCurrent();
             return new Observation() {
                 public void finish(boolean success) { span.setStatus(success ? StatusCode.OK : StatusCode.ERROR); }
                 public void close() { current.close(); span.end(); }

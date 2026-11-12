@@ -327,7 +327,7 @@ public class WorkflowBankChatController {
             java.util.concurrent.atomic.AtomicInteger eventSeq = new java.util.concurrent.atomic.AtomicInteger();
             try {
                 var observation = root == null ? io.opentelemetry.context.Context.root()
-                        : io.opentelemetry.context.Context.root().with(root);
+                        : OwnedSpanContexts.with(io.opentelemetry.context.Context.root(), root);
                 input = WorkflowInputBoundary.open(inputFactory, WorkflowBankApplication.SYSTEM_KEY,
                         WorkflowBankApplication.PRODUCER, sid, message, observation, root);
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,

@@ -32,7 +32,7 @@ final class WorkflowInputBoundary {
         var serve = new ServeRequest();
         serve.setConversationId(session);
         serve.setMessages(List.of(Map.of("role", "user", "content", message)));
-        serve.setObservationContext(inputRoot == null ? observationContext : inputRoot);
+        serve.setObservationContext(inputRoot == null ? observationContext : OwnedSpanContexts.alias(inputRoot));
         var boundary = factory.open(serve);
         serve.setInputTurnContext(boundary);
         String turn = InputTurnBoundaryFactory.currentTurnId(serve);

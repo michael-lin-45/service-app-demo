@@ -33,7 +33,7 @@ final class WorkflowTurnLog {
                 || !WorkflowBankApplication.SYSTEM_KEY.equals(request.systemKey())
                 || !WorkflowBankApplication.PRODUCER.equals(request.producer())
                 || !JavaExecutionLogBridge.safeIdentity(request.sessionId())
-                || !root.getSpanContext().equals(Span.fromContext(request.observationContext()).getSpanContext())) {
+                || !OwnedSpanContexts.sameIdentity(root.getSpanContext(), Span.fromContext(request.observationContext()).getSpanContext())) {
             return;
         }
         emit(root, request.inputTurnId(), requestId, request);
@@ -51,7 +51,7 @@ final class WorkflowTurnLog {
         }
         try {
             root.setAttribute("input.request.id", requestId);
-            var record = logger.logRecordBuilder().setContext(Context.root().with(root)).setTimestamp(Instant.now())
+            var record = logger.logRecordBuilder().setContext(OwnedSpanContexts.with(Context.root(), root)).setTimestamp(Instant.now())
                     .setEventName(EVENT).setBody(EVENT).setSeverity(Severity.INFO)
                     .setAttribute("turn.id", turnId).setAttribute("request.id", requestId);
             if (request != null) {
