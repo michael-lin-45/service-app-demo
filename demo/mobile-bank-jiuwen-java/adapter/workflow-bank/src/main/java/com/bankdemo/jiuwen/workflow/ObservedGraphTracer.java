@@ -142,7 +142,8 @@ public final class ObservedGraphTracer implements AutoCloseable {
                         io.opentelemetry.sdk.trace.samplers.Sampler.traceIdRatioBased(sampleRate)))
                 .setResource(io.opentelemetry.sdk.resources.Resource.getDefault().merge(
                         io.opentelemetry.sdk.resources.Resource.builder()
-                                .put("service.name", serviceName).build()))
+                                .put("service.name", serviceName)
+                                .put("producer.id", WorkflowBankApplication.PRODUCER).build()))
                 .addSpanProcessor(BatchSpanProcessor.builder(exporter)
                         .setMaxExportBatchSize(64)
                         .build())
