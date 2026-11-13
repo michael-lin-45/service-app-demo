@@ -27,6 +27,8 @@ public final class ObservedGraphTracer implements AutoCloseable {
     private final SdkTracerProvider provider;
     private final Tracer tracer;
     private WorkflowAgentTelemetry agentTelemetry;
+    // Exact original SDK handles only; Context aliases never enter this registry.
+    private final Map<Span, String> inputRoots = new java.util.IdentityHashMap<>();
 
     private ObservedGraphTracer(SdkTracerProvider provider, Tracer tracer) {
         this.provider = provider;
@@ -38,9 +40,45 @@ public final class ObservedGraphTracer implements AutoCloseable {
     }
 
     Span inputSpan(String sessionId) {
-        return tracer.spanBuilder("workflow.input").setParent(Context.root())
+        Span root = tracer.spanBuilder("workflow.input").setParent(Context.root())
                 .setAttribute("session.id", sessionId).setAttribute("system.key", WorkflowBankApplication.SYSTEM_KEY)
                 .startSpan();
+        synchronized (inputRoots) { inputRoots.put(root, null); }
+        return root;
+    }
+
+    /** No business decision: absent/nonrecording/alias roots are observation-only missing sources. */
+    boolean bindInputExecution(Span root, WorkflowRequestContext request) {
+        var execution = inputExecution(request);
+        if (root == null || execution == null || !root.isRecording()
+                || !OwnedSpanContexts.sameIdentity(root.getSpanContext(), Span.fromContext(request.observationContext()).getSpanContext())) return false;
+        synchronized (inputRoots) {
+            if (!inputRoots.containsKey(root)) return false;
+            String bound = inputRoots.get(root);
+            if (bound != null) return bound.equals(execution.executionId());
+            root.setAttribute("bank.input.execution.id", execution.executionId())
+                    .setAttribute("bank.input.execution.version", com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory.INPUT_EXECUTION_VERSION)
+                    .setAttribute("bank.input.execution.source_mode", com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory.INPUT_EXECUTION_SOURCE_MODE);
+            inputRoots.put(root, execution.executionId());
+            return true;
+        }
+    }
+
+    void releaseInputSpan(Span root) { synchronized (inputRoots) { inputRoots.remove(root); } }
+
+    static com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputExecutionIdentity inputExecution(WorkflowRequestContext request) {
+        if (request == null || !WorkflowBankApplication.SYSTEM_KEY.equals(request.systemKey())
+                || !WorkflowBankApplication.PRODUCER.equals(request.producer())) return null;
+        var execution = request.inputExecution();
+        return execution != null && execution.matches(request.systemKey(), request.producer(), request.sessionId(), request.inputTurnId())
+                ? execution : null;
+    }
+
+    private static void inputAttributes(io.opentelemetry.api.trace.SpanBuilder builder, WorkflowRequestContext request) {
+        var execution = inputExecution(request);
+        if (execution != null) builder.setAttribute("bank.input.execution.id", execution.executionId())
+                .setAttribute("bank.input.execution.version", com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory.INPUT_EXECUTION_VERSION)
+                .setAttribute("bank.input.execution.source_mode", com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory.INPUT_EXECUTION_SOURCE_MODE);
     }
 
     synchronized WorkflowAgentTelemetry agentTelemetry() {
@@ -83,15 +121,18 @@ public final class ObservedGraphTracer implements AutoCloseable {
                     builder.setAttribute("graph.parent.node.execution.id", nodeExecutions.get(scope.parentRunId() + ":" + definition.parentNodeId()));
                 }
                 if (definition.plan().sampleOrigin() != null) builder.setAttribute("sample.origin", definition.plan().sampleOrigin());
+                inputAttributes(builder, request);
                 return builder.startSpan();
             });
         }
         public Observation start(WorkflowRunScope scope, String nodeId, String executionId) {
-            Span span = tracer.spanBuilder("graph.node." + nodeId).setParent(OwnedSpanContexts.with(request.observationContext(), run(scope)))
+            var builder = tracer.spanBuilder("graph.node." + nodeId).setParent(OwnedSpanContexts.with(request.observationContext(), run(scope)))
                     .setAttribute("ai.span.kind", "GRAPH_NODE").setAttribute("graph.id", definitions.get(scope.runId()).plan().graphId())
                     .setAttribute("graph.run.id", scope.runId()).setAttribute("graph.node.id", nodeId)
                     .setAttribute("graph.node.execution.id", executionId).setAttribute("session.id", scope.sessionId())
-                    .setAttribute("input.turn.id", scope.inputTurnId()).startSpan();
+                    .setAttribute("input.turn.id", scope.inputTurnId());
+            inputAttributes(builder, request);
+            Span span = builder.startSpan();
             nodeSpans.put(scope.runId() + ":" + nodeId, span);
             nodeExecutions.put(scope.runId() + ":" + nodeId, executionId);
             var current = OwnedSpanContexts.alias(span).makeCurrent();

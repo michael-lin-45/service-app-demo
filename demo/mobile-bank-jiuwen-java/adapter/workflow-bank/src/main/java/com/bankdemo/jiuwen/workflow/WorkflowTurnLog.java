@@ -50,6 +50,8 @@ final class WorkflowTurnLog {
             return;
         }
         try {
+            var execution = ObservedGraphTracer.inputExecution(request);
+            if (execution != null && !root.isRecording()) return;
             root.setAttribute("input.request.id", requestId);
             var record = logger.logRecordBuilder().setContext(OwnedSpanContexts.with(Context.root(), root)).setTimestamp(Instant.now())
                     .setEventName(EVENT).setBody(EVENT).setSeverity(Severity.INFO)
@@ -58,6 +60,11 @@ final class WorkflowTurnLog {
                 record.setAttribute("session.id", request.sessionId())
                         .setAttribute("system.key", request.systemKey())
                         .setAttribute("producer", request.producer());
+            }
+            if (execution != null) {
+                record.setAttribute("bank.input.execution.id", execution.executionId())
+                        .setAttribute("bank.input.execution.version", com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory.INPUT_EXECUTION_VERSION)
+                        .setAttribute("bank.input.execution.source_mode", com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory.INPUT_EXECUTION_SOURCE_MODE);
             }
             record.emit();
         } catch (RuntimeException ignored) {

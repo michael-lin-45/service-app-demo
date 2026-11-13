@@ -45,6 +45,7 @@ public class WorkflowBankChatController {
     private final WorkflowBankPipeline pipeline;
     private final SessionEventOutbox sessionOutbox;
     private final InputTurnBoundaryFactory inputFactory;
+    private final boolean inputExecutionObservationEnabled;
     private final String executionMode;
     private final WorkflowAgentHost agentHost;
     private final double traceSampleRate;
@@ -82,6 +83,27 @@ public class WorkflowBankChatController {
             @Value("${workflow.bank.p05-evidence-dir:}") String p05EvidenceDirectory,
             @Value("${workflow.bank.shared-rag-url:${WORKFLOW_BANK_SHARED_RAG_URL:}}") String sharedRagUrl,
             @Value("${workflow.bank.shared-rag-token:${WORKFLOW_BANK_SHARED_RAG_TOKEN:}}") String sharedRagToken) throws Exception {
+        this(ownerRegistered, closureFingerprint, platformBaseUrl, ingestToken, dataDirectory, otlpEndpoint, traceSampleRate, executionMode, modelApiBase, modelApiKey, modelName, p05EvidenceDirectory, sharedRagUrl, sharedRagToken, false);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WorkflowBankChatController(
+            @Value("${workflow.bank.owner-registered:false}") boolean ownerRegistered,
+            @Value("${workflow.bank.closure-fingerprint:unknown}") String closureFingerprint,
+            @Value("${workflow.bank.platform-base-url:}") String platformBaseUrl,
+            @Value("${workflow.bank.ingest-token:}") String ingestToken,
+            @Value("${workflow.bank.data-dir:}") String dataDirectory,
+            @Value("${workflow.bank.otlp.endpoint:}") String otlpEndpoint,
+            @Value("${workflow.bank.trace.sample-rate:1.0}") double traceSampleRate,
+            @Value("${workflow.bank.execution-mode:deterministic}") String executionMode,
+            @Value("${workflow.bank.model.api-base:${MODEL_API_BASE:}}") String modelApiBase,
+            @Value("${workflow.bank.model.api-key:${MODEL_API_KEY:}}") String modelApiKey,
+            @Value("${workflow.bank.model.name:${MODEL_NAME:sensenova-6.8-flash-lite}}") String modelName,
+            @Value("${workflow.bank.p05-evidence-dir:}") String p05EvidenceDirectory,
+            @Value("${workflow.bank.shared-rag-url:${WORKFLOW_BANK_SHARED_RAG_URL:}}") String sharedRagUrl,
+            @Value("${workflow.bank.shared-rag-token:${WORKFLOW_BANK_SHARED_RAG_TOKEN:}}") String sharedRagToken,
+            @Value("${workflow.bank.input-execution.observation-enabled:false}") boolean inputExecutionObservationEnabled) throws Exception {
+        this.inputExecutionObservationEnabled = inputExecutionObservationEnabled;
         this.executionMode = executionMode == null ? "" : executionMode.trim().toLowerCase(java.util.Locale.ROOT);
         this.traceSampleRate = traceSampleRate;
         this.modelApiBase = modelApiBase == null ? "" : modelApiBase;
@@ -94,6 +116,8 @@ public class WorkflowBankChatController {
                 && (!this.ownerRegistered || !"deterministic".equals(this.executionMode))) {
             throw new IllegalArgumentException("WORKFLOW_DRAIN_SESSION_DISPATCH_MODE_INVALID");
         }
+        if (inputExecutionObservationEnabled && !this.ownerRegistered)
+            throw new IllegalArgumentException("INPUT_EXECUTION_OUTBOX_REQUIRED");
         this.closureFingerprint = closureFingerprint;
         String accountDb = configuredAccountDb();
         this.fixture = P10FixtureSeam.load(accountDb);
@@ -134,11 +158,25 @@ public class WorkflowBankChatController {
         this.pipeline = createdPipeline;
         this.sessionOutbox = createdOutbox;
         this.agentHost = createdHost;
-        this.inputFactory = sessionOutbox == null ? null : new InputTurnBoundaryFactory(WorkflowBankApplication.PRODUCER,
-                sessionOutbox, java.time.Clock.systemUTC());
+        this.inputFactory = inputFactory(inputExecutionObservationEnabled, sessionOutbox);
         this.p05Journal = p05EvidenceDirectory == null || p05EvidenceDirectory.isBlank()
                 ? P05EvidenceJournal.disabled()
                 : P05EvidenceJournal.of(java.nio.file.Path.of(p05EvidenceDirectory));
+    }
+
+    static InputTurnBoundaryFactory inputFactory(boolean enabled, SessionEventOutbox outbox) {
+        if (enabled) {
+            if (outbox == null) throw new IllegalArgumentException("INPUT_EXECUTION_OUTBOX_REQUIRED");
+            return InputTurnBoundaryFactory.ownedInputV1(WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER, outbox, java.time.Clock.systemUTC());
+        }
+        return outbox == null ? null : new InputTurnBoundaryFactory(WorkflowBankApplication.PRODUCER, outbox, java.time.Clock.systemUTC());
+    }
+
+    static WorkflowInputBoundary openInput(boolean enabled, InputTurnBoundaryFactory factory, String session, String message,
+            io.opentelemetry.context.Context observation, io.opentelemetry.api.trace.Span root) {
+        return enabled
+                ? WorkflowInputBoundary.openOwned(factory, WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER, session, message, observation, root)
+                : WorkflowInputBoundary.open(factory, WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER, session, message, observation, root);
     }
 
     private static String configuredAccountDb() {
@@ -328,8 +366,8 @@ public class WorkflowBankChatController {
             try {
                 var observation = root == null ? io.opentelemetry.context.Context.root()
                         : OwnedSpanContexts.with(io.opentelemetry.context.Context.root(), root);
-                input = WorkflowInputBoundary.open(inputFactory, WorkflowBankApplication.SYSTEM_KEY,
-                        WorkflowBankApplication.PRODUCER, sid, message, observation, root);
+                input = openInput(inputExecutionObservationEnabled, inputFactory, sid, message, observation, root);
+                if (graphTracer != null) graphTracer.bindInputExecution(root, input.request());
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
                         traceId, null, traceSampled);
                 if (root != null) root.setAttribute("input.turn.id", input.request().inputTurnId());
@@ -441,7 +479,10 @@ public class WorkflowBankChatController {
                     emitter.completeWithError(delivery.transportFailure());
                 }
             } finally {
-                if (root != null) root.end();
+                if (root != null) {
+                    graphTracer.releaseInputSpan(root);
+                    root.end();
+                }
             }
         };
         if (admission != null) {
