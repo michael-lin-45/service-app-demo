@@ -70,7 +70,7 @@
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-service-adapters-agentcore-ext</artifactId>
-            <version>0.1.2-owned-session-observer-1112-02</version>
+            <version>0.1.2-owned-input-execution-v1-1113-02</version>
         </dependency>
         <dependency>
             <groupId>io.opentelemetry</groupId>

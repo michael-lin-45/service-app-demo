@@ -108,11 +108,7 @@ final class WorkflowAgentHost {
                         .inputParams(parameterSchema(name)).build();
                 var tool = observedTool(card, toolBodies, (arguments, kwargs) -> {
                     try {
-                        var observation = Context.current();
-                        var active = Span.fromContext(observation).getSpanContext();
-                        var root = Span.fromContext(request.observationContext()).getSpanContext();
-                        var call = active.isValid() && root.isValid() && active.getTraceId().equals(root.getTraceId())
-                                ? new WorkflowRequestContext(request.systemKey(), request.producer(), request.sessionId(), request.inputTurnId(), observation) : request;
+                        var call = requestAtActiveObservation(request);
                         var inputs = planInputs(name, arguments);
                         if ("run_product_workflow".equals(name)) {
                             inputs.put("query", query);
@@ -148,6 +144,15 @@ final class WorkflowAgentHost {
         if (executed.isEmpty()) throw new Failure("MODEL_NO_WORKFLOW_CALL");
         // Model prose is not a source of business truth. Replay and UI receive actual Workflow results.
         return new Result(executed.stream().map(WorkflowBankChatController::render).collect(java.util.stream.Collectors.joining("\n")), executed);
+    }
+
+    /** Production context selection shared by the registered tool callback and no-model component checks. */
+    static WorkflowRequestContext requestAtActiveObservation(WorkflowRequestContext request) {
+        var observation = Context.current();
+        var active = Span.fromContext(observation).getSpanContext();
+        var root = Span.fromContext(request.observationContext()).getSpanContext();
+        return active.isValid() && root.isValid() && active.getTraceId().equals(root.getTraceId())
+                ? request.withObservationContext(observation) : request;
     }
 
     /** The production registered function entry, shared with the no-model public-path probe. */

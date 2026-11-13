@@ -41,6 +41,26 @@ final class WorkflowInputBoundary {
 
     WorkflowRequestContext request() { return request; }
 
+    /** Explicit owned path; source rejection happens before a host can receive a request. */
+    static WorkflowInputBoundary openOwned(InputTurnBoundaryFactory factory, String system, String producer,
+            String session, String message, Context observationContext) {
+        return openOwned(factory, system, producer, session, message, observationContext, null);
+    }
+
+    static WorkflowInputBoundary openOwned(InputTurnBoundaryFactory factory, String system, String producer,
+            String session, String message, Context observationContext, io.opentelemetry.api.trace.Span inputRoot) {
+        var serve = new ServeRequest();
+        serve.setConversationId(session);
+        serve.setMessages(List.of(Map.of("role", "user", "content", message)));
+        serve.setObservationContext(inputRoot == null ? observationContext : OwnedSpanContexts.alias(inputRoot));
+        var boundary = factory.openOwned(serve);
+        serve.setInputTurnContext(boundary);
+        var execution = factory.requireExecutionOf(boundary, serve);
+        String turn = InputTurnBoundaryFactory.currentTurnId(serve);
+        return new WorkflowInputBoundary(boundary,
+                new WorkflowRequestContext(system, producer, session, turn, observationContext, execution));
+    }
+
     static ServeRootResult completed(String sessionId, String visibleSummary) {
         return new ServeRootResult(ServeRootState.COMPLETED,
                 new QueryResponse(Map.of("role", "assistant", "content", visibleSummary), sessionId), null);
