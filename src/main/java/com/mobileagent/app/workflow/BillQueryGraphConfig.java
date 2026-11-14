@@ -137,14 +137,15 @@ public class BillQueryGraphConfig extends AbstractGraphConfig {
 
         String timePeriod = getStringValue(state, "bill.timePeriod");
         String expenseType = getStringValue(state, "bill.expenseType");
+        String locale = getStringValue(state, "turn.locale");
 
         Map<String, Object> result = new HashMap<>();
         if (timePeriod == null || timePeriod.isEmpty()) {
-            result.put("_question", "请问您要查询哪个时间段的账单？(如:上个月、最近一周)");
+            result.put("_question", com.mobileagent.app.i18n.Messages.get("bill.ask.time", locale));
             result.put("_paramName", "ASK_TIME");
             log.info("[BillQueryGraph.paramRouter] Missing timePeriod → ASK_TIME");
         } else if (expenseType == null || expenseType.isEmpty()) {
-            result.put("_question", "请问您要查询支出、收入还是收支？(如:支出、收入、收支)");
+            result.put("_question", com.mobileagent.app.i18n.Messages.get("bill.ask.type", locale));
             result.put("_paramName", "ASK_TYPE");
             log.info("[BillQueryGraph.paramRouter] Missing expenseType → ASK_TYPE");
         } else {
@@ -219,7 +220,8 @@ public class BillQueryGraphConfig extends AbstractGraphConfig {
 
         log.info("[BillQueryGraph.executeBillQuery] timePeriod={}, expenseType={}", timePeriod, expenseType);
 
-        MockBankingService.BillQueryResult queryResult = mockBankingService.queryBill(timePeriod, expenseType);
+        MockBankingService.BillQueryResult queryResult = mockBankingService.queryBill(
+                timePeriod, expenseType, getStringValue(state, "turn.locale"));
 
         Map<String, Object> result = new HashMap<>();
         result.put("_outputContent", queryResult.message());

@@ -39,11 +39,23 @@ public class MockBankingService implements BankingPort {
      * 模拟查询账单
      */
     public BillQueryResult queryBill(String timePeriod, String expenseType) {
+        return queryBill(timePeriod, expenseType, com.mobileagent.app.i18n.AppLocale.ZH);
+    }
+
+    /**
+     * 模拟查询账单（按轮次语言输出可见文案）。
+     *
+     * <p>账单项的分类保留中文规范值（与 expenseType 的内部取值一致），只在展示层按 locale 投影，
+     * 这样观测摘要、结构数据和既有中文输出都不受语言影响。
+     */
+    @Override
+    public BillQueryResult queryBill(String timePeriod, String expenseType, String locale) {
         List<BillItem> items = new ArrayList<>();
 
         // 根据时间范围和类型生成模拟账单
         LocalDate today = LocalDate.now();
-        String period = timePeriod != null ? timePeriod : "近一个月";
+        String period = timePeriod != null ? timePeriod
+                : com.mobileagent.app.i18n.Messages.get("bill.period.default", locale);
 
         if (expenseType == null || expenseType.isEmpty()) {
             // 未指定类型 → 默认返回支出
@@ -84,16 +96,46 @@ public class MockBankingService implements BankingPort {
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
         StringBuilder sb = new StringBuilder();
-        sb.append(period).append("的账单明细(").append(expenseType != null ? expenseType : "支出").append(")：\n");
+        sb.append(com.mobileagent.app.i18n.Messages.get("bill.title", locale,
+                period, billTypeLabel(expenseType, locale))).append('\n');
+        boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
+        DateTimeFormatter dateFormatter = english
+                ? DateTimeFormatter.ofPattern("MMM d", java.util.Locale.US)
+                : DateTimeFormatter.ofPattern("MM月dd日");
         for (BillItem item : items) {
-            sb.append("- ").append(item.type()).append(": ")
-              .append(item.amount()).append("元 (")
-              .append(item.date().format(DateTimeFormatter.ofPattern("MM月dd日")))
-              .append(")\n");
+            sb.append(com.mobileagent.app.i18n.Messages.get("bill.item.line", locale,
+                    billItemLabel(item.type(), locale),
+                    item.amount().toPlainString(),
+                    item.date().format(dateFormatter))).append('\n');
         }
-        sb.append("合计: ").append(total).append("元");
+        sb.append(com.mobileagent.app.i18n.Messages.get("bill.total", locale, total.toPlainString()));
 
         return new BillQueryResult(true, period, expenseType, items, total, sb.toString());
+    }
+
+    /** 收支类型的展示文案；未知取值按原样展示，不做猜测。 */
+    private static String billTypeLabel(String expenseType, String locale) {
+        String key = expenseType == null ? "bill.type.expense" : switch (expenseType) {
+            case "支出", "开销" -> "bill.type.expense";
+            case "收入" -> "bill.type.income";
+            case "收支" -> "bill.type.both";
+            default -> null;
+        };
+        return key == null ? expenseType : com.mobileagent.app.i18n.Messages.get(key, locale);
+    }
+
+    /** 账单项分类的展示文案；未登记的分类按原值展示。 */
+    private static String billItemLabel(String itemType, String locale) {
+        String key = itemType == null ? null : switch (itemType) {
+            case "餐饮" -> "bill.item.dining";
+            case "交通" -> "bill.item.transport";
+            case "购物" -> "bill.item.shopping";
+            case "水电费" -> "bill.item.utilities";
+            case "工资收入" -> "bill.item.salary";
+            case "理财收益" -> "bill.item.investment";
+            default -> null;
+        };
+        return key == null ? itemType : com.mobileagent.app.i18n.Messages.get(key, locale);
     }
 
     // --- 内部数据类 ---
@@ -498,12 +540,13 @@ public class MockBankingService implements BankingPort {
             var account = p10Fixture.account();
             var balance = account.availableBalance().setScale(2, java.math.RoundingMode.HALF_UP);
             boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
+            String displayLabel = com.mobileagent.app.i18n.AccountLabels.display(account.label(), locale);
             String message = english
-                    ? "Account: %s\nAvailable balance: %s %s".formatted(account.label(), account.currency(), balance)
+                    ? "Account: %s\nAvailable balance: %s %s".formatted(displayLabel, account.currency(), balance)
                     : "【账户余额】\n- 账户：%s\n- 可用余额：%s元\n- 币种：%s"
-                            .formatted(account.label(), balance, account.currency());
+                            .formatted(displayLabel, balance, account.currency());
             var card = new java.util.LinkedHashMap<String, String>();
-            card.put("accountLabel", account.label());
+            card.put("accountLabel", displayLabel);
             card.put("currency", account.currency());
             card.put("available", balance.toPlainString());
             var total = account.totalBalance();
@@ -526,12 +569,13 @@ public class MockBankingService implements BankingPort {
                     message, "ACCOUNT_BALANCE: source=UNAVAILABLE", List.of(), null);
         }
         BigDecimal balance = facts.availableBalance().setScale(2, java.math.RoundingMode.HALF_UP);
+        String displayLabel = com.mobileagent.app.i18n.AccountLabels.display(facts.label(), locale);
         String message = english
                 ? "Account: %s\nAvailable balance: %s %s\nTotal assets and holdings are unavailable."
-                        .formatted(facts.label(), facts.currency(), balance)
+                        .formatted(displayLabel, facts.currency(), balance)
                 : "【账户余额】\n- 账户：%s\n- 可用余额：%s元\n- 币种：%s\n- 资产合计与持仓数据尚未接入。"
-                        .formatted(facts.label(), balance, facts.currency());
-        var card = Map.of("accountLabel", facts.label(), "currency", facts.currency(),
+                        .formatted(displayLabel, balance, facts.currency());
+        var card = Map.of("accountLabel", displayLabel, "currency", facts.currency(),
                 "available", balance.toPlainString());
         return new AccountBalanceResult(true, null, balance, facts.frozenAmount(), null, null, null, null,
                 null, null, message, "ACCOUNT_BALANCE: source=customer_account",

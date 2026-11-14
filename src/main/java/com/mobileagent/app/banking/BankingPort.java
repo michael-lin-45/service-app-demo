@@ -14,6 +14,11 @@ public interface BankingPort {
 
     MockBankingService.BillQueryResult queryBill(String timePeriod, String expenseType);
 
+    /** 未提供语言的实现沿用原有中文输出。 */
+    default MockBankingService.BillQueryResult queryBill(String timePeriod, String expenseType, String locale) {
+        return queryBill(timePeriod, expenseType);
+    }
+
     MockBankingService.WealthFilterResult wealthFilter(String riskLevel, String productType, String focusArea);
 
     /** Implementations without a native branch observation return their normal result. */
