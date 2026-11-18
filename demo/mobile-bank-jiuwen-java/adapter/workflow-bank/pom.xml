@@ -13,7 +13,7 @@
 
     <groupId>com.bankdemo.jiuwen</groupId>
     <artifactId>workflow-bank</artifactId>
-    <version>0.1.2</version>
+    <version>0.1.2-owned-r2-native-export-231064dd-1115-02</version>
     <name>workflow-bank</name>
     <description>Isolated read-only Workflow bank mode (79 native-graph design; Task 1 module/gateway contract)</description>
 
@@ -29,7 +29,7 @@
 <dependency><groupId>com.squareup.okio</groupId><artifactId>okio-jvm</artifactId><version>3.17.0</version></dependency>
 </dependencies></dependencyManagement>
     <dependencies>
-        <dependency><groupId>com.bankdemo.jiuwen</groupId><artifactId>genai-metrics</artifactId><version>0.1.2-owned-workflow-genai-1112-01</version></dependency>
+        <dependency><groupId>com.bankdemo.jiuwen</groupId><artifactId>genai-metrics</artifactId><version>0.1.2-owned-r2-metric-01893e04-1115-01</version></dependency>
 
         <dependency>
             <groupId>org.redisson</groupId>
@@ -43,7 +43,7 @@
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-core-java</artifactId>
-            <version>0.1.17-owned-workflow-genai-tool-body-1112-01</version>
+            <version>0.1.17-owned-r2-httpquota-fa1a1cb0-1115-01</version>
         </dependency>
         <dependency>
             <groupId>com.openjiuwen.example</groupId>

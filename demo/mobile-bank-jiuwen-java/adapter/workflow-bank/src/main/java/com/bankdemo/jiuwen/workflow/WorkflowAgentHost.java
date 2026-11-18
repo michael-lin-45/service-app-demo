@@ -27,7 +27,8 @@ final class WorkflowAgentHost {
     private final WorkflowPlanCompiler compiler;
     private final Supplier<Model> models;
     private final ObservedGraphTracer tracer;
-    private final WorkflowToolBodyLedger toolBodies = new WorkflowToolBodyLedger();
+    private final WorkflowToolBodyLedger toolBodies;
+    private final WorkflowAgentMetrics metrics;
 
     WorkflowToolBodyLedger toolBodyLedger() { return toolBodies; }
 
@@ -44,10 +45,15 @@ final class WorkflowAgentHost {
     }
 
     WorkflowAgentHost(WorkflowBankPipeline pipeline, WorkflowPlanCompiler compiler, Supplier<Model> models, ObservedGraphTracer tracer) {
+        this(pipeline,compiler,models,tracer,null);
+    }
+    WorkflowAgentHost(WorkflowBankPipeline pipeline,WorkflowPlanCompiler compiler,Supplier<Model> models,ObservedGraphTracer tracer,WorkflowAgentMetrics metrics) {
         this.pipeline = Objects.requireNonNull(pipeline);
         this.compiler = Objects.requireNonNull(compiler);
         this.models = Objects.requireNonNull(models);
         this.tracer = tracer;
+        this.metrics=metrics;
+        this.toolBodies=new WorkflowToolBodyLedger(2048,metrics==null?null:metrics::toolBody);
     }
 
     static WorkflowAgentHost configured(WorkflowBankPipeline pipeline, WorkflowPlanCompiler compiler,
@@ -59,10 +65,13 @@ final class WorkflowAgentHost {
     static WorkflowAgentHost configured(WorkflowBankPipeline pipeline, WorkflowPlanCompiler compiler,
             String apiBase, String apiKey, String modelName, ObservedGraphTracer tracer,
             java.util.function.UnaryOperator<Model> observation) {
+        return configured(pipeline,compiler,apiBase,apiKey,modelName,tracer,observation,null);
+    }
+    static WorkflowAgentHost configured(WorkflowBankPipeline pipeline,WorkflowPlanCompiler compiler,String apiBase,String apiKey,String modelName,ObservedGraphTracer tracer,java.util.function.UnaryOperator<Model> observation,WorkflowAgentMetrics metrics) {
         validateConfiguration(apiBase, apiKey, modelName);
         if (tracer != null) tracer.agentTelemetry();
         return new WorkflowAgentHost(pipeline, compiler,
-                WorkflowModelFactory.configured(apiBase, apiKey, modelName, observation), tracer);
+                WorkflowModelFactory.configured(apiBase, apiKey, modelName, observation), tracer,metrics);
     }
 
     static void validateConfiguration(String apiBase, String apiKey, String modelName) {
@@ -86,6 +95,7 @@ final class WorkflowAgentHost {
                 + "一次输入有多项需求时真实调用对应工具。默认账户为当前账户，默认低风险为R2。"
                 + "只允许余额、理财推荐、产品解读与模拟转账，不购买、不编造余额、产品或流水号。不要把已完成的工具重复调用。"))).build());
         List<WorkflowBankHandler.Result> executed = Collections.synchronizedList(new ArrayList<>());
+        var metricScope=metrics==null?null:metrics.bind(agent,request);
         AtomicReference<String> failure = new AtomicReference<>();
         agent.registerCallback(AgentCallbackEvent.AFTER_MODEL_CALL, context -> {
             if (!(context.getInputs() instanceof ModelCallInputs inputs) || !(inputs.getResponse() instanceof AssistantMessage message)) return;
@@ -123,7 +133,7 @@ final class WorkflowAgentHost {
                         failure.compareAndSet(null, "WORKFLOW_EXECUTION_FAILED");
                         throw new Failure("WORKFLOW_EXECUTION_FAILED");
                     }
-                });
+                },metricScope==null?null:metricScope.identity);
                 agent.getAbilityManager().add(card);
                 agent.getAbilityManager().registerSessionTool(request.sessionId(), tool);
             }
@@ -133,10 +143,17 @@ final class WorkflowAgentHost {
             try (var binding = telemetry == null ? null : telemetry.bind(agent, session, request);
                  var current = request.observationContext().makeCurrent()) {
                 agent.invoke(Map.of("query", query), session);
+                if(metricScope!=null)metricScope.returned();
             }
+        } catch(Error fatal) {
+            if(metricScope!=null)metricScope.threw(fatal);
+            throw fatal;
         } catch (Exception unavailable) {
+            if(metricScope!=null)metricScope.threw(unavailable);
             throw new Failure(failure.get() == null ? "MODEL_UNAVAILABLE" : failure.get());
         } finally {
+            if(metricScope!=null)metricScope.close();
+            if(metrics!=null)metrics.exportActual(toolBodies,metricScope,request);
             agent.getAbilityManager().unregisterSessionTool(request.sessionId());
             agent.getAgentCallbackManager().clear(null);
         }
@@ -158,8 +175,11 @@ final class WorkflowAgentHost {
     /** The production registered function entry, shared with the no-model public-path probe. */
     static LocalFunction observedTool(ToolCard card, WorkflowToolBodyLedger ledger,
             java.util.function.BiFunction<Map<String, Object>, Map<String, Object>, Object> actualBody) {
+        return observedTool(card,ledger,actualBody,null);
+    }
+    static LocalFunction observedTool(ToolCard card,WorkflowToolBodyLedger ledger,java.util.function.BiFunction<Map<String,Object>,Map<String,Object>,Object> actualBody,com.bankdemo.jiuwen.result.meter.TrustedExecution.AgentExecutionIdentity agent) {
         return new LocalFunction(card, (arguments, kwargs) -> {
-            var body = ledger.enter(kwargs); // First real function-body statement; never a BEFORE count.
+            var body = ledger.enter(kwargs,agent); // First real function-body statement; never a BEFORE count.
             try {
                 return actualBody.apply(arguments, kwargs);
             } catch (RuntimeException | Error error) {

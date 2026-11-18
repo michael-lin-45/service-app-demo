@@ -14,7 +14,10 @@ final class WorkflowToolBodyLedger {
     enum Phase { ENTER, RETURN, THROW }
     enum IdentityState { BOUND, UNBOUND, WITHHELD_UNSAFE }
     record Event(String bodyOccurrenceId, Phase phase, IdentityState identityState,
-                 ToolBodyExecutionIdentity identity, long monotonicNanos, long threadId, String errorCategory) {}
+                 ToolBodyExecutionIdentity identity, long monotonicNanos, long threadId, String errorCategory,
+                 com.bankdemo.jiuwen.result.meter.TrustedExecution.AgentExecutionIdentity agent) {
+        Event(String bodyOccurrenceId,Phase phase,IdentityState state,ToolBodyExecutionIdentity identity,long nanos,long threadId,String category){this(bodyOccurrenceId,phase,state,identity,nanos,threadId,category,null);}
+    }
     @FunctionalInterface interface Sink { void append(Event event) throws Exception; }
     private static final Pattern OPAQUE = Pattern.compile("[A-Za-z0-9_.:-]{1,128}");
     private static final Pattern UNSAFE = Pattern.compile("(?i)(?:sk|ak)-[A-Za-z0-9]{8,}|(?<!\\d)1[3-9]\\d{9}(?!\\d)|(?<!\\d)\\d{15,19}(?!\\d)");
@@ -40,6 +43,9 @@ final class WorkflowToolBodyLedger {
         return pendingBodies.get() == 0 ? "COMPLETE_LOCAL_WITNESS" : "PENDING_BODY_TERMINAL";
     }
     Entry enter(Map<String, Object> kwargs) {
+        return enter(kwargs,null);
+    }
+    Entry enter(Map<String,Object> kwargs,com.bankdemo.jiuwen.result.meter.TrustedExecution.AgentExecutionIdentity agent) {
         Object candidate = kwargs == null ? null : kwargs.get(ToolBodyExecutionIdentity.KWARG);
         ToolBodyExecutionIdentity identity = candidate instanceof ToolBodyExecutionIdentity id ? id : null;
         IdentityState state = identity == null ? IdentityState.UNBOUND : IdentityState.BOUND;
@@ -50,7 +56,7 @@ final class WorkflowToolBodyLedger {
         }
         if (state != IdentityState.BOUND) unboundBodies.incrementAndGet();
         pendingBodies.incrementAndGet();
-        Entry entry = new Entry(UUID.randomUUID().toString(), identity, state);
+        Entry entry = new Entry(UUID.randomUUID().toString(), identity, state,agent);
         entry.emit(Phase.ENTER, null);
         return entry;
     }
@@ -78,15 +84,17 @@ final class WorkflowToolBodyLedger {
         private final String bodyOccurrenceId;
         private final ToolBodyExecutionIdentity identity;
         private final IdentityState identityState;
+        private final com.bankdemo.jiuwen.result.meter.TrustedExecution.AgentExecutionIdentity agent;
         private final AtomicBoolean terminal = new AtomicBoolean();
-        private Entry(String id, ToolBodyExecutionIdentity identity, IdentityState state) {
+        private Entry(String id, ToolBodyExecutionIdentity identity, IdentityState state,com.bankdemo.jiuwen.result.meter.TrustedExecution.AgentExecutionIdentity agent) {
             this.bodyOccurrenceId = id;
             this.identity = identity;
             this.identityState = state;
+            this.agent=agent;
         }
         private void emit(Phase phase, String errorCategory) {
             append(new Event(bodyOccurrenceId, phase, identityState, identity, System.nanoTime(),
-                    Thread.currentThread().getId(), errorCategory));
+                    Thread.currentThread().getId(), errorCategory,agent));
         }
         void threw(Throwable error) { finish(Phase.THROW, error instanceof Error ? "ERROR" : "EXCEPTION"); }
         private void finish(Phase phase, String category) {

@@ -52,8 +52,7 @@ public class WorkflowBankChatController {
     private final P05EvidenceJournal p05Journal;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private WorkflowTurnLog turnLog;
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private WorkflowGenAiOwner genAiOwner;
+    private final WorkflowGenAiOwner genAiOwner;
     private final java.util.concurrent.ThreadPoolExecutor workers = new java.util.concurrent.ThreadPoolExecutor(
             2, 2, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(32),
             task -> { var thread = new Thread(task, "workflow-bank-chat"); thread.setDaemon(true); return thread; },
@@ -86,7 +85,6 @@ public class WorkflowBankChatController {
         this(ownerRegistered, closureFingerprint, platformBaseUrl, ingestToken, dataDirectory, otlpEndpoint, traceSampleRate, executionMode, modelApiBase, modelApiKey, modelName, p05EvidenceDirectory, sharedRagUrl, sharedRagToken, false);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public WorkflowBankChatController(
             @Value("${workflow.bank.owner-registered:false}") boolean ownerRegistered,
             @Value("${workflow.bank.closure-fingerprint:unknown}") String closureFingerprint,
@@ -103,6 +101,28 @@ public class WorkflowBankChatController {
             @Value("${workflow.bank.shared-rag-url:${WORKFLOW_BANK_SHARED_RAG_URL:}}") String sharedRagUrl,
             @Value("${workflow.bank.shared-rag-token:${WORKFLOW_BANK_SHARED_RAG_TOKEN:}}") String sharedRagToken,
             @Value("${workflow.bank.input-execution.observation-enabled:false}") boolean inputExecutionObservationEnabled) throws Exception {
+        this(ownerRegistered, closureFingerprint, platformBaseUrl, ingestToken, dataDirectory, otlpEndpoint, traceSampleRate, executionMode, modelApiBase, modelApiKey, modelName, p05EvidenceDirectory, sharedRagUrl, sharedRagToken, inputExecutionObservationEnabled, java.util.Optional.empty());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WorkflowBankChatController(
+            @Value("${workflow.bank.owner-registered:false}") boolean ownerRegistered,
+            @Value("${workflow.bank.closure-fingerprint:unknown}") String closureFingerprint,
+            @Value("${workflow.bank.platform-base-url:}") String platformBaseUrl,
+            @Value("${workflow.bank.ingest-token:}") String ingestToken,
+            @Value("${workflow.bank.data-dir:}") String dataDirectory,
+            @Value("${workflow.bank.otlp.endpoint:}") String otlpEndpoint,
+            @Value("${workflow.bank.trace.sample-rate:1.0}") double traceSampleRate,
+            @Value("${workflow.bank.execution-mode:deterministic}") String executionMode,
+            @Value("${workflow.bank.model.api-base:${MODEL_API_BASE:}}") String modelApiBase,
+            @Value("${workflow.bank.model.api-key:${MODEL_API_KEY:}}") String modelApiKey,
+            @Value("${workflow.bank.model.name:${MODEL_NAME:sensenova-6.8-flash-lite}}") String modelName,
+            @Value("${workflow.bank.p05-evidence-dir:}") String p05EvidenceDirectory,
+            @Value("${workflow.bank.shared-rag-url:${WORKFLOW_BANK_SHARED_RAG_URL:}}") String sharedRagUrl,
+            @Value("${workflow.bank.shared-rag-token:${WORKFLOW_BANK_SHARED_RAG_TOKEN:}}") String sharedRagToken,
+            @Value("${workflow.bank.input-execution.observation-enabled:false}") boolean inputExecutionObservationEnabled,
+            java.util.Optional<WorkflowGenAiOwner> genAiOwner) throws Exception {
+        this.genAiOwner = genAiOwner.orElse(null);
         this.inputExecutionObservationEnabled = inputExecutionObservationEnabled;
         this.executionMode = executionMode == null ? "" : executionMode.trim().toLowerCase(java.util.Locale.ROOT);
         this.traceSampleRate = traceSampleRate;
@@ -147,7 +167,7 @@ public class WorkflowBankChatController {
                     drain == null || !drain.sessionDispatch(), java.time.Duration.ofSeconds(1)) : null;
             createdHost = this.executionMode.equals("agent") ? WorkflowAgentHost.configured(createdPipeline, compiler,
                     modelApiBase, modelApiKey, modelName, createdTracer,
-                    model -> genAiOwner == null ? model : genAiOwner.observe(model)) : null;
+                    model -> this.genAiOwner == null ? model : this.genAiOwner.observe(model),this.genAiOwner==null?null:this.genAiOwner.agentMetrics()) : null;
         } catch (Exception failure) {
             for (AutoCloseable resource : new AutoCloseable[] {createdOutbox, createdPipeline, createdTracer}) {
                 if (resource != null) try { resource.close(); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }

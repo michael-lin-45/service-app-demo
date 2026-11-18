@@ -13,12 +13,26 @@ import org.springframework.stereotype.Component;
 
 /** Opt-in Workflow owner of the unchanged canonical provider meter; never a Root-task or HTTP-turn counter. */
 @Component
-@ConditionalOnProperty(prefix = "workflow.bank.genai-metrics", name = "enabled", havingValue = "true")
+@org.springframework.context.annotation.Conditional(WorkflowGenAiOwner.Enabled.class)
 final class WorkflowGenAiOwner implements AutoCloseable {
     private final GenAiModelMeter owner;
+    private final WorkflowAgentMetrics agentMetrics;
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    WorkflowGenAiOwner(Environment environment) {
+    static final class Enabled implements org.springframework.context.annotation.Condition {
+        public boolean matches(org.springframework.context.annotation.ConditionContext c,org.springframework.core.type.AnnotatedTypeMetadata m) {
+            return c.getEnvironment().getProperty("workflow.bank.genai-metrics.enabled",Boolean.class,false)
+                    ||c.getEnvironment().getProperty("workflow.bank.token-qualification.enabled",Boolean.class,false);
+        }
+    }
+    WorkflowGenAiOwner(Environment environment){this(environment,java.util.Optional.empty());}
+    @org.springframework.beans.factory.annotation.Autowired
+    WorkflowGenAiOwner(Environment environment,java.util.Optional<io.opentelemetry.sdk.logs.SdkLoggerProvider> provider) {
+        boolean qualification=environment.getProperty("workflow.bank.token-qualification.enabled",Boolean.class,false);
+        if(qualification&&(!environment.getProperty("workflow.bank.genai-metrics.enabled",Boolean.class,false)
+                ||!"KNOWN_MISSING_USAGE_V1".equals(environment.getProperty("workflow.bank.token-qualification.version"))))
+            throw new IllegalArgumentException("TOKEN_QUALIFICATION_OWNER_CONFIG_REQUIRED");
+        if(qualification&&provider.isEmpty())throw new IllegalArgumentException("TOKEN_QUALIFICATION_LOG_PROVIDER_REQUIRED");
         if (!"agent".equals(environment.getProperty("workflow.bank.execution-mode", "deterministic"))) {
             throw new IllegalArgumentException("WORKFLOW_GENAI_AGENT_MODE_REQUIRED");
         }
@@ -30,7 +44,42 @@ final class WorkflowGenAiOwner implements AutoCloseable {
                 || environment.getProperty("bank.native-model-observation.enabled", Boolean.class, false)) {
             throw new IllegalArgumentException("WORKFLOW_GENAI_DUPLICATE_OWNER");
         }
-        owner = GenAiModelMeter.configured(environment);
+        GenAiModelMeter created=GenAiModelMeter.configured(environment,qualification?new TokenQualificationLog(provider.orElseThrow()):null);
+        WorkflowAgentMetrics nativeOwner=null;
+        try {
+            if(environment.getProperty("workflow.bank.native-metrics.enabled",Boolean.class,false))nativeOwner=WorkflowAgentMetrics.configured(environment);
+        } catch(RuntimeException failure){created.close();throw failure;}
+        owner=created;agentMetrics=nativeOwner;
+    }
+
+    /** Reuses the container's standard provider; never owns or closes it or a second queue. */
+    static final class TokenQualificationLog implements GenAiModelMeter.QualificationSink {
+        static final String EVENT="bank.gen_ai.token.usage.qualification.v1";
+        private final io.opentelemetry.api.logs.Logger logger;
+        private final com.fasterxml.jackson.databind.ObjectMapper jsonWriter=new com.fasterxml.jackson.databind.ObjectMapper();
+        TokenQualificationLog(io.opentelemetry.sdk.logs.SdkLoggerProvider provider) {
+            logger=Objects.requireNonNull(provider).get("bank.gen_ai.token.qualification.v1");
+        }
+        public void observed(GenAiModelMeter.TokenQualification value) {
+            try {
+                var resource=new java.util.ArrayList<java.util.Map<String,Object>>();
+                value.metricResource().getAttributes().forEach((key,item)->resource.add(java.util.Map.of("key",key.getKey(),"value",java.util.Map.of("stringValue",item))));
+                String json=jsonWriter.writeValueAsString(resource);
+                if(json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>4096)throw new IllegalArgumentException("TOKEN_QUALIFICATION_RESOURCE_TOO_LARGE");
+                var record=logger.logRecordBuilder().setContext(io.opentelemetry.context.Context.root())
+                        .setTimestamp(value.endEpochNanos(),java.util.concurrent.TimeUnit.NANOSECONDS)
+                        .setEventName(EVENT).setBody(EVENT).setSeverity(io.opentelemetry.api.logs.Severity.INFO)
+                        .setAttribute("bank.token.qualification.version","KNOWN_MISSING_USAGE_V1")
+                        .setAttribute("bank.token.qualification.state",value.state())
+                        .setAttribute("bank.token.call.start_unix_nano",value.startEpochNanos())
+                        .setAttribute("bank.token.call.end_unix_nano",value.endEpochNanos())
+                        .setAttribute("bank.metric.resource.attributes",json)
+                        .setAttribute("bank.metric.scope.name",GenAiModelMeter.SCOPE).setAttribute("bank.metric.scope.version","")
+                        .setAttribute("bank.metric.name",GenAiModelMeter.TOKENS).setAttribute("bank.metric.unit","{token}");
+                value.pointAttributes().forEach((key,item)->record.setAttribute(key.getKey(),(String)item));
+                record.emit();
+            } catch(RuntimeException failure){throw failure;}catch(Exception failure){throw new IllegalStateException("TOKEN_QUALIFICATION_SERIALIZATION_UNAVAILABLE");}
+        }
     }
 
     Model observe(Model original) {
@@ -39,8 +88,10 @@ final class WorkflowGenAiOwner implements AutoCloseable {
     }
 
     CompletableResultCode forceFlush() {
-        return owner.forceFlush();
+        return agentMetrics==null?owner.forceFlush():CompletableResultCode.ofAll(java.util.List.of(owner.forceFlush(),agentMetrics.forceFlush()));
     }
+    WorkflowAgentMetrics agentMetrics(){return agentMetrics;}
+    java.util.List<com.bankdemo.jiuwen.result.meter.TrustedExecution.ModelObservation> modelObservations(){return owner.observations();}
 
     boolean exporting() {
         return owner.recorder().exporting();
@@ -50,7 +101,7 @@ final class WorkflowGenAiOwner implements AutoCloseable {
     @PreDestroy
     public void close() {
         if (closed.compareAndSet(false, true)) {
-            owner.close();
+            try{owner.close();}finally{if(agentMetrics!=null)agentMetrics.close();}
         }
     }
 }
