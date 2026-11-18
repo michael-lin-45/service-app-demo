@@ -7,10 +7,15 @@ import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.Inp
 /** Constructed by the admitted server input boundary; never deserialized from client metadata. */
 public record WorkflowRequestContext(String systemKey, String producer, String sessionId,
                                      String inputTurnId, Context observationContext,
-                                     InputExecutionIdentity inputExecution) {
+                                     InputExecutionIdentity inputExecution,
+                                     WorkflowBusinessResultCapture transferResultCapture) {
     public WorkflowRequestContext(String systemKey, String producer, String sessionId,
             String inputTurnId, Context observationContext) {
-        this(systemKey, producer, sessionId, inputTurnId, observationContext, null);
+        this(systemKey, producer, sessionId, inputTurnId, observationContext, null, null);
+    }
+    public WorkflowRequestContext(String systemKey, String producer, String sessionId,
+            String inputTurnId, Context observationContext, InputExecutionIdentity inputExecution) {
+        this(systemKey, producer, sessionId, inputTurnId, observationContext, inputExecution, null);
     }
     public WorkflowRequestContext {
         for (String value : new String[] {systemKey, producer, sessionId, inputTurnId}) {
@@ -21,6 +26,7 @@ public record WorkflowRequestContext(String systemKey, String producer, String s
             throw new IllegalArgumentException("REQUEST_EXECUTION_IDENTITY_MISMATCH");
     }
     public WorkflowRequestContext withObservationContext(Context observationContext) {
-        return new WorkflowRequestContext(systemKey, producer, sessionId, inputTurnId, observationContext, inputExecution);
+        return new WorkflowRequestContext(systemKey, producer, sessionId, inputTurnId, observationContext,
+                inputExecution, transferResultCapture);
     }
 }

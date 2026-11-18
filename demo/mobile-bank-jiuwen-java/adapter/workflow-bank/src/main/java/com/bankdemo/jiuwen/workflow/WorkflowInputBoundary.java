@@ -13,22 +13,30 @@ import java.util.Map;
 
 /** Exactly one existing P161 owner per external input, shared by every Workflow tool/child. */
 final class WorkflowInputBoundary {
+    private final ServeRequest serveRequest;
     private final ServeInputBoundary boundary;
     private final WorkflowRequestContext request;
 
-    private WorkflowInputBoundary(ServeInputBoundary boundary, WorkflowRequestContext request) {
+    private WorkflowInputBoundary(ServeRequest serveRequest, ServeInputBoundary boundary, WorkflowRequestContext request) {
+        this.serveRequest = serveRequest;
         this.boundary = boundary;
         this.request = request;
     }
 
     static WorkflowInputBoundary open(InputTurnBoundaryFactory factory, String system, String producer,
             String session, String message, Context observationContext) {
-        return open(factory, system, producer, session, message, observationContext, null);
+        return open(factory, system, producer, session, message, observationContext, null, false);
     }
 
     /** The caller supplies the actual input root before execution; never derives a link from wire metadata. */
     static WorkflowInputBoundary open(InputTurnBoundaryFactory factory, String system, String producer,
             String session, String message, Context observationContext, io.opentelemetry.api.trace.Span inputRoot) {
+        return open(factory, system, producer, session, message, observationContext, inputRoot, false);
+    }
+
+    static WorkflowInputBoundary open(InputTurnBoundaryFactory factory, String system, String producer,
+            String session, String message, Context observationContext, io.opentelemetry.api.trace.Span inputRoot,
+            boolean businessResultCaptureEnabled) {
         var serve = new ServeRequest();
         serve.setConversationId(session);
         serve.setMessages(List.of(Map.of("role", "user", "content", message)));
@@ -36,19 +44,29 @@ final class WorkflowInputBoundary {
         var boundary = factory.open(serve);
         serve.setInputTurnContext(boundary);
         String turn = InputTurnBoundaryFactory.currentTurnId(serve);
-        return new WorkflowInputBoundary(boundary, new WorkflowRequestContext(system, producer, session, turn, observationContext));
+        WorkflowBusinessResultCapture capture = captureForTurn(businessResultCaptureEnabled, turn);
+        if (capture != null) serve.setBusinessResultCapture(capture.sdkCapture());
+        return new WorkflowInputBoundary(serve, boundary, new WorkflowRequestContext(system, producer, session, turn,
+                observationContext, null, capture));
     }
 
     WorkflowRequestContext request() { return request; }
+    ServeRequest serveRequest() { return serveRequest; }
 
     /** Explicit owned path; source rejection happens before a host can receive a request. */
     static WorkflowInputBoundary openOwned(InputTurnBoundaryFactory factory, String system, String producer,
             String session, String message, Context observationContext) {
-        return openOwned(factory, system, producer, session, message, observationContext, null);
+        return openOwned(factory, system, producer, session, message, observationContext, null, false);
     }
 
     static WorkflowInputBoundary openOwned(InputTurnBoundaryFactory factory, String system, String producer,
             String session, String message, Context observationContext, io.opentelemetry.api.trace.Span inputRoot) {
+        return openOwned(factory, system, producer, session, message, observationContext, inputRoot, false);
+    }
+
+    static WorkflowInputBoundary openOwned(InputTurnBoundaryFactory factory, String system, String producer,
+            String session, String message, Context observationContext, io.opentelemetry.api.trace.Span inputRoot,
+            boolean businessResultCaptureEnabled) {
         var serve = new ServeRequest();
         serve.setConversationId(session);
         serve.setMessages(List.of(Map.of("role", "user", "content", message)));
@@ -57,8 +75,14 @@ final class WorkflowInputBoundary {
         serve.setInputTurnContext(boundary);
         var execution = factory.requireExecutionOf(boundary, serve);
         String turn = InputTurnBoundaryFactory.currentTurnId(serve);
-        return new WorkflowInputBoundary(boundary,
-                new WorkflowRequestContext(system, producer, session, turn, observationContext, execution));
+        WorkflowBusinessResultCapture capture = captureForTurn(businessResultCaptureEnabled, turn);
+        if (capture != null) serve.setBusinessResultCapture(capture.sdkCapture());
+        return new WorkflowInputBoundary(serve, boundary,
+                new WorkflowRequestContext(system, producer, session, turn, observationContext, execution, capture));
+    }
+
+    private static WorkflowBusinessResultCapture captureForTurn(boolean enabled, String turnId) {
+        return enabled ? WorkflowBusinessResultCapture.create(turnId) : null;
     }
 
     static ServeRootResult completed(String sessionId, String visibleSummary) {

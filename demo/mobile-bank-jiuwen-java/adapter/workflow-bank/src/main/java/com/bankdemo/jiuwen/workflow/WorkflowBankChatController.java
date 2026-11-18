@@ -46,6 +46,8 @@ public class WorkflowBankChatController {
     private final SessionEventOutbox sessionOutbox;
     private final InputTurnBoundaryFactory inputFactory;
     private final boolean inputExecutionObservationEnabled;
+    @org.springframework.beans.factory.annotation.Value("${workflow.bank.business-result-capture.enabled:false}")
+    private boolean businessResultCaptureEnabled;
     private final String executionMode;
     private final WorkflowAgentHost agentHost;
     private final double traceSampleRate;
@@ -185,18 +187,38 @@ public class WorkflowBankChatController {
     }
 
     static InputTurnBoundaryFactory inputFactory(boolean enabled, SessionEventOutbox outbox) {
+        return inputFactory(enabled, false, outbox);
+    }
+
+    static InputTurnBoundaryFactory inputFactory(boolean enabled, boolean businessProjectionEnabled,
+            SessionEventOutbox outbox) {
         if (enabled) {
             if (outbox == null) throw new IllegalArgumentException("INPUT_EXECUTION_OUTBOX_REQUIRED");
-            return InputTurnBoundaryFactory.ownedInputV1(WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER, outbox, java.time.Clock.systemUTC());
+            return InputTurnBoundaryFactory.ownedInputV1(WorkflowBankApplication.SYSTEM_KEY,
+                    WorkflowBankApplication.PRODUCER, outbox, java.time.Clock.systemUTC(), businessProjectionEnabled);
         }
-        return outbox == null ? null : new InputTurnBoundaryFactory(WorkflowBankApplication.PRODUCER, outbox, java.time.Clock.systemUTC());
+        return outbox == null ? null : new InputTurnBoundaryFactory(WorkflowBankApplication.PRODUCER, outbox,
+                java.time.Clock.systemUTC(), businessProjectionEnabled);
+    }
+
+    private InputTurnBoundaryFactory inputFactoryForRequest() {
+        return businessResultCaptureEnabled
+                ? inputFactory(inputExecutionObservationEnabled, true, sessionOutbox) : inputFactory;
     }
 
     static WorkflowInputBoundary openInput(boolean enabled, InputTurnBoundaryFactory factory, String session, String message,
             io.opentelemetry.context.Context observation, io.opentelemetry.api.trace.Span root) {
-        return enabled
-                ? WorkflowInputBoundary.openOwned(factory, WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER, session, message, observation, root)
-                : WorkflowInputBoundary.open(factory, WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER, session, message, observation, root);
+        return openInput(enabled, false, factory, session, message, observation, root);
+    }
+
+    static WorkflowInputBoundary openInput(boolean inputExecutionEnabled, boolean businessResultCaptureEnabled,
+            InputTurnBoundaryFactory factory, String session, String message,
+            io.opentelemetry.context.Context observation, io.opentelemetry.api.trace.Span root) {
+        return inputExecutionEnabled
+                ? WorkflowInputBoundary.openOwned(factory, WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER,
+                        session, message, observation, root, businessResultCaptureEnabled)
+                : WorkflowInputBoundary.open(factory, WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER,
+                        session, message, observation, root, businessResultCaptureEnabled);
     }
 
     private static String configuredAccountDb() {
@@ -386,7 +408,8 @@ public class WorkflowBankChatController {
             try {
                 var observation = root == null ? io.opentelemetry.context.Context.root()
                         : OwnedSpanContexts.with(io.opentelemetry.context.Context.root(), root);
-                input = openInput(inputExecutionObservationEnabled, inputFactory, sid, message, observation, root);
+                input = openInput(inputExecutionObservationEnabled, businessResultCaptureEnabled,
+                        inputFactoryForRequest(), sid, message, observation, root);
                 if (graphTracer != null) graphTracer.bindInputExecution(root, input.request());
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
                         traceId, null, traceSampled);

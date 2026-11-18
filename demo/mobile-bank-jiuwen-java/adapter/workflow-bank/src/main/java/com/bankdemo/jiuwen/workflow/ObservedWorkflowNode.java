@@ -43,6 +43,8 @@ public final class ObservedWorkflowNode extends WorkflowComponent {
     private final List<EdgeTransferRegistry.Claim> claimSink;
     private final WorkflowExecutionObserver observer;
     private final WorkflowPlan.Route route;
+    private final WorkflowBusinessResultCapture transferResultCapture;
+    private final String toolName;
 
     public ObservedWorkflowNode(WorkflowRunScope scope, EdgeTransferRegistry registry, String nodeId,
             WorkflowPlan.Kind kind, ComponentComposable delegate, List<String> downstreamNodeIds,
@@ -60,6 +62,14 @@ public final class ObservedWorkflowNode extends WorkflowComponent {
             WorkflowPlan.Kind kind, ComponentComposable delegate, List<String> downstreamNodeIds,
             List<NodeEvidence> evidenceSink, List<EdgeTransferRegistry.Claim> claimSink, WorkflowExecutionObserver observer,
             WorkflowPlan.Route route) {
+        this(scope, registry, nodeId, kind, delegate, downstreamNodeIds, evidenceSink, claimSink,
+                observer, route, null, null);
+    }
+
+    ObservedWorkflowNode(WorkflowRunScope scope, EdgeTransferRegistry registry, String nodeId,
+            WorkflowPlan.Kind kind, ComponentComposable delegate, List<String> downstreamNodeIds,
+            List<NodeEvidence> evidenceSink, List<EdgeTransferRegistry.Claim> claimSink, WorkflowExecutionObserver observer,
+            WorkflowPlan.Route route, WorkflowBusinessResultCapture transferResultCapture, String toolName) {
         this.scope = Objects.requireNonNull(scope, "scope");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId");
@@ -70,6 +80,8 @@ public final class ObservedWorkflowNode extends WorkflowComponent {
         this.claimSink = claimSink;
         this.observer = observer;
         this.route = route;
+        this.transferResultCapture = transferResultCapture;
+        this.toolName = toolName;
     }
 
     @Override
@@ -90,11 +102,20 @@ public final class ObservedWorkflowNode extends WorkflowComponent {
             // ComponentComposable surface itself does not expose invoke().
             Object output = ((com.openjiuwen.core.workflow.ComponentExecutable) delegate.toExecutable())
                     .invoke(ObservedWorkflowNode.stripTokensDeep(inputs), session, context);
+            java.time.Instant resultReturnedAtUtc = java.time.Instant.now();
             if (kind == WorkflowPlan.Kind.TOOL && output instanceof Map<?,?> result
                     && result.get("errCode") instanceof Number code && code.intValue() != 0) {
                 // Core intentionally catches tool exceptions into this envelope. A
                 // technically returned object is not a successfully executed node.
                 throw new IllegalStateException("WORKFLOW_TOOL_EXECUTION_FAILED");
+            }
+            if (kind == WorkflowPlan.Kind.TOOL && transferResultCapture != null) {
+                try {
+                    transferResultCapture.recordToolResult(nodeId, toolName, executionId, output, resultReturnedAtUtc);
+                } catch (RuntimeException captureFailure) {
+                    org.slf4j.LoggerFactory.getLogger(ObservedWorkflowNode.class)
+                            .warn("WORKFLOW_BUSINESS_RESULT_CAPTURE_FAILED");
+                }
             }
             success = true;
             List<String> selected = downstreamNodeIds;

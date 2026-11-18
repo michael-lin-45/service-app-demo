@@ -170,7 +170,15 @@ public final class WorkflowPlanCompiler {
             EdgeTransferRegistry registry, List<ObservedWorkflowNode.NodeEvidence> evidenceSink,
             List<EdgeTransferRegistry.Claim> claimSink, Object session, Map<String, RunDefinition> runs,
             WorkflowExecutionObserver observer) {
-        Workflow workflow = compileObservedCore(plan, scope, registry, evidenceSink, claimSink, 0, runs, null, observer);
+        return compileObserved(plan, scope, registry, evidenceSink, claimSink, session, runs, observer, null);
+    }
+
+    CompiledBankWorkflow compileObserved(WorkflowPlan plan, WorkflowRunScope scope,
+            EdgeTransferRegistry registry, List<ObservedWorkflowNode.NodeEvidence> evidenceSink,
+            List<EdgeTransferRegistry.Claim> claimSink, Object session, Map<String, RunDefinition> runs,
+            WorkflowExecutionObserver observer, WorkflowBusinessResultCapture transferResultCapture) {
+        Workflow workflow = compileObservedCore(plan, scope, registry, evidenceSink, claimSink, 0, runs, null,
+                observer, transferResultCapture);
         return new CompiledBankWorkflow(workflow, WorkflowDefinitionExporter.planHash(plan),
                 new WorkflowRunContext(scope.runId(), scope.parentRunId(), session));
     }
@@ -178,7 +186,8 @@ public final class WorkflowPlanCompiler {
     private Workflow compileObservedCore(WorkflowPlan plan, WorkflowRunScope scope,
             EdgeTransferRegistry registry, List<ObservedWorkflowNode.NodeEvidence> evidenceSink,
             List<EdgeTransferRegistry.Claim> claimSink, int depth, Map<String, RunDefinition> runs,
-            String parentNodeId, WorkflowExecutionObserver observer) {
+            String parentNodeId, WorkflowExecutionObserver observer,
+            WorkflowBusinessResultCapture transferResultCapture) {
         if (depth > 4) {
             throw new IllegalArgumentException("SUB_WORKFLOW_DEPTH_EXCEEDED");
         }
@@ -208,7 +217,8 @@ public final class WorkflowPlanCompiler {
                 // inbound tokens (the key was injected above like any other node).
                 workflow.setEndComp(node.id(),
                         new ObservedWorkflowNode(scope, registry, node.id(), node.kind(),
-                                new PassThroughComponent(), targets, evidenceSink, claimSink, observer, route),
+                                new PassThroughComponent(), targets, evidenceSink, claimSink, observer, route,
+                                transferResultCapture, node.toolName()),
                         template, null);
                 continue;
             }
@@ -233,18 +243,21 @@ public final class WorkflowPlanCompiler {
                     yield new com.openjiuwen.core.workflow.component.SubWorkflowComponentImpl(
                             compileObservedCore(child, scope.child("wfrun-child-" + node.id()
                                     + "-" + java.util.UUID.randomUUID()),
-                                    registry, evidenceSink, claimSink, depth + 1, runs, node.id(), observer));
+                                    registry, evidenceSink, claimSink, depth + 1, runs, node.id(), observer,
+                                    transferResultCapture));
                 }
                 default -> throw new IllegalArgumentException("unknown kind: " + node.kind());
             };
             if (node.kind() == WorkflowPlan.Kind.START) {
                 workflow.setStartComp(node.id(),
                         new ObservedWorkflowNode(scope, registry, node.id(), node.kind(),
-                                delegate, targets, evidenceSink, claimSink, observer, route), template);
+                                delegate, targets, evidenceSink, claimSink, observer, route,
+                                transferResultCapture, node.toolName()), template);
             } else {
                 workflow.addWorkflowComp(node.id(),
                         new ObservedWorkflowNode(scope, registry, node.id(), node.kind(),
-                                delegate, targets, evidenceSink, claimSink, observer, route), template, null);
+                                delegate, targets, evidenceSink, claimSink, observer, route,
+                                transferResultCapture, node.toolName()), template, null);
             }
         }
         connect(workflow, plan);
