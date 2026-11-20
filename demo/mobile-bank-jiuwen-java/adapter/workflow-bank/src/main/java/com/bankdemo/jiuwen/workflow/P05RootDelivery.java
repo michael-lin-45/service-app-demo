@@ -83,7 +83,7 @@ final class P05RootDelivery {
         return new P05EvidenceJournal.Turn(base.sessionId(), base.turnId(), base.requestId(),
                 base.traceId(), base.attemptId(), base.rootStatus(), result.receipt().eventId(),
                 result.receipt().sequence(), result.rootStamp(), result.gatewayStamp(),
-                base.modelEndStamp());
+                base.modelEndStamp(), base.modelAttempts());
     }
 
     private static Throwable runConfirmed(Transport transport) {

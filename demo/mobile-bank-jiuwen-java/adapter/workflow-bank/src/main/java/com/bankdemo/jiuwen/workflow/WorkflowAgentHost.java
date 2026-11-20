@@ -5,7 +5,7 @@ import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.schema.*;
 import com.openjiuwen.core.foundation.tool.ToolCard;
 import com.openjiuwen.core.foundation.tool.function.LocalFunction;
-import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.singleagent.agents.ReActAgent;
 import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
@@ -98,7 +98,7 @@ final class WorkflowAgentHost {
         var metricScope=metrics==null?null:metrics.bind(agent,request);
         AtomicReference<String> failure = new AtomicReference<>();
         agent.registerCallback(AgentCallbackEvent.AFTER_MODEL_CALL, context -> {
-            if (!(context.getInputs() instanceof ModelCallInputs inputs) || !(inputs.getResponse() instanceof AssistantMessage message)) return;
+            if (!(context.getInputs() instanceof ModelCallInputs inputs) || !(inputs.getResponse() instanceof AssistantMessage message)) return null;
             if (Set.of("content_filter", "refusal").contains(String.valueOf(message.getFinishReason()))) failure.compareAndSet(null, "MODEL_REFUSED");
             if (message.getToolCalls() != null) {
                 for (ToolCall call : message.getToolCalls()) {
@@ -107,10 +107,12 @@ final class WorkflowAgentHost {
                 }
             }
             if (failure.get() != null) context.requestForceFinish(Map.of("output", failure.get()));
-        }, 0);
+            return null;
+        }, 0).toCompletableFuture().join();
         agent.registerCallback(AgentCallbackEvent.AFTER_INVOKE, context -> {
             if (context.getTerminationReason() == AgentTerminationReason.MAX_ITERATIONS) failure.compareAndSet(null, "MODEL_ITERATION_LIMIT");
-        }, 0);
+            return null;
+        }, 0).toCompletableFuture().join();
         try {
             agent.setLlm(models.get());
             for (String name : TOOLS) {
@@ -138,7 +140,7 @@ final class WorkflowAgentHost {
                 agent.getAbilityManager().registerSessionTool(request.sessionId(), tool);
             }
             var telemetry = tracer == null ? null : tracer.agentTelemetry();
-            var session = AgentSessionApi.create(request.sessionId(), Map.of(
+            var session = AgentSession.createAgentSession(request.sessionId(), Map.of(
                     com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.OtelRailBinding.REQUEST_ID_ENV, request.inputTurnId()), agent.getCard());
             try (var binding = telemetry == null ? null : telemetry.bind(agent, session, request);
                  var current = request.observationContext().makeCurrent()) {

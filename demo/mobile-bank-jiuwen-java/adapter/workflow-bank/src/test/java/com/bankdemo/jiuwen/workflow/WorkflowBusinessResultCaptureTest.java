@@ -137,7 +137,7 @@ class WorkflowBusinessResultCaptureTest {
 
     private static WorkflowPlanCompiler compiler(Object output) {
         ToolCard card = ToolCard.builder().name("execute_transfer").description("test transfer tool")
-                .inputParams(Map.of()).build();
+                .inputParams(Map.of("type", "object", "properties", Map.of())).build();
         var tool = new LocalFunction(card, ignored -> output);
         return new WorkflowPlanCompiler(name -> tool);
     }

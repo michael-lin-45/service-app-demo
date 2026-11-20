@@ -64,7 +64,8 @@ class WorkflowGenAiFactoryTest {
             assertEquals("workflow-fixture-1111-01", identity.get("producer.id"));
             var scope = resource.getScopeMetricsList().stream()
                     .filter(s -> s.getScope().getName().equals("openjiuwen.gen_ai.model.v1")).findFirst().orElseThrow();
-            var metric = scope.getMetrics(0);
+            var metric = scope.getMetricsList().stream()
+                    .filter(m -> m.getName().equals("gen_ai.client.operation.duration")).findFirst().orElseThrow();
             assertEquals("gen_ai.client.operation.duration", metric.getName());
             assertEquals("s", metric.getUnit());
             Map<String, String> attrs = new LinkedHashMap<>();
@@ -80,10 +81,11 @@ class WorkflowGenAiFactoryTest {
             Model model = f.models.get();
             Model synthetic = new Model(model.getModelClientConfig(), model.getModelConfig()) {
                 @Override
-                public AssistantMessage invoke(Object messages, Object tools, Float temperature, Float topP,
-                        String name, Integer maxTokens, String stop, BaseOutputParser parser, Float timeout,
-                        Map<String, Object> kwargs) {
-                    return AssistantMessage.builder().content("synthetic body").build();
+                public java.util.concurrent.CompletionStage<AssistantMessage> invoke(
+                        List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,
+                        com.openjiuwen.core.foundation.llm.ModelInvokeOptions options) {
+                    return java.util.concurrent.CompletableFuture.completedFuture(
+                            AssistantMessage.builder().content("synthetic body").build());
                 }
             };
             assertEquals("synthetic body", invoke(f.owner.observe(synthetic)).getContentAsString());
@@ -230,8 +232,10 @@ class WorkflowGenAiFactoryTest {
         final Path evidence;
 
         Fixture(String name) throws Exception {
-            evidence = Path.of(System.getProperty("bank.workflow.metric.evidence")).resolve(name);
-            Files.createDirectory(evidence);
+            String evidenceDirectory = System.getProperty("bank.workflow.metric.evidence");
+            evidence = evidenceDirectory == null
+                    ? Files.createTempDirectory("workflow-genai-" + name)
+                    : Files.createDirectory(Path.of(evidenceDirectory).resolve(name));
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/v1/chat/completions", exchange -> {
                 int number = providerCalls.incrementAndGet();

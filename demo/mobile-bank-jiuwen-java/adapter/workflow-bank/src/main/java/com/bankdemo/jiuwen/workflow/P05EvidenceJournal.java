@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * P05 服务端证据落盘：一次请求一个目录，只写真实拿得到的层。
@@ -63,9 +64,24 @@ final class P05EvidenceJournal {
      * <p>{@code receiptEventId} 是消费原 Root 裁定拿到的持久回执；缺失即未确认结算，
      * 不得写 root 终态。</p>
      */
+    record ModelAttempt(String attemptId, String model, String outcome, String reason,
+            Long startedAtEpochMillis, Long startedAtMonotonicNanos,
+            Long endedAtEpochMillis, Long endedAtMonotonicNanos, Long durationNanos) { }
+
     record Turn(String sessionId, String turnId, String requestId, String traceId,
             String attemptId, String rootStatus, String receiptEventId, long receiptSequence,
-            ClockStamp rootStamp, ClockStamp gatewayStamp, ClockStamp modelEndStamp) { }
+            ClockStamp rootStamp, ClockStamp gatewayStamp, ClockStamp modelEndStamp,
+            List<ModelAttempt> modelAttempts) {
+        Turn {
+            modelAttempts = modelAttempts == null ? List.of() : List.copyOf(modelAttempts);
+        }
+        Turn(String sessionId, String turnId, String requestId, String traceId,
+                String attemptId, String rootStatus, String receiptEventId, long receiptSequence,
+                ClockStamp rootStamp, ClockStamp gatewayStamp, ClockStamp modelEndStamp) {
+            this(sessionId, turnId, requestId, traceId, attemptId, rootStatus, receiptEventId,
+                    receiptSequence, rootStamp, gatewayStamp, modelEndStamp, List.of());
+        }
+    }
 
     /** 拿到回执后才写 root 终态；没有回执的记录一律不写（由 {@link #recordSettlementUnavailable} 留痕）。 */
     void recordTurn(Turn turn) {
@@ -96,6 +112,7 @@ final class P05EvidenceJournal {
         event.put("status", "unavailable");
         event.put("reason", reason);
         event.put("requested_root_status", turn.rootStatus());
+        event.put("attempts", attempts(turn));
         write(turn, "settlement-unavailable.json", event);
     }
 
@@ -143,6 +160,39 @@ final class P05EvidenceJournal {
 
     private static List<Map<String, Object>> attempts(Turn turn) {
         List<Map<String, Object>> attempts = new ArrayList<>();
+        if (!turn.modelAttempts().isEmpty()) {
+            for (ModelAttempt source : turn.modelAttempts()) {
+                if (blank(source.attemptId())) continue;
+                Map<String, Object> attempt = new LinkedHashMap<>();
+                attempt.put("attempt_id", source.attemptId());
+                putIfPresent(attempt, "model", source.model());
+                putIfPresent(attempt, "status", status(source.outcome()));
+                putIfPresent(attempt, "reason", source.reason());
+                if (source.endedAtEpochMillis() != null && source.endedAtMonotonicNanos() != null) {
+                    Map<String, Object> end = identity(turn);
+                    end.put("attempt_id", source.attemptId());
+                    end.put("at_ms", source.endedAtEpochMillis());
+                    end.put("monotonic_ms", java.util.concurrent.TimeUnit.NANOSECONDS
+                            .toMillis(source.endedAtMonotonicNanos()));
+                    end.put("clock_domain", "server");
+                    putIfPresent(end, "status", status(source.outcome()));
+                    putIfPresent(end, "reason", source.reason());
+                    putIfPresent(end, "model", source.model());
+                    putIfPresent(end, "started_at_ms", source.startedAtEpochMillis());
+                    if (source.startedAtMonotonicNanos() != null) {
+                        end.put("started_monotonic_ms", java.util.concurrent.TimeUnit.NANOSECONDS
+                                .toMillis(source.startedAtMonotonicNanos()));
+                    }
+                    putIfPresent(end, "duration_nanos", source.durationNanos());
+                    attempt.put("model_stream_end", end);
+                }
+                if (Objects.equals(turn.attemptId(), source.attemptId()) && turn.gatewayStamp() != null) {
+                    attempt.put("gateway_write", layerEvent(turn, source.attemptId(), turn.gatewayStamp()));
+                }
+                attempts.add(attempt);
+            }
+            return attempts;
+        }
         if (blank(turn.attemptId())) {
             // 没有真实 attempt：不放任何行，避免把一次请求冒充成一次重试尝试。
             return attempts;
@@ -151,22 +201,30 @@ final class P05EvidenceJournal {
         attempt.put("attempt_id", turn.attemptId());
         attempt.put("status", turn.rootStatus());
         if (turn.modelEndStamp() != null) {
-            attempt.put("model_stream_end", layerEvent(turn, turn.modelEndStamp()));
+            attempt.put("model_stream_end", layerEvent(turn, turn.attemptId(), turn.modelEndStamp()));
         }
         if (turn.gatewayStamp() != null) {
-            attempt.put("gateway_write", layerEvent(turn, turn.gatewayStamp()));
+            attempt.put("gateway_write", layerEvent(turn, turn.attemptId(), turn.gatewayStamp()));
         }
         attempts.add(attempt);
         return attempts;
     }
 
-    private static Map<String, Object> layerEvent(Turn turn, ClockStamp stamp) {
+    private static Map<String, Object> layerEvent(Turn turn, String attemptId, ClockStamp stamp) {
         Map<String, Object> event = identity(turn);
-        event.put("attempt_id", turn.attemptId());
+        event.put("attempt_id", attemptId);
         event.put("at_ms", stamp.wallClockMs());
         event.put("monotonic_ms", stamp.monotonicMs());
         event.put("clock_domain", "server");
         return event;
+    }
+
+    private static void putIfPresent(Map<String, Object> value, String key, Object item) {
+        if (item != null && (!(item instanceof String text) || !text.isBlank())) value.put(key, item);
+    }
+
+    private static String status(String outcome) {
+        return blank(outcome) ? null : outcome.toLowerCase(java.util.Locale.ROOT);
     }
 
     private static Map<String, Object> rootTerminal(Turn turn) {
@@ -190,7 +248,7 @@ final class P05EvidenceJournal {
         value.put("session_id", turn.sessionId());
         value.put("turn_id", turn.turnId());
         value.put("request_id", turn.requestId());
-        value.put("trace_id", turn.traceId());
+        putIfPresent(value, "trace_id", turn.traceId());
         return value;
     }
 

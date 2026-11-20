@@ -13,33 +13,50 @@
 
     <groupId>com.bankdemo.jiuwen</groupId>
     <artifactId>workflow-bank</artifactId>
-    <version>0.1.2-runtime-spec-compat-1120-01</version>
+    <version>0.1.2-jiuwen-upgrade-1119-1120-01</version>
     <name>workflow-bank</name>
     <description>Isolated read-only Workflow bank mode (79 native-graph design; Task 1 module/gateway contract)</description>
 
     <properties>
         <java.version>17</java.version>
         <opentelemetry.version>1.64.0</opentelemetry.version>
+        <jiuwen.runtime.version>0.1.4-bank-compat-1120-01</jiuwen.runtime.version>
     </properties>
 
-    <dependencyManagement><dependencies>
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>com.openjiuwen</groupId>
+                <artifactId>agent-service-adapters-agentcore</artifactId>
+                <version>${jiuwen.runtime.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen</groupId>
+                <artifactId>agent-service-adapters-common</artifactId>
+                <version>${jiuwen.runtime.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen</groupId>
+                <artifactId>agent-service-app</artifactId>
+                <version>${jiuwen.runtime.version}</version>
+            </dependency>
 <dependency><groupId>com.squareup.okhttp3</groupId><artifactId>okhttp</artifactId><version>5.4.0</version></dependency>
 <dependency><groupId>com.squareup.okhttp3</groupId><artifactId>okhttp-jvm</artifactId><version>5.4.0</version></dependency>
 <dependency><groupId>com.squareup.okio</groupId><artifactId>okio</artifactId><version>3.17.0</version></dependency>
 <dependency><groupId>com.squareup.okio</groupId><artifactId>okio-jvm</artifactId><version>3.17.0</version></dependency>
 </dependencies></dependencyManagement>
     <dependencies>
-        <dependency><groupId>com.bankdemo.jiuwen</groupId><artifactId>genai-metrics</artifactId><version>0.1.2-owned-r2-metric-01893e04-1115-01</version></dependency>
+        <dependency><groupId>com.bankdemo.jiuwen</groupId><artifactId>genai-metrics</artifactId><version>0.1.2-bank-http-exchange-1120-04</version></dependency>
         <dependency>
             <groupId>com.bankdemo.jiuwen</groupId>
             <artifactId>business-result</artifactId>
             <version>0.1.2-h02-capture-3469813b-1119-01</version>
         </dependency>
-        <!-- Runtime 0.1.4 spec with the bank request boundary and typed-result compatibility patch. -->
+        <!-- Fixed typed-time contract built from the pinned private source artifact. -->
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-service-spec</artifactId>
-            <version>0.1.4-bank-compat-1120-01</version>
+            <version>${jiuwen.runtime.version}</version>
         </dependency>
 
         <dependency>
@@ -54,7 +71,7 @@
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-core-java</artifactId>
-            <version>0.1.17-owned-r2-httpquota-fa1a1cb0-1115-01</version>
+            <version>0.1.17-bank-http-exchange-1120-04</version>
         </dependency>
         <dependency>
             <groupId>com.openjiuwen.example</groupId>
@@ -87,7 +104,7 @@
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-service-adapters-agentcore-ext</artifactId>
-            <version>0.1.2-owned-input-execution-business-result-h02-1119-02</version>
+            <version>0.1.3-bank-compat-1120-01</version>
         </dependency>
         <dependency>
             <groupId>io.opentelemetry</groupId>

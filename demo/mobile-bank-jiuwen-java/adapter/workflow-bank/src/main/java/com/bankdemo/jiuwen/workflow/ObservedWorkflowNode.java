@@ -3,8 +3,8 @@
  */
 package com.bankdemo.jiuwen.workflow;
 
-import com.openjiuwen.core.context.ModelContext;
-import com.openjiuwen.core.session.NodeSessionApi;
+import com.openjiuwen.core.graph.Executable;
+import com.openjiuwen.core.session.BaseSession;
 import com.openjiuwen.core.workflow.ComponentComposable;
 import com.openjiuwen.core.workflow.WorkflowComponent;
 import java.util.ArrayList;
@@ -25,7 +25,7 @@ import java.util.Objects;
  * evidence. The end node's result mapping drops the keys, so tokens never reach
  * exported results, SSE or logs. Failures record evidence and rethrow.</p>
  */
-public final class ObservedWorkflowNode extends WorkflowComponent {
+public final class ObservedWorkflowNode extends WorkflowComponent<Object, Object> {
 
     /** Evidence of one real node execution. */
     public record NodeEvidence(String runId, String nodeId, String kind, boolean success,
@@ -90,7 +90,7 @@ public final class ObservedWorkflowNode extends WorkflowComponent {
     }
 
     @Override
-    public Object invoke(Object inputs, NodeSessionApi session, ModelContext context) {
+    public Object onInvoke(Object inputs, BaseSession session, Object... kwargs) {
         String executionId = "wfexec-" + java.util.UUID.randomUUID();
         registry.entered(scope.runId(), nodeId);
         Object handoffInputs = graphInvoker() && inputs instanceof Map<?,?> map ? map.get("inputs") : inputs;
@@ -100,8 +100,9 @@ public final class ObservedWorkflowNode extends WorkflowComponent {
         try {
             // Concrete components execute through their compiled executable; the
             // ComponentComposable surface itself does not expose invoke().
-            Object output = ((com.openjiuwen.core.workflow.ComponentExecutable) delegate.toExecutable())
-                    .invoke(ObservedWorkflowNode.stripTokensDeep(inputs), session, context);
+            @SuppressWarnings("unchecked")
+            Executable<Object, Object> executable = (Executable<Object, Object>) delegate.toExecutable();
+            Object output = executable.onInvoke(stripTokensDeep(inputs), session, kwargs);
             java.time.Instant resultReturnedAtUtc = java.time.Instant.now();
             if (kind == WorkflowPlan.Kind.TOOL && output instanceof Map<?,?> result
                     && result.get("errCode") instanceof Number code && code.intValue() != 0) {

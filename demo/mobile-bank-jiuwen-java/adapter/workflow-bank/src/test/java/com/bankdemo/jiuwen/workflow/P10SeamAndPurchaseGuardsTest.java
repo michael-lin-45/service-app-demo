@@ -183,14 +183,14 @@ class P10SeamAndPurchaseGuardsTest {
         // 展示值必须等于工具输出，format_balance 不再单独读库。
         Map<String, Object> toolOutput = BankWorkflowBalanceTool.execute(Map.of("account", "储蓄卡"));
         var result = (Map<?, ?>) new BankWorkflowComponents("format_balance").invoke(
-                Map.of("result", Map.of("errCode", 0, "data", toolOutput)), null, null);
+                Map.of("result", Map.of("errCode", 0, "data", toolOutput)), (com.openjiuwen.core.session.NodeSessionApi) null, null);
         var envelope = (Map<?, ?>) result.get("data");
         return String.valueOf(envelope.get("message"));
     }
 
     @SuppressWarnings("unchecked")
     private static java.util.List<Map<String, Object>> products(Map<String, Object> inputs) {
-        var envelope = (Map<?, ?>) new BankWorkflowComponents("filter_risk").invoke(inputs, null, null);
+        var envelope = (Map<?, ?>) new BankWorkflowComponents("filter_risk").invoke(inputs, (com.openjiuwen.core.session.NodeSessionApi) null, null);
         return (java.util.List<Map<String, Object>>) envelope.get("products");
     }
 }

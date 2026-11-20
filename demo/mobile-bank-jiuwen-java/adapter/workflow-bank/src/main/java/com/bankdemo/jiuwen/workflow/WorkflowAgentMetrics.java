@@ -46,8 +46,14 @@ final class WorkflowAgentMetrics implements AutoCloseable {
         var scope=new Scope(identity);
         try {
             if(active.putIfAbsent(identity.executionId(),scope)!=null){synchronized(this){lost++;}return null;}
-            agent.registerCallback(AgentCallbackEvent.BEFORE_INVOKE,c->{if(c.getAgent()==agent)scope.started();},Integer.MIN_VALUE);
-            agent.registerCallback(AgentCallbackEvent.AFTER_INVOKE,c->{if(c.getAgent()==agent)scope.ended(c.getTerminationReason(),c.getException());},Integer.MAX_VALUE);
+            agent.registerCallback(AgentCallbackEvent.BEFORE_INVOKE, context -> {
+                if (context.getAgent() == agent) scope.started();
+                return null;
+            }, Integer.MIN_VALUE).toCompletableFuture().join();
+            agent.registerCallback(AgentCallbackEvent.AFTER_INVOKE, context -> {
+                if (context.getAgent() == agent) scope.ended(context.getTerminationReason(), context.getException());
+                return null;
+            }, Integer.MAX_VALUE).toCompletableFuture().join();
             return scope;
         } catch(Throwable observationFailure){scope.close();synchronized(this){lost++;}return null;}
     }

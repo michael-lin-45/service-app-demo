@@ -1,6 +1,6 @@
 package com.bankdemo.jiuwen.workflow;
 
-import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.tracer.*;
 import com.openjiuwen.core.singleagent.agents.ReActAgent;
 import com.openjiuwen.extensions.tracerotel.OtelTracerConfig;
@@ -31,8 +31,8 @@ final class WorkflowAgentTelemetry extends TraceExtAgentHandler implements AutoC
     /** Core calls this globally during session construction. Never keep a last-session identity. */
     @Override public void setTraceId(String ignored) { }
 
-    AutoCloseable bind(ReActAgent agent, AgentSessionApi session, WorkflowRequestContext request) {
-        String nativeId = session.getInner().tracerTyped().getTraceId();
+    AutoCloseable bind(ReActAgent agent, AgentSession session, WorkflowRequestContext request) {
+        String nativeId = session.getInner().tracer().getTracerAgentSpanManager().getTraceId();
         var handler = new OtelJsonAgentHandler(tracer, OtelTracerConfig.builder().isRedactionEnabled(true).build());
         handler.setTraceId(nativeId);
         var scoped = new RequestBinding(handler, request);

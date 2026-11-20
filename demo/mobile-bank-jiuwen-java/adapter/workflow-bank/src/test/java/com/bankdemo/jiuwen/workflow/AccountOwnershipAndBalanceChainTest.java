@@ -185,7 +185,7 @@ class AccountOwnershipAndBalanceChainTest {
 
     private static Map<String, Object> formattedData(Map<String, Object> toolOutput) {
         var result = new BankWorkflowComponents("format_balance").invoke(
-                Map.of("result", Map.of("errCode", 0, "data", toolOutput)), null, null);
+                Map.of("result", Map.of("errCode", 0, "data", toolOutput)), (com.openjiuwen.core.session.NodeSessionApi) null, null);
         @SuppressWarnings("unchecked")
         Map<String, Object> data = (Map<String, Object>) ((Map<?, ?>) result).get("data");
         return data;

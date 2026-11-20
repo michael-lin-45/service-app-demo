@@ -32,7 +32,7 @@ class WorkflowReadonlyAccountTest {
         try {
             var tool = BankWorkflowBalanceTool.execute(Map.of("account", "当前账户"));
             var format = new BankWorkflowComponents("format_balance");
-            assertThat(format.invoke(Map.of("result", Map.of("errCode", 0, "data", tool)), null, null))
+            assertThat(format.invoke(Map.of("result", Map.of("errCode", 0, "data", tool)), (com.openjiuwen.core.session.NodeSessionApi) null, null))
                     .isEqualTo(Map.of("errCode", 0, "data", Map.of("status", "COMPLETED", "sourceTool", "query_balance",
                             "account", "masked 1234", "balance", "31.20", "currency", "CNY",
                             "message", "您的账户综合信息：\n\n【账户余额】\n- 账户：masked 1234\n- 可用余额：31.20元\n- 币种：CNY")));
@@ -48,7 +48,7 @@ class WorkflowReadonlyAccountTest {
             System.setProperty(AccountTruthProvider.CUSTOMER_PROPERTY, "missing-owner");
             var failed = BankWorkflowBalanceTool.execute(Map.of("account", "当前账户"));
             assertThat(failed.get("status")).isEqualTo("FAILED");
-            var failure = (Map<?, ?>) format.invoke(Map.of("result", failed), null, null);
+            var failure = (Map<?, ?>) format.invoke(Map.of("result", failed), (com.openjiuwen.core.session.NodeSessionApi) null, null);
             assertThat(failure.get("errCode")).isEqualTo(0);
             var details = (Map<?, ?>) failure.get("data");
             assertThat(details.get("status")).isEqualTo("FAILED");
@@ -99,7 +99,7 @@ class WorkflowReadonlyAccountTest {
             var tool = BankWorkflowBalanceTool.execute(Map.of("account", "当前账户"), fixture);
             assertThat(tool).containsEntry("totalBalance", "81.25").containsEntry("balance", "31.20")
                     .containsEntry("accountId", "ACC_SHEN_01").containsEntry("customerId", "test-owner");
-            Object formatted = new BankWorkflowComponents("format_balance").invoke(Map.of("result", tool), null, null);
+            Object formatted = new BankWorkflowComponents("format_balance").invoke(Map.of("result", tool), (com.openjiuwen.core.session.NodeSessionApi) null, null);
             assertThat(WorkflowReadonlyCards.from(BankWorkflowPlans.BALANCE, Map.of("result", formatted)))
                     .containsExactly(Map.of("kind", "account", "title", "masked 1234", "account",
                             Map.of("accountLabel", "masked 1234", "currency", "CNY", "available", "31.20", "total", "81.25")));
@@ -164,7 +164,7 @@ class WorkflowReadonlyAccountTest {
     private static void assertMismatch(Map<String, Object> tool) {
         assertThat(tool).containsEntry("status", "FAILED")
                 .containsEntry("errorCode", AccountTruthProvider.CODE_FIXTURE_MISMATCH).doesNotContainKey("totalBalance");
-        Object formatted = new BankWorkflowComponents("format_balance").invoke(Map.of("result", tool), null, null);
+        Object formatted = new BankWorkflowComponents("format_balance").invoke(Map.of("result", tool), (com.openjiuwen.core.session.NodeSessionApi) null, null);
         assertThat(WorkflowReadonlyCards.from(BankWorkflowPlans.BALANCE, Map.of("result", formatted))).isEmpty();
     }
 

@@ -3,6 +3,7 @@
  */
 package com.bankdemo.jiuwen.workflow;
 
+import com.bankdemo.jiuwen.result.meter.TrustedExecution;
 import com.openjiuwen.core.workflow.WorkflowOutput;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.SessionEventOutbox;
@@ -233,25 +234,20 @@ public class WorkflowBankChatController {
 
     @jakarta.annotation.PreDestroy
     void shutdownTracer() throws Exception {
-        try {
-            synchronized (drainLock) {
-                if (admission == null) {
-                    workers.shutdown();
-                } else {
-                    admission.stopInput();
-                }
-                if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                    if (admission == null) workers.shutdownNow();
-                    else admission.forceStop();
-                    if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                        throw new IllegalStateException("WORKFLOW_CHAT_STOP_TIMEOUT");
-                    }
-                }
-                closeResources();
+        synchronized (drainLock) {
+            if (admission == null) {
+                workers.shutdown();
+            } else {
+                admission.stopInput();
             }
-        } finally {
-            // This standalone bank process owns all Core executors; only context destruction stops them.
-            com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors.shutdownAll();
+            if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                if (admission == null) workers.shutdownNow();
+                else admission.forceStop();
+                if (!workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("WORKFLOW_CHAT_STOP_TIMEOUT");
+                }
+            }
+            closeResources();
         }
     }
 
@@ -399,6 +395,7 @@ public class WorkflowBankChatController {
         SseEmitter emitter = new SseEmitter(executionMode.equals("agent") ? 180_000L : 60_000L);
         Runnable worker = () -> {
             WorkflowInputBoundary input = null;
+            List<P05EvidenceJournal.ModelAttempt> providerAttempts = List.of();
             var root = graphTracer == null ? null : graphTracer.inputSpan(sid);
             boolean traceSampled = root != null && root.getSpanContext().isSampled();
             String traceId = traceSampled ? root.getSpanContext().getTraceId() : null;
@@ -414,7 +411,15 @@ public class WorkflowBankChatController {
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
                         traceId, null, traceSampled);
                 if (root != null) root.setAttribute("input.turn.id", input.request().inputTurnId());
-                var result = executeRequest(message, input.request(), productCodes);
+                var requestContext = new TrustedExecution.P05RequestContext(sid,
+                        input.request().inputTurnId(), requestId, traceId);
+                Execution result;
+                try (AutoCloseable ignored = TrustedExecution.bindP05Request(requestContext)) {
+                    result = executeRequest(message, input.request(), productCodes);
+                }
+                providerAttempts = p05ProviderAttempts(requestContext);
+                identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
+                        traceId, selectedProviderAttempt(providerAttempts), traceSampled);
                 if (turnLog != null) {
                     turnLog.observed(root, input.request(), requestId);
                 }
@@ -470,7 +475,7 @@ public class WorkflowBankChatController {
                 durableSettlement.set(delivery.settled());
                 rememberStopTarget(delivery, wire, sid, requestId);
                 P05RootDelivery.record(p05Journal,
-                        journalTurn(wire, sid, requestId, traceId, "completed"), delivery);
+                        journalTurn(wire, sid, requestId, traceId, "completed", providerAttempts), delivery);
                 if (root != null) {
                     root.setStatus(delivery.stage() == P05RootDelivery.Stage.DELIVERED
                             ? io.opentelemetry.api.trace.StatusCode.OK
@@ -480,6 +485,13 @@ public class WorkflowBankChatController {
                     emitter.completeWithError(delivery.transportFailure());
                 }
             } catch (Exception failure) {
+                if (input != null) {
+                    var requestContext = new TrustedExecution.P05RequestContext(sid,
+                            input.request().inputTurnId(), requestId, traceId);
+                    providerAttempts = p05ProviderAttempts(requestContext);
+                    identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
+                            traceId, selectedProviderAttempt(providerAttempts), traceSampled);
+                }
                 P05WireIdentity wire = identity;
                 String code = failure instanceof WorkflowAgentHost.Failure || failure instanceof AccountQueryFailure
                         ? failure.getMessage() : "UPSTREAM_ERROR";
@@ -507,7 +519,7 @@ public class WorkflowBankChatController {
                     durableSettlement.set(delivery.settled());
                     rememberStopTarget(delivery, wire, sid, requestId);
                     P05RootDelivery.record(p05Journal,
-                            journalTurn(wire, sid, requestId, traceId, "failed"), delivery);
+                            journalTurn(wire, sid, requestId, traceId, "failed", providerAttempts), delivery);
                 } else {
                     try {
                         emit(emitter, wire.attach(failureEvent, eventSeq.incrementAndGet()));
@@ -1461,10 +1473,57 @@ public class WorkflowBankChatController {
      * 本轮证据基座：身份取服务端已签发值；attempt 只由真实重试方下发，本地没有重试循环就留空，
      * 模型结束时序同样没有真实来源，保持缺省（不写占位）。
      */
+    private List<P05EvidenceJournal.ModelAttempt> p05ProviderAttempts(
+            TrustedExecution.P05RequestContext requestContext) {
+        return p05ProviderAttempts(genAiOwner, requestContext);
+    }
+
+    static List<P05EvidenceJournal.ModelAttempt> p05ProviderAttempts(WorkflowGenAiOwner owner,
+            TrustedExecution.P05RequestContext requestContext) {
+        if (owner == null || requestContext == null) return List.of();
+        var attempts = new ArrayList<P05EvidenceJournal.ModelAttempt>();
+        for (var observation : owner.modelObservations()) {
+            if (observation == null || observation.call() == null
+                    || !requestContext.equals(observation.call().p05Request())) continue;
+            for (var exchange : observation.providerExchanges()) {
+                Long durationNanos = null;
+                if (exchange.startedAtMonotonicNanos() != null && exchange.endedAtMonotonicNanos() != null) {
+                    try {
+                        long elapsed = Math.subtractExact(exchange.endedAtMonotonicNanos(),
+                                exchange.startedAtMonotonicNanos());
+                        if (elapsed >= 0) durationNanos = elapsed;
+                    } catch (ArithmeticException unavailable) {
+                        // Preserve the real timestamps while leaving an invalid duration absent.
+                    }
+                }
+                attempts.add(new P05EvidenceJournal.ModelAttempt(exchange.attemptId(), exchange.model(),
+                        exchange.outcome(), exchange.reason(), exchange.startedAtEpochMillis(),
+                        exchange.startedAtMonotonicNanos(), exchange.endedAtEpochMillis(),
+                        exchange.endedAtMonotonicNanos(), durationNanos));
+            }
+        }
+        return List.copyOf(attempts);
+    }
+
+    private static String selectedProviderAttempt(List<P05EvidenceJournal.ModelAttempt> attempts) {
+        for (int i = attempts.size() - 1; i >= 0; i--) {
+            var attempt = attempts.get(i);
+            if (TrustedExecution.COMPLETED.equals(attempt.outcome()) && attempt.attemptId() != null
+                    && !attempt.attemptId().isBlank()) return attempt.attemptId();
+        }
+        for (int i = attempts.size() - 1; i >= 0; i--) {
+            var attempt = attempts.get(i);
+            if (attempt.attemptId() != null && !attempt.attemptId().isBlank()) return attempt.attemptId();
+        }
+        return null;
+    }
+
     private static P05EvidenceJournal.Turn journalTurn(P05WireIdentity identity, String sessionId,
-            String requestId, String traceId, String rootStatus) {
+            String requestId, String traceId, String rootStatus,
+            List<P05EvidenceJournal.ModelAttempt> providerAttempts) {
         return new P05EvidenceJournal.Turn(sessionId, identity.turnId(), requestId, traceId,
-                null, rootStatus, null, 0L, null, null, null);
+                selectedProviderAttempt(providerAttempts), rootStatus, null, 0L,
+                null, null, null, providerAttempts);
     }
 
     /** 失败/未确认终态的唯一写出点：ERROR + [DONE]，不含任何“已完成”语义。 */

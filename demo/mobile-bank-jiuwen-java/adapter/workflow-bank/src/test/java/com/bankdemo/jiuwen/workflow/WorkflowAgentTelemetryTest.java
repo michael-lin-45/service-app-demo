@@ -27,11 +27,11 @@ class WorkflowAgentTelemetryTest {
         };
         var provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build();
         Model model = mock(Model.class);
-        when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(AssistantMessage.builder().content("").toolCalls(List.of(
+        when(model.invoke(org.mockito.ArgumentMatchers.<java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage>>any(), any()))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(AssistantMessage.builder().content("").toolCalls(List.of(
                         ToolCall.builder().id("balance").name("run_balance_workflow").arguments("{}").index(0).build(),
-                        ToolCall.builder().id("wealth").name("run_wealth_workflow").arguments("{\"query\":\"低风险\"}").index(1).build())).build(),
-                        AssistantMessage.builder().content("done").build());
+                        ToolCall.builder().id("wealth").name("run_wealth_workflow").arguments("{\"query\":\"低风险\"}").index(1).build())).build()),
+                        java.util.concurrent.CompletableFuture.completedFuture(AssistantMessage.builder().content("done").build()));
         try (var tracer = ObservedGraphTracer.forProvider(provider);
              var pipeline = new WorkflowBankPipeline(temp.resolve("native.db"), new GraphPublisher((path, body) -> GraphReplies.reply(path, body, 200), "bank", "owner"), WorkflowBankSessions::newSession, tracer)) {
             var root = provider.get("input-test").spanBuilder("admitted-input").startSpan();
@@ -40,7 +40,7 @@ class WorkflowAgentTelemetryTest {
             new WorkflowAgentHost(pipeline, compiler, () -> model, tracer).execute("余额和理财", request);
             root.end();
         }
-        verify(model, times(2)).invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(model, times(2)).invoke(org.mockito.ArgumentMatchers.<java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage>>any(), any());
         assertThat(spans.stream().filter(span -> "chat".equals(attr(span,"gen_ai.operation.name")))).hasSize(2);
         var tools = spans.stream().filter(span -> "execute_tool".equals(attr(span,"gen_ai.operation.name"))).toList();
         assertThat(tools).hasSize(2);
@@ -70,13 +70,14 @@ class WorkflowAgentTelemetryTest {
                 Model model = mock(Model.class);
                 var count = new java.util.concurrent.atomic.AtomicInteger();
                 try {
-                    when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+                    when(model.invoke(org.mockito.ArgumentMatchers.<java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage>>any(), any())).thenAnswer(invocation -> {
                         if (count.incrementAndGet() == 1) {
                             barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
-                            return AssistantMessage.builder().content("").toolCalls(List.of(ToolCall.builder().id("same-call-id")
-                                    .name("run_balance_workflow").arguments("{}").index(0).build())).build();
+                            return java.util.concurrent.CompletableFuture.completedFuture(
+                                    AssistantMessage.builder().content("").toolCalls(List.of(ToolCall.builder().id("same-call-id")
+                                    .name("run_balance_workflow").arguments("{}").index(0).build())).build());
                         }
-                        return AssistantMessage.builder().content("done").build();
+                        return java.util.concurrent.CompletableFuture.completedFuture(AssistantMessage.builder().content("done").build());
                     });
                 } catch (Exception invalid) { throw new IllegalStateException(invalid); }
                 return model;

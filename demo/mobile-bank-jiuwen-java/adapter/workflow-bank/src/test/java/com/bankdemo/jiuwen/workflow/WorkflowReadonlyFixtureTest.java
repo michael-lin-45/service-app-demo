@@ -15,11 +15,11 @@ class WorkflowReadonlyFixtureTest {
         var normalization = new BankWorkflowComponents("normalize_products", fixture);
         var actual = Map.of("id", "001051", "product", "example", "risk", "R1", "nav", "1.0234",
                 "minAmount", "100.00", "currency", "CNY", "buyEnabled", true);
-        assertThat(normalization.invoke(wire(actual), null, null)).isEqualTo(Map.of("products", fixture.products()));
+        assertThat(normalization.invoke(wire(actual), (com.openjiuwen.core.session.NodeSessionApi) null, null)).isEqualTo(Map.of("products", fixture.products()));
         var wrong = new java.util.LinkedHashMap<String, Object>(actual);
         wrong.put("nav", "9999.99");
-        assertThatThrownBy(() -> normalization.invoke(wire(wrong), null, null)).hasMessage("P10_SEAM_TOOL_RESULT_MISMATCH");
-        assertThat(new BankWorkflowComponents("validate_risk", fixture).invoke(Map.of("risk", "R3"), null, null))
+        assertThatThrownBy(() -> normalization.invoke(wire(wrong), (com.openjiuwen.core.session.NodeSessionApi) null, null)).hasMessage("P10_SEAM_TOOL_RESULT_MISMATCH");
+        assertThat(new BankWorkflowComponents("validate_risk", fixture).invoke(Map.of("risk", "R3"), (com.openjiuwen.core.session.NodeSessionApi) null, null))
                 .isEqualTo(Map.of("risk", "R3", "classification", "UNSUPPORTED"));
     }
 

@@ -195,7 +195,7 @@ class PurchaseAndCompareSourceTest {
 
     @Test
     void recommendedRowsCarryStableCodeAndCapability() {
-        var output = (Map<?, ?>) new BankWorkflowComponents("filter_risk").invoke(Map.of("risk", "R3"), null, null);
+        var output = (Map<?, ?>) new BankWorkflowComponents("filter_risk").invoke(Map.of("risk", "R3"), (com.openjiuwen.core.session.NodeSessionApi) null, null);
         var rows = (List<?>) output.get("products");
         assertFalse(rows.isEmpty(), output.toString());
         for (Object item : rows) {
@@ -274,7 +274,7 @@ class PurchaseAndCompareSourceTest {
     @Test
     void compareProducesTheSameSixDimensionShapeAsSpring() {
         var output = (Map<?, ?>) new BankWorkflowComponents("format_compare")
-                .invoke(Map.of("product1", "稳利宝", "product2", "汇添富"), null, null);
+                .invoke(Map.of("product1", "稳利宝", "product2", "汇添富"), (com.openjiuwen.core.session.NodeSessionApi) null, null);
         var data = (Map<?, ?>) output.get("data");
         assertEquals("COMPLETED", data.get("status"), data.toString());
         String message = String.valueOf(data.get("message"));
@@ -287,7 +287,7 @@ class PurchaseAndCompareSourceTest {
     @Test
     void compareByStableCodeResolvesCanonicalNames() {
         var output = (Map<?, ?>) new BankWorkflowComponents("format_compare")
-                .invoke(Map.of("product1", "WLB", "product2", "HTF"), null, null);
+                .invoke(Map.of("product1", "WLB", "product2", "HTF"), (com.openjiuwen.core.session.NodeSessionApi) null, null);
         var data = (Map<?, ?>) output.get("data");
         assertEquals("COMPLETED", data.get("status"), data.toString());
         assertEquals("稳利宝", data.get("product1"), data.toString());
@@ -298,7 +298,7 @@ class PurchaseAndCompareSourceTest {
     void compareUsesFixtureFactsWhenTheSeamIsOn() throws Exception {
         enableRealFixture();
         var output = (Map<?, ?>) new BankWorkflowComponents("format_compare")
-                .invoke(Map.of("product1", "稳健增利A", "product2", "增强收益C"), null, null);
+                .invoke(Map.of("product1", "稳健增利A", "product2", "增强收益C"), (com.openjiuwen.core.session.NodeSessionApi) null, null);
         var data = (Map<?, ?>) output.get("data");
         String message = String.valueOf(data.get("message"));
         assertTrue(message.contains("3.25%"), message);
@@ -310,7 +310,7 @@ class PurchaseAndCompareSourceTest {
     @Test
     void compareUnknownProductReturnsReadableGuidanceInsteadOfFabricatedFacts() {
         var output = (Map<?, ?>) new BankWorkflowComponents("format_compare")
-                .invoke(Map.of("product1", "稳利宝", "product2", "不存在的产品"), null, null);
+                .invoke(Map.of("product1", "稳利宝", "product2", "不存在的产品"), (com.openjiuwen.core.session.NodeSessionApi) null, null);
         var data = (Map<?, ?>) output.get("data");
         assertEquals("NOT_FOUND", data.get("status"), data.toString());
         assertTrue(String.valueOf(data.get("message")).contains("未找到匹配的产品"), data.toString());

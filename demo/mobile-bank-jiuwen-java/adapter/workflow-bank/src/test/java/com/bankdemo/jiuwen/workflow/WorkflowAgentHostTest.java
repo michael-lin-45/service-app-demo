@@ -1,6 +1,7 @@
 package com.bankdemo.jiuwen.workflow;
 
 import com.openjiuwen.core.foundation.llm.Model;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.example.bankintent.agent.BankTools;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.any;
+import static java.util.concurrent.CompletableFuture.completedFuture;
 
 /** Model boundary is replaced; real ReActAgent, Workflow tools, compiler and durable pipeline execute. */
 class WorkflowAgentHostTest {
@@ -38,8 +40,9 @@ class WorkflowAgentHostTest {
         AccountTestDatabase.install(db);
         String expected = AccountTestDatabase.balance(db);
         Model model = mock(Model.class);
-        when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(calls("run_balance_workflow", "run_wealth_workflow"), AssistantMessage.builder().content("invented balance 999999").build());
+        when(model.invoke(org.mockito.ArgumentMatchers.<List<BaseMessage>>any(), any()))
+                .thenReturn(completedFuture(calls("run_balance_workflow", "run_wealth_workflow")),
+                        completedFuture(AssistantMessage.builder().content("invented balance 999999").build()));
         List<com.fasterxml.jackson.databind.JsonNode> runs = new ArrayList<>();
         try (var pipeline = pipeline("multi.db", runs)) {
             var host = new WorkflowAgentHost(pipeline, compiler(), () -> model);
@@ -55,8 +58,8 @@ class WorkflowAgentHostTest {
 
     @Test void noToolResponseIsExplicitAndDoesNotFallBackToDeterministicRouting() throws Exception {
         Model model = mock(Model.class);
-        when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(AssistantMessage.builder().content("余额查询成功").build());
+        when(model.invoke(org.mockito.ArgumentMatchers.<List<BaseMessage>>any(), any()))
+                .thenReturn(completedFuture(AssistantMessage.builder().content("余额查询成功").build()));
         List<com.fasterxml.jackson.databind.JsonNode> runs = new ArrayList<>();
         try (var pipeline = pipeline("no-tool.db", runs)) {
             var host = new WorkflowAgentHost(pipeline, compiler(), () -> model);
@@ -67,8 +70,8 @@ class WorkflowAgentHostTest {
 
     @Test void financialOrUnregisteredToolIsRejectedBeforeAnyWorkflowExecution() throws Exception {
         Model model = mock(Model.class);
-        when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(calls("execute_transfer", "run_balance_workflow"));
+        when(model.invoke(org.mockito.ArgumentMatchers.<List<BaseMessage>>any(), any()))
+                .thenReturn(completedFuture(calls("execute_transfer", "run_balance_workflow")));
         List<com.fasterxml.jackson.databind.JsonNode> runs = new ArrayList<>();
         try (var pipeline = pipeline("forbidden.db", runs)) {
             var host = new WorkflowAgentHost(pipeline, compiler(), () -> model);
@@ -79,7 +82,7 @@ class WorkflowAgentHostTest {
 
     @Test void providerFailureDoesNotRunAKeywordFallback() throws Exception {
         Model model = mock(Model.class);
-        when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(model.invoke(org.mockito.ArgumentMatchers.<List<BaseMessage>>any(), any()))
                 .thenThrow(new IllegalStateException("provider unavailable"));
         List<com.fasterxml.jackson.databind.JsonNode> runs = new ArrayList<>();
         try (var pipeline = pipeline("provider.db", runs)) {
@@ -91,11 +94,11 @@ class WorkflowAgentHostTest {
 
     @Test void malformedToolNameRejectsTheWholeBatchBeforeExecutingAnyValidSibling() throws Exception {
         Model model = mock(Model.class);
-        when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(AssistantMessage.builder().content("").toolCalls(List.of(
+        when(model.invoke(org.mockito.ArgumentMatchers.<List<BaseMessage>>any(), any()))
+                .thenReturn(completedFuture(AssistantMessage.builder().content("").toolCalls(List.of(
                         ToolCall.builder().id("missing-name").arguments("{}").index(0).build(),
-                        ToolCall.builder().id("valid-sibling").name("run_balance_workflow").arguments("{}").index(1).build())).build(),
-                        AssistantMessage.builder().content("done").build());
+                        ToolCall.builder().id("valid-sibling").name("run_balance_workflow").arguments("{}").index(1).build())).build()),
+                        completedFuture(AssistantMessage.builder().content("done").build()));
         List<com.fasterxml.jackson.databind.JsonNode> runs = new ArrayList<>();
         try (var pipeline = pipeline("malformed.db", runs)) {
             assertThatThrownBy(() -> new WorkflowAgentHost(pipeline, compiler(), () -> model).execute("余额", request()))
@@ -106,9 +109,9 @@ class WorkflowAgentHostTest {
 
     @Test void injectedToolIdentityFieldsAreRejectedBeforeAnyWorkflowExecution() throws Exception {
         Model model = mock(Model.class);
-        when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(AssistantMessage.builder().content("").toolCalls(List.of(ToolCall.builder().id("injected")
-                        .name("run_balance_workflow").arguments("{\"systemKey\":\"forged\",\"turnId\":\"forged\"}").index(0).build())).build());
+        when(model.invoke(org.mockito.ArgumentMatchers.<List<BaseMessage>>any(), any()))
+                .thenReturn(completedFuture(AssistantMessage.builder().content("").toolCalls(List.of(ToolCall.builder().id("injected")
+                        .name("run_balance_workflow").arguments("{\"systemKey\":\"forged\",\"turnId\":\"forged\"}").index(0).build())).build()));
         List<com.fasterxml.jackson.databind.JsonNode> runs = new ArrayList<>();
         try (var pipeline = pipeline("injected.db", runs)) {
             assertThatThrownBy(() -> new WorkflowAgentHost(pipeline, compiler(), () -> model).execute("余额", request()))
@@ -119,8 +122,8 @@ class WorkflowAgentHostTest {
 
     @Test void structuredRefusalRemainsDistinctFromProviderFailure() throws Exception {
         Model model = mock(Model.class);
-        when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(AssistantMessage.builder().content("").finishReason("content_filter").build());
+        when(model.invoke(org.mockito.ArgumentMatchers.<List<BaseMessage>>any(), any()))
+                .thenReturn(completedFuture(AssistantMessage.builder().content("").finishReason("content_filter").build()));
         List<com.fasterxml.jackson.databind.JsonNode> runs = new ArrayList<>();
         try (var pipeline = pipeline("refusal.db", runs)) {
             assertThatThrownBy(() -> new WorkflowAgentHost(pipeline, compiler(), () -> model).execute("只读请求", request()))
