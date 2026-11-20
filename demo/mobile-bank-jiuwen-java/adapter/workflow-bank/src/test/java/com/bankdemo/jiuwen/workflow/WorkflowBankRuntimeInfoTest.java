@@ -110,6 +110,7 @@ class WorkflowBankRuntimeInfoTest {
 
     @Test
     void publicChatSettlesTheAdmittedInputIntoTheExistingOutbox() throws Exception {
+        AccountTestDatabase.install(AccountTestDatabase.seed(data, "20500.00"));
         int port = boot(true);
         var response = post(port, "/api/jiuwen/workflow-bank/chat?sessionId=accepted-http-session",
                 "{\"message\":\"查询余额\",\"turnId\":\"untrusted-turn\"}");

@@ -34,13 +34,14 @@ import java.util.regex.Pattern;
  * <p>只读方式：连接串用 SQLite 驱动的 {@code ?mode=ro}（文件级只读打开），并实测写入失败；
  * 不再用只禁止写语句的 {@code PRAGMA query_only}。</p>
  *
- * <p>开启方式（三选一，均不含凭据；后两者优先级更高）。<b>显式配置值必须是原始值即为
+ * <p>开启方式（后项优先，均不含凭据）。<b>显式配置值必须是原始值即为
  * 完整绝对路径</b>：相对路径与盘符/根相对路径直接判不可用，不按 cwd 变换、不回落自动发现，
  * 保证与 Spring 栈及 Python 子进程读到同一份库：</p>
  * <ol>
  *   <li>缺省：从 {@code user.dir} 向上最多 4 层找 {@code scripts/wealth/db/customer_risk.db}（仅开发期兜底）；</li>
  *   <li>系统属性 {@code workflow.bank.account.db}；</li>
  *   <li>环境变量 {@code WORKFLOW_BANK_ACCOUNT_DB}。</li>
+ *   <li>应用命令行参数 {@code --workflow.bank.account.db}。</li>
  * </ol>
  *
  * <p>客户身份同样显式配置：系统属性 {@code workflow.bank.account.customer} 或环境变量
@@ -78,6 +79,7 @@ final class AccountTruthProvider {
     private static final Pattern TAIL_SELECTOR = Pattern.compile("(?:尾号\\s*)?([0-9]{4})");
     /** 语义等于「当前演示客户的默认账户」的输入别名，不是账户 id。 */
     private static final Set<String> DEFAULT_ALIASES = Set.of("", "当前账户", "默认", "默认账户", "工资卡", "储蓄卡");
+    private static volatile String commandLineDb;
 
     private AccountTruthProvider() { }
 
@@ -354,7 +356,18 @@ final class AccountTruthProvider {
     }
 
     private static String configuredSymbolValue() {
-        return configuredValue(DB_PROPERTY, DB_ENV);
+        String configured = commandLineDb;
+        if (configured == null || configured.isBlank()) {
+            configured = System.getenv(DB_ENV);
+        }
+        if (configured == null || configured.isBlank()) {
+            configured = System.getProperty(DB_PROPERTY);
+        }
+        return configured == null || configured.isBlank() ? null : configured.trim();
+    }
+
+    static void configureCommandLineDb(String path) {
+        commandLineDb = path;
     }
 
     private static String configuredValue(String property, String environment) {

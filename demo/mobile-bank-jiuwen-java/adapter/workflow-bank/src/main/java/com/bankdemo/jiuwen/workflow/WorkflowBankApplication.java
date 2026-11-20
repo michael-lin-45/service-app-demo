@@ -6,6 +6,7 @@ package com.bankdemo.jiuwen.workflow;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.env.SimpleCommandLinePropertySource;
 
 /**
  * Isolated read-only Workflow bank service (79 native-graph design, Task 1).
@@ -30,14 +31,25 @@ public class WorkflowBankApplication {
     private static ConfigurableApplicationContext context;
 
     public static void main(String[] args) {
-        context = SpringApplication.run(WorkflowBankApplication.class, args);
+        var commandLine = new SimpleCommandLinePropertySource(args);
+        AccountTruthProvider.configureCommandLineDb(commandLine.getProperty(AccountTruthProvider.DB_PROPERTY));
+        try {
+            context = SpringApplication.run(WorkflowBankApplication.class, args);
+        } catch (RuntimeException | Error failure) {
+            AccountTruthProvider.configureCommandLineDb(null);
+            throw failure;
+        }
     }
 
     /** Clean shutdown used by tests and the runbook; never touches other processes. */
     static void stop() {
         if (context != null) {
-            context.close();
-            context = null;
+            try {
+                context.close();
+            } finally {
+                context = null;
+                AccountTruthProvider.configureCommandLineDb(null);
+            }
         }
     }
 

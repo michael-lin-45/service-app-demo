@@ -123,7 +123,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
 
     def do_GET(self):
-        if self._route_path() == f"{BASE}/runtime-info":
+        route = self._route_path()
+        if route == "/api/bank/runtime-info":
+            self._proxy("GET", self.path.replace("/api/bank/runtime-info", f"{BASE}/runtime-info", 1))
+        elif route in (f"{BASE}/runtime-info", "/api/bank/accounts"): 
             self._proxy("GET", self.path)
         else:
             self.send_error(404)
