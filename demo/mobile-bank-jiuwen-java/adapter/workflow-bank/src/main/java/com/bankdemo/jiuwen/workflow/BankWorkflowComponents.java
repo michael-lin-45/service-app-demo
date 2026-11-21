@@ -85,15 +85,21 @@ final class BankWorkflowComponents extends WorkflowComponent {
                 // B4 修复点：不再对推荐列表做精确相等匹配，改为目录归一（代码/别名/包含）。
                 var found = BankProductCatalog.find(requested);
                 if (found.isEmpty()) {
-                    // 负向用例（如不存在的“活钱A ETF”）走可读兜底，不抛异常。
-                    yield Map.of("classification", "NOT_FOUND");
+                    if (requested.isBlank()) {
+                        yield Map.of("classification", "NOT_FOUND");
+                    }
+                    // 未登记产品仍须实际查询共享RAG；只有真实EMPTY才能作为无命中负控。
+                    var knowledge = sharedKnowledge == null ? null
+                            : sharedKnowledge.lookup(requested, text(values.get("query"), ""));
+                    yield Map.of("classification", "READY", "sharedResult",
+                            sharedProductResult(knowledge, requested, null));
                 }
                 var product = found.get();
                 if (sharedKnowledge == null) {
-                    yield Map.of("classification", "FOUND", "sharedResult", productSourceWaiting(product.name()));
+                    yield Map.of("classification", "READY", "sharedResult", productSourceWaiting(product.name()));
                 }
                 var knowledge = sharedKnowledge.lookup(product.name(), text(values.get("query"), ""));
-                yield Map.of("classification", "FOUND", "sharedResult",
+                yield Map.of("classification", "READY", "sharedResult",
                         sharedProductResult(knowledge, product.name(), product.code()));
             }
             case "format_product" -> {
@@ -190,10 +196,12 @@ final class BankWorkflowComponents extends WorkflowComponent {
             return productSourceWaiting(expectedProductName);
         }
         Map<String, Object> safeKnowledge = knowledge.receipt(expectedProductCode);
+        if (safeKnowledge != null && "ERROR".equals(safeKnowledge.get("businessOutcome"))) {
+            return productSourceWaiting(expectedProductName, safeKnowledge);
+        }
         boolean catalogFallback = "FALLBACK_HIT".equals(knowledge.businessOutcome())
                 && "PRODUCT_CATALOG".equals(knowledge.evidenceSource());
-        if (safeKnowledge == null || "NONE".equals(safeKnowledge.get("evidenceSource"))
-                || "UNAVAILABLE".equals(safeKnowledge.get("evidenceSource"))
+        if (safeKnowledge == null || "UNAVAILABLE".equals(safeKnowledge.get("evidenceSource"))
                 || "ERROR".equals(safeKnowledge.get("retrievalOutcome")) && !catalogFallback
                 || "FALLBACK_HIT".equals(safeKnowledge.get("businessOutcome")) && !catalogFallback) {
             return productSourceWaiting(expectedProductName);
@@ -215,10 +223,15 @@ final class BankWorkflowComponents extends WorkflowComponent {
     }
 
     private static Map<String, Object> productSourceWaiting(String productName) {
+        return productSourceWaiting(productName, null);
+    }
+
+    private static Map<String, Object> productSourceWaiting(String productName, Map<String, Object> evidence) {
         Map<String, Object> data = new java.util.LinkedHashMap<>();
         data.put("status", "WAITING_SOURCE");
         if (productName != null && !productName.isBlank()) data.put("product", productName);
         data.put("sourceTool", "shared_product_knowledge");
+        if (evidence != null) data.put("ragEvidence", evidence);
         data.put("message", "暂无可核验的产品资料来源，暂不提供产品解读。");
         return Map.of("errCode", 0, "data", data);
     }

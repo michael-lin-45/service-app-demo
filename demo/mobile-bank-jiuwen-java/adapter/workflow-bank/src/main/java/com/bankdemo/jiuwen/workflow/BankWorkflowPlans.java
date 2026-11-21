@@ -92,7 +92,7 @@ public final class BankWorkflowPlans {
             .node(WorkflowPlan.actionNode("unsupported_product", WorkflowPlan.Kind.TRANSFORM, "unsupported_product", Map.of()))
             .node(WorkflowPlan.endNode("end", Map.of("result", "${format_product}", "unsupported", "${unsupported_product}")))
             .edge("start", "validate_product").edge("validate_product", "select_product")
-            .route("select_product", "select_product.classification", Map.of("FOUND", "format_product"), "unsupported_product")
+            .route("select_product", "select_product.classification", Map.of("READY", "format_product"), "unsupported_product")
             .edge("format_product", "end").edge("unsupported_product", "end")
             .build();
 

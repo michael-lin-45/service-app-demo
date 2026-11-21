@@ -168,15 +168,110 @@ class BankWorkflowBranchTest {
         }
     }
 
-    @Test void unknownProductDoesNotCallTheKnowledgeSource() throws Exception {
+    @Test void unknownProductConfiguredRagEmptyReturnsNoDataWithReceipt() throws Exception {
         var requestBody = new java.util.concurrent.atomic.AtomicReference<String>();
-        var server = knowledgeServer("{}", requestBody);
+        var server = knowledgeServer("""
+                {"productName":"活钱A ETF","retrievalOutcome":"EMPTY","businessOutcome":"EMPTY",
+                 "knowledgeVersion":"kb-v8","evidenceSource":"NONE",
+                 "references":[],"evidenceText":""}
+                """, requestBody);
         try {
             var actual = run(BankWorkflowPlans.PRODUCT,
-                    Map.of("query", "解读 活钱A ETF的收益", "product", "活钱A ETF"),
-                    knowledgeClient(server));
-            assertThat(String.valueOf(actual.output())).contains("PRODUCT_NOT_FOUND");
-            assertThat(requestBody.get()).isNull();
+                    Map.of("query", "解读 活钱A ETF的收益", "product", "活钱A ETF"), knowledgeClient(server));
+            String rendered = String.valueOf(actual.output());
+            assertThat(requestBody.get()).contains("\"productName\":\"活钱A ETF\"");
+            assertThat(actual.nodes()).extracting(ObservedWorkflowNode.NodeEvidence::nodeId)
+                    .contains("validate_product", "select_product", "format_product")
+                    .doesNotContain("unsupported_product");
+            assertThat(rendered).contains("NO_DATA", "EMPTY", "NONE", "kb-v8")
+                    .doesNotContain("PRODUCT_NOT_FOUND");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void unknownProductRagErrorWaitsWithAnExplicitErrorReceipt() throws Exception {
+        var server = knowledgeServer("""
+                {"productName":"活钱A ETF","retrievalOutcome":"ERROR","businessOutcome":"EMPTY",
+                 "knowledgeVersion":"kb-v8","evidenceSource":"NONE",
+                 "references":[],"evidenceText":""}
+                """, new java.util.concurrent.atomic.AtomicReference<>());
+        try {
+            var actual = run(BankWorkflowPlans.PRODUCT,
+                    Map.of("query", "解读 活钱A ETF的收益", "product", "活钱A ETF"), knowledgeClient(server));
+            String rendered = String.valueOf(actual.output());
+            assertThat(rendered).contains("WAITING_SOURCE", "retrievalOutcome=ERROR",
+                    "businessOutcome=ERROR", "evidenceSource=UNAVAILABLE",
+                    "RAG_RETRIEVAL_ERROR").doesNotContain("NO_DATA");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void sharedRagInputLimitsMatchTheControllerContract() throws Exception {
+        String productName = "新产品" + "甲".repeat(100);
+        String query = "q".repeat(600);
+        var requestBody = new java.util.concurrent.atomic.AtomicReference<String>();
+        var server = knowledgeServer("""
+                {"productName":"%s","retrievalOutcome":"EMPTY","businessOutcome":"EMPTY",
+                 "knowledgeVersion":"kb-v8","evidenceSource":"NONE",
+                 "references":[],"evidenceText":""}
+                """.formatted(productName), requestBody);
+        try {
+            var actual = run(BankWorkflowPlans.PRODUCT,
+                    Map.of("query", query, "product", productName), knowledgeClient(server));
+            assertThat(String.valueOf(actual.output())).contains("NO_DATA", "kb-v8");
+            assertThat(requestBody.get()).contains("\"productName\":\"" + productName + "\"")
+                    .contains("\"question\":\"" + query + "\"");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void sharedRagHttpFailureIsNotReportedAsEmptyOrAsAnUnconfiguredSource() throws Exception {
+        var requestBody = new java.util.concurrent.atomic.AtomicReference<String>();
+        var server = knowledgeServer(503, "upstream unavailable", requestBody);
+        try {
+            var actual = run(BankWorkflowPlans.PRODUCT,
+                    Map.of("query", "解读 活钱A ETF的收益", "product", "活钱A ETF"), knowledgeClient(server));
+            String rendered = String.valueOf(actual.output());
+            assertThat(rendered).contains("WAITING_SOURCE", "HTTP_STATUS_503", "retrievalOutcome=ERROR")
+                    .doesNotContain("NO_DATA", "upstream unavailable");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void unknownProductRagHitWaitsForAProductIdentityBinding() throws Exception {
+        var requestBody = new java.util.concurrent.atomic.AtomicReference<String>();
+        var server = knowledgeServer("""
+                {"productName":"活钱A ETF","retrievalOutcome":"HIT","businessOutcome":"HIT",
+                 "knowledgeVersion":"kb-v8","evidenceSource":"RAG_KNOWLEDGE_BASE",
+                 "references":[{"documentId":"etf-doc","productCode":"ETF-01","sourceVersion":"src-v2"}],
+                 "evidenceText":"不得展示的未登记产品资料。"}
+                """, requestBody);
+        try {
+            var actual = run(BankWorkflowPlans.PRODUCT,
+                    Map.of("query", "解读 活钱A ETF的收益", "product", "活钱A ETF"), knowledgeClient(server));
+            String rendered = String.valueOf(actual.output());
+            assertThat(requestBody.get()).contains("\"productName\":\"活钱A ETF\"");
+            assertThat(rendered).contains("WAITING_SOURCE").doesNotContain("不得展示的未登记产品资料", "etf-doc", "ETF-01");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void retrievalHitCannotBeReportedAsAnEmptyProductResult() throws Exception {
+        var server = knowledgeServer("""
+                {"productName":"稳利宝稳健版","retrievalOutcome":"HIT","businessOutcome":"EMPTY",
+                 "knowledgeVersion":"kb-v7","evidenceSource":"RAG_KNOWLEDGE_BASE",
+                 "references":[],"evidenceText":""}
+                """, new java.util.concurrent.atomic.AtomicReference<>());
+        try {
+            var actual = run(BankWorkflowPlans.PRODUCT,
+                    Map.of("query", "解读 稳利宝稳健版的收益", "product", "稳利宝稳健版"), knowledgeClient(server));
+            String rendered = String.valueOf(actual.output());
+            assertThat(rendered).contains("WAITING_SOURCE").doesNotContain("NO_DATA", "kb-v7");
         } finally {
             server.stop(0);
         }
@@ -184,12 +279,17 @@ class BankWorkflowBranchTest {
 
     private static com.sun.net.httpserver.HttpServer knowledgeServer(String response,
             java.util.concurrent.atomic.AtomicReference<String> requestBody) throws Exception {
+        return knowledgeServer(200, response, requestBody);
+    }
+
+    private static com.sun.net.httpserver.HttpServer knowledgeServer(int status, String response,
+            java.util.concurrent.atomic.AtomicReference<String> requestBody) throws Exception {
         var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/internal/bank/product-knowledge", exchange -> {
             requestBody.set(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
             byte[] bytes = response.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.sendResponseHeaders(status, bytes.length);
             try (var body = exchange.getResponseBody()) { body.write(bytes); }
         });
         server.start();
@@ -201,11 +301,10 @@ class BankWorkflowBranchTest {
                 + "/internal/bank/product-knowledge", "test-ingest-token-000000000000");
     }
 
-    @Test void unknownProductNameRoutesToTheReadableFallback() {
-        // 负向用例：活钱A ETF 不存在，预期无数据；缺陷判据是“真实存在的产品名命中不了”。
+    @Test void unknownProductWithoutKnowledgeSourceWaitsForTheRequiredLookup() {
         var actual = run(BankWorkflowPlans.PRODUCT, Map.of("query", "解读 活钱A ETF的收益", "product", "活钱A ETF"));
         assertThat(actual.nodes()).extracting(ObservedWorkflowNode.NodeEvidence::nodeId)
-                .contains("unsupported_product").doesNotContain("format_product");
-        assertThat(String.valueOf(actual.output())).contains("PRODUCT_NOT_FOUND");
+                .contains("select_product", "format_product").doesNotContain("unsupported_product");
+        assertThat(String.valueOf(actual.output())).contains("WAITING_SOURCE").doesNotContain("PRODUCT_NOT_FOUND");
     }
 }

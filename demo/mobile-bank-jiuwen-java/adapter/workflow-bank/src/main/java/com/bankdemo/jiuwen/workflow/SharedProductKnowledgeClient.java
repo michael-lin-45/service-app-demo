@@ -40,19 +40,41 @@ final class SharedProductKnowledgeClient {
     record Reference(String documentId, String productCode, String sourceVersion) { }
 
     record Knowledge(String productName, String retrievalOutcome, String businessOutcome, String knowledgeVersion,
-                     String evidenceSource, List<Reference> references, String evidenceText) {
+                     String evidenceSource, List<Reference> references, String evidenceText,
+                     String retrievalErrorType) {
         private static final Set<String> RETRIEVAL_OUTCOMES = Set.of("HIT", "EMPTY", "ERROR");
-        private static final Set<String> BUSINESS_OUTCOMES = Set.of("HIT", "FALLBACK_HIT", "EMPTY");
+        private static final Set<String> BUSINESS_OUTCOMES = Set.of("HIT", "FALLBACK_HIT", "EMPTY", "ERROR");
+        private static final Set<String> ERROR_TYPES = Set.of(
+                "RAG_RETRIEVAL_ERROR", "TRANSPORT_ERROR", "INTERRUPTED", "INVALID_RESPONSE");
+
+        private static boolean validErrorType(String value) {
+            return value != null && (ERROR_TYPES.contains(value) || value.matches("HTTP_STATUS_[1-5][0-9]{2}"));
+        }
 
         boolean valid() {
+            boolean outcomeMatchesSource = ("HIT".equals(businessOutcome)
+                    && "HIT".equals(retrievalOutcome) && "RAG_KNOWLEDGE_BASE".equals(evidenceSource)
+                    || "EMPTY".equals(businessOutcome)
+                    && "EMPTY".equals(retrievalOutcome) && "NONE".equals(evidenceSource)
+                    || "EMPTY".equals(businessOutcome)
+                    && "ERROR".equals(retrievalOutcome) && "NONE".equals(evidenceSource)
+                    || "FALLBACK_HIT".equals(businessOutcome)
+                    && !"HIT".equals(retrievalOutcome) && "PRODUCT_CATALOG".equals(evidenceSource)
+                    || "ERROR".equals(businessOutcome) && "ERROR".equals(retrievalOutcome)
+                    && "UNAVAILABLE".equals(evidenceSource) && validErrorType(retrievalErrorType));
+            boolean error = "ERROR".equals(businessOutcome);
             return retrievalOutcome != null && RETRIEVAL_OUTCOMES.contains(retrievalOutcome)
                     && businessOutcome != null && BUSINESS_OUTCOMES.contains(businessOutcome)
+                    && outcomeMatchesSource
                     && productName != null && !productName.isBlank()
-                    && knowledgeVersion != null && !knowledgeVersion.isBlank() && evidenceSource != null
+                    && (error || knowledgeVersion != null && !knowledgeVersion.isBlank())
+                    && evidenceSource != null
+                    && (retrievalErrorType == null || "ERROR".equals(retrievalOutcome)
+                        && validErrorType(retrievalErrorType))
                     && references != null && evidenceText != null
                     && references.stream().allMatch(ref -> ref != null && ref.documentId() != null
                         && ref.productCode() != null && ref.sourceVersion() != null)
-                    && ("EMPTY".equals(businessOutcome) ? evidenceText.isBlank() && references.isEmpty()
+                    && (("EMPTY".equals(businessOutcome) || error) ? evidenceText.isBlank() && references.isEmpty()
                         : !evidenceText.isBlank() && !references.isEmpty());
         }
 
@@ -62,41 +84,68 @@ final class SharedProductKnowledgeClient {
 
         Map<String, Object> receipt(String expectedProductCode) {
             Map<String, Object> value = new java.util.LinkedHashMap<>();
-            value.put("retrievalOutcome", retrievalOutcome); value.put("businessOutcome", businessOutcome);
+            boolean retrievalError = "ERROR".equals(businessOutcome)
+                    || "ERROR".equals(retrievalOutcome) && "NONE".equals(evidenceSource);
+            value.put("retrievalOutcome", retrievalOutcome);
+            value.put("businessOutcome", retrievalError ? "ERROR" : businessOutcome);
             value.put("knowledgeVersion", knowledgeVersion); value.put("evidenceSource", evidenceSource);
             value.put("references", references == null ? List.of() : references.stream().map(ref -> {
                 Map<String, Object> row = new java.util.LinkedHashMap<>();
                 row.put("documentId", ref.documentId()); row.put("productCode", ref.productCode()); row.put("sourceVersion", ref.sourceVersion()); return row;
             }).toList());
+            if (retrievalError) {
+                value.put("evidenceSource", "UNAVAILABLE");
+                String errorType = retrievalErrorType == null ? "RAG_RETRIEVAL_ERROR" : retrievalErrorType;
+                value.put("retrievalErrorType", errorType);
+            }
             return com.mobilebank.contract.KnowledgeEvidence.project(value, expectedProductCode);
         }
     }
 
+    private static Knowledge error(String productName, String errorType) {
+        return new Knowledge(productName, "ERROR", "ERROR", null, "UNAVAILABLE", List.of(), "", errorType);
+    }
+
     Knowledge lookup(String productName, String question) {
-        var expectedProduct = BankProductCatalog.find(productName);
-        if (expectedProduct.isEmpty()) {
+        String requestedName = productName == null ? "" : productName.strip();
+        String requestedQuestion = question == null ? "" : question;
+        if (requestedName.isBlank() || requestedName.length() > 200 || requestedQuestion.length() > 4096) {
             return null;
         }
-        var product = expectedProduct.get();
+        var expectedProduct = BankProductCatalog.find(requestedName);
+        String lookupName = expectedProduct.map(product -> product.name()).orElse(requestedName);
+        String expectedProductCode = expectedProduct.map(product -> product.code()).orElse(null);
+        final String requestBody;
         try {
-            var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(15))
-                    .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(
-                            Map.of("productName", product.name(), "question", question))));
-            W3CTraceContextPropagator.getInstance().inject(Context.current(), request, HttpRequest.Builder::header);
-            var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() == 200) {
-                var knowledge = JSON.readValue(response.body(), Knowledge.class);
-                if (knowledge != null && knowledge.valid() && product.name().equals(knowledge.productName())
-                        && knowledge.receipt(product.code()) != null) {
-                    return knowledge;
-                }
-            }
+            requestBody = JSON.writeValueAsString(Map.of("productName", lookupName, "question", requestedQuestion));
+        } catch (IOException | RuntimeException invalidRequest) {
+            return error(lookupName, "INVALID_RESPONSE");
+        }
+        var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(15))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody));
+        W3CTraceContextPropagator.getInstance().inject(Context.current(), request, HttpRequest.Builder::header);
+        final HttpResponse<String> response;
+        try {
+            response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+            return error(lookupName, "INTERRUPTED");
         } catch (IOException | RuntimeException unavailable) {
-            // The caller records a shared-source failure and never fabricates a directory result.
+            return error(lookupName, "TRANSPORT_ERROR");
         }
-        return null;
+        if (response.statusCode() != 200) {
+            return error(lookupName, "HTTP_STATUS_" + response.statusCode());
+        }
+        try {
+            var knowledge = JSON.readValue(response.body(), Knowledge.class);
+            if (knowledge != null && knowledge.valid() && lookupName.equals(knowledge.productName())
+                    && knowledge.receipt(expectedProductCode) != null) {
+                return knowledge;
+            }
+        } catch (IOException | RuntimeException invalidResponse) {
+            // Invalid shared responses stay diagnosable failures; they never become no-hit evidence.
+        }
+        return error(lookupName, "INVALID_RESPONSE");
     }
 }
