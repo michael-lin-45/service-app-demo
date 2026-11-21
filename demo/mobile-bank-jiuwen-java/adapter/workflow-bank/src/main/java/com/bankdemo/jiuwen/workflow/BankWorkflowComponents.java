@@ -82,10 +82,6 @@ final class BankWorkflowComponents extends WorkflowComponent {
                     "message", "未找到匹配的演示产品。请提供目录中真实存在的产品名，例如「稳利宝稳健版」。");
             case "select_product" -> {
                 String requested = text(values.get("product"), "");
-                if (sharedKnowledge != null && !requested.isBlank()) {
-                    var knowledge = sharedKnowledge.lookup(requested, text(values.get("query"), ""));
-                    yield Map.of("classification", "FOUND", "sharedResult", sharedProductResult(knowledge));
-                }
                 // B4 修复点：不再对推荐列表做精确相等匹配，改为目录归一（代码/别名/包含）。
                 var found = BankProductCatalog.find(requested);
                 if (found.isEmpty()) {
@@ -93,32 +89,22 @@ final class BankWorkflowComponents extends WorkflowComponent {
                     yield Map.of("classification", "NOT_FOUND");
                 }
                 var product = found.get();
-                yield Map.ofEntries(
-                        Map.entry("classification", "FOUND"),
-                        Map.entry("product", product.name()),
-                        Map.entry("code", product.code()),
-                        Map.entry("type", product.type()),
-                        Map.entry("focus", product.focus()),
-                        Map.entry("risk", product.riskLevel()),
-                        Map.entry("riskLabel", product.riskLabel()),
-                        Map.entry("annualRate", product.yieldText()),
-                        Map.entry("term", product.term()),
-                        Map.entry("fee", product.fee()),
-                        Map.entry("minInvest", product.minInvest()),
-                        Map.entry("assets", product.assets()));
+                if (sharedKnowledge == null) {
+                    yield Map.of("classification", "FOUND", "sharedResult", productSourceWaiting(product.name()));
+                }
+                var knowledge = sharedKnowledge.lookup(product.name(), text(values.get("query"), ""));
+                yield Map.of("classification", "FOUND", "sharedResult",
+                        sharedProductResult(knowledge, product.name(), product.code()));
             }
             case "format_product" -> {
                 Object selected = values.get("selected");
                 if (selected instanceof Map<?, ?> result && result.get("sharedResult") instanceof Map<?, ?> shared) {
                     yield shared;
                 }
-                if (!(selected instanceof Map<?, ?> row) || !(row.get("product") instanceof String product)
-                        || !(row.get("risk") instanceof String risk) || !(row.get("annualRate") instanceof String rate)) {
+                if (!(selected instanceof Map<?, ?> row) || !(row.get("product") instanceof String product)) {
                     throw new IllegalStateException("PRODUCT_PROJECTION_MISSING");
                 }
-                yield Map.of("errCode", 0, "data", Map.of("status", "COMPLETED", "product", product,
-                        "risk", risk, "annualRate", rate, "sourceTool", "product_catalog",
-                        "message", productInterpretation(row)));
+                yield productSourceWaiting(product);
             }
             case "format_balance" -> formatBalance(values.get("result"));
             case "validate_transfer" -> {
@@ -198,24 +184,42 @@ final class BankWorkflowComponents extends WorkflowComponent {
         };
     }
 
-    private static Map<String, Object> sharedProductResult(SharedProductKnowledgeClient.Knowledge knowledge) {
+    private static Map<String, Object> sharedProductResult(SharedProductKnowledgeClient.Knowledge knowledge,
+                                                            String expectedProductName, String expectedProductCode) {
         if (knowledge == null) {
-            return Map.of("errCode", 0, "data", Map.of("status", "FAILED", "sourceTool", "shared_product_knowledge",
-                    "ragEvidence", Map.of("retrievalOutcome", "ERROR", "businessOutcome", "EMPTY",
-                            "evidenceSource", "UNAVAILABLE", "references", List.of()),
-                    "message", "产品资料服务暂时不可用，请稍后重试。"));
+            return productSourceWaiting(expectedProductName);
+        }
+        Map<String, Object> safeKnowledge = knowledge.receipt(expectedProductCode);
+        boolean catalogFallback = "FALLBACK_HIT".equals(knowledge.businessOutcome())
+                && "PRODUCT_CATALOG".equals(knowledge.evidenceSource());
+        if (safeKnowledge == null || "NONE".equals(safeKnowledge.get("evidenceSource"))
+                || "UNAVAILABLE".equals(safeKnowledge.get("evidenceSource"))
+                || "ERROR".equals(safeKnowledge.get("retrievalOutcome")) && !catalogFallback
+                || "FALLBACK_HIT".equals(safeKnowledge.get("businessOutcome")) && !catalogFallback) {
+            return productSourceWaiting(expectedProductName);
         }
         String message = "暂无有依据的产品解读。请确认产品名称或产品代码。";
         if (knowledge.hasEvidence()) {
-            String citation = com.mobilebank.contract.KnowledgeEvidence.footnote(knowledge.receipt(), false);
-            message = knowledge.evidenceText() + (citation.isBlank() ? "" : "\n\n" + citation);
+            String citation = com.mobilebank.contract.KnowledgeEvidence.footnote(safeKnowledge, false, expectedProductCode);
+            if (citation.isBlank()) {
+                return productSourceWaiting(expectedProductName);
+            }
+            message = knowledge.evidenceText() + "\n\n" + citation;
         }
         Map<String, Object> data = new java.util.LinkedHashMap<>();
         data.put("status", knowledge.hasEvidence() ? "COMPLETED" : "NO_DATA");
-        data.put("product", knowledge.productName()); data.put("sourceTool", "shared_product_knowledge");
-        Map<String, Object> safeKnowledge = knowledge.receipt();
-        if (safeKnowledge != null) data.put("ragEvidence", safeKnowledge);
+        data.put("product", expectedProductName); data.put("sourceTool", "shared_product_knowledge");
+        data.put("ragEvidence", safeKnowledge);
         data.put("message", message);
+        return Map.of("errCode", 0, "data", data);
+    }
+
+    private static Map<String, Object> productSourceWaiting(String productName) {
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("status", "WAITING_SOURCE");
+        if (productName != null && !productName.isBlank()) data.put("product", productName);
+        data.put("sourceTool", "shared_product_knowledge");
+        data.put("message", "暂无可核验的产品资料来源，暂不提供产品解读。");
         return Map.of("errCode", 0, "data", data);
     }
 

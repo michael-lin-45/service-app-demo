@@ -60,7 +60,7 @@ final class SharedProductKnowledgeClient {
             return !evidenceText.isBlank();
         }
 
-        Map<String, Object> receipt() {
+        Map<String, Object> receipt(String expectedProductCode) {
             Map<String, Object> value = new java.util.LinkedHashMap<>();
             value.put("retrievalOutcome", retrievalOutcome); value.put("businessOutcome", businessOutcome);
             value.put("knowledgeVersion", knowledgeVersion); value.put("evidenceSource", evidenceSource);
@@ -68,21 +68,27 @@ final class SharedProductKnowledgeClient {
                 Map<String, Object> row = new java.util.LinkedHashMap<>();
                 row.put("documentId", ref.documentId()); row.put("productCode", ref.productCode()); row.put("sourceVersion", ref.sourceVersion()); return row;
             }).toList());
-            return com.mobilebank.contract.KnowledgeEvidence.project(value, BankProductCatalog.find(productName).map(BankProductCatalog.Product::code).orElse(null));
+            return com.mobilebank.contract.KnowledgeEvidence.project(value, expectedProductCode);
         }
     }
 
     Knowledge lookup(String productName, String question) {
+        var expectedProduct = BankProductCatalog.find(productName);
+        if (expectedProduct.isEmpty()) {
+            return null;
+        }
+        var product = expectedProduct.get();
         try {
             var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(15))
                     .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(
-                            Map.of("productName", productName, "question", question))));
+                            Map.of("productName", product.name(), "question", question))));
             W3CTraceContextPropagator.getInstance().inject(Context.current(), request, HttpRequest.Builder::header);
             var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 200) {
                 var knowledge = JSON.readValue(response.body(), Knowledge.class);
-                if (knowledge != null && knowledge.valid()) {
+                if (knowledge != null && knowledge.valid() && product.name().equals(knowledge.productName())
+                        && knowledge.receipt(product.code()) != null) {
                     return knowledge;
                 }
             }
