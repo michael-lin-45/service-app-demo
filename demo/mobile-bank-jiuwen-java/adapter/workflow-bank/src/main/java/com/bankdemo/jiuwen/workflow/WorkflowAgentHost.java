@@ -68,10 +68,14 @@ final class WorkflowAgentHost {
         return configured(pipeline,compiler,apiBase,apiKey,modelName,tracer,observation,null);
     }
     static WorkflowAgentHost configured(WorkflowBankPipeline pipeline,WorkflowPlanCompiler compiler,String apiBase,String apiKey,String modelName,ObservedGraphTracer tracer,java.util.function.UnaryOperator<Model> observation,WorkflowAgentMetrics metrics) {
+        return configured(pipeline, compiler, apiBase, apiKey, modelName, tracer, observation, metrics, false);
+    }
+
+    static WorkflowAgentHost configured(WorkflowBankPipeline pipeline,WorkflowPlanCompiler compiler,String apiBase,String apiKey,String modelName,ObservedGraphTracer tracer,java.util.function.UnaryOperator<Model> observation,WorkflowAgentMetrics metrics,boolean enableThinking) {
         validateConfiguration(apiBase, apiKey, modelName);
         if (tracer != null) tracer.agentTelemetry();
         return new WorkflowAgentHost(pipeline, compiler,
-                WorkflowModelFactory.configured(apiBase, apiKey, modelName, observation), tracer,metrics);
+                WorkflowModelFactory.configured(apiBase, apiKey, modelName, enableThinking, observation), tracer,metrics);
     }
 
     static void validateConfiguration(String apiBase, String apiKey, String modelName) {

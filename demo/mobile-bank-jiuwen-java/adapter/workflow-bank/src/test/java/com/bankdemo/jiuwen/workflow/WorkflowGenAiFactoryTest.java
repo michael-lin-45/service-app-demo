@@ -2,6 +2,7 @@ package com.bankdemo.jiuwen.workflow;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -185,6 +186,26 @@ class WorkflowGenAiFactoryTest {
     }
 
     @Test
+    void thinkingIsDefaultOffAndExplicitOptInPreservesResponseAndReasoning() throws Exception {
+        try (var f = new Fixture("thinking-toggle")) {
+            AssistantMessage defaultResponse = invoke(f.models.get());
+            assertEquals("factory body", defaultResponse.getContentAsString());
+            assertNull(defaultResponse.getReasoningContent());
+            var defaultRequest = new ObjectMapper().readTree(Files.readAllBytes(f.evidence.resolve("provider-1.json")));
+            assertFalse(defaultRequest.has("enable_thinking"));
+
+            Supplier<Model> enabled = WorkflowModelFactory.configured(f.base, "unused-fixture-key",
+                    "workflow-fixture-model", true, model -> model);
+            AssistantMessage enabledResponse = invoke(enabled.get());
+            assertEquals("factory body", enabledResponse.getContentAsString());
+            assertEquals("fixture reasoning", enabledResponse.getReasoningContent());
+            var enabledRequest = new ObjectMapper().readTree(Files.readAllBytes(f.evidence.resolve("provider-2.json")));
+            assertTrue(enabledRequest.path("enable_thinking").asBoolean());
+            assertEquals(2, f.providerCalls.get());
+        }
+    }
+
+    @Test
     void optionalOwnerIsReadWhenFactoryModelIsObtainedAfterConstruction() throws Exception {
         try (var f = new Fixture("lazy-owner")) {
             AtomicReference<WorkflowGenAiOwner> owner = new AtomicReference<>();
@@ -241,8 +262,16 @@ class WorkflowGenAiFactoryTest {
                 int number = providerCalls.incrementAndGet();
                 byte[] input = exchange.getRequestBody().readAllBytes();
                 Files.write(evidence.resolve("provider-" + number + ".json"), input);
-                byte[] body = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"factory body\"}}]}"
-                        .getBytes(StandardCharsets.UTF_8);
+                boolean enableThinking = false;
+                try {
+                    enableThinking = JSON.readTree(input).path("enable_thinking").asBoolean(false);
+                } catch (Exception invalidRequest) {
+                    throw new IllegalArgumentException("synthetic request JSON invalid", invalidRequest);
+                }
+                String response = enableThinking
+                        ? "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"factory body\",\"reasoning_content\":\"fixture reasoning\"}}]}"
+                        : "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"factory body\"}}]}";
+                byte[] body = response.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.sendResponseHeaders(providerStatus.get(), body.length);
                 try (var output = exchange.getResponseBody()) {

@@ -124,6 +124,7 @@ public class WorkflowBankChatController {
             @Value("${workflow.bank.shared-rag-url:${WORKFLOW_BANK_SHARED_RAG_URL:}}") String sharedRagUrl,
             @Value("${workflow.bank.shared-rag-token:${WORKFLOW_BANK_SHARED_RAG_TOKEN:}}") String sharedRagToken,
             @Value("${workflow.bank.input-execution.observation-enabled:false}") boolean inputExecutionObservationEnabled,
+            @Value("${workflow.bank.model.enable-thinking:false}") boolean modelEnableThinking,
             java.util.Optional<WorkflowGenAiOwner> genAiOwner) throws Exception {
         this.genAiOwner = genAiOwner.orElse(null);
         this.inputExecutionObservationEnabled = inputExecutionObservationEnabled;
@@ -170,7 +171,8 @@ public class WorkflowBankChatController {
                     drain == null || !drain.sessionDispatch(), java.time.Duration.ofSeconds(1)) : null;
             createdHost = this.executionMode.equals("agent") ? WorkflowAgentHost.configured(createdPipeline, compiler,
                     modelApiBase, modelApiKey, modelName, createdTracer,
-                    model -> this.genAiOwner == null ? model : this.genAiOwner.observe(model),this.genAiOwner==null?null:this.genAiOwner.agentMetrics()) : null;
+                    model -> this.genAiOwner == null ? model : this.genAiOwner.observe(model),
+                    this.genAiOwner == null ? null : this.genAiOwner.agentMetrics(), modelEnableThinking) : null;
         } catch (Exception failure) {
             for (AutoCloseable resource : new AutoCloseable[] {createdOutbox, createdPipeline, createdTracer}) {
                 if (resource != null) try { resource.close(); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
@@ -185,6 +187,28 @@ public class WorkflowBankChatController {
         this.p05Journal = p05EvidenceDirectory == null || p05EvidenceDirectory.isBlank()
                 ? P05EvidenceJournal.disabled()
                 : P05EvidenceJournal.of(java.nio.file.Path.of(p05EvidenceDirectory));
+    }
+
+    public WorkflowBankChatController(
+            boolean ownerRegistered,
+            String closureFingerprint,
+            String platformBaseUrl,
+            String ingestToken,
+            String dataDirectory,
+            String otlpEndpoint,
+            double traceSampleRate,
+            String executionMode,
+            String modelApiBase,
+            String modelApiKey,
+            String modelName,
+            String p05EvidenceDirectory,
+            String sharedRagUrl,
+            String sharedRagToken,
+            boolean inputExecutionObservationEnabled,
+            java.util.Optional<WorkflowGenAiOwner> genAiOwner) throws Exception {
+        this(ownerRegistered, closureFingerprint, platformBaseUrl, ingestToken, dataDirectory, otlpEndpoint,
+                traceSampleRate, executionMode, modelApiBase, modelApiKey, modelName, p05EvidenceDirectory,
+                sharedRagUrl, sharedRagToken, inputExecutionObservationEnabled, false, genAiOwner);
     }
 
     static InputTurnBoundaryFactory inputFactory(boolean enabled, SessionEventOutbox outbox) {
