@@ -61,9 +61,13 @@ final class WorkflowReadonlyCards {
             copy(product, "term", text(item, "term"));
             copy(product, "nav", text(item, "nav"));
             copy(product, "yieldText", text(item, "annualRate"));
+            copy(product, "yieldText", text(item, "yieldText"));
+            copy(product, "minInvest", text(item, "minInvest"));
+            copy(product, "fee", text(item, "fee"));
+            copy(product, "assets", text(item, "assets"));
             String amount = text(item, "minAmount");
             String currency = text(item, "currency");
-            if (amount != null && currency != null) {
+            if (!product.containsKey("minInvest") && amount != null && currency != null) {
                 product.put("minInvest", amount + " " + currency);
             }
             products.add(Map.copyOf(product));

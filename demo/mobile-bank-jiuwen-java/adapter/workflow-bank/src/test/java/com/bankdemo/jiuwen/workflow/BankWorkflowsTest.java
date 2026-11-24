@@ -59,25 +59,23 @@ class BankWorkflowsTest {
     }
 
     @Test
-    void wealthGraphRunsTheToolAndTheRealChildWorkflow() {
+    void wealthGraphReportsWaitingSourceWhenNoSharedCatalogIsConfigured() {
         WorkflowBankHandler.Result result = handler().handle(BankWorkflowPlans.WEALTH,
                 Map.of("query", "稳健理财推荐"));
         assertThat(result.output()).isNotNull();
         String rendered = String.valueOf(result.output());
-        // B3 演示目录（R2 稳健档）替代上游 2 条样例做展示。
-        assertThat(rendered).contains("稳利宝稳健版").contains("R2").contains("3.5%");
+        assertThat(rendered).contains("WAITING_SOURCE", "SHARED_PRODUCT_SOURCE_NOT_CONFIGURED")
+                .doesNotContain("稳利宝稳健版");
     }
 
     @Test
-    void productExplainMatchesARealCatalogNameAndCarriesItsSpec() {
-        // B4 验收：真实存在的产品名必须命中并返回完整规格，而不是兜底话术。
+    void productExplainWaitsWhenSharedCatalogSourceIsUnavailable() {
         WorkflowBankHandler.Result result = handler().handle(BankWorkflowPlans.PRODUCT,
                 Map.of("query", "产品解读 稳利宝稳健版", "product", "稳利宝稳健版"));
         assertThat(result.output()).isNotNull();
         String rendered = String.valueOf(result.output());
-        assertThat(rendered).contains("稳利宝稳健版").contains("WLB-WJ")
-                .contains("风险等级").contains("R2").contains("年化收益率").contains("3.5%")
-                .contains("起购金额").contains("底层资产");
+        assertThat(rendered).contains("WAITING_SOURCE", "暂无可核验的产品资料来源")
+                .doesNotContain("WLB-WJ");
     }
 
     @Test
@@ -95,6 +93,20 @@ class BankWorkflowsTest {
     }
 
     @Test
+    void incompleteTransferRequestsAskForDetailsBeforeCallingTheModel() {
+        assertThat(WorkflowBankChatController.needsTransferDetails("I want to transfer money")).isTrue();
+        assertThat(WorkflowBankChatController.needsTransferDetails("我要转账")).isTrue();
+        assertThat(WorkflowBankChatController.needsTransferDetails("给张三转账100元")).isFalse();
+        assertThat(WorkflowBankChatController.needsTransferDetails("转账给张三100元")).isFalse();
+        assertThat(WorkflowBankChatController.needsTransferDetails("Transfer 500 to Mom")).isFalse();
+        assertThat(WorkflowBankChatController.needsTransferDetails("Transfer 1.00 to Tom")).isFalse();
+        assertThat(WorkflowBankChatController.needsTransferDetails("Transfer money to a friend")).isTrue();
+        assertThat(WorkflowBankChatController.needsTransferDetails("转账0元给张三")).isTrue();
+        assertThat(WorkflowBankChatController.needsTransferDetails("Transfer 1.001 to Tom")).isTrue();
+        assertThat(WorkflowBankChatController.needsTransferDetails("推荐理财产品")).isFalse();
+    }
+
+    @Test
     void renderedTextMatchesTheFrontendAccountAndProductParsers() throws Exception {
         String expected = seedAccountTruth();
         String account = WorkflowBankChatController.render(
@@ -106,19 +118,18 @@ class BankWorkflowsTest {
 
         String product = WorkflowBankChatController.render(handler().handle(BankWorkflowPlans.PRODUCT,
                 Map.of("query", "产品解读 稳利宝稳健版", "product", "稳利宝稳健版")));
-        assertThat(product).contains("【稳利宝稳健版 产品解读】")
-                .contains("- 产品代码: WLB-WJ").contains("- 年化收益率: 3.5%")
-                .contains("- 起购金额: 1万").contains("- 底层资产: 国债、政策性金融债、银行存款");
+        assertThat(product).contains("暂无可核验的产品资料来源", "暂不提供产品解读")
+                .doesNotContain("WLB-WJ");
     }
 
     @Test
-    void productExplainUnknownNameFallsBackInsteadOfFailing() {
-        // 负向用例（活钱A ETF 不存在）：预期无数据，走可读兜底。
+    void productExplainIsNotEvaluableWhenSharedCatalogSourceIsUnavailable() {
         WorkflowBankHandler.Result result = handler().handle(BankWorkflowPlans.PRODUCT,
                 Map.of("query", "解读 活钱A ETF的收益", "product", "活钱A ETF"));
         assertThat(result.output()).isNotNull();
         String rendered = String.valueOf(result.output());
-        assertThat(rendered).contains("PRODUCT_NOT_FOUND").doesNotContain("WLB-WJ");
+        assertThat(rendered).contains("WAITING_SOURCE", "暂无可核验的产品资料来源")
+                .doesNotContain("PRODUCT_NOT_FOUND", "WLB-WJ");
     }
 
     @Test

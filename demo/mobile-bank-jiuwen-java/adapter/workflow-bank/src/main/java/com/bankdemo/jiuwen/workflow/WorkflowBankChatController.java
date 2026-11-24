@@ -8,6 +8,7 @@ import com.openjiuwen.core.workflow.WorkflowOutput;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.SessionEventOutbox;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.HttpSessionEventTransport;
+import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.SessionEventTransport;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -47,6 +48,7 @@ public class WorkflowBankChatController {
     private final SessionEventOutbox sessionOutbox;
     private final InputTurnBoundaryFactory inputFactory;
     private final boolean inputExecutionObservationEnabled;
+    private final boolean localDemoBusinessEnabled;
     @org.springframework.beans.factory.annotation.Value("${workflow.bank.business-result-capture.enabled:false}")
     private boolean businessResultCaptureEnabled;
     private final String executionMode;
@@ -125,17 +127,22 @@ public class WorkflowBankChatController {
             @Value("${workflow.bank.shared-rag-token:${WORKFLOW_BANK_SHARED_RAG_TOKEN:}}") String sharedRagToken,
             @Value("${workflow.bank.input-execution.observation-enabled:false}") boolean inputExecutionObservationEnabled,
             @Value("${workflow.bank.model.enable-thinking:false}") boolean modelEnableThinking,
-            java.util.Optional<WorkflowGenAiOwner> genAiOwner) throws Exception {
-        this.genAiOwner = genAiOwner.orElse(null);
+            java.util.Optional<WorkflowGenAiOwner> genAiOwner,
+            java.util.Optional<WorkflowBankLocalDemoBusinessMode> localDemoBusinessMode) throws Exception {
+        this.localDemoBusinessEnabled = localDemoBusinessMode.isPresent();
+        this.genAiOwner = this.localDemoBusinessEnabled ? null : genAiOwner.orElse(null);
         this.inputExecutionObservationEnabled = inputExecutionObservationEnabled;
         this.executionMode = executionMode == null ? "" : executionMode.trim().toLowerCase(java.util.Locale.ROOT);
         this.traceSampleRate = traceSampleRate;
-        this.modelApiBase = modelApiBase == null ? "" : modelApiBase;
+        this.modelApiBase = WorkflowAgentHost.normalizeApiBase(modelApiBase == null ? "" : modelApiBase);
         this.modelApiKey = modelApiKey == null ? "" : modelApiKey;
         this.modelName = modelName == null ? "" : modelName;
         if (!java.util.Set.of("agent", "deterministic").contains(this.executionMode)) throw new IllegalArgumentException("WORKFLOW_EXECUTION_MODE_INVALID");
-        if (this.executionMode.equals("agent")) WorkflowAgentHost.validateConfiguration(modelApiBase, modelApiKey, modelName);
+        if (this.executionMode.equals("agent")) WorkflowAgentHost.validateConfiguration(this.modelApiBase, modelApiKey, modelName);
         this.ownerRegistered = ownerRegistered && ingestToken != null && !ingestToken.isBlank();
+        if (this.localDemoBusinessEnabled && (this.ownerRegistered || inputExecutionObservationEnabled || drain != null)) {
+            throw new IllegalArgumentException("LOCAL_DEMO_OBSERVATION_OWNER_CONFLICT");
+        }
         if (drain != null && drain.sessionDispatch()
                 && (!this.ownerRegistered || !"deterministic".equals(this.executionMode))) {
             throw new IllegalArgumentException("WORKFLOW_DRAIN_SESSION_DISPATCH_MODE_INVALID");
@@ -146,10 +153,12 @@ public class WorkflowBankChatController {
         String accountDb = configuredAccountDb();
         this.fixture = P10FixtureSeam.load(accountDb);
         boolean accountDbBound = accountDb != null && !accountDb.isBlank();
+        SharedProductRecommendationClient sharedRecommendations =
+                SharedProductRecommendationClient.fromKnowledgeBinding(sharedRagUrl, sharedRagToken);
         this.compiler = new WorkflowPlanCompiler(
                 toolName -> BankWorkflowPlans.BALANCE_TOOL.equals(toolName) && accountDbBound
                         ? BankWorkflowBalanceTool.dbBacked(fixture == null ? null : fixture.account())
-                        : BankWorkflowTools.resolve(toolName),
+                        : BankWorkflowTools.resolve(toolName, sharedRecommendations),
                 BankWorkflowPlans::require, fixture, SharedProductKnowledgeClient.configured(sharedRagUrl, sharedRagToken));
         String baseUrl = platformBaseUrl == null || platformBaseUrl.isBlank()
                 ? "http://127.0.0.1:9090" : platformBaseUrl;
@@ -161,16 +170,24 @@ public class WorkflowBankChatController {
         SessionEventOutbox createdOutbox = null;
         WorkflowAgentHost createdHost;
         try {
-            createdTracer = ObservedGraphTracer.open(otlpEndpoint, WorkflowBankApplication.PRODUCER, traceSampleRate);
+            createdTracer = ObservedGraphTracer.open(this.localDemoBusinessEnabled ? "" : otlpEndpoint,
+                    WorkflowBankApplication.PRODUCER, traceSampleRate);
             createdPipeline = WorkflowBankPipeline.openManaged(baseUrl, token,
-                    WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER, createdTracer, data, this.ownerRegistered);
-            createdOutbox = this.ownerRegistered ? new SessionEventOutbox(data.resolve("wf-session-events.db"),
-                    WorkflowBankApplication.PRODUCER, new HttpSessionEventTransport(java.net.URI.create(baseUrl + "/api/v1/sessions/events"),
-                            token, java.time.Duration.ofSeconds(10), true), java.time.Clock.systemUTC(),
-                    java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(30),
-                    drain == null || !drain.sessionDispatch(), java.time.Duration.ofSeconds(1)) : null;
+                    WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER, createdTracer, data,
+                    this.ownerRegistered, !this.localDemoBusinessEnabled);
+            if (this.ownerRegistered || this.localDemoBusinessEnabled) {
+                SessionEventTransport sessionTransport = this.localDemoBusinessEnabled
+                        ? localDemoNoEgressSessionTransport()
+                        : new HttpSessionEventTransport(java.net.URI.create(baseUrl + "/api/v1/sessions/events"),
+                                token, java.time.Duration.ofSeconds(10), true);
+                createdOutbox = new SessionEventOutbox(data.resolve("wf-session-events.db"),
+                        WorkflowBankApplication.PRODUCER, sessionTransport, java.time.Clock.systemUTC(),
+                        java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(30),
+                        this.ownerRegistered && (drain == null || !drain.sessionDispatch()),
+                        java.time.Duration.ofSeconds(1));
+            }
             createdHost = this.executionMode.equals("agent") ? WorkflowAgentHost.configured(createdPipeline, compiler,
-                    modelApiBase, modelApiKey, modelName, createdTracer,
+                    this.modelApiBase, modelApiKey, modelName, createdTracer,
                     model -> this.genAiOwner == null ? model : this.genAiOwner.observe(model),
                     this.genAiOwner == null ? null : this.genAiOwner.agentMetrics(), modelEnableThinking) : null;
         } catch (Exception failure) {
@@ -184,9 +201,15 @@ public class WorkflowBankChatController {
         this.sessionOutbox = createdOutbox;
         this.agentHost = createdHost;
         this.inputFactory = inputFactory(inputExecutionObservationEnabled, sessionOutbox);
-        this.p05Journal = p05EvidenceDirectory == null || p05EvidenceDirectory.isBlank()
+        this.p05Journal = this.localDemoBusinessEnabled || p05EvidenceDirectory == null || p05EvidenceDirectory.isBlank()
                 ? P05EvidenceJournal.disabled()
                 : P05EvidenceJournal.of(java.nio.file.Path.of(p05EvidenceDirectory));
+    }
+
+    private static SessionEventTransport localDemoNoEgressSessionTransport() {
+        return (eventId, producer, body) -> {
+            throw new IllegalStateException("LOCAL_DEMO_SESSION_DELIVERY_DISABLED");
+        };
     }
 
     public WorkflowBankChatController(
@@ -208,7 +231,8 @@ public class WorkflowBankChatController {
             java.util.Optional<WorkflowGenAiOwner> genAiOwner) throws Exception {
         this(ownerRegistered, closureFingerprint, platformBaseUrl, ingestToken, dataDirectory, otlpEndpoint,
                 traceSampleRate, executionMode, modelApiBase, modelApiKey, modelName, p05EvidenceDirectory,
-                sharedRagUrl, sharedRagToken, inputExecutionObservationEnabled, false, genAiOwner);
+                sharedRagUrl, sharedRagToken, inputExecutionObservationEnabled, false, genAiOwner,
+                java.util.Optional.empty());
     }
 
     static InputTurnBoundaryFactory inputFactory(boolean enabled, SessionEventOutbox outbox) {
@@ -377,8 +401,14 @@ public class WorkflowBankChatController {
         value.put("trace_sample_rate", traceSampleRate);
         value.put("producer", WorkflowBankApplication.PRODUCER);
         value.put("closure_fingerprint", closureFingerprint);
-        value.put("ready", ownerRegistered);
-        value.put("ready_reason", ownerRegistered ? "owner-registered" : "OWNER_NOT_REGISTERED");
+        value.put("owner_registered", ownerRegistered);
+        value.put("local_demo_business_enabled", localDemoBusinessEnabled);
+        value.put("session_outbox_enabled", sessionOutbox != null);
+        value.put("session_delivery_enabled", ownerRegistered);
+        value.put("observation_export_enabled", graphTracer != null || ownerRegistered);
+        value.put("ready", ownerRegistered || localDemoBusinessEnabled);
+        value.put("ready_reason", ownerRegistered ? "owner-registered"
+                : localDemoBusinessEnabled ? "local-demo-business" : "OWNER_NOT_REGISTERED");
         return value;
     }
 
@@ -390,7 +420,7 @@ public class WorkflowBankChatController {
             return ResponseEntity.status(403).contentType(MediaType.APPLICATION_JSON)
                     .body(Map.of("reason", "WORKFLOW_READ_ONLY_CONTEXT_GATEWAY_REQUIRED"));
         }
-        if (!ownerRegistered) {
+        if (!ownerRegistered && !localDemoBusinessEnabled) {
             Map<String, Object> refusal = new LinkedHashMap<>();
             refusal.put("ready", false);
             refusal.put("reason", "OWNER_NOT_REGISTERED");
@@ -598,14 +628,41 @@ public class WorkflowBankChatController {
     private final String modelApiBase;
     private final String modelApiKey;
     private final String modelName;
+    /** 按同一会话保留待用户补充的财富筛选条件；类别选定后继续调用原工作流。 */
+    private final Map<String, PendingWealthSelection> wealthSelectionSessions = new java.util.concurrent.ConcurrentHashMap<>();
     /** 多轮购买状态：账户追问与复述确认都不重新解析用户原文，只按会话推进。 */
     private final Map<String, PurchaseSession> purchaseSessions = new java.util.concurrent.ConcurrentHashMap<>();
     /** 已提交过的幂等键：同会话同参数重复确认不再产生第二笔演示订单（拒绝而非静默去重）。 */
     private final java.util.Set<String> submittedPurchaseKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** 模拟转账同样必须先收集字段并展示待确认摘要，不能由模型直接调用工具。 */
+    private final Map<String, TransferSession> transferSessions = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 工具调用前即占用演示转账键，避免同会话重复确认产生第二次副作用。 */
+    private final java.util.Set<String> submittedTransferKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Map<String, Boolean> completedTransferSessions = new java.util.concurrent.ConcurrentHashMap<>();
     private static final String CONFIRMATION_SEPARATOR = "\\h*(?:[,，;；]\\h*)?";
     private static final String CONFIRMATION_AMOUNT = "[0-9]+(?:\\.[0-9]+)?";
 
+    private enum TransferStage { ASK_RECIPIENT, ASK_AMOUNT, ASK_CONFIRM }
+
+    static final class TransferSession {
+        String recipient;
+        String amount;
+        TransferStage stage;
+        final boolean english;
+
+        TransferSession(String recipient, String amount, boolean english) {
+            this.recipient = recipient;
+            this.amount = amount;
+            this.english = english;
+        }
+    }
+
+    private record TransferDetails(String recipient, String amount, boolean amountProvided,
+            boolean amountInvalid) { }
+
     private enum PurchaseStage { ASK_ACCOUNT, ASK_CONFIRM }
+
+    private record PendingWealthSelection(String query, boolean english) { }
 
     static final class PurchaseSession {
         final String product;
@@ -683,12 +740,42 @@ public class WorkflowBankChatController {
             return explainFirstRecommendation(message, request);
         }
         if (P10FixtureCatalog.matches(message)) {
+            wealthSelectionSessions.remove(request.sessionId());
             boolean english = P10FixtureCatalog.ENGLISH_COMMAND.equals(message);
             var cards = P10FixtureCatalog.read(fixture, java.time.Clock.systemDefaultZone(), english);
             return new Execution("bank.wealth.catalog.readonly.v1",
                     english ? "Read-only wealth catalog" : "只读理财产品目录", "list_wealth_catalog", cards, null);
         }
         String planId = route(message);
+        String agentQuery = message;
+        Map<String, String> wealthFilters = null;
+        String sid = request.sessionId();
+        PendingWealthSelection pendingWealth = wealthSelectionSessions.get(sid);
+        if (pendingWealth != null) {
+            if (isCancel(message)) {
+                wealthSelectionSessions.remove(sid, pendingWealth);
+                return new Execution(BankWorkflowPlans.WEALTH, "已取消本次理财筛选。",
+                        "recommend_wealth", List.of(), null);
+            }
+            if (planId != null && !BankWorkflowPlans.WEALTH.equals(planId)) {
+                // 另一个明确业务意图接管会话时，丢弃未完成的只读筛选追问。
+                wealthSelectionSessions.remove(sid, pendingWealth);
+            } else if (needsRecommendationClarification(message)) {
+                return wealthSelectionQuestion(pendingWealth.english());
+            } else {
+                wealthSelectionSessions.remove(sid, pendingWealth);
+                planId = BankWorkflowPlans.WEALTH;
+                agentQuery = pendingWealth.query() + "\n用户补充筛选条件：" + message;
+                wealthFilters = recommendationWorkflowInputs(pendingWealth.query(), message);
+            }
+        } else if (BankWorkflowPlans.WEALTH.equals(planId)) {
+            if (needsRecommendationClarification(message)) {
+                boolean english = isEnglishWealthMessage(message);
+                wealthSelectionSessions.put(sid, new PendingWealthSelection(message, english));
+                return wealthSelectionQuestion(english);
+            }
+            wealthFilters = recommendationWorkflowInputs(message, null);
+        }
         if (BankWorkflowPlans.BALANCE.equals(planId) && EXPLICIT_ACCOUNT_SELECTOR.matcher(message).find()) {
             throw new AccountQueryFailure("UNSUPPORTED_ACCOUNT", "演示模式仅支持已登记的账户别名");
         }
@@ -698,6 +785,11 @@ public class WorkflowBankChatController {
         }
         if (isHandoff(message)) {
             return new Execution("CHAT", HANDSHAKE_REPLY, "chat", List.of(), null);
+        }
+        // 转账先走会话状态机：只有用户看到收款人与金额并明确确认后才触发本地 MOCK 工具。
+        Execution transfer = executeTransfer(message, request);
+        if (transfer != null) {
+            return transfer;
         }
         if (isTransferHistory(message)) {
             return new Execution("CHAT", TRANSFER_HISTORY_REPLY, "chat", List.of(), null);
@@ -714,8 +806,11 @@ public class WorkflowBankChatController {
             return compare;
         }
         if (agentHost != null) {
+            if (needsTransferDetails(message)) {
+                return new Execution("CHAT", TRANSFER_DETAILS_REPLY, "chat", List.of(), null);
+            }
             try {
-                var result = agentHost.execute(message, request);
+                var result = agentHost.execute(agentQuery, request, wealthFilters);
                 result.runs().forEach(WorkflowBankChatController::requireAccountSuccess);
                 return new Execution("workflow_readonly", result.summary(), "readonly_workflows",
                         result.runs().stream().flatMap(run -> cardsFor(run).stream()).distinct().toList(), null,
@@ -730,7 +825,11 @@ public class WorkflowBankChatController {
             }
         }
         if (planId == null) throw new WorkflowAgentHost.Failure("OUT_OF_SCOPE");
-        var result = pipeline.handle(compiler, BankWorkflowPlans.require(planId), businessInput(planId, message), request);
+        Map<String, Object> inputs = new LinkedHashMap<>(businessInput(planId, message));
+        if (BankWorkflowPlans.WEALTH.equals(planId) && wealthFilters != null) {
+            inputs.putAll(wealthFilters);
+        }
+        var result = pipeline.handle(compiler, BankWorkflowPlans.require(planId), inputs, request);
         if (result.output() == null || result.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
             throw new WorkflowAgentHost.Failure("WORKFLOW_NOT_COMPLETED");
         }
@@ -974,6 +1073,212 @@ public class WorkflowBankChatController {
     private static boolean isPurchaseIntent(String message) {
         String text = message == null ? "" : message;
         return text.contains("购买") || text.contains("买入");
+    }
+
+    /**
+     * 转账多轮对话：收集收款人、金额后先回显确认摘要，只有明确确认才运行 execute_transfer。
+     * 余额、推荐等仍走配置的真实模型路径；此状态机只保护 MOCK 转账工具的调用边界。
+     */
+    private Execution executeTransfer(String message, WorkflowRequestContext request) throws Exception {
+        String sid = request.sessionId();
+        TransferSession pending = transferSessions.get(sid);
+        if (pending == null && completedTransferSessions.containsKey(sid) && isTransferConfirmation(message)) {
+            return new Execution(BankWorkflowPlans.TRANSFER,
+                    Boolean.TRUE.equals(completedTransferSessions.get(sid)) ? "This demo transfer was already submitted."
+                            : "本会话的模拟转账已提交，未重复调用转账工具。",
+                    "execute_transfer", List.of(), null);
+        }
+        if (pending != null && isTransferHistory(message) && !isTransferCancel(message)) {
+            // 用户在待确认期间切换到记录查询，关闭待确认状态并交回只读历史提示。
+            transferSessions.remove(sid, pending);
+            return null;
+        }
+        if (pending != null && isOtherBankIntent(message)) {
+            transferSessions.remove(sid, pending);
+            pending = null;
+        }
+        if (pending != null) {
+            if (isTransferCancel(message)) {
+                transferSessions.remove(sid, pending);
+                return new Execution(BankWorkflowPlans.TRANSFER,
+                        pending.english ? "Transfer cancelled. No transfer tool was called."
+                                : "已取消本次模拟转账，未调用转账工具。",
+                        "execute_transfer", List.of(), null);
+            }
+            if (pending.stage == TransferStage.ASK_CONFIRM && isTransferConfirmation(message)) {
+                String key = transferIdempotencyKey(sid, pending);
+                transferSessions.remove(sid, pending);
+                if (!submittedTransferKeys.add(key)) {
+                    return new Execution(BankWorkflowPlans.TRANSFER,
+                            pending.english ? "This demo transfer was already submitted; it was not repeated."
+                                    : "该笔模拟转账已提交，本次未重复调用转账工具。",
+                            "execute_transfer", List.of(), null);
+                }
+                Execution result = executeTransferTool(pending, request);
+                completedTransferSessions.put(sid, pending.english);
+                return result;
+            }
+
+            TransferDetails details = parseTransferDetails(message,
+                    pending.stage == TransferStage.ASK_RECIPIENT);
+            if (details.recipient() != null) {
+                pending.recipient = details.recipient();
+            }
+            if (details.amountProvided()) {
+                // 无效的新金额会清掉旧值，避免用户在确认阶段输入 0 后仍误用旧金额。
+                pending.amount = details.amountInvalid() ? null : details.amount();
+            }
+            return transferQuestion(pending);
+        }
+        if (isTransferHistory(message) || !isTransferIntent(message)) {
+            return null;
+        }
+
+        TransferDetails details = parseTransferDetails(message, false);
+        TransferSession created = new TransferSession(details.recipient(),
+                details.amountInvalid() ? null : details.amount(), isEnglishTransferRequest(message));
+        completedTransferSessions.remove(sid);
+        transferSessions.put(sid, created);
+        return transferQuestion(created);
+    }
+
+    private Execution transferQuestion(TransferSession session) {
+        String question;
+        if (session.recipient == null || session.recipient.isBlank()) {
+            session.stage = TransferStage.ASK_RECIPIENT;
+            question = session.english
+                    ? "Who would you like to transfer to? Choose a saved recipient or enter a name."
+                    : "请问您要转给谁？可以选择预置收款人，也可以输入姓名。";
+        } else if (session.amount == null || session.amount.isBlank()) {
+            session.stage = TransferStage.ASK_AMOUNT;
+            question = session.english
+                    ? "How much would you like to transfer? Enter a positive CNY amount."
+                    : "转账金额是多少？请输入正数金额。";
+        } else {
+            session.stage = TransferStage.ASK_CONFIRM;
+            question = session.english
+                    ? "Please confirm this demo transfer:\nRecipient: " + session.recipient
+                            + "\nTransfer amount: CNY " + session.amount
+                            + "\nReply Confirm or Cancel."
+                    : "请确认本次模拟转账：\n收款人：" + session.recipient
+                            + "\n转账金额：CNY " + session.amount
+                            + "\n请回复“确认”或“取消”。";
+        }
+        return new Execution(BankWorkflowPlans.TRANSFER, question,
+                "execute_transfer", List.of(), question);
+    }
+
+    private Execution executeTransferTool(TransferSession session, WorkflowRequestContext request)
+            throws Exception {
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        inputs.put("recipient", session.recipient);
+        // validate_transfer parses the UI's amount text and passes a Number to execute_transfer.
+        inputs.put("amount", session.amount);
+        var result = pipeline.handle(compiler, BankWorkflowPlans.require(BankWorkflowPlans.TRANSFER),
+                inputs, request);
+        if (result.output() == null
+                || result.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
+            throw new WorkflowAgentHost.Failure("WORKFLOW_NOT_COMPLETED");
+        }
+        Object value = result.output().getResult();
+        return new Execution(BankWorkflowPlans.TRANSFER, render(result),
+                "execute_transfer", cardsFrom(value), null);
+    }
+
+    static String transferIdempotencyKey(String sessionId, TransferSession session) {
+        return sessionId + "|" + session.recipient + "|" + session.amount;
+    }
+
+    private static boolean isOtherBankIntent(String message) {
+        String text = message == null ? "" : message;
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        if (isPurchaseIntent(text) || isCompareIntent(text)) return true;
+        if (BankWorkflowPlans.BALANCE.equals(route(text))
+                || BankWorkflowPlans.WEALTH.equals(route(text))
+                || BankWorkflowPlans.PRODUCT.equals(route(text))) return true;
+        return lower.contains("balance") || lower.contains("recommend")
+                || lower.contains("wealth product") || lower.contains("explain product");
+    }
+
+    private static boolean isEnglishTransferRequest(String message) {
+        return message != null && message.toLowerCase(java.util.Locale.ROOT).contains("transfer");
+    }
+
+    private static boolean isTransferIntent(String message) {
+        if (message == null || message.isBlank()) return false;
+        String text = message.toLowerCase(java.util.Locale.ROOT);
+        return text.contains("转账") || text.contains("汇款") || text.contains("transfer");
+    }
+
+    private static boolean isTransferConfirmation(String message) {
+        if (message == null) return false;
+        String normalized = message.strip().toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[\\s，,。.!！?？]+", " ").trim();
+        return java.util.Set.of("确认", "确认转账", "同意", "提交", "confirm", "confirm transfer",
+                "yes confirm", "yes", "proceed").contains(normalized);
+    }
+
+    private static boolean isTransferCancel(String message) {
+        if (message == null) return false;
+        String normalized = message.strip().toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[\\s，,。.!！?？]+", " ").trim();
+        return normalized.contains("取消") || normalized.contains("不要转") || normalized.contains("停止转账")
+                || java.util.Set.of("cancel", "cancel transfer", "cancel my transfer",
+                        "cancel my most recent transfer", "stop", "stop transfer", "no", "no transfer")
+                        .contains(normalized);
+    }
+
+    private static TransferDetails parseTransferDetails(String message, boolean allowBareRecipient) {
+        String text = message == null ? "" : message.strip();
+        String recipient = firstGroup(text, "(?i)(?:收款人|收款方)\\s*(?:是|为|[:：])?\\s*([^，,。；;\\s]+)");
+        if (recipient == null) {
+            recipient = firstGroup(text,
+                    "(?:转账给|汇款给|转给|给)\\s*([\\p{IsHan}A-Za-z0-9_.·*\\-]+?)(?=(?:转账|汇款|转|[0-9]|元|人民币|[，,。；;\\s]|$))");
+        }
+        if (recipient == null) {
+            recipient = firstGroup(text,
+                    "(?i)\\b(?:recipient(?:\\s+is)?|to)\\s+(?!transfer\\b)([\\p{L}][\\p{L}\\p{N}'._-]*(?:\\s+[\\p{L}][\\p{L}\\p{N}'._-]*)?)");
+        }
+        if (recipient == null && allowBareRecipient && isBareTransferRecipient(text)) {
+            recipient = text;
+        }
+
+        java.util.regex.Matcher amountMatcher = java.util.regex.Pattern
+                .compile("(?<![A-Za-z\\d])([+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)(?![A-Za-z\\d])")
+                .matcher(text);
+        boolean amountProvided = amountMatcher.find();
+        String amount = null;
+        if (amountProvided) {
+            try {
+                java.math.BigDecimal parsed = new java.math.BigDecimal(amountMatcher.group(1).replace(",", ""));
+                if (parsed.signum() > 0 && parsed.scale() <= 2) {
+                    amount = parsed.setScale(2).toPlainString();
+                }
+            } catch (NumberFormatException ignored) {
+                // Keep invalid amounts distinct from omitted amounts and ask again without calling a tool.
+            }
+        }
+        return new TransferDetails(cleanRecipient(recipient), amount, amountProvided,
+                amountProvided && amount == null);
+    }
+
+    private static String firstGroup(String text, String regex) {
+        var matcher = java.util.regex.Pattern.compile(regex).matcher(text);
+        return matcher.find() ? matcher.group(1).strip() : null;
+    }
+
+    private static String cleanRecipient(String value) {
+        if (value == null) return null;
+        String cleaned = value.strip().replaceAll("[，,。；;]+$", "");
+        return cleaned.isBlank() || cleaned.length() > 40 ? null : cleaned;
+    }
+
+    private static boolean isBareTransferRecipient(String text) {
+        if (text == null || text.isBlank()) return false;
+        String normalized = text.strip();
+        if (java.util.Set.of("确认", "取消", "confirm", "cancel", "transfer", "money").contains(
+                normalized.toLowerCase(java.util.Locale.ROOT))) return false;
+        return normalized.matches("[\\p{IsHan}]{2,16}|[A-Za-z][A-Za-z0-9.'-]{0,39}");
     }
 
     /** 对比意图：中文「对比/比较」，英文 compare/comparison/versus/vs（按钮文案与自然语言都覆盖）。 */
@@ -1220,9 +1525,14 @@ public class WorkflowBankChatController {
             + "演示版支持四类请求：余额查询请直接说「查询余额」，理财推荐说「推荐理财产品」，"
             + "产品解读说「产品解读 稳利宝」，模拟转账说「给张三转账100元」。稍后再试也可以。";
 
+    static final String TRANSFER_DETAILS_REPLY = "模拟转账请补充收款人和正数金额，例如「给张三转账100元」。"
+            + "此演示只返回本地模拟结果，不会动用真实资金。";
+
     private static boolean isTransferHistory(String message) {
         String text = message == null ? "" : message;
-        return text.contains("转账记录") || text.contains("交易记录") || text.contains("撤销");
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        return text.contains("转账记录") || text.contains("交易记录") || text.contains("撤销")
+                || lower.contains("transfer history") || lower.contains("cancel my most recent transfer");
     }
 
     private static boolean isWeather(String message) {
@@ -1289,6 +1599,12 @@ public class WorkflowBankChatController {
         return null;
     }
 
+    static boolean needsTransferDetails(String message) {
+        if (!isTransferIntent(message)) return false;
+        TransferDetails details = parseTransferDetails(message, false);
+        return details.recipient() == null || details.amount() == null;
+    }
+
     private static String businessType(String planId) {
         if (BankWorkflowPlans.WEALTH.equals(planId)) {
             return "recommend_wealth";
@@ -1305,10 +1621,47 @@ public class WorkflowBankChatController {
         return "query_balance";
     }
 
+    private Execution wealthSelectionQuestion(boolean english) {
+        String question = english
+                ? "What products would you like to explore? Tell me your risk preference, product type (wealth/fund/stock/insurance/gold), or investment focus."
+                : "您想了解哪方面的产品？可以说说您的风险偏好、想看的类型（理财/基金/股票/保险/黄金）或投资方向";
+        return new Execution(BankWorkflowPlans.WEALTH, question, "recommend_wealth", List.of(), question);
+    }
+
+    private static boolean isEnglishWealthMessage(String message) {
+        String lower = message == null ? "" : message.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("wealth") || lower.contains("recommend")
+                || lower.contains("risk preference") || lower.contains("investment focus");
+    }
+
+    static boolean needsRecommendationClarification(String message) {
+        return recommendationRisk(message).isBlank()
+                && recommendationProductType(message).isBlank()
+                && recommendationFocusArea(message).isBlank();
+    }
+
+    /** Resolves the Spring wealth-filter inputs, retaining the initial query and applying its defaults. */
+    static Map<String, String> recommendationWorkflowInputs(String query, String supplementalInput) {
+        String sourceQuery = query == null ? "" : query;
+        return Map.of(
+                "query", sourceQuery,
+                "risk", preferredNonBlank(recommendationRisk(sourceQuery),
+                        recommendationRisk(supplementalInput), "稳健"),
+                "productType", preferredNonBlank(recommendationProductType(sourceQuery),
+                        recommendationProductType(supplementalInput), "全部"),
+                "focusArea", preferredNonBlank(recommendationFocusArea(sourceQuery),
+                        recommendationFocusArea(supplementalInput), "全部"));
+    }
+
+    private static String preferredNonBlank(String first, String second, String fallback) {
+        if (first != null && !first.isBlank()) return first;
+        if (second != null && !second.isBlank()) return second;
+        return fallback;
+    }
+
     private static Map<String,Object> businessInput(String planId, String message) {
         if (BankWorkflowPlans.WEALTH.equals(planId)) {
-            String risk = message.contains("R9") ? "R9" : message.contains("R3") || message.contains("高风险") ? "R3" : "R2";
-            return Map.of("query", message, "risk", risk);
+            return new LinkedHashMap<>(recommendationWorkflowInputs(message, null));
         }
         if (BankWorkflowPlans.PRODUCT.equals(planId)) {
             return Map.of("query", message, "product", extractProductName(message));
@@ -1330,6 +1683,50 @@ public class WorkflowBankChatController {
         String account = message.contains("信用卡") || message.contains("未登记") ? "UNSUPPORTED"
                 : message.contains("储蓄卡") ? "储蓄卡" : message.contains("工资卡") ? "工资卡" : "当前账户";
         return Map.of("account", account);
+    }
+
+    private static String recommendationRisk(String message) {
+        if (message == null) return "";
+        if (message.contains("R9")) return "R9";
+        if (message.contains("激进") || message.contains("进取") || message.contains("高风险")) return "激进";
+        if (message.contains("保守") || message.contains("低风险") || message.contains("安全")
+                || message.contains("别太冒险")) return "保守";
+        if (message.contains("稳健") || message.contains("中等") || message.contains("平衡")
+                || message.contains("适中")) return "稳健";
+        if (message.contains("R3")) return "激进";
+        if (message.contains("R2")) return "稳健";
+        return "";
+    }
+
+    private static String recommendationProductType(String message) {
+        if (message == null) return "";
+        String exact = message.strip();
+        if (java.util.Set.of("理财", "基金", "股票", "保险", "黄金").contains(exact)) return exact;
+        String english = exact.toLowerCase(java.util.Locale.ROOT);
+        if (java.util.Set.of("wealth", "fund", "funds", "stock", "stocks", "insurance", "gold").contains(english)) {
+            return switch (english) {
+                case "wealth" -> "理财";
+                case "fund", "funds" -> "基金";
+                case "stock", "stocks" -> "股票";
+                case "insurance" -> "保险";
+                default -> "黄金";
+            };
+        }
+        if (message.contains("基金") || message.contains("公募") || message.contains("指数")) return "基金";
+        if (message.contains("股票") || message.contains("A股")) return "股票";
+        if (message.contains("理财型") || message.contains("固收") || message.contains("存款")) return "理财";
+        if (message.contains("保险") || message.contains("年金") || message.contains("重疾")) return "保险";
+        if (message.contains("黄金") || message.contains("金条") || message.contains("积存金")) return "黄金";
+        return "";
+    }
+
+    private static String recommendationFocusArea(String message) {
+        if (message == null) return "";
+        for (String area : List.of("新能源", "科技", "石油", "餐饮", "医疗", "消费")) {
+            if (message.contains(area)) return area;
+        }
+        if (message.contains("全部") || message.contains("不限") || message.contains("无所谓")) return "全部";
+        return "";
     }
 
     /** 去掉“解读/产品”等意图词与“的收益/怎么样”等尾词，只留产品名。 */

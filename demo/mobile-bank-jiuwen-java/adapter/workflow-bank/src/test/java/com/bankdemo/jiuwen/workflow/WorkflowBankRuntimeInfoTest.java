@@ -30,6 +30,7 @@ class WorkflowBankRuntimeInfoTest {
     private com.sun.net.httpserver.HttpServer peer;
     private final java.util.concurrent.atomic.AtomicInteger modelCalls = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger acceptedEvents = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger peerRequests = new java.util.concurrent.atomic.AtomicInteger();
 
     @AfterEach
     void tearDown() {
@@ -43,6 +44,7 @@ class WorkflowBankRuntimeInfoTest {
     private int boot(boolean ownerRegistered, String... extra) throws Exception {
         peer = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         peer.createContext("/", exchange -> {
+            peerRequests.incrementAndGet();
             byte[] body = exchange.getRequestBody().readAllBytes();
             var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
             String path = exchange.getRequestURI().getPath();
@@ -74,11 +76,13 @@ class WorkflowBankRuntimeInfoTest {
                         "--workflow.bank.owner-registered=" + ownerRegistered,
                         "--workflow.bank.data-dir=" + data,
                         "--workflow.bank.platform-base-url=http://127.0.0.1:" + peer.getAddress().getPort(),
-                        "--workflow.bank.ingest-token=local-test-token",
                         "--workflow.bank.model.api-base=http://127.0.0.1:" + peer.getAddress().getPort() + "/v1",
                         "--workflow.bank.model.api-key=local-model-fixture",
                         "--workflow.bank.model.name=owned-model",
                         "--workflow.bank.closure-fingerprint=wfdemo-0001"));
+        if (java.util.Arrays.stream(extra).noneMatch(argument -> argument.startsWith("--workflow.bank.ingest-token="))) {
+            arguments.add("--workflow.bank.ingest-token=local-test-token");
+        }
         arguments.addAll(java.util.List.of(extra));
         app = new SpringApplicationBuilder(WorkflowBankApplication.class).run(arguments.toArray(String[]::new));
         return ((WebServerApplicationContext) app).getWebServer().getPort();
@@ -93,7 +97,8 @@ class WorkflowBankRuntimeInfoTest {
         var response = post(port, "/api/jiuwen/workflow-bank/chat?sessionId=agent-http-session",
                 "{\"message\":\"查余额和低风险理财\",\"mode\":\"deterministic\"}");
         // 余额认 DB 真源：断言 provider 实际值，并挡住被作废的常量、已下线的总资产段与模型编造数字。
-        assertThat(response.body()).contains(expected, "中低风险", "DEMO", "\"type\":\"COMPLETE\"")
+        assertThat(response.body()).contains(expected, "WAITING_SOURCE", "SHARED_PRODUCT_SOURCE_NOT_CONFIGURED",
+                "DEMO", "\"type\":\"COMPLETE\"")
                 .doesNotContain("999999", "R3", "328650.00", "总资产");
         assertThat(modelCalls.get()).isEqualTo(2);
         try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + data.resolve("wf-graph-journal.db"));
@@ -182,6 +187,31 @@ class WorkflowBankRuntimeInfoTest {
                 "{\"message\":\"查询余额\"}");
         assertThat(chat.statusCode()).isEqualTo(503);
         assertThat(chat.body()).contains("OWNER_NOT_REGISTERED");
+    }
+
+    @Test
+    void localDemoBusinessModeServesRealBalanceWithoutRegisteringOrExportingObservation() throws Exception {
+        var db = AccountTestDatabase.seed(data, "20500.00");
+        AccountTestDatabase.install(db);
+        String expected = AccountTestDatabase.balance(db);
+        int port = boot(false,
+                "--workflow.bank.local-demo.business-enabled=true",
+                "--workflow.bank.ingest-token=");
+
+        HttpResponse<String> info = get(port, "/api/jiuwen/workflow-bank/runtime-info");
+        assertThat(info.statusCode()).isEqualTo(200);
+        assertThat(info.body()).contains("\"ready\":true", "\"ready_reason\":\"local-demo-business\"")
+                .contains("\"owner_registered\":false", "\"local_demo_business_enabled\":true")
+                .contains("\"trace_enabled\":false", "\"session_outbox_enabled\":true")
+                .contains("\"session_delivery_enabled\":false", "\"observation_export_enabled\":false");
+
+        HttpResponse<String> chat = post(port, "/api/jiuwen/workflow-bank/chat?sessionId=local-demo-business-session",
+                "{\"message\":\"查询余额\"}");
+        assertThat(chat.statusCode()).isEqualTo(200);
+        assertThat(chat.body()).contains(expected, "可用余额", "\"type\":\"COMPLETE\"", "[DONE]");
+        assertThat(acceptedEvents).hasValue(0);
+        assertThat(peerRequests).hasValue(0);
+        assertThat(java.nio.file.Files.exists(data.resolve("wf-session-events.db"))).isTrue();
     }
 
     @Test

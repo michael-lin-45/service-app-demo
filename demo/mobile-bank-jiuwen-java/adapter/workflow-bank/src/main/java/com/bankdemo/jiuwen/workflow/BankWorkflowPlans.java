@@ -56,8 +56,11 @@ public final class BankWorkflowPlans {
             // The sub component unwraps its private inputs envelope before invoking
             // the child. The child Start therefore resolves the root field directly.
             .node(WorkflowPlan.node("catalog-start", WorkflowPlan.Kind.START)
-                    .withInputs(Map.of("query", "${query}")))
-            .node(WorkflowPlan.toolNode("recommend_wealth_tool", WEALTH_TOOL).withInputs(Map.of("query", "${catalog-start.query}")))
+                    .withInputs(Map.of("query", "${query}", "risk", "${risk}",
+                            "productType", "${productType}", "focusArea", "${focusArea}")))
+            .node(WorkflowPlan.toolNode("recommend_wealth_tool", WEALTH_TOOL)
+                    .withInputs(Map.of("query", "${catalog-start.query}", "risk", "${catalog-start.risk}",
+                            "productType", "${catalog-start.productType}", "focusArea", "${catalog-start.focusArea}")))
             .node(WorkflowPlan.actionNode("normalize_products", WorkflowPlan.Kind.TRANSFORM, "normalize_products", Map.of("raw", "${recommend_wealth_tool}")))
             .node(WorkflowPlan.endNode("catalog-end", Map.of("result", "${normalize_products}")))
             .edge("catalog-start", "recommend_wealth_tool").edge("recommend_wealth_tool", "normalize_products").edge("normalize_products", "catalog-end")
@@ -66,9 +69,12 @@ public final class BankWorkflowPlans {
     private static final WorkflowPlan WEALTH_PLAN = WorkflowPlan.builder()
             .graphId(WEALTH)
             .node(WorkflowPlan.node("start", WorkflowPlan.Kind.START)
-                    .withInputs(Map.of("query", "${query}", "risk", "${risk}")))
+                    .withInputs(Map.of("query", "${query}", "risk", "${risk}",
+                            "productType", "${productType}", "focusArea", "${focusArea}")))
             .node(WorkflowPlan.actionNode("validate_risk", WorkflowPlan.Kind.ROUTER, "validate_risk", Map.of("risk", "${start.risk}")))
-            .node(WorkflowPlan.subWorkflowNode("recommend_catalog", WEALTH_CATALOG_CHILD).withInputs(Map.of("query", "${start.query}")))
+            .node(WorkflowPlan.subWorkflowNode("recommend_catalog", WEALTH_CATALOG_CHILD)
+                    .withInputs(Map.of("query", "${start.query}", "risk", "${start.risk}",
+                            "productType", "${start.productType}", "focusArea", "${start.focusArea}")))
             .node(WorkflowPlan.actionNode("filter_risk", WorkflowPlan.Kind.TRANSFORM, "filter_risk", Map.of("catalog", "${recommend_catalog}", "risk", "${validate_risk.risk}")))
             .node(WorkflowPlan.actionNode("format_products", WorkflowPlan.Kind.TRANSFORM, "format_products", Map.of("filtered", "${filter_risk}")))
             .node(WorkflowPlan.actionNode("unsupported_risk", WorkflowPlan.Kind.TRANSFORM, "unsupported_risk", Map.of()))

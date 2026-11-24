@@ -46,18 +46,24 @@ final class BankWorkflowComponents extends WorkflowComponent {
             }
             case "validate_risk" -> {
                 String risk = text(values.get("risk"), "R2").toUpperCase(Locale.ROOT);
-                boolean supported = fixture == null ? Set.of("R2", "R3").contains(risk) : fixture.risk().equals(risk);
+                boolean supported = fixture == null
+                        ? Set.of("R2", "R3", "稳健", "保守", "激进").contains(risk)
+                        : fixture.risk().equals(risk);
                 yield Map.of("risk", risk, "classification", supported ? "SUPPORTED" : "UNSUPPORTED");
             }
             case "unsupported_account" -> Map.of("code", "UNSUPPORTED_ACCOUNT", "message", "演示模式仅支持已登记的账户别名");
             case "unsupported_risk" -> Map.of("code", "UNSUPPORTED_RISK", "message", "该风险等级不在只读演示范围内");
-            case "normalize_products" -> Map.of("products", actualProducts(values.get("raw")));
+            case "normalize_products" -> actualProducts(values.get("raw"));
             case "filter_risk" -> {
                 String risk = text(values.get("risk"), "R2").toUpperCase(Locale.ROOT);
                 if (fixture != null) {
                     var products = findProducts(values.get("catalog"));
                     yield Map.of("products", products.stream()
                             .filter(row -> fixture.risk().equals(risk) && ((String) row.get("risk")).compareTo(risk) <= 0).toList());
+                }
+                Map<?, ?> shared = findProductSource(values.get("catalog"));
+                if (shared != null && "SPRING_PRODUCT_CATALOG".equals(shared.get("sourceKind"))) {
+                    yield sharedProductRows(shared);
                 }
                 // 推荐侧按风险等级过滤，不设豁免：R3 产品（如目录里的「汇添富」）不进低风险档。
                 // 产品解读走 PRODUCT_PLAN 的 select_product（按名称命中，不做风险过滤），持仓中的 R3 不受影响。
@@ -70,9 +76,7 @@ final class BankWorkflowComponents extends WorkflowComponent {
                 yield Map.of("products", rows);
             }
             case "format_products" -> {
-                var products = findProducts(values);
-                yield Map.of("errCode", 0, "data", Map.of("status", "COMPLETED", "recommendations", products,
-                        "message", products.isEmpty() ? "没有符合所选风险等级的演示产品" : "只读演示产品"));
+                yield formatProducts(values.get("filtered"));
             }
             case "validate_product" -> {
                 String product = text(values.get("product"), "");
@@ -718,30 +722,129 @@ final class BankWorkflowComponents extends WorkflowComponent {
         return amount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
     }
 
-    private List<Map<String,Object>> actualProducts(Object raw) {
-        if (!(raw instanceof Map<?,?> result) || !"0".equals(String.valueOf(result.get("errCode")))
-                || !(result.get("data") instanceof Map<?,?> data) || !"COMPLETED".equals(data.get("status"))
+    private Map<String,Object> actualProducts(Object raw) {
+        Map<?,?> result = unwrapRecommendationToolResult(raw);
+        if (result == null || !"0".equals(String.valueOf(result.get("errCode")))
+                || !(result.get("data") instanceof Map<?,?> data)
                 || !(data.get("recommendations") instanceof List<?> products)) {
-            throw new IllegalStateException("PRODUCT_SOURCE_NOT_COMPLETED");
+            return sharedProductUnavailable("INVALID_RESPONSE");
         }
         if (fixture != null) {
-            return verifyFixtureProducts(products);
+            if (!"COMPLETED".equals(data.get("status"))) {
+                throw new IllegalStateException("P10_SEAM_TOOL_RESULT_MISMATCH");
+            }
+            return Map.of("products", verifyFixtureProducts(products));
+        }
+        String sourceStatus = text(data.get("status"), "UNAVAILABLE");
+        if ("UNAVAILABLE".equals(sourceStatus)) {
+            return sharedProductUnavailable(text(data.get("errorCode"), "SHARED_PRODUCT_SOURCE_UNAVAILABLE"));
+        }
+        if ("EMPTY".equals(sourceStatus)) {
+            if (!products.isEmpty()) return sharedProductUnavailable("INVALID_RESPONSE");
+            return sharedProductState(List.of(), "EMPTY", data, null);
+        }
+        if (!"COMPLETED".equals(sourceStatus) || products.isEmpty()) {
+            return sharedProductUnavailable("INVALID_RESPONSE");
         }
         var normalized = new ArrayList<Map<String,Object>>();
         for (Object product : products) {
-            // 收益口径双兼容（2026-11-10 裁决3）：夹具行带 annualRate，db-truth 真目录行带 nav；
-            // 两者必有其一，缺失或双缺都按来源无效拒绝（不静默吞）。
-            if (!(product instanceof Map<?,?> row) || !(row.get("product") instanceof String)
-                    || !(row.get("risk") instanceof String)
-                    || !(row.get("annualRate") instanceof String) && !(row.get("nav") instanceof String)) {
-                throw new IllegalStateException("PRODUCT_SOURCE_INVALID");
+            if (!(product instanceof Map<?,?> row) || !(row.get("code") instanceof String code) || code.isBlank()
+                    || !(row.get("name") instanceof String name) || name.isBlank()) {
+                return sharedProductUnavailable("INVALID_RESPONSE");
             }
-            // 整行透传（id/起购/币种等键渲染层需要），只做形状校验不做键裁剪
-            @SuppressWarnings("unchecked")
-            Map<String,Object> copy = (Map<String,Object>) row;
-            normalized.add(copy);
+            var copy = new LinkedHashMap<String,Object>();
+            for (String key : List.of("code", "name", "riskLevel", "riskLabel", "yieldText", "term",
+                    "minInvest", "fee", "assets")) {
+                Object value = row.get(key);
+                if (value == null) continue;
+                if (!(value instanceof String text) || text.isBlank()) return sharedProductUnavailable("INVALID_RESPONSE");
+                copy.put(key, text);
+            }
+            copy.put("product", name);
+            if (row.get("riskLevel") instanceof String risk) copy.put("risk", risk);
+            if (row.get("yieldText") instanceof String yieldText) copy.put("annualRate", yieldText);
+            normalized.add(Map.copyOf(copy));
         }
-        return List.copyOf(normalized);
+        return sharedProductState(normalized, "COMPLETED", data, null);
+    }
+
+    private static Map<?,?> unwrapRecommendationToolResult(Object raw) {
+        if (!(raw instanceof Map<?,?> envelope)) return null;
+        if ("0".equals(String.valueOf(envelope.get("errCode")))
+                && envelope.get("data") instanceof Map<?,?> functionResult
+                && functionResult.containsKey("errCode") && functionResult.containsKey("data")) {
+            return functionResult;
+        }
+        return envelope;
+    }
+
+    private static Map<String,Object> sharedProductUnavailable(String errorCode) {
+        return sharedProductState(List.of(), "UNAVAILABLE", Map.of(), errorCode);
+    }
+
+    private static Map<String,Object> sharedProductState(List<Map<String,Object>> products, String status,
+                                                          Map<?,?> source, String errorCode) {
+        Map<String,Object> result = new LinkedHashMap<>();
+        result.put("products", List.copyOf(products));
+        result.put("sourceKind", "SPRING_PRODUCT_CATALOG");
+        result.put("sourceStatus", status);
+        copyString(source, result, "source");
+        copyString(source, result, "catalogVersion");
+        if (errorCode != null && !errorCode.isBlank()) result.put("errorCode", errorCode);
+        return Map.copyOf(result);
+    }
+
+    private static Map<String,Object> sharedProductRows(Map<?,?> source) {
+        Map<String,Object> result = new LinkedHashMap<>();
+        result.put("products", findProducts(source));
+        for (String key : List.of("sourceKind", "sourceStatus", "source", "catalogVersion", "errorCode")) {
+            Object value = source.get(key);
+            if (value instanceof String text && !text.isBlank()) result.put(key, text);
+        }
+        return Map.copyOf(result);
+    }
+
+    private static Map<String,Object> formatProducts(Object value) {
+        List<Map<String,Object>> products = findProducts(value);
+        Map<?,?> source = findProductSource(value);
+        String sourceStatus = source == null ? (products.isEmpty() ? "EMPTY" : "COMPLETED")
+                : text(source.get("sourceStatus"), "UNAVAILABLE");
+        String status = switch (sourceStatus) {
+            case "COMPLETED" -> products.isEmpty() ? "EMPTY" : "COMPLETED";
+            case "EMPTY" -> "EMPTY";
+            default -> "WAITING_SOURCE";
+        };
+        String message = switch (status) {
+            case "COMPLETED" -> "理财产品推荐已生成。";
+            case "EMPTY" -> "没有符合条件的理财产品。";
+            default -> "共享理财产品来源当前不可用，暂不提供推荐。";
+        };
+        Map<String,Object> data = new LinkedHashMap<>();
+        data.put("status", status);
+        data.put("recommendations", products);
+        data.put("message", message);
+        if (source != null) {
+            for (String key : List.of("sourceStatus", "source", "catalogVersion", "errorCode")) {
+                Object sourceValue = source.get(key);
+                if (sourceValue instanceof String text && !text.isBlank()) data.put(key, text);
+            }
+        }
+        return Map.of("errCode", 0, "data", Map.copyOf(data));
+    }
+
+    private static Map<?,?> findProductSource(Object value) {
+        if (value instanceof Map<?,?> map) {
+            if (map.get("products") instanceof List<?> && map.containsKey("sourceStatus")) return map;
+            if (map.get("result") != null) return findProductSource(map.get("result"));
+            if (map.get("filtered") != null) return findProductSource(map.get("filtered"));
+            if (map.get("catalog") != null) return findProductSource(map.get("catalog"));
+        }
+        return null;
+    }
+
+    private static void copyString(Map<?,?> source, Map<String,Object> target, String key) {
+        Object value = source.get(key);
+        if (value instanceof String text && !text.isBlank()) target.put(key, text);
     }
 
     private List<Map<String, Object>> verifyFixtureProducts(List<?> products) {

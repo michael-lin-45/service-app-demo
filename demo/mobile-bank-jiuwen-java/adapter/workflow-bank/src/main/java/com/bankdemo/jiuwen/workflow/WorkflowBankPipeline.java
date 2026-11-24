@@ -30,6 +30,7 @@ public final class WorkflowBankPipeline implements AutoCloseable {
     private final GraphPublisher publisher;
     private final java.util.function.Function<String, Object> sessionFactory;
     private final ObservedGraphTracer tracer;
+    private final boolean publicationEnabled;
     private java.util.concurrent.ScheduledExecutorService deliveryWorker;
     private volatile boolean closed;
 
@@ -44,12 +45,14 @@ public final class WorkflowBankPipeline implements AutoCloseable {
     }
 
     private WorkflowBankPipeline(Path journalFile, GraphPublisher publisher,
-            java.util.function.Function<String, Object> sessionFactory, ObservedGraphTracer tracer, boolean scoped) {
+            java.util.function.Function<String, Object> sessionFactory, ObservedGraphTracer tracer,
+            boolean publicationEnabled) {
         Objects.requireNonNull(journalFile, "journalFile");
         this.journal = new GraphEvidenceJournal(journalFile);
         this.publisher = Objects.requireNonNull(publisher, "publisher");
         this.sessionFactory = Objects.requireNonNull(sessionFactory, "sessionFactory");
         this.tracer = tracer;
+        this.publicationEnabled = publicationEnabled;
     }
 
     /** Opens the default journal location under the module's own data directory. */
@@ -66,10 +69,16 @@ public final class WorkflowBankPipeline implements AutoCloseable {
 
     public static WorkflowBankPipeline openManaged(String baseUrl, String ingestToken,
             String systemKey, String producer, ObservedGraphTracer tracer, Path dir, boolean deliveryEnabled) throws Exception {
+        return openManaged(baseUrl, ingestToken, systemKey, producer, tracer, dir, deliveryEnabled, true);
+    }
+
+    public static WorkflowBankPipeline openManaged(String baseUrl, String ingestToken,
+            String systemKey, String producer, ObservedGraphTracer tracer, Path dir,
+            boolean deliveryEnabled, boolean publicationEnabled) throws Exception {
         Files.createDirectories(dir);
         var pipeline = new WorkflowBankPipeline(dir.resolve("wf-graph-journal.db"),
                 new GraphPublisher(baseUrl, ingestToken, systemKey, producer),
-                WorkflowBankSessions::newSession, tracer, true);
+                WorkflowBankSessions::newSession, tracer, publicationEnabled);
         if (deliveryEnabled) pipeline.startDelivery(java.time.Duration.ofSeconds(1));
         return pipeline;
     }
@@ -83,7 +92,7 @@ public final class WorkflowBankPipeline implements AutoCloseable {
         registry.release(parentRunId);
     }
 
-    /** Executes one plan through the observed pipeline and publishes its evidence. */
+    /** Executes one plan through the workflow and publishes evidence when that owner is enabled. */
     public WorkflowBankHandler.Result handle(WorkflowPlanCompiler compiler, WorkflowPlan plan,
             Map<String, Object> businessInput) throws Exception {
         return handle(compiler, plan, businessInput, new WorkflowRequestContext(publisher.systemKey(), publisher.producer(),
@@ -113,7 +122,9 @@ public final class WorkflowBankPipeline implements AutoCloseable {
             return new WorkflowBankHandler.Result(plan.graphId(), compiled.planHash(), runId, output);
         } finally {
             try {
-                publish(runs, evidence, claims, trace, success);
+                if (publicationEnabled) {
+                    publish(runs, evidence, claims, trace, success);
+                }
             } finally {
                 if (trace != null) {
                     Map<String,Boolean> outcomes = new LinkedHashMap<>();
@@ -182,6 +193,7 @@ public final class WorkflowBankPipeline implements AutoCloseable {
 
     /** Re-publishes anything still pending from an earlier crash or network failure. */
     public void publishPending(WorkflowPlanCompiler compiler) {
+        if (!publicationEnabled) return;
         for (GraphEvidenceJournal.Entry entry : journal.pending()) {
             publisher.publishFrozen(journal, entry);
         }
@@ -189,6 +201,7 @@ public final class WorkflowBankPipeline implements AutoCloseable {
 
     public synchronized void startDelivery(java.time.Duration interval) {
         if (closed) throw new IllegalStateException("PIPELINE_CLOSED");
+        if (!publicationEnabled) throw new IllegalStateException("GRAPH_PUBLICATION_DISABLED");
         if (interval == null || interval.toMillis() < 10) throw new IllegalArgumentException("RETRY_INTERVAL_INVALID");
         if (deliveryWorker != null) return;
         deliveryWorker = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task -> {

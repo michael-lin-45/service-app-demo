@@ -72,10 +72,25 @@ final class WorkflowAgentHost {
     }
 
     static WorkflowAgentHost configured(WorkflowBankPipeline pipeline,WorkflowPlanCompiler compiler,String apiBase,String apiKey,String modelName,ObservedGraphTracer tracer,java.util.function.UnaryOperator<Model> observation,WorkflowAgentMetrics metrics,boolean enableThinking) {
+        apiBase = normalizeApiBase(apiBase);
         validateConfiguration(apiBase, apiKey, modelName);
         if (tracer != null) tracer.agentTelemetry();
         return new WorkflowAgentHost(pipeline, compiler,
                 WorkflowModelFactory.configured(apiBase, apiKey, modelName, enableThinking, observation), tracer,metrics);
+    }
+
+    /** OpenJiuwen's OpenAI-compatible client appends /chat/completions to apiBase. */
+    static String normalizeApiBase(String apiBase) {
+        if (apiBase == null || apiBase.isBlank()) return apiBase;
+        String trimmed = apiBase.trim();
+        java.net.URI endpoint;
+        try { endpoint = java.net.URI.create(trimmed); }
+        catch (IllegalArgumentException invalid) { return trimmed; }
+        if (endpoint.getHost() == null || endpoint.getRawUserInfo() != null
+                || endpoint.getRawQuery() != null || endpoint.getFragment() != null) return trimmed;
+        String path = endpoint.getRawPath() == null ? "" : endpoint.getRawPath().replaceAll("/+$", "");
+        String base = trimmed.replaceAll("/+$", "");
+        return path.endsWith("/v1") || path.equals("/v1") ? base : base + "/v1";
     }
 
     static void validateConfiguration(String apiBase, String apiKey, String modelName) {
@@ -91,12 +106,18 @@ final class WorkflowAgentHost {
     }
 
     Result execute(String query, WorkflowRequestContext request) {
+        return execute(query, request, Map.of());
+    }
+
+    /** Trusted per-request filters keep a clarification answer bound to the shared wealth workflow inputs. */
+    Result execute(String query, WorkflowRequestContext request, Map<String, String> wealthFilters) {
+        Map<String, String> trustedWealthFilters = wealthFilters == null ? Map.of() : Map.copyOf(wealthFilters);
         var agent = new ReActAgent(AgentCard.builder().id("workflow-host-" + UUID.randomUUID())
                 .name("readonly-workflow-bank").description("Read-only DEMO Workflow host").build());
         agent.configure(ReActAgentConfig.builder().maxIterations(4).promptTemplate(List.of(Map.of("role", "system", "content",
                 "你是银行演示助手。余额必须调用run_balance_workflow；理财推荐必须调用run_wealth_workflow；"
                 + "产品解读必须调用run_product_workflow；模拟转账必须调用run_transfer_workflow。"
-                + "一次输入有多项需求时真实调用对应工具。默认账户为当前账户，默认低风险为R2。"
+                + "一次输入有多项需求时真实调用对应工具。默认账户为当前账户，默认风险偏好为稳健(R2)；用户明确选择的产品类型和投资方向必须作为筛选条件传入。"
                 + "只允许余额、理财推荐、产品解读与模拟转账，不购买、不编造余额、产品或流水号。不要把已完成的工具重复调用。"))).build());
         List<WorkflowBankHandler.Result> executed = Collections.synchronizedList(new ArrayList<>());
         var metricScope=metrics==null?null:metrics.bind(agent,request);
@@ -126,6 +147,10 @@ final class WorkflowAgentHost {
                     try {
                         var call = requestAtActiveObservation(request);
                         var inputs = planInputs(name, arguments);
+                        if ("run_wealth_workflow".equals(name)) {
+                            inputs.put("query", query);
+                            inputs.putAll(trustedWealthFilters);
+                        }
                         if ("run_product_workflow".equals(name)) {
                             inputs.put("query", query);
                         }
@@ -209,7 +234,7 @@ final class WorkflowAgentHost {
     private static Set<String> argumentNames(String tool) {
         return switch (tool) {
             case "run_balance_workflow" -> Set.of("account");
-            case "run_wealth_workflow" -> Set.of("query", "risk");
+            case "run_wealth_workflow" -> Set.of("query", "risk", "productType", "focusArea");
             case "run_product_workflow" -> Set.of("query", "product");
             default -> Set.of("recipient", "amount");
         };
@@ -218,7 +243,7 @@ final class WorkflowAgentHost {
     private static String description(String tool) {
         return switch (tool) {
             case "run_balance_workflow" -> "执行真实余额Workflow";
-            case "run_wealth_workflow" -> "执行真实理财推荐Workflow，默认风险R2";
+            case "run_wealth_workflow" -> "执行真实理财推荐Workflow，缺省风险为稳健(R2)，可按产品类型和投资方向筛选";
             case "run_product_workflow" -> "按产品名称或代码查询业务知识并解读指定演示理财产品";
             default -> "执行模拟转账（上游确定性演示流水）";
         };
@@ -227,7 +252,9 @@ final class WorkflowAgentHost {
     private static Map<String,Object> parameterSchema(String tool) {
         Map<String,Object> properties = switch (tool) {
             case "run_balance_workflow" -> Map.of("account", Map.of("type", "string"));
-            case "run_wealth_workflow" -> Map.of("query", Map.of("type", "string"), "risk", Map.of("type", "string"));
+            case "run_wealth_workflow" -> Map.of("query", Map.of("type", "string"),
+                    "risk", Map.of("type", "string"), "productType", Map.of("type", "string"),
+                    "focusArea", Map.of("type", "string"));
             case "run_product_workflow" -> Map.of("query", Map.of("type", "string"), "product", Map.of("type", "string"));
             default -> Map.of("recipient", Map.of("type", "string"), "amount", Map.of("type", "string"));
         };

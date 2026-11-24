@@ -22,9 +22,13 @@ class BankWorkflowBranchTest {
         return run(planId, inputs, null);
     }
     private static Execution run(String planId, Map<String,Object> inputs, SharedProductKnowledgeClient sharedKnowledge) {
+        return run(planId, inputs, sharedKnowledge, null);
+    }
+    private static Execution run(String planId, Map<String,Object> inputs, SharedProductKnowledgeClient sharedKnowledge,
+                                 SharedProductRecommendationClient sharedRecommendations) {
         var calls = new AtomicInteger();
         var compiler = new WorkflowPlanCompiler(name -> {
-            Tool original = BankWorkflowTools.resolve(name);
+            Tool original = BankWorkflowTools.resolve(name, sharedRecommendations);
             return new LocalFunction(original.getCard(), args -> {
                 calls.incrementAndGet();
                 try { return original.invoke(args); } catch (Exception failure) { throw new IllegalStateException(failure); }
@@ -64,14 +68,36 @@ class BankWorkflowBranchTest {
         assertThat(actual.claims()).allSatisfy(claim -> assertThat(claim.accepted()).isTrue());
     }
 
-    @Test void defaultLowRiskFiltersActualChildToolProductsInsteadOfOnlyChangingTheLabel() {
-        var actual = run(BankWorkflowPlans.WEALTH, Map.of("query", "低风险推荐"));
-        assertThat(actual.tools()).isEqualTo(1);
-        assertThat(actual.nodes()).extracting(ObservedWorkflowNode.NodeEvidence::nodeId)
-                .contains("validate_risk", "filter_risk", "normalize_products");
-        assertThat(String.valueOf(actual.output())).contains("R2", "3.5%").doesNotContain("R3", "3.6%");
-        assertThat(actual.nodes().stream().map(ObservedWorkflowNode.NodeEvidence::runId).distinct()).hasSize(2);
-        assertThat(actual.claims()).allSatisfy(claim -> assertThat(claim.accepted()).isTrue());
+    @Test void recommendationUsesSpringRowsWithoutApplyingASecondJiuwenCatalogFilter() throws Exception {
+        var requestBody = new java.util.concurrent.atomic.AtomicReference<String>();
+        var server = recommendationServer("""
+                {"status":"COMPLETED","source":"SpringProductCatalog","catalogVersion":"spring-catalog-v4",
+                 "recommendations":[{"code":"SPRING-PARITY-01","name":"Spring目录专属稳健产品",
+                 "riskLevel":"R2","riskLabel":"中低风险","yieldText":"3.5%","term":"灵活申赎",
+                 "minInvest":"100.00 CNY","fee":"0.1%","assets":"国债"}]}
+                """, requestBody);
+        try {
+            var actual = run(BankWorkflowPlans.WEALTH, Map.of("query", "低风险推荐"), null,
+                    recommendationClient(server));
+            assertThat(actual.tools()).isEqualTo(1);
+            assertThat(actual.nodes()).extracting(ObservedWorkflowNode.NodeEvidence::nodeId)
+                    .contains("validate_risk", "filter_risk", "normalize_products");
+            assertThat(String.valueOf(actual.output())).contains("SPRING-PARITY-01", "Spring目录专属稳健产品",
+                    "spring-catalog-v4", "3.5%").doesNotContain("稳盈90天", "进取180天");
+            assertThat(requestBody.get()).contains("\"query\":\"低风险推荐\"")
+                    .doesNotContain("\"risk\"");
+            assertThat(actual.nodes().stream().map(ObservedWorkflowNode.NodeEvidence::runId).distinct()).hasSize(2);
+            assertThat(actual.claims()).allSatisfy(claim -> assertThat(claim.accepted()).isTrue());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void missingSharedRecommendationSourceWaitsWithoutFallingBackToStaticProducts() {
+        var actual = run(BankWorkflowPlans.WEALTH, Map.of("query", "推荐稳健型理财产品"));
+        String rendered = String.valueOf(actual.output());
+        assertThat(rendered).contains("WAITING_SOURCE", "SHARED_PRODUCT_SOURCE_NOT_CONFIGURED")
+                .doesNotContain("稳盈90天", "进取180天", "稳利宝稳健版");
     }
 
     @Test void unsupportedRiskDoesNotExecuteAnyRecommendationOrChildWorkflow() {
@@ -294,6 +320,25 @@ class BankWorkflowBranchTest {
         });
         server.start();
         return server;
+    }
+
+    private static com.sun.net.httpserver.HttpServer recommendationServer(String response,
+            java.util.concurrent.atomic.AtomicReference<String> requestBody) throws Exception {
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/internal/bank/wealth-recommendations", exchange -> {
+            requestBody.set(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            byte[] bytes = response.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var body = exchange.getResponseBody()) { body.write(bytes); }
+        });
+        server.start();
+        return server;
+    }
+
+    private static SharedProductRecommendationClient recommendationClient(com.sun.net.httpserver.HttpServer server) {
+        return SharedProductRecommendationClient.fromKnowledgeBinding("http://127.0.0.1:" + server.getAddress().getPort()
+                + "/internal/bank/product-knowledge", "test-ingest-token-000000000000");
     }
 
     private static SharedProductKnowledgeClient knowledgeClient(com.sun.net.httpserver.HttpServer server) {

@@ -33,6 +33,17 @@ class WorkflowReadonlyCardsTest {
     }
 
     @Test
+    void sharedSpringProductFieldsSurviveTheReadonlyCardProjection() {
+        var card = WorkflowReadonlyCards.from(BankWorkflowPlans.WEALTH, result(Map.of("status", "COMPLETED",
+                "recommendations", List.of(Map.of("product", "稳健理财甲", "code", "SPRING-01", "risk", "R2",
+                        "riskLabel", "中低风险", "annualRate", "3.5%", "yieldText", "3.5%", "term", "灵活申赎",
+                        "minInvest", "100.00 CNY", "fee", "0.1%", "assets", "国债"))))).get(0);
+        assertEquals(List.of(Map.of("name", "稳健理财甲", "code", "SPRING-01", "buyEnabled", false,
+                "riskLevel", "R2", "riskLabel", "中低风险", "term", "灵活申赎", "yieldText", "3.5%",
+                "minInvest", "100.00 CNY", "fee", "0.1%", "assets", "国债")), card.get("products"));
+    }
+
+    @Test
     void failedWrongSourceOrWrongPlanCannotCreateCards() {
         assertTrue(WorkflowReadonlyCards.from(BankWorkflowPlans.BALANCE, result(Map.of(
                 "status", "FAILED", "balance", "1.00", "currency", "CNY"))).isEmpty());
