@@ -110,6 +110,65 @@ class AccountOwnershipAndBalanceChainTest {
     }
 
     @Test
+    void nonCnyAccountIsNotEvaluableAndNeverReturnsItsAmountAsRmb() throws Exception {
+        Path db = AccountTestDatabase.seedRows(temporary,
+                AccountTestDatabase.row(AccountTruthProvider.DEMO_DEFAULT_ACCOUNT_ID,
+                        AccountTruthProvider.DEMO_CUSTOMER_ID, "尾号****1234 外币户", "1234",
+                        "999.99", "USD", "ACTIVE", true));
+        AccountTestDatabase.install(db);
+
+        Map<String, Object> toolOutput = BankWorkflowBalanceTool.execute(Map.of("account", "当前账户"));
+        assertThat(toolOutput).containsEntry("status", "NOT_EVALUABLE")
+                .containsEntry("errorCode", AccountTruthProvider.CODE_CURRENCY_NOT_EVALUABLE)
+                .doesNotContainKeys("balance", "totalBalance", "accountId");
+
+        Map<String, Object> business = formattedData(toolOutput);
+        assertThat(business).containsEntry("status", "NOT_EVALUABLE")
+                .containsEntry("sourceStatus", "NOT_EVALUABLE")
+                .containsEntry("errorCode", AccountTruthProvider.CODE_CURRENCY_NOT_EVALUABLE)
+                .doesNotContainKey("balance");
+        assertThat(String.valueOf(business.get("message"))).contains("人民币（CNY）", "USD");
+    }
+
+    @Test
+    void malformedCurrencyAndMalformedBalanceAreRejectedWithoutAnAmount() throws Exception {
+        Path currencyDb = AccountTestDatabase.seedRows(temporary,
+                AccountTestDatabase.row(AccountTruthProvider.DEMO_DEFAULT_ACCOUNT_ID,
+                        AccountTruthProvider.DEMO_CUSTOMER_ID, "尾号****1234 异常账户", "1234",
+                        "999.99", "US$", "ACTIVE", true));
+        AccountTestDatabase.install(currencyDb);
+
+        Map<String, Object> invalidCurrency = BankWorkflowBalanceTool.execute(Map.of("account", "当前账户"));
+        assertThat(invalidCurrency).containsEntry("status", "FAILED")
+                .containsEntry("errorCode", AccountTruthProvider.CODE_INVALID_CURRENCY)
+                .doesNotContainKey("balance");
+
+        Path amountDb = AccountTestDatabase.seed(temporary, "12.34");
+        AccountTestDatabase.execute(amountDb,
+                "UPDATE customer_account SET balance = '1,000.00' WHERE account_id = '"
+                        + AccountTruthProvider.DEMO_DEFAULT_ACCOUNT_ID + "'");
+        AccountTestDatabase.install(amountDb);
+
+        Map<String, Object> invalidBalance = BankWorkflowBalanceTool.execute(Map.of("account", "当前账户"));
+        assertThat(invalidBalance).containsEntry("status", "FAILED")
+                .containsEntry("errorCode", AccountTruthProvider.CODE_INVALID_BALANCE)
+                .doesNotContainKeys("balance", "totalBalance");
+    }
+
+    @Test
+    void realZeroBalanceIsAValidCompletedCnyResult() throws Exception {
+        Path db = AccountTestDatabase.seed(temporary, "0.00");
+        AccountTestDatabase.install(db);
+
+        Map<String, Object> toolOutput = BankWorkflowBalanceTool.execute(Map.of("account", "当前账户"));
+
+        assertThat(toolOutput).containsEntry("status", "COMPLETED").containsEntry("balance", "0.00");
+        Map<String, Object> business = formattedData(toolOutput);
+        assertThat(business).containsEntry("status", "COMPLETED").containsEntry("balance", "0.00");
+        assertThat(String.valueOf(business.get("message"))).contains("可用余额：0.00元");
+    }
+
+    @Test
     void readOnlyConnectionRejectsWrites() throws Exception {
         Path db = AccountTestDatabase.seed(temporary, "85300.50");
         String before = AccountTestDatabase.balance(db);
@@ -185,7 +244,8 @@ class AccountOwnershipAndBalanceChainTest {
 
     private static Map<String, Object> formattedData(Map<String, Object> toolOutput) {
         var result = new BankWorkflowComponents("format_balance").invoke(
-                Map.of("result", Map.of("errCode", 0, "data", toolOutput)), (com.openjiuwen.core.session.NodeSessionApi) null, null);
+                Map.of("result", Map.of("errCode", 0, "data", toolOutput)),
+                (com.openjiuwen.core.session.NodeSessionApi) null, null);
         @SuppressWarnings("unchecked")
         Map<String, Object> data = (Map<String, Object>) ((Map<?, ?>) result).get("data");
         return data;

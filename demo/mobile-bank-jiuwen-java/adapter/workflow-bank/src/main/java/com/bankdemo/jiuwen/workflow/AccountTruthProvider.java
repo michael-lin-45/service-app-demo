@@ -11,6 +11,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Currency;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -70,6 +71,9 @@ final class AccountTruthProvider {
 
     /** 数据源不可达（库未配置/不存在/驱动或查询失败）。 */
     static final String CODE_SOURCE_UNAVAILABLE = "ACCOUNT_SOURCE_UNAVAILABLE";
+    static final String CODE_INVALID_BALANCE = "ACCOUNT_BALANCE_INVALID";
+    static final String CODE_INVALID_CURRENCY = "ACCOUNT_CURRENCY_INVALID";
+    static final String CODE_CURRENCY_NOT_EVALUABLE = "ACCOUNT_CURRENCY_NOT_EVALUABLE";
     /** 数据源可用但该客户下没有可用账户（含指定账户不属于该客户的情况）。 */
     static final String CODE_NO_ACCOUNT = "ACCOUNT_NO_AVAILABLE";
     static final String CODE_FIXTURE_MISMATCH = "P10_FIXTURE_ACCOUNT_MISMATCH";
@@ -94,8 +98,8 @@ final class AccountTruthProvider {
     record AccountRow(String accountId, String type, String label, String last4, BigDecimal availableBalance,
                       String currency, boolean isDefault, String fixtureTotal) { }
 
-    /** 查询结局：数据源不可用、该客户无可用账户、或命中一条账户事实。 */
-    enum Status { OK, NO_ACCOUNT, SOURCE_UNAVAILABLE }
+    /** 查询结局：数据源不可用、该客户无可用账户、币种暂不可评估，或命中一条账户事实。 */
+    enum Status { OK, NO_ACCOUNT, SOURCE_UNAVAILABLE, NOT_EVALUABLE }
 
     /**
      * 一次列表查询的结果：客户全部 ACTIVE 账户（可能为空列表）或不可用。
@@ -169,15 +173,29 @@ final class AccountTruthProvider {
             try (ResultSet rows = query.executeQuery()) {
                 List<AccountRow> accounts = new java.util.ArrayList<>();
                 while (rows.next()) {
-                    BigDecimal balance = rows.getBigDecimal("balance");
+                    String rawBalance = rows.getString("balance");
+                    BigDecimal balance;
+                    try {
+                        balance = rawBalance == null ? null : new BigDecimal(rawBalance);
+                    } catch (NumberFormatException invalid) {
+                        return new Listing(Status.SOURCE_UNAVAILABLE, customer, List.of(), CODE_INVALID_BALANCE,
+                                "账户数据源不可用，暂时无法查询余额（账户余额格式无效）",
+                                "customer=" + customer + ", accountId=" + rows.getString("account_id"));
+                    }
                     if (balance == null) {
-                        return new Listing(Status.SOURCE_UNAVAILABLE, customer, List.of(), CODE_SOURCE_UNAVAILABLE,
+                        return new Listing(Status.SOURCE_UNAVAILABLE, customer, List.of(), CODE_INVALID_BALANCE,
                                 "账户数据源不可用，暂时无法查询余额（账户余额缺失）",
+                                "customer=" + customer + ", accountId=" + rows.getString("account_id"));
+                    }
+                    String currency = rows.getString("currency");
+                    if (!validCurrencyCode(currency)) {
+                        return new Listing(Status.SOURCE_UNAVAILABLE, customer, List.of(), CODE_INVALID_CURRENCY,
+                                "账户数据源不可用，暂时无法查询余额（账户币种无效）",
                                 "customer=" + customer + ", accountId=" + rows.getString("account_id"));
                     }
                     accounts.add(new AccountRow(rows.getString("account_id"), rows.getString("account_type"),
                             rows.getString("account_label"), rows.getString("account_last4"), balance,
-                            rows.getString("currency"), rows.getInt("is_default") == 1,
+                            currency, rows.getInt("is_default") == 1,
                             fixture == null ? null : rows.getString("fixture_total")));
                 }
                 return new Listing(Status.OK, customer, accounts, null, null, null);
@@ -233,8 +251,25 @@ final class AccountTruthProvider {
             total = total.setScale(fixture.total().scale());
             available = available.setScale(fixture.available().scale());
         }
+        if (!"CNY".equals(selected.currency())) {
+            return new Lookup(Status.NOT_EVALUABLE, null, CODE_CURRENCY_NOT_EVALUABLE,
+                    "当前仅支持评估人民币（CNY）可用余额；所选账户币种为 " + selected.currency() + "，暂不能按人民币口径判断",
+                    "customer=" + listing.customerId() + ", accountId=" + selected.accountId()
+                            + ", currency=" + selected.currency());
+        }
         return new Lookup(Status.OK, new AccountFacts(listing.customerId(), selected.accountId(), selected.label(),
                 available, selected.currency(), null, List.of(), total), null, null, null);
+    }
+
+    private static boolean validCurrencyCode(String currency) {
+        if (currency == null || !currency.matches("[A-Z]{3}")) {
+            return false;
+        }
+        try {
+            return Currency.getInstance(currency) != null;
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     private static Lookup fixtureMismatch() {

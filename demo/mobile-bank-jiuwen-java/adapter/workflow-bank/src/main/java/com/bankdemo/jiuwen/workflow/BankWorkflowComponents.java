@@ -549,7 +549,7 @@ final class BankWorkflowComponents extends WorkflowComponent {
         Map<?, ?> data = "0".equals(String.valueOf(envelope.get("errCode")))
                 && envelope.get("data") instanceof Map<?, ?> wrapped ? wrapped : envelope;
         String status = text(data.get("status"), "FAILED");
-        if ("FAILED".equals(status)) {
+        if ("FAILED".equals(status) || "NOT_EVALUABLE".equals(status)) {
             return balanceFailure(data, null);
         }
         String label = text(data.get("account"), null);
@@ -677,11 +677,13 @@ final class BankWorkflowComponents extends WorkflowComponent {
                 ? text(balance.get("message"), "账户数据源不可用，暂时无法查询余额，请稍后重试")
                 : "账户查询结果不完整，暂时无法展示余额，请稍后重试";
         var data = new LinkedHashMap<String, Object>();
-        data.put("status", "FAILED");
+        String sourceStatus = text(balance.get("status"), "UNKNOWN");
+        data.put("status", forcedCode == null && "NOT_EVALUABLE".equals(sourceStatus)
+                ? "NOT_EVALUABLE" : "FAILED");
         data.put("errorCode", code);
         data.put("message", message);
         data.put("sourceTool", BankWorkflowBalanceTool.SOURCE_TOOL);
-        data.put("sourceStatus", text(balance.get("status"), "UNKNOWN"));
+        data.put("sourceStatus", sourceStatus);
         if (balance.get("detail") instanceof String detail && !detail.isBlank()) {
             data.put("detail", detail);
         }

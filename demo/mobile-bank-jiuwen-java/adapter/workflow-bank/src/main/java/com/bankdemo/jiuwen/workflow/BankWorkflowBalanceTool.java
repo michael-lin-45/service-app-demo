@@ -58,7 +58,8 @@ final class BankWorkflowBalanceTool {
         if (!lookup.ok()) {
             var failure = new LinkedHashMap<String, Object>();
             failure.put("handledBy", "balance-agent");
-            failure.put("status", "FAILED");
+            failure.put("status", lookup.status() == AccountTruthProvider.Status.NOT_EVALUABLE
+                    ? "NOT_EVALUABLE" : "FAILED");
             // 不用 code/data/message 三键组合，避免被 ToolComponent 当成工具异常信封，
             // 从而把可读错误折叠成 WORKFLOW_TOOL_EXECUTION_FAILED。
             failure.put("errorCode", lookup.code());

@@ -49,8 +49,14 @@ final class AccountTestDatabase {
     /** 一行 {@code customer_account} 的 SQL 字面量（仅测试使用）。 */
     static String row(String accountId, String customerId, String label, String last4,
                       String balance, String status, boolean isDefault) {
+        return row(accountId, customerId, label, last4, balance, "CNY", status, isDefault);
+    }
+
+    /** 一行包含显式币种的 {@code customer_account} SQL 字面量（仅测试使用）。 */
+    static String row(String accountId, String customerId, String label, String last4,
+                      String balance, String currency, String status, boolean isDefault) {
         return "('" + accountId + "', '" + customerId + "', 'DEBIT_CARD', '" + label + "', '" + last4 + "', "
-                + new BigDecimal(balance).toPlainString() + ", 'CNY', '" + status + "', " + (isDefault ? 1 : 0) + ")";
+                + new BigDecimal(balance).toPlainString() + ", '" + currency + "', '" + status + "', " + (isDefault ? 1 : 0) + ")";
     }
 
     /** 让 {@link AccountTruthProvider} 指向该库。 */
