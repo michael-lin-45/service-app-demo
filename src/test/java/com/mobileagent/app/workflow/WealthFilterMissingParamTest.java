@@ -6,7 +6,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class WealthFilterMissingParamTest {
     private final WealthFilterGraphConfig graph =
-            new WealthFilterGraphConfig(null, null, null, null, null, null);
+            new WealthFilterGraphConfig(null, null, null, null, null, null,
+                    new com.mobileagent.app.rag.adapter.SharedProductCatalogReader());
 
     @Test void englishSentenceFillsRiskTheModelOmitted() {
         String sentence = "I am an aggressive investor. Any new-energy products?";

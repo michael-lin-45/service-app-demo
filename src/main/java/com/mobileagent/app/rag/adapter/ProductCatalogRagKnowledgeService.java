@@ -48,6 +48,7 @@ public class ProductCatalogRagKnowledgeService implements RagKnowledgeService {
     public static final String DIAG_EVIDENCE_SOURCE = "evidence_source";
     public static final String DIAG_FALLBACK_DOCUMENT_ID = "fallback_document_id";
     public static final String DIAG_FALLBACK_PRODUCT_CODE = "fallback_product_code";
+    public static final String DIAG_FALLBACK_PRODUCT_NAME = "fallback_product_name";
     public static final String DIAG_FALLBACK_SOURCE_VERSION = "fallback_source_version";
 
     /** 依据来自向量检索结果。 */
@@ -62,7 +63,8 @@ public class ProductCatalogRagKnowledgeService implements RagKnowledgeService {
     private static final String DIAG_BUSINESS_OUTCOME = "business_outcome";
     private static final String DIAG_RETRIEVAL_OUTCOME = "retrieval_outcome";
     private static final String DIAG_CANDIDATE_COUNT = "candidate_count";
-    private static final String DIAG_TARGET_PRODUCT_CODE = "target_product_code";
+    public static final String DIAG_TARGET_PRODUCT_CODE = "target_product_code";
+    public static final String DIAG_TARGET_PRODUCT_NAME = "target_product_name";
 
     /**
      * 银行卡号 / 账号：连续 12 位以上数字。
@@ -105,7 +107,7 @@ public class ProductCatalogRagKnowledgeService implements RagKnowledgeService {
 
     @Override
     public RagKnowledgeResult retrieve(String productName, String userQuestion) {
-        Optional<ProductCatalog.Product> resolved = ProductCatalog.find(productName);
+        Optional<ProductCatalog.Product> resolved = documentSource.findProduct(productName);
         String query = buildQuery(resolved, productName, userQuestion);
 
         log.info("[ProductCatalogRagKnowledgeService] retrieve: targetResolved={}, queryChars={}, candidateK={}, topK={}",
@@ -129,8 +131,13 @@ public class ProductCatalogRagKnowledgeService implements RagKnowledgeService {
         return catalogFallbackOnly(productName, new ProductCatalogDocumentSource());
     }
 
-    static RagKnowledgeResult catalogFallbackOnly(String productName, ProductCatalogDocumentSource documentSource) {
-        Optional<ProductCatalog.Product> resolved = ProductCatalog.find(productName);
+    /** Same no-RAG fallback using an explicitly supplied catalog source. */
+    public static RagKnowledgeResult catalogFallbackOnly(String productName,
+                                                         ProductCatalogDocumentSource documentSource) {
+        if (documentSource == null) {
+            throw new IllegalArgumentException("documentSource must not be null");
+        }
+        Optional<ProductCatalog.Product> resolved = documentSource.findProduct(productName);
         String knowledgeVersion = documentSource.knowledgeVersion();
 
         Map<String, Object> diagnostics = new LinkedHashMap<>();
@@ -147,6 +154,7 @@ public class ProductCatalogRagKnowledgeService implements RagKnowledgeService {
         diagnostics.put(DIAG_EVIDENCE_SOURCE, EVIDENCE_SOURCE_PRODUCT_CATALOG);
         diagnostics.put(DIAG_BUSINESS_OUTCOME, RagOutcome.FALLBACK_HIT.name());
         diagnostics.put(DIAG_TARGET_PRODUCT_CODE, target.code());
+        diagnostics.put(DIAG_TARGET_PRODUCT_NAME, target.name());
         RagDocument fallbackDocument = documentSource.toDocument(target);
         recordFallbackReference(diagnostics, fallbackDocument);
         return new RagKnowledgeResult(null, RagOutcome.FALLBACK_HIT, List.of(), 0, knowledgeVersion,
@@ -159,6 +167,8 @@ public class ProductCatalogRagKnowledgeService implements RagKnowledgeService {
         diagnostics.put(DIAG_FALLBACK_DOCUMENT_ID, document.getId());
         diagnostics.put(DIAG_FALLBACK_PRODUCT_CODE,
                 document.getMetadata().get(ProductCatalogDocumentSource.METADATA_PRODUCT_CODE));
+        diagnostics.put(DIAG_FALLBACK_PRODUCT_NAME,
+                document.getMetadata().get(ProductCatalogDocumentSource.METADATA_PRODUCT_NAME));
         diagnostics.put(DIAG_FALLBACK_SOURCE_VERSION,
                 document.getMetadata().get(ProductCatalogDocumentSource.METADATA_SOURCE_VERSION));
     }
@@ -203,6 +213,7 @@ public class ProductCatalogRagKnowledgeService implements RagKnowledgeService {
                                                    List<RagDocument> retrievedDocs, RagRetrieveResult retrieved,
                                                    String knowledgeVersion, Map<String, Object> diagnostics) {
         diagnostics.put(DIAG_TARGET_PRODUCT_CODE, target.code());
+        diagnostics.put(DIAG_TARGET_PRODUCT_NAME, target.name());
 
         if (retrievalOutcome != RagOutcome.HIT) {
             // EMPTY / ERROR → 受控回退：只用结构化目录事实。
@@ -273,7 +284,7 @@ public class ProductCatalogRagKnowledgeService implements RagKnowledgeService {
     /**
      * 构造进入向量库的查询（设计 §4.3）：只含「规范产品名 + 本轮问题」。
      *
-     * <p>用 {@code ProductCatalog.find} 归一后的<b>规范名</b>而不是用户口语，是为了让查询与索引内
+     * <p>用当前文档源解析出的<b>规范名</b>而不是用户口语，是为了让查询与索引内
      * 文档的正文用同一套词；口语/别名由检索器的实体补入负责，不靠嵌入模型去猜。
      */
     static String buildQuery(Optional<ProductCatalog.Product> resolved, String productName, String userQuestion) {

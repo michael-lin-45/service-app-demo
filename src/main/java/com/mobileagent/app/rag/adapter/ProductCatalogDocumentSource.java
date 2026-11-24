@@ -11,14 +11,16 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
- * 以 {@link ProductCatalog} 为知识源的文档源适配器（设计 v1.1 §2.1）。
+ * 以注入的产品目录供应器为知识源的文档源适配器（设计 v1.1 §2.1）。
  *
  * <p><b>为什么是产品目录而不是 FAQ/Excel</b>：Demo 里唯一有权威性、有自检、有责任边界的
- * 产品事实源就是 {@code ProductCatalog}（其类注释自述为 mock 产品的 Single Source of Truth）。
+ * 产品事实源是 mock 产品目录；线上切换可通过供应器接入版本化共享目录 Reader。
  * 三张 Excel 产品映射表包含大量不在目录里的产品，两份 FAQ 也不是产品事实；
  * 二者一旦进入运行时索引，模型就会拿"目录里没有的产品"当依据回答——那比指标为零严重得多。
  * 这条边界由用例 DOC-007 / DOC-008 钉住。
@@ -87,30 +89,45 @@ public class ProductCatalogDocumentSource implements RagDocumentSource {
             "起投金额", "底层资产", "别名");
 
     private final Supplier<Collection<ProductCatalog.Product>> catalog;
+    private final Supplier<String> version;
 
-    /** 生产用构造：直接读 {@link ProductCatalog} 全量目录。 */
+    /** 兼容构造：直接读 {@link ProductCatalog} 全量目录。生产装配注入共享 Reader。 */
     public ProductCatalogDocumentSource() {
-        this(ProductCatalog::all);
+        this(ProductCatalog::all, () -> RagEvidenceFormat.KNOWLEDGE_VERSION);
     }
 
     /**
      * 测试用构造：注入自定义产品集合。
      *
      * <p>存在的理由是用例 DOC-006 需要喂入含分界符、换行等**恶意字段**的产品来验证清洗，
-     * 而 {@code ProductCatalog} 是编译期常量、无法从外部注入。生产装配一律用无参构造。
+     * 而 {@code ProductCatalog} 是编译期常量、无法从外部注入。生产装配使用共享 Reader 构造。
      *
      * @param catalog 产品集合供应器
      */
     public ProductCatalogDocumentSource(Supplier<Collection<ProductCatalog.Product>> catalog) {
+        this(catalog, () -> RagEvidenceFormat.KNOWLEDGE_VERSION);
+    }
+
+    /** Production construction with release metadata from the shared Reader. */
+    public ProductCatalogDocumentSource(SharedProductCatalogReader reader) {
+        this(reader, reader::catalogVersion);
+    }
+
+    private ProductCatalogDocumentSource(Supplier<Collection<ProductCatalog.Product>> catalog,
+                                         Supplier<String> version) {
         if (catalog == null) {
             throw new IllegalArgumentException("catalog supplier must not be null");
         }
+        if (version == null) {
+            throw new IllegalArgumentException("catalog version supplier must not be null");
+        }
         this.catalog = catalog;
+        this.version = version;
     }
 
     @Override
     public String knowledgeVersion() {
-        return RagEvidenceFormat.KNOWLEDGE_VERSION;
+        return version.get();
     }
 
     @Override
@@ -118,18 +135,71 @@ public class ProductCatalogDocumentSource implements RagDocumentSource {
         return RagEvidenceFormat.SOURCE_TYPE;
     }
 
+    /** Returns the products from this source, code-sorted for deterministic consumers. */
+    public List<ProductCatalog.Product> allProducts() {
+        List<ProductCatalog.Product> products = new ArrayList<>(catalog.get());
+        products.sort(Comparator.comparing(ProductCatalog.Product::code));
+        return List.copyOf(products);
+    }
+
+    /** Resolves a product using this source's codes, names, aliases, and containment rules. */
+    public Optional<ProductCatalog.Product> findProduct(String raw) {
+        String key = normalize(raw);
+        if (key.isEmpty()) {
+            return Optional.empty();
+        }
+
+        List<ProductCatalog.Product> products = allProducts();
+        Optional<ProductCatalog.Product> exactName = products.stream()
+                .filter(product -> normalize(product.name()).equals(key)).findFirst();
+        if (exactName.isPresent()) {
+            return exactName;
+        }
+        Optional<ProductCatalog.Product> exactCode = products.stream()
+                .filter(product -> normalize(product.code()).equals(key)).findFirst();
+        if (exactCode.isPresent()) {
+            return exactCode;
+        }
+        String englishCode = com.mobileagent.app.i18n.ProductEnglishCatalog.codeOfExactName(key);
+        if (englishCode != null) {
+            Optional<ProductCatalog.Product> englishName = products.stream()
+                    .filter(product -> normalize(product.code()).equals(normalize(englishCode))).findFirst();
+            if (englishName.isPresent()) {
+                return englishName;
+            }
+        }
+        Optional<ProductCatalog.Product> exactAlias = products.stream()
+                .filter(product -> product.aliases() != null
+                        && product.aliases().stream().anyMatch(alias -> normalize(alias).equals(key)))
+                .findFirst();
+        if (exactAlias.isPresent()) {
+            return exactAlias;
+        }
+
+        List<Map.Entry<String, ProductCatalog.Product>> candidates = new ArrayList<>();
+        for (ProductCatalog.Product product : products) {
+            if (product.aliases() != null) {
+                product.aliases().forEach(alias -> candidates.add(Map.entry(normalize(alias), product)));
+            }
+            candidates.add(Map.entry(normalize(product.name()), product));
+        }
+        candidates.sort((left, right) -> Integer.compare(right.getKey().length(), left.getKey().length()));
+        return candidates.stream().filter(entry -> !entry.getKey().isEmpty()
+                        && (key.contains(entry.getKey()) || entry.getKey().contains(key)))
+                .map(Map.Entry::getValue).findFirst();
+    }
+
     @Override
     public List<RagDocument> loadAll() {
-        List<ProductCatalog.Product> products = new ArrayList<>(catalog.get());
-        // 按编码升序，保证每次启动的文档顺序、分批边界与索引内容完全可复现。
-        products.sort(Comparator.comparing(ProductCatalog.Product::code));
+        List<ProductCatalog.Product> products = allProducts();
+        String knowledgeVersion = knowledgeVersion();
 
         List<RagDocument> docs = new ArrayList<>(products.size());
         for (ProductCatalog.Product p : products) {
-            docs.add(toDocument(p));
+            docs.add(toDocument(p, knowledgeVersion));
         }
         log.info("[ProductCatalogDocumentSource] loaded {} documents, knowledgeVersion={}",
-                docs.size(), knowledgeVersion());
+                docs.size(), knowledgeVersion);
         return docs;
     }
 
@@ -142,6 +212,10 @@ public class ProductCatalogDocumentSource implements RagDocumentSource {
      * @return 文档 ID 为 {@code product:{code}}；正文为「标签：值」多行事实；metadata 为白名单字段
      */
     public RagDocument toDocument(ProductCatalog.Product p) {
+        return toDocument(p, knowledgeVersion());
+    }
+
+    private RagDocument toDocument(ProductCatalog.Product p, String knowledgeVersion) {
         if (p == null) {
             throw new IllegalArgumentException("product must not be null");
         }
@@ -158,7 +232,7 @@ public class ProductCatalogDocumentSource implements RagDocumentSource {
 
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put(METADATA_SOURCE_TYPE, sourceType());
-        metadata.put(METADATA_SOURCE_VERSION, knowledgeVersion());
+        metadata.put(METADATA_SOURCE_VERSION, knowledgeVersion);
         // 产品编码是匹配/排序主键，必须是洁净的 ASCII 标识，否则索引去重与稳定排序都会失真。
         metadata.put(METADATA_PRODUCT_CODE, clean(p.code()));
         metadata.put(METADATA_PRODUCT_NAME, clean(p.name()));
@@ -186,5 +260,12 @@ public class ProductCatalogDocumentSource implements RagDocumentSource {
     /** 先归一 null，再清除分界符与结构性字符。 */
     private static String clean(String v) {
         return RagEvidenceFormat.sanitize(v);
+    }
+
+    private static String normalize(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.replace("\u3000", "").replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
     }
 }

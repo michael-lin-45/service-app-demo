@@ -9,6 +9,7 @@ import com.mobileagent.app.rag.ReRanker;
 import com.mobileagent.app.rag.adapter.LocalProductMetadataReRanker;
 import com.mobileagent.app.rag.adapter.ProductCatalogDocumentSource;
 import com.mobileagent.app.rag.adapter.ProductCatalogRagKnowledgeService;
+import com.mobileagent.app.rag.adapter.SharedProductCatalogReader;
 import com.mobileagent.app.rag.adapter.SimpleVectorStoreDocumentRetriever;
 import com.mobileagent.app.rag.adapter.SimpleVectorStoreIndexManager;
 import lombok.extern.slf4j.Slf4j;
@@ -48,10 +49,11 @@ import org.springframework.context.annotation.Configuration;
 @ConditionalOnProperty(prefix = "rag", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class RagRetrievalConfiguration {
 
-    /** 知识源：Demo 产品目录（唯一有自检、有责任边界的产品事实源）。 */
+    /** 知识源：推荐与 RAG 共用的 Demo 产品目录 Reader。 */
     @Bean
-    public ProductCatalogDocumentSource productCatalogDocumentSource() {
-        return new ProductCatalogDocumentSource();
+    public ProductCatalogDocumentSource productCatalogDocumentSource(
+            SharedProductCatalogReader sharedProductCatalogReader) {
+        return new ProductCatalogDocumentSource(sharedProductCatalogReader);
     }
 
     /**

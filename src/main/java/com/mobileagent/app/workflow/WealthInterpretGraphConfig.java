@@ -15,7 +15,9 @@ import com.mobileagent.app.rag.RagEvidenceFormat;
 import com.mobileagent.app.rag.RagKnowledgeResult;
 import com.mobileagent.app.rag.RagKnowledgeService;
 import com.mobileagent.app.rag.ProductKnowledgeEvidence;
+import com.mobileagent.app.rag.adapter.ProductCatalogDocumentSource;
 import com.mobileagent.app.rag.adapter.ProductCatalogRagKnowledgeService;
+import com.mobileagent.app.rag.adapter.SharedProductCatalogReader;
 import com.mobileagent.app.util.ChatPromptComposer;
 import com.mobileagent.app.i18n.AppLocale;
 import com.mobileagent.app.i18n.ProductView;
@@ -28,6 +30,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -75,24 +78,60 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
     /** 业务知识检索门面；{@code rag.enabled=false} 时不存在（用 Provider 而非强依赖）。 */
     private final ObjectProvider<RagKnowledgeService> knowledgeServiceProvider;
 
+    /** Shared versioned catalog used by RAG, code resolution, and controlled output fallbacks. */
+    private final ProductCatalogDocumentSource catalogDocumentSource;
+
     /** 是否声明启用了 RAG；用于把"开着 RAG 却没有服务"这种装配错误在启动期炸出来。 */
     private final boolean ragEnabled;
 
+    @Autowired
     public WealthInterpretGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
-                                          SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
-                                          BankingPort mockBankingService,
-                                          @Qualifier("wealthInterpretChatClient") ChatClient wealthInterpretChatClient,
-                                          ObjectMapper objectMapper,
-                                          SubGraphRegistry subGraphRegistry,
-                                          MemorySessionStateStoreAdapter adapter,
-                                          ObjectProvider<RagKnowledgeService> knowledgeServiceProvider,
-                                          @Value("${rag.enabled:true}") boolean ragEnabled) {
+                                      SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
+                                      BankingPort mockBankingService,
+                                      @Qualifier("wealthInterpretChatClient") ChatClient wealthInterpretChatClient,
+                                      ObjectMapper objectMapper,
+                                      SubGraphRegistry subGraphRegistry,
+                                      MemorySessionStateStoreAdapter adapter,
+                                      ObjectProvider<RagKnowledgeService> knowledgeServiceProvider,
+                                      @Value("${rag.enabled:true}") boolean ragEnabled,
+                                      SharedProductCatalogReader sharedProductCatalogReader) {
+        this(chatModel, subGraphCheckpointSaverFactory, mockBankingService, wealthInterpretChatClient,
+                objectMapper, subGraphRegistry, adapter, knowledgeServiceProvider, ragEnabled,
+                new ProductCatalogDocumentSource(sharedProductCatalogReader));
+    }
+
+    /** Compatibility constructor for focused tests that instantiate this graph without Spring. */
+    public WealthInterpretGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
+                                      SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
+                                      BankingPort mockBankingService,
+                                      @Qualifier("wealthInterpretChatClient") ChatClient wealthInterpretChatClient,
+                                      ObjectMapper objectMapper,
+                                      SubGraphRegistry subGraphRegistry,
+                                      MemorySessionStateStoreAdapter adapter,
+                                      ObjectProvider<RagKnowledgeService> knowledgeServiceProvider,
+                                      @Value("${rag.enabled:true}") boolean ragEnabled) {
+        this(chatModel, subGraphCheckpointSaverFactory, mockBankingService, wealthInterpretChatClient,
+                objectMapper, subGraphRegistry, adapter, knowledgeServiceProvider, ragEnabled,
+                new ProductCatalogDocumentSource());
+    }
+
+    private WealthInterpretGraphConfig(ChatModel chatModel,
+                                       SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
+                                       BankingPort mockBankingService,
+                                       ChatClient wealthInterpretChatClient,
+                                       ObjectMapper objectMapper,
+                                       SubGraphRegistry subGraphRegistry,
+                                       MemorySessionStateStoreAdapter adapter,
+                                       ObjectProvider<RagKnowledgeService> knowledgeServiceProvider,
+                                       boolean ragEnabled,
+                                       ProductCatalogDocumentSource catalogDocumentSource) {
         super(chatModel, objectMapper, subGraphCheckpointSaverFactory, adapter);
         this.mockBankingService = mockBankingService;
         this.wealthInterpretChatClient = wealthInterpretChatClient;
         this.subGraphRegistry = subGraphRegistry;
         this.knowledgeServiceProvider = knowledgeServiceProvider;
         this.ragEnabled = ragEnabled;
+        this.catalogDocumentSource = catalogDocumentSource;
     }
 
     /**
@@ -281,7 +320,9 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
             Map<String, Object> row = new java.util.LinkedHashMap<>();
             row.put("documentId", ref.documentId()); row.put("productCode", ref.productCode()); row.put("sourceVersion", ref.sourceVersion()); return row;
         }).toList());
-        Map<String, Object> publicEvidence = com.mobilebank.contract.KnowledgeEvidence.project(sourceFields, com.mobileagent.app.mock.ProductCatalog.find(productName).map(com.mobileagent.app.mock.ProductCatalog.Product::code).orElse(null));
+        String productCode = catalogDocumentSource.findProduct(productName)
+                .map(com.mobileagent.app.mock.ProductCatalog.Product::code).orElse(null);
+        Map<String, Object> publicEvidence = com.mobilebank.contract.KnowledgeEvidence.project(sourceFields, productCode);
         result.put("_knowledgeEvidence", publicEvidence == null ? Map.of() : publicEvidence);
 
         if (!knowledge.hasEvidence()) {
@@ -291,18 +332,17 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
         }
 
         try {
-            String system = buildWealthInterpretSystemPrompt(productName, knowledge, locale);
+            String system = buildWealthInterpretSystemPrompt(productName, knowledge, locale, catalogDocumentSource);
             String userTurn = resolveInterpretUserTurn(state, productName);
             Flux<ChatResponse> responseFlux = wealthInterpretChatClient.prompt()
                     .messages(ChatPromptComposer.compose(system, userTurn))
                     .stream()
                     .chatResponse();
             var cardProduct = selected != null ? selected
-                    : com.mobileagent.app.mock.ProductCatalog.find(productName)
+                    : catalogDocumentSource.findProduct(productName)
                     .filter(product -> product.name().equals(productName)).orElse(null);
             if (cardProduct != null) {
-                String card = com.mobileagent.app.i18n.ProductView.of(cardProduct, locale).recommendationLine()
-                        + "\n" + mockBankingService.wealthInterpret(cardProduct.name(), locale).message();
+                String card = catalogProductCard(cardProduct, locale);
                 responseFlux = textFlux(card + "\n\n").concatWith(boundedSupplement(responseFlux, locale));
             }
 
@@ -345,7 +385,7 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
     com.mobileagent.app.mock.ProductCatalog.Product productCodedIn(String text) {
         if (text == null || text.isBlank()) return null;
         com.mobileagent.app.mock.ProductCatalog.Product best = null;
-        for (var product : com.mobileagent.app.mock.ProductCatalog.all()) {
+        for (var product : catalogDocumentSource.allProducts()) {
             String code = product.code();
             if (code == null || code.length() < 5 || !containsCodeToken(text, code)) continue;
             if (best == null || code.length() > best.code().length()) best = product;
@@ -364,8 +404,54 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
         if (code == null || code.isBlank()) code = com.mobileagent.app.i18n.TurnContext.productCode();
         if (code == null || code.isBlank()) return null;
         String exact = code.trim();
-        return com.mobileagent.app.mock.ProductCatalog.find(exact).filter(p -> p.code().equals(exact))
+        return catalogDocumentSource.findProduct(exact).filter(p -> p.code().equals(exact))
                 .orElseThrow(() -> new IllegalArgumentException("Unknown product code"));
+    }
+
+    private static String catalogProductCard(com.mobileagent.app.mock.ProductCatalog.Product product, String locale) {
+        ProductView view = ProductView.of(product, locale);
+        String recommendation = view.recommendationLine() + "\n";
+        if (AppLocale.isEnglish(locale)) {
+            return recommendation + "[" + view.name() + " product details]\n"
+                    + "- Code: " + view.code() + "\n"
+                    + "- Type: " + view.type() + " (" + view.focus() + ")\n"
+                    + "- Risk: " + view.riskLevel() + " (" + view.riskLabel() + ")\n"
+                    + "- Annualized Return: " + view.yieldText() + "\n"
+                    + "- Term: " + view.term() + "\n"
+                    + "- Fee: " + view.fee() + "\n"
+                    + "- Minimum Investment: " + view.minInvest() + " (demo symbol, not the order currency)\n"
+                    + "- Assets: " + view.assets() + "\n"
+                    + "- NAV per Unit: " + com.mobileagent.app.i18n.DisplayPhrases.unitPrice(
+                            view.unitPrice(), AppLocale.EN);
+        }
+        return recommendation + "【" + view.name() + " 产品解读】\n"
+                + "- 产品代码: " + view.code() + "\n"
+                + "- 产品类型: " + view.type() + "（" + view.focus() + "方向）\n"
+                + "- 风险等级: " + view.riskLevel() + "(" + view.riskLabel() + ")\n"
+                + "- 年化收益率: " + view.yieldText() + "\n"
+                + "- 投资期限: " + view.term() + "\n"
+                + "- 起购金额: " + view.minInvest() + "\n"
+                + "- 申购费率: " + view.fee() + "\n"
+                + "- 底层资产: " + view.assets() + "\n"
+                + "- 适合人群: " + suitableInvestor(product)
+                + "\n\n温馨提示: 以上信息仅供参考,具体以产品说明书为准。";
+    }
+
+    private static String suitableInvestor(com.mobileagent.app.mock.ProductCatalog.Product product) {
+        String appetite = switch (product.riskLevel()) {
+            case "R1" -> "追求本金安全、流动性好的保守型投资者";
+            case "R2" -> "追求稳健收益、能承受极小波动的投资者";
+            case "R3" -> "能承受一定净值波动、追求中等收益的投资者";
+            case "R4" -> "风险承受能力较强、追求较高收益的投资者";
+            default -> "风险承受能力强、追求高收益的进取型投资者";
+        };
+        if (product.term() != null && product.term().contains("灵活")) {
+            return appetite + "，且对资金灵活性要求较高";
+        }
+        if (product.term() != null && product.term().contains("锁定")) {
+            return appetite + "，可接受" + product.term().replace("锁定", "") + "的资金占用";
+        }
+        return appetite;
     }
 
     /**
@@ -414,16 +500,20 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
      * 是为了保证"任何检索侧意外都不能让用户拿不到回答"。
      */
     private RagKnowledgeResult resolveKnowledge(OverAllState state, String productName) {
+        return resolveKnowledge(productName, getLatestInput(state));
+    }
+
+    RagKnowledgeResult resolveKnowledge(String productName, String userQuestion) {
         RagKnowledgeService service = knowledgeServiceProvider.getIfAvailable();
         if (service == null) {
-            return ProductCatalogRagKnowledgeService.catalogFallbackOnly(productName);
+            return ProductCatalogRagKnowledgeService.catalogFallbackOnly(productName, catalogDocumentSource);
         }
         try {
-            return service.retrieve(productName, getLatestInput(state));
+            return service.retrieve(productName, userQuestion);
         } catch (Exception e) {
             log.warn("[WealthInterpretGraph.resolveKnowledge] RAG knowledge service failed, "
                     + "falling back to product catalog: errorType={}", e.getClass().getSimpleName());
-            return ProductCatalogRagKnowledgeService.catalogFallbackOnly(productName);
+            return ProductCatalogRagKnowledgeService.catalogFallbackOnly(productName, catalogDocumentSource);
         }
     }
 
@@ -445,8 +535,13 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
      * @return SYSTEM 正文
      */
     static String buildWealthInterpretSystemPrompt(String productName, RagKnowledgeResult knowledge, String locale) {
+        return buildWealthInterpretSystemPrompt(productName, knowledge, locale, new ProductCatalogDocumentSource());
+    }
+
+    static String buildWealthInterpretSystemPrompt(String productName, RagKnowledgeResult knowledge, String locale,
+                                                   ProductCatalogDocumentSource documentSource) {
         if (!AppLocale.isEnglish(locale)) return buildWealthInterpretSystemPrompt(productName, knowledge);
-        var product = com.mobileagent.app.mock.ProductCatalog.find(productName).orElse(null);
+        var product = documentSource.findProduct(productName).orElse(null);
         String shownName = product == null ? displayName(productName)
                 : com.mobileagent.app.i18n.ProductEnglishCatalog.nameOf(product.code());
         String identity = RagEvidenceFormat.sanitize(shownName) + (product == null ? "" : " (" + product.code() + ")");

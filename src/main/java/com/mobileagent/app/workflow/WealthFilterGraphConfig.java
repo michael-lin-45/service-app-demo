@@ -9,6 +9,7 @@ import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
+import com.mobileagent.app.rag.adapter.SharedProductCatalogReader;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
@@ -61,16 +62,19 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
 
     private final BankingPort mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
+    private final SharedProductCatalogReader productCatalog;
 
     public WealthFilterGraphConfig(@Qualifier("paramExtractChatModel") ChatModel chatModel,
                                        SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory subGraphCheckpointSaverFactory,
                                        BankingPort mockBankingService,
                                        ObjectMapper objectMapper,
                                        SubGraphRegistry subGraphRegistry,
-                                       MemorySessionStateStoreAdapter adapter) {
+                                       MemorySessionStateStoreAdapter adapter,
+                                       SharedProductCatalogReader productCatalog) {
         super(chatModel, objectMapper, subGraphCheckpointSaverFactory, adapter);
         this.mockBankingService = mockBankingService;
         this.subGraphRegistry = subGraphRegistry;
+        this.productCatalog = productCatalog;
     }
 
     @Override
@@ -260,12 +264,17 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
         log.info("[WealthFilterGraph.executeWealthFilter] riskLevel={}, productType={}, focusArea={}",
             riskLevel, productType, focusArea);
 
+        String locale = com.mobileagent.app.i18n.TurnContext.locale();
         MockBankingService.WealthFilterResult filterResult =
-            mockBankingService.wealthFilter(riskLevel, productType, focusArea,
-                    com.mobileagent.app.i18n.TurnContext.locale());
+            mockBankingService.wealthFilter(riskLevel, productType, focusArea, locale);
+        String outputContent = filterResult.message();
+        if (filterResult.cards() == null || filterResult.cards().isEmpty()) {
+            outputContent = com.mobileagent.app.i18n.RecommendationProjector.projectFromSharedCatalog(
+                    outputContent, riskLevel, productType, focusArea, productCatalog.snapshot(), locale);
+        }
 
         Map<String, Object> result = new HashMap<>();
-        result.put("_outputContent", filterResult.message());
+        result.put("_outputContent", outputContent);
         result.put("_outputType", "TEXT");
         result.put("_isFinal", true);
         result.put("_summaryContent", filterResult.summary());
