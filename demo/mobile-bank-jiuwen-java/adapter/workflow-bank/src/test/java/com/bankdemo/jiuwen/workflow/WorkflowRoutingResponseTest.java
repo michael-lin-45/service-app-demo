@@ -80,8 +80,8 @@ class WorkflowRoutingResponseTest {
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
             var router = new BankLayeredIntentRouter(() -> model, provider.get("test"),
                     Map.of("WEALTH", Set.of("理财")), Map.of("WEALTH", Set.of("WEALTH_FILTER")));
-            assertThrows(IllegalStateException.class, () -> router.route("看看有什么理财产品",
-                    new BankLayeredIntentRouter.Context(null, null, null, List.of())));
+            assertEquals("ROUTING_EMPTY_RESPONSE", assertThrows(WorkflowAgentHost.Failure.class, () -> router.route("看看有什么理财产品",
+                    new BankLayeredIntentRouter.Context(null, null, null, List.of()))).getMessage());
             var span = exporter.getFinishedSpanItems().stream().filter(s -> s.getName().equals("layered-routing.model"))
                     .findFirst().orElseThrow();
             assertEquals("PARSING", span.getAttributes().get(AttributeKey.stringKey("routing.model.stage")));
@@ -90,7 +90,7 @@ class WorkflowRoutingResponseTest {
             assertNull(span.getAttributes().get(AttributeKey.stringKey("ai.io.response")));
             assertFalse(span.getAttributes().toString().contains("private reasoning"));
             assertEquals(io.opentelemetry.api.trace.StatusCode.ERROR, span.getStatus().getStatusCode());
-            verify(model, times(1)).invoke(any(List.class));
+            verify(model, times(2)).invoke(any(List.class));
         }
     }
 

@@ -417,6 +417,7 @@ public class WorkflowBankChatController {
         value.put("producer", WorkflowBankApplication.PRODUCER);
         value.put("closure_fingerprint", closureFingerprint);
         value.put("owner_registered", ownerRegistered);
+        value.put("routing_models", layeredModelBindings);
         value.put("local_demo_business_enabled", localDemoBusinessEnabled);
         value.put("session_outbox_enabled", sessionOutbox != null);
         value.put("session_delivery_enabled", ownerRegistered);
@@ -573,8 +574,10 @@ public class WorkflowBankChatController {
                 Map<String, Object> failureEvent = event("ERROR", null, null, null, code);
                 failureEvent.put("errorMessage", failure instanceof AccountQueryL2Observation.Failure l2Failure ? l2Failure.guidance()
                         : failure instanceof AccountQueryFailure accountFailure ? accountFailure.guidance
+                        : "ROUTING_EMPTY_RESPONSE".equals(code) ? "模型暂未返回有效识别结果，请稍后重试。"
                         : "OUT_OF_SCOPE".equals(code)
                         ? "该能力不在 Workflow 演示范围内（仅支持余额查询、理财推荐、产品解读与模拟转账）" : "工作流执行失败，请稍后重试");
+                if ("ROUTING_EMPTY_RESPONSE".equals(code)) failureEvent.put("retryable", true);
                 P05RootDelivery.Result delivery = null;
                 if (input != null) {
                     delivery = P05RootDelivery.deliver(input::settleDurably,
@@ -647,6 +650,7 @@ public class WorkflowBankChatController {
     private WorkflowReadOnlyContext readOnlyContext;
 
     private BankLayeredIntentRouter layeredRouter;
+    private Map<String, Map<String, Object>> layeredModelBindings = Map.of();
     private TransferL2Service transferL2;
     private WealthFilterL2Service wealthFilterL2;
     private Map<String, String> layeredIntentDescriptions = Map.of();
@@ -660,8 +664,23 @@ public class WorkflowBankChatController {
         var configuration = BankRoutingConfiguration.from(environment);
         layeredIntentDescriptions = configuration.intentDescriptions;
         var tracer = graphTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow") : graphTracer.modelTracer();
-        layeredRouter = new BankLayeredIntentRouter(WorkflowModelFactory.configured(modelApiBase, modelApiKey, modelName,
-                model -> genAiOwner == null ? model : genAiOwner.observe(model)), tracer, configuration.keywords,
+        var roleModels = new java.util.HashMap<String, java.util.function.Supplier<com.openjiuwen.core.foundation.llm.Model>>();
+        var roleBindings = new java.util.LinkedHashMap<String, Map<String, Object>>();
+        for (String role : java.util.List.of("domain", "context", "intent")) {
+            var factory = WorkflowModelFactory.routing(environment, role, modelApiBase, modelApiKey, modelName,
+                    model -> genAiOwner == null ? model : genAiOwner.observe(model));
+            roleModels.put(role, factory);
+            var resolved = factory.get().getModelConfig();
+            roleBindings.put(role, Map.of("model", resolved.getModelName(),
+                    "enable_thinking", Boolean.TRUE.equals(resolved.getExtraFields().get("enable_thinking")),
+                    "transport_max_retries", 0));
+        }
+        layeredModelBindings = Map.copyOf(roleBindings);
+        layeredRouter = new BankLayeredIntentRouter(layer -> roleModels.get(switch (layer) {
+            case "L0" -> "domain";
+            case "L1-LLM1" -> "context";
+            default -> "intent";
+        }).get(), tracer, configuration.keywords,
                 configuration.intents, configuration.intentDescriptions);
         transferL2 = new TransferL2Service(agentHost, pipeline, compiler);
         wealthFilterL2 = new WealthFilterL2Service(agentHost, pipeline, compiler);

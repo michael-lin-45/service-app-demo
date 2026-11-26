@@ -63,6 +63,7 @@ final class WorkflowTurnLog {
             root.setAttribute("input.request.id", requestId);
             var record = logger.logRecordBuilder().setContext(OwnedSpanContexts.with(Context.root(), root)).setTimestamp(Instant.now())
                     .setEventName(event).setBody(event).setSeverity(EVENT.equals(event) ? Severity.INFO : Severity.ERROR)
+                    .setSeverityText(EVENT.equals(event) ? "INFO" : "ERROR")
                     .setAttribute("turn.id", turnId).setAttribute("request.id", requestId);
             if (request != null) {
                 record.setAttribute("session.id", request.sessionId())

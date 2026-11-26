@@ -6,6 +6,7 @@ import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
+import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import java.util.ArrayList;
@@ -15,6 +16,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.function.Function;
 
 /** Bank-owned L0/L1 policy using the configured Core Model; callers own session state and L2 execution. */
 final class BankLayeredIntentRouter {
@@ -35,7 +37,8 @@ final class BankLayeredIntentRouter {
     }
     record Decision(String domain, ContextDecision contextDecision, Intent intent) { }
     private static final ObjectMapper JSON = new ObjectMapper();
-    private final Supplier<Model> models;
+    private final Function<String, Model> models;
+    private final long callTimeoutMillis;
     private final Tracer tracer;
     private final Map<String, Set<String>> domainKeywords;
     private final Map<String, Set<String>> domainIntents;
@@ -50,6 +53,18 @@ final class BankLayeredIntentRouter {
 
     BankLayeredIntentRouter(Supplier<Model> models, Tracer tracer, Map<String, Set<String>> domainKeywords,
                             Map<String, Set<String>> domainIntents, Map<String, String> intentDescriptions) {
+        this(layer -> models.get(), tracer, domainKeywords, domainIntents, intentDescriptions);
+    }
+
+    BankLayeredIntentRouter(Function<String, Model> models, Tracer tracer, Map<String, Set<String>> domainKeywords,
+                            Map<String, Set<String>> domainIntents, Map<String, String> intentDescriptions) {
+        this(models, tracer, domainKeywords, domainIntents, intentDescriptions, 35_000L);
+    }
+
+    BankLayeredIntentRouter(Function<String, Model> models, Tracer tracer, Map<String, Set<String>> domainKeywords,
+                            Map<String, Set<String>> domainIntents, Map<String, String> intentDescriptions, long callTimeoutMillis) {
+        if (callTimeoutMillis <= 0) throw new IllegalArgumentException("ROUTING_TIMEOUT_INVALID");
+        this.callTimeoutMillis = callTimeoutMillis;
         this.models = Objects.requireNonNull(models);
         this.tracer = Objects.requireNonNull(tracer);
         this.domainKeywords = immutable(domainKeywords);
@@ -184,6 +199,11 @@ final class BankLayeredIntentRouter {
             span.setAttribute("routing.intent", name);
             span.setAttribute("intent", name);
             return new Intent(name, rewrite, belongs, ambiguous, candidates);
+        } catch (EmptyOrdinaryResponse empty) {
+            span.setAttribute("routing.mode", "empty_response_exhausted");
+            span.setAttribute("routing.fallback.reason", "EMPTY_CONTENT");
+            span.setStatus(StatusCode.ERROR, "EMPTY_CLASSIFICATION_RESPONSE");
+            throw new WorkflowAgentHost.Failure("ROUTING_EMPTY_RESPONSE");
         } catch (RuntimeException error) {
             span.setStatus(StatusCode.ERROR, "SUBGRAPH_ROUTING_FAILED");
             throw error;
@@ -191,16 +211,41 @@ final class BankLayeredIntentRouter {
     }
 
     private JsonNode call(String instruction, String input, Context context, String layer) {
-        var model = Objects.requireNonNull(models.get(), "model");
+        // Match Spring's SYSTEM + role-preserving history + one current USER shape.
+        List<BaseMessage> messages = new ArrayList<>();
+        messages.add(new SystemMessage(instruction + "\n\n当前活跃意图：" + String.valueOf(context.activeIntent())
+                + "\n最近领域：" + String.valueOf(context.lastDomain())
+                + "\n最近追问：" + String.valueOf(context.pendingQuestion())));
+        for (int i = 0; i < context.history().size(); i++) {
+            String text = context.history().get(i);
+            messages.add(i % 2 == 0 ? new UserMessage(text) : AssistantMessage.builder().content(text).build());
+        }
+        messages.add(new UserMessage(input));
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(callTimeoutMillis);
+        int attempts = "L1-LLM2".equals(layer) ? 2 : 1;
+        for (int attempt = 1; attempt <= attempts; attempt++) {
+            try { return invokeAttempt(messages, layer, attempt, deadline); }
+            catch (EmptyOrdinaryResponse empty) { if (attempt == attempts) throw empty; }
+        }
+        throw new IllegalStateException("ROUTING_ATTEMPT_BOUND_BROKEN");
+    }
+
+    private JsonNode invokeAttempt(List<BaseMessage> messages, String layer, int attempt, long deadline) {
         var span = tracer.spanBuilder("layered-routing.model").setAttribute("gen_ai.operation.name", "chat")
-                .setAttribute("agent.layer", layer).startSpan();
+                .setAttribute("agent.layer", layer).setAttribute("routing.model.attempt", attempt).startSpan();
+        if (attempt > 1) span.setAttribute("routing.retry.reason", "EMPTY_CONTENT");
+        java.util.concurrent.CompletableFuture<AssistantMessage> pending = null;
         try (var scope = span.makeCurrent()) {
-            List<BaseMessage> messages = new ArrayList<>();
-            messages.add(new SystemMessage(instruction));
-            messages.add(new UserMessage("会话上下文：" + JSON.writeValueAsString(context) + "\n当前输入：" + input));
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException("ROUTING_INTERRUPTED");
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) throw new java.util.concurrent.TimeoutException("ROUTING_DEADLINE");
+            var model = Objects.requireNonNull(models.apply(layer), "model");
             WorkflowModelObservation.request(span, model, messages);
             span.setAttribute("routing.model.stage", "INVOKING");
-            var response = model.invoke(messages).toCompletableFuture().get(35, TimeUnit.SECONDS);
+            pending = model.invoke(messages).toCompletableFuture();
+            long waitNanos = deadline - System.nanoTime();
+            if (waitNanos <= 0) throw new java.util.concurrent.TimeoutException("ROUTING_DEADLINE");
+            var response = pending.get(waitNanos, TimeUnit.NANOSECONDS);
             span.setAttribute("routing.model.stage", "RESPONSE_RECEIVED");
             WorkflowModelObservation.response(span, response);
             span.setAttribute("routing.model.stage", "PARSING");
@@ -211,13 +256,21 @@ final class BankLayeredIntentRouter {
                 return result;
             } catch (IllegalArgumentException invalidResponse) {
                 span.setAttribute("routing.parse.outcome", invalidResponse.getMessage());
+                if ("EMPTY_CONTENT".equals(invalidResponse.getMessage())) throw new EmptyOrdinaryResponse();
                 throw invalidResponse;
             }
         } catch (Exception error) {
+            if (pending != null && (error instanceof InterruptedException || error instanceof java.util.concurrent.TimeoutException))
+                pending.cancel(true);
             if (error instanceof InterruptedException) Thread.currentThread().interrupt();
             span.setStatus(StatusCode.ERROR, "ROUTING_MODEL_FAILED");
+            if (error instanceof EmptyOrdinaryResponse empty) throw empty;
             throw new IllegalStateException("ROUTING_MODEL_FAILED", error);
         } finally { span.end(); }
+    }
+
+    private static final class EmptyOrdinaryResponse extends IllegalStateException {
+        EmptyOrdinaryResponse() { super("EMPTY_CONTENT"); }
     }
 
     /** Same ordinary JSON extraction forms as Spring JsonParseUtils; never reads reasoning content. */

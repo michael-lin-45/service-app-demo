@@ -46,7 +46,8 @@ class BankLayeredIntentRouterTest {
         assertEquals(BankLayeredIntentRouter.ContextDecision.FOLLOW, router(model).context("519066", context));
         @SuppressWarnings("unchecked") ArgumentCaptor<List<BaseMessage>> messages = ArgumentCaptor.forClass(List.class);
         verify(model).invoke(messages.capture());
-        assertTrue(messages.getValue().get(1).getContentAsString().contains("请提供产品代码"));
+        assertTrue(messages.getValue().get(0).getContentAsString().contains("请提供产品代码"));
+        assertEquals("519066", messages.getValue().get(messages.getValue().size() - 1).getContentAsString());
     }
     @Test void foreignIntentCannotDispatchOutsideRegisteredDomain() {
         var model = response("{\"intent_name\":\"TRANSFER\",\"rewritten_input\":\"转账\"}");
