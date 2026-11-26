@@ -37,6 +37,13 @@ final class WorkflowInputBoundary {
     static WorkflowInputBoundary open(InputTurnBoundaryFactory factory, String system, String producer,
             String session, String message, Context observationContext, io.opentelemetry.api.trace.Span inputRoot,
             boolean businessResultCaptureEnabled) {
+        return open(factory, system, producer, session, message, observationContext, inputRoot,
+                businessResultCaptureEnabled, false);
+    }
+
+    static WorkflowInputBoundary open(InputTurnBoundaryFactory factory, String system, String producer,
+            String session, String message, Context observationContext, io.opentelemetry.api.trace.Span inputRoot,
+            boolean businessResultCaptureEnabled, boolean recommendationResultEnabled) {
         var serve = new ServeRequest();
         serve.setConversationId(session);
         serve.setMessages(List.of(Map.of("role", "user", "content", message)));
@@ -44,7 +51,7 @@ final class WorkflowInputBoundary {
         var boundary = factory.open(serve);
         serve.setInputTurnContext(boundary);
         String turn = InputTurnBoundaryFactory.currentTurnId(serve);
-        WorkflowBusinessResultCapture capture = captureForTurn(businessResultCaptureEnabled, turn);
+        WorkflowBusinessResultCapture capture = captureForTurn(businessResultCaptureEnabled, recommendationResultEnabled, turn);
         if (capture != null) serve.setBusinessResultCapture(capture.sdkCapture());
         return new WorkflowInputBoundary(serve, boundary, new WorkflowRequestContext(system, producer, session, turn,
                 observationContext, null, capture));
@@ -67,6 +74,13 @@ final class WorkflowInputBoundary {
     static WorkflowInputBoundary openOwned(InputTurnBoundaryFactory factory, String system, String producer,
             String session, String message, Context observationContext, io.opentelemetry.api.trace.Span inputRoot,
             boolean businessResultCaptureEnabled) {
+        return openOwned(factory, system, producer, session, message, observationContext, inputRoot,
+                businessResultCaptureEnabled, false);
+    }
+
+    static WorkflowInputBoundary openOwned(InputTurnBoundaryFactory factory, String system, String producer,
+            String session, String message, Context observationContext, io.opentelemetry.api.trace.Span inputRoot,
+            boolean businessResultCaptureEnabled, boolean recommendationResultEnabled) {
         var serve = new ServeRequest();
         serve.setConversationId(session);
         serve.setMessages(List.of(Map.of("role", "user", "content", message)));
@@ -75,14 +89,15 @@ final class WorkflowInputBoundary {
         serve.setInputTurnContext(boundary);
         var execution = factory.requireExecutionOf(boundary, serve);
         String turn = InputTurnBoundaryFactory.currentTurnId(serve);
-        WorkflowBusinessResultCapture capture = captureForTurn(businessResultCaptureEnabled, turn);
+        WorkflowBusinessResultCapture capture = captureForTurn(businessResultCaptureEnabled, recommendationResultEnabled, turn);
         if (capture != null) serve.setBusinessResultCapture(capture.sdkCapture());
         return new WorkflowInputBoundary(serve, boundary,
                 new WorkflowRequestContext(system, producer, session, turn, observationContext, execution, capture));
     }
 
-    private static WorkflowBusinessResultCapture captureForTurn(boolean enabled, String turnId) {
-        return enabled ? WorkflowBusinessResultCapture.create(turnId) : null;
+    private static WorkflowBusinessResultCapture captureForTurn(boolean enabled, boolean recommendationResultEnabled,
+            String turnId) {
+        return enabled ? WorkflowBusinessResultCapture.create(turnId, recommendationResultEnabled) : null;
     }
 
     static ServeRootResult completed(String sessionId, String visibleSummary) {

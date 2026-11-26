@@ -78,4 +78,35 @@ class WorkflowTurnLogTest {
             }
         };
     }
+
+    @Test
+    void failedTurnEmitsOneContentFreeRecordWithTheActualRequestIdentity() {
+        List<LogRecordData> records = new ArrayList<>();
+        try (var logs = SdkLoggerProvider.builder().addLogRecordProcessor(SimpleLogRecordProcessor.create(capture(records))).build();
+             var traces = SdkTracerProvider.builder().build()) {
+            var root = traces.get("test").spanBuilder("workflow.input").startSpan();
+            var unrelated = traces.get("test").spanBuilder("other.input").startSpan();
+            String turn = UUID.randomUUID().toString();
+            String requestId = UUID.randomUUID().toString();
+            var request = new WorkflowRequestContext(WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER,
+                    "sfailurecase", turn, OwnedSpanContexts.with(Context.root(), root));
+            try {
+                var observer = new WorkflowTurnLog(logs, WorkflowBankApplication.PRODUCER);
+                observer.failed(unrelated, request, requestId);
+                assertThat(records).isEmpty();
+                long before = java.time.Instant.now().toEpochMilli();
+                observer.failed(root, request, requestId);
+                assertThat(records).singleElement().satisfies(record -> {
+                    assertThat(record.getSpanContext()).isEqualTo(root.getSpanContext());
+                    assertThat(record.getEventName()).isEqualTo("workflow.turn.failed");
+                    assertThat(record.getBodyValue().asString()).isEqualTo("workflow.turn.failed");
+                    assertThat(record.getAttributes().get(AttributeKey.stringKey("session.id"))).isEqualTo("sfailurecase");
+                    assertThat(record.getAttributes().get(AttributeKey.stringKey("turn.id"))).isEqualTo(turn);
+                    assertThat(record.getAttributes().get(AttributeKey.stringKey("request.id"))).isEqualTo(requestId);
+                    assertThat(record.getTimestampEpochNanos() / 1_000_000).isGreaterThanOrEqualTo(before);
+                    assertThat(record.getSeverity()).isEqualTo(io.opentelemetry.api.logs.Severity.ERROR);
+                });
+            } finally { root.end(); unrelated.end(); }
+        }
+    }
 }

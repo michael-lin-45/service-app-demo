@@ -51,6 +51,8 @@ public class WorkflowBankChatController {
     private final boolean localDemoBusinessEnabled;
     @org.springframework.beans.factory.annotation.Value("${workflow.bank.business-result-capture.enabled:false}")
     private boolean businessResultCaptureEnabled;
+    @org.springframework.beans.factory.annotation.Value("${bank.business-result.recommendation-v1-enabled:false}")
+    private boolean recommendationBusinessResultEnabled;
     private final String executionMode;
     private final WorkflowAgentHost agentHost;
     private final double traceSampleRate;
@@ -155,11 +157,6 @@ public class WorkflowBankChatController {
         boolean accountDbBound = accountDb != null && !accountDb.isBlank();
         SharedProductRecommendationClient sharedRecommendations =
                 SharedProductRecommendationClient.fromKnowledgeBinding(sharedRagUrl, sharedRagToken);
-        this.compiler = new WorkflowPlanCompiler(
-                toolName -> BankWorkflowPlans.BALANCE_TOOL.equals(toolName) && accountDbBound
-                        ? BankWorkflowBalanceTool.dbBacked(fixture == null ? null : fixture.account())
-                        : BankWorkflowTools.resolve(toolName, sharedRecommendations),
-                BankWorkflowPlans::require, fixture, SharedProductKnowledgeClient.configured(sharedRagUrl, sharedRagToken));
         String baseUrl = platformBaseUrl == null || platformBaseUrl.isBlank()
                 ? "http://127.0.0.1:9090" : platformBaseUrl;
         String token = ingestToken == null ? "" : ingestToken;
@@ -172,6 +169,17 @@ public class WorkflowBankChatController {
         try {
             createdTracer = ObservedGraphTracer.open(this.localDemoBusinessEnabled ? "" : otlpEndpoint,
                     WorkflowBankApplication.PRODUCER, traceSampleRate);
+            var modelTracer = createdTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow")
+                    : createdTracer.modelTracer();
+            ProductInterpretationModel productModel = this.executionMode.equals("agent")
+                    ? new ProductInterpretationModel(WorkflowModelFactory.configured(this.modelApiBase, modelApiKey,
+                        modelName, modelEnableThinking, model -> this.genAiOwner == null ? model : this.genAiOwner.observe(model)), modelTracer)
+                    : null;
+            this.compiler = new WorkflowPlanCompiler(
+                    toolName -> BankWorkflowPlans.BALANCE_TOOL.equals(toolName) && accountDbBound
+                            ? BankWorkflowBalanceTool.dbBacked(fixture == null ? null : fixture.account())
+                            : BankWorkflowTools.resolve(toolName, sharedRecommendations),
+                    BankWorkflowPlans::require, fixture, SharedProductKnowledgeClient.configured(sharedRagUrl, sharedRagToken, modelTracer), productModel);
             createdPipeline = WorkflowBankPipeline.openManaged(baseUrl, token,
                     WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER, createdTracer, data,
                     this.ownerRegistered, !this.localDemoBusinessEnabled);
@@ -257,17 +265,24 @@ public class WorkflowBankChatController {
 
     static WorkflowInputBoundary openInput(boolean enabled, InputTurnBoundaryFactory factory, String session, String message,
             io.opentelemetry.context.Context observation, io.opentelemetry.api.trace.Span root) {
-        return openInput(enabled, false, factory, session, message, observation, root);
+        return openInput(enabled, false, false, factory, session, message, observation, root);
     }
 
     static WorkflowInputBoundary openInput(boolean inputExecutionEnabled, boolean businessResultCaptureEnabled,
             InputTurnBoundaryFactory factory, String session, String message,
             io.opentelemetry.context.Context observation, io.opentelemetry.api.trace.Span root) {
+        return openInput(inputExecutionEnabled, businessResultCaptureEnabled, false, factory,
+                session, message, observation, root);
+    }
+
+    static WorkflowInputBoundary openInput(boolean inputExecutionEnabled, boolean businessResultCaptureEnabled,
+            boolean recommendationResultEnabled, InputTurnBoundaryFactory factory, String session, String message,
+            io.opentelemetry.context.Context observation, io.opentelemetry.api.trace.Span root) {
         return inputExecutionEnabled
                 ? WorkflowInputBoundary.openOwned(factory, WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER,
-                        session, message, observation, root, businessResultCaptureEnabled)
+                        session, message, observation, root, businessResultCaptureEnabled, recommendationResultEnabled)
                 : WorkflowInputBoundary.open(factory, WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER,
-                        session, message, observation, root, businessResultCaptureEnabled);
+                        session, message, observation, root, businessResultCaptureEnabled, recommendationResultEnabled);
     }
 
     private static String configuredAccountDb() {
@@ -460,6 +475,7 @@ public class WorkflowBankChatController {
                 var observation = root == null ? io.opentelemetry.context.Context.root()
                         : OwnedSpanContexts.with(io.opentelemetry.context.Context.root(), root);
                 input = openInput(inputExecutionObservationEnabled, businessResultCaptureEnabled,
+                        recommendationBusinessResultEnabled,
                         inputFactoryForRequest(), sid, message, observation, root);
                 if (graphTracer != null) graphTracer.bindInputExecution(root, input.request());
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
@@ -471,6 +487,7 @@ public class WorkflowBankChatController {
                 try (AutoCloseable ignored = TrustedExecution.bindP05Request(requestContext)) {
                     result = executeRequest(message, input.request(), productCodes);
                 }
+                if (root != null) root.setAttribute("intent", result.intent());
                 providerAttempts = p05ProviderAttempts(requestContext);
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
                         traceId, selectedProviderAttempt(providerAttempts), traceSampled);
@@ -493,6 +510,7 @@ public class WorkflowBankChatController {
                                     // 需要用户选择/复述时发 INTERRUPTED + question，前端据此渲染选项卡或确认卡。
                                     Map<String, Object> ask = event("INTERRUPTED", result.intent(),
                                             result.question(), result.question(), null);
+                                    if (!result.cards().isEmpty()) ask.put("cards", result.cards());
                                     emit(emitter, wire.attach(ask, eventSeq.incrementAndGet()));
                                     emitter.send(SseEmitter.event().data("[DONE]"));
                                     emitter.complete();
@@ -540,6 +558,7 @@ public class WorkflowBankChatController {
                 }
             } catch (Exception failure) {
                 if (input != null) {
+                    if (turnLog != null) turnLog.failed(root, input.request(), requestId);
                     var requestContext = new TrustedExecution.P05RequestContext(sid,
                             input.request().inputTurnId(), requestId, traceId);
                     providerAttempts = p05ProviderAttempts(requestContext);
@@ -547,11 +566,13 @@ public class WorkflowBankChatController {
                             traceId, selectedProviderAttempt(providerAttempts), traceSampled);
                 }
                 P05WireIdentity wire = identity;
-                String code = failure instanceof WorkflowAgentHost.Failure || failure instanceof AccountQueryFailure
+                String code = failure instanceof AccountQueryL2Observation.Failure accountFailure ? accountFailure.code()
+                        : failure instanceof WorkflowAgentHost.Failure || failure instanceof AccountQueryFailure
                         ? failure.getMessage() : "UPSTREAM_ERROR";
                 LOG.error("workflow.chat.failed code={} type={}", code, failure.getClass().getName(), failure);
                 Map<String, Object> failureEvent = event("ERROR", null, null, null, code);
-                failureEvent.put("errorMessage", failure instanceof AccountQueryFailure accountFailure ? accountFailure.guidance
+                failureEvent.put("errorMessage", failure instanceof AccountQueryL2Observation.Failure l2Failure ? l2Failure.guidance()
+                        : failure instanceof AccountQueryFailure accountFailure ? accountFailure.guidance
                         : "OUT_OF_SCOPE".equals(code)
                         ? "该能力不在 Workflow 演示范围内（仅支持余额查询、理财推荐、产品解读与模拟转账）" : "工作流执行失败，请稍后重试");
                 P05RootDelivery.Result delivery = null;
@@ -624,6 +645,27 @@ public class WorkflowBankChatController {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private WorkflowReadOnlyContext readOnlyContext;
+
+    private BankLayeredIntentRouter layeredRouter;
+    private TransferL2Service transferL2;
+    private WealthFilterL2Service wealthFilterL2;
+    private Map<String, String> layeredIntentDescriptions = Map.of();
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.opentelemetry.sdk.logs.SdkLoggerProvider layeredLogProvider;
+    private final Map<String, BankLayeredIntentRouter.Context> layeredContexts = new java.util.concurrent.ConcurrentHashMap<>();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureLayeredRouting(org.springframework.core.env.Environment environment) {
+        if (!executionMode.equals("agent") || !environment.getProperty("workflow.bank.layered-routing.enabled", Boolean.class, true)) return;
+        var configuration = BankRoutingConfiguration.from(environment);
+        layeredIntentDescriptions = configuration.intentDescriptions;
+        var tracer = graphTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow") : graphTracer.modelTracer();
+        layeredRouter = new BankLayeredIntentRouter(WorkflowModelFactory.configured(modelApiBase, modelApiKey, modelName,
+                model -> genAiOwner == null ? model : genAiOwner.observe(model)), tracer, configuration.keywords,
+                configuration.intents, configuration.intentDescriptions);
+        transferL2 = new TransferL2Service(agentHost, pipeline, compiler);
+        wealthFilterL2 = new WealthFilterL2Service(agentHost, pipeline, compiler);
+    }
 
     private final String modelApiBase;
     private final String modelApiKey;
@@ -735,6 +777,107 @@ public class WorkflowBankChatController {
             "ACC_[A-Z0-9_-]+|(?:尾号|卡号|账户号|账号)\\s*[:：]?\\s*[0-9A-Z*]", Pattern.CASE_INSENSITIVE);
 
     private Execution executeRequest(String message, WorkflowRequestContext request, List<String> productCodes)
+            throws Exception {
+        if (layeredRouter == null || P10FixtureCatalog.matches(message)) return executeLegacyRequest(message, request, productCodes);
+        try (var routingObservation = request.observationContext().makeCurrent()) {
+        String sid = request.sessionId();
+        var context = layeredContexts.getOrDefault(sid, new BankLayeredIntentRouter.Context(null, null, null, List.of()));
+        var decision = layeredRouter.route(message, context);
+        Execution result;
+        String rewritten = decision.intent().rewrittenInput();
+        if (decision.intent().ambiguous()) {
+            String choices = decision.intent().candidates().stream().map(name -> layeredIntentDescriptions.getOrDefault(name, name))
+                    .map(description -> description.split("；", 2)[0].replaceFirst("^\\[[^]]*]\\s*", ""))
+                    .collect(java.util.stream.Collectors.joining("、"));
+            String question = "您希望办理哪类业务？请选择：" + choices + "。";
+            result = new Execution("ROUTING_CLARIFICATION", question, "routing_clarification", List.of(), question);
+        } else if (!decision.intent().belongsToDomain() || "UNKNOWN".equals(decision.intent().name())) {
+            result = new Execution("UNSUPPORTED", "当前演示暂不支持这类问题。您可以查询账户余额、筛选理财产品、解读具体产品或办理模拟转账。",
+                    "unsupported", List.of(), null);
+        } else if ("WEALTH_INTERPRET".equals(decision.intent().name()) && decision.contextDecision() == BankLayeredIntentRouter.ContextDecision.CANCEL) {
+            result = new Execution("WEALTH_INTERPRET", "已取消本次产品解读。", "shared_product_knowledge", List.of(), null);
+        } else if ("WEALTH_INTERPRET".equals(decision.intent().name())) {
+            var run = executeProductL2(rewritten, request);
+            if (run.output() == null || run.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
+                throw new WorkflowAgentHost.Failure("PRODUCT_WORKFLOW_NOT_COMPLETED");
+            }
+            result = new Execution("WEALTH_INTERPRET", render(run), "shared_product_knowledge", cardsFor(run),
+                    ProductInterpretationL2Workflow.question(run.output().getResult()), java.util.Optional.empty(), knowledgeFrom(List.of(run)));
+        } else if ("BILL_ACCOUNT_QUERY".equals(decision.intent().name())) {
+            var tracer = graphTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow") : graphTracer.modelTracer();
+            var run = AccountQueryL2Observation.handle(pipeline, request,
+                    isEnglishWealthMessage(message) ? "en" : "zh-CN", tracer,
+                    layeredLogProvider == null ? null : layeredLogProvider.get("bank-workflow.account"));
+            result = new Execution("BILL_ACCOUNT_QUERY", render(run), "query_balance", cardsFor(run), null);
+        } else if ("TRANSFER".equals(decision.intent().name())
+                || "WEALTH_FILTER".equals(decision.intent().name()) || "WEALTH_RECOMMEND".equals(decision.intent().name())) {
+            result = executeIndependentL2(message, rewritten, decision, request);
+        } else if (java.util.Set.of("WEALTH_PURCHASE", "WEALTH_PORTFOLIO_COMPARE", "CHAT", "ORCHESTRATION")
+                .contains(decision.intent().name())) {
+            result = executeLegacyRequest(rewritten, request, productCodes);
+        } else {
+            // A classified but unsupported L2 must not be disguised by a different ReAct tool.
+            throw new WorkflowAgentHost.Failure("L2_NOT_IMPLEMENTED");
+        }
+        var history = new java.util.ArrayList<>(context.history());
+        history.add(message.substring(0, Math.min(2000, message.length())));
+        history.add(result.summary().substring(0, Math.min(2000, result.summary().length())));
+        if (history.size() > 20) history = new java.util.ArrayList<>(history.subList(history.size() - 20, history.size()));
+        layeredContexts.put(sid, new BankLayeredIntentRouter.Context(result.question() == null || decision.intent().ambiguous()
+                ? null : decision.intent().name(),
+                decision.domain(), result.question(), history));
+        return result;
+        }
+    }
+
+    private Execution executeIndependentL2(String original, String rewritten, BankLayeredIntentRouter.Decision decision,
+            WorkflowRequestContext request) throws Exception {
+        String intent = decision.intent().name();
+        var tracer = graphTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow") : graphTracer.modelTracer();
+        var span = tracer.spanBuilder("L2-" + intent).setAttribute("agent.layer", "L2")
+                .setAttribute("agent.name", intent).setAttribute("intent", intent).startSpan();
+        try (var ignored = span.makeCurrent()) {
+            var observedRequest = WorkflowAgentHost.requestAtActiveObservation(request);
+            boolean cancel = decision.contextDecision() == BankLayeredIntentRouter.ContextDecision.CANCEL;
+            if ("TRANSFER".equals(intent)) {
+                // Confirmation comes only from the original user input, never an LLM rewrite.
+                var action = cancel ? TransferL2Service.Decision.CANCEL
+                        : TransferL2Service.isConfirmedAmountSubmission(original) ? TransferL2Service.Decision.CONFIRM_INPUT
+                        : isTransferConfirmation(original) ? TransferL2Service.Decision.CONFIRM : TransferL2Service.Decision.INPUT;
+                var reply = transferL2.handle(action == TransferL2Service.Decision.CONFIRM_INPUT
+                        ? original : rewritten, action, observedRequest);
+                span.setAttribute("business.outcome", reply.status().name());
+                if (reply.status() == TransferL2Service.Status.OUTCOME_UNKNOWN)
+                    throw new WorkflowAgentHost.Failure("TRANSFER_OUTCOME_UNKNOWN");
+                boolean waiting = java.util.Set.of(TransferL2Service.Status.ASK_RECIPIENT,
+                        TransferL2Service.Status.ASK_AMOUNT, TransferL2Service.Status.ASK_CONFIRM).contains(reply.status());
+                return new Execution(intent, reply.text(), "mock_transfer", reply.cards(), waiting ? reply.text() : null);
+            }
+            var reply = wealthFilterL2.handle(rewritten, cancel ? WealthFilterL2Service.Decision.CANCEL
+                    : WealthFilterL2Service.Decision.INPUT, observedRequest);
+            span.setAttribute("business.outcome", reply.status().name());
+            return new Execution(intent, reply.text(), "recommend_wealth", reply.cards(),
+                    reply.status() == WealthFilterL2Service.Status.ASK_CLARIFY ? reply.text() : null);
+        } catch (Exception failure) {
+            span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "L2_EXECUTION_FAILED");
+            throw failure;
+        } finally { span.end(); }
+    }
+
+    private WorkflowBankHandler.Result executeProductL2(String input, WorkflowRequestContext request) throws Exception {
+        var tracer = graphTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow") : graphTracer.modelTracer();
+        var span = tracer.spanBuilder("L2-WEALTH_INTERPRET").setAttribute("agent.layer", "L2")
+                .setAttribute("agent.name", "WEALTH_INTERPRET").setAttribute("intent", "WEALTH_INTERPRET").startSpan();
+        try (var scope = span.makeCurrent()) {
+            return pipeline.handle(compiler, ProductInterpretationL2Workflow.plan(),
+                    businessInput(BankWorkflowPlans.PRODUCT, input), WorkflowAgentHost.requestAtActiveObservation(request));
+        } catch (Exception error) {
+            span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "PRODUCT_WORKFLOW_FAILED");
+            throw error;
+        } finally { span.end(); }
+    }
+
+    private Execution executeLegacyRequest(String message, WorkflowRequestContext request, List<String> productCodes)
             throws Exception {
         if (readOnlyContext != null && WorkflowReadOnlyContext.asksForFirstRecommendation(message)) {
             return explainFirstRecommendation(message, request);

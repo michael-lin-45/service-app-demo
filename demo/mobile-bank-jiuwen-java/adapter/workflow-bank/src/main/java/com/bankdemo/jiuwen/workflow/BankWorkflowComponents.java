@@ -13,6 +13,7 @@ final class BankWorkflowComponents extends WorkflowComponent {
     private final String action;
     private final P10FixtureSeam fixture;
     private final SharedProductKnowledgeClient sharedKnowledge;
+    private final ProductInterpretationModel productInterpretation;
 
     BankWorkflowComponents(String action) {
         this(action, null);
@@ -23,12 +24,18 @@ final class BankWorkflowComponents extends WorkflowComponent {
     }
 
     BankWorkflowComponents(String action, P10FixtureSeam fixture, SharedProductKnowledgeClient sharedKnowledge) {
+        this(action, fixture, sharedKnowledge, null);
+    }
+
+    BankWorkflowComponents(String action, P10FixtureSeam fixture, SharedProductKnowledgeClient sharedKnowledge,
+                           ProductInterpretationModel productInterpretation) {
         this.fixture = fixture;
         this.sharedKnowledge = sharedKnowledge;
+        this.productInterpretation = productInterpretation;
         if (!Set.of("validate_account", "identity", "unsupported_account", "validate_risk", "unsupported_risk",
                 "normalize_products", "filter_risk", "format_products",
-                "validate_product", "unsupported_product", "select_product", "format_product",
-                "format_balance", "validate_transfer", "unsupported_transfer", "format_transfer",
+                "validate_product", "unsupported_product", "select_product", "interpret_product", "format_product", "extract_product_params", "ask_product_name",
+                "format_balance", AccountQueryL2Workflow.FORMAT_ACTION, "validate_transfer", "unsupported_transfer", "format_transfer",
                 "classify_purchase", "ask_account_question", "purchase_confirm_question",
                 "validate_purchase", "unsupported_purchase", "format_purchase", "format_compare").contains(action)) {
             throw new IllegalArgumentException("WORKFLOW_ACTION_UNKNOWN");
@@ -78,6 +85,12 @@ final class BankWorkflowComponents extends WorkflowComponent {
             case "format_products" -> {
                 yield formatProducts(values.get("filtered"));
             }
+            case "extract_product_params" -> {
+                if (productInterpretation == null) throw new IllegalStateException("PRODUCT_MODEL_NOT_CONFIGURED");
+                yield productInterpretation.parameters(text(values.get("query"), ""), text(values.get("product"), ""));
+            }
+            case "ask_product_name" -> Map.of("errCode", 0, "data", Map.of("status", "AWAITING_USER",
+                    "message", "请提供需要解读的产品名称或产品代码。", "question", "请提供需要解读的产品名称或产品代码。"));
             case "validate_product" -> {
                 String product = text(values.get("product"), "");
                 yield Map.of("product", product, "classification", product.isBlank() ? "UNSUPPORTED" : "SUPPORTED");
@@ -106,6 +119,17 @@ final class BankWorkflowComponents extends WorkflowComponent {
                 yield Map.of("classification", "READY", "sharedResult",
                         sharedProductResult(knowledge, product.name(), product.code()));
             }
+            case "interpret_product" -> {
+                Object selected = values.get("selected");
+                if (!(selected instanceof Map<?, ?> row) || !(row.get("sharedResult") instanceof Map<?, ?> source)) {
+                    throw new IllegalStateException("PRODUCT_PROJECTION_MISSING");
+                }
+                if (productInterpretation == null) throw new IllegalStateException("PRODUCT_MODEL_NOT_CONFIGURED");
+                var verified = new java.util.LinkedHashMap<String,Object>();
+                source.forEach((key,value) -> { if(key instanceof String name) verified.put(name,value); });
+                yield java.util.Map.of("classification", "READY", "sharedResult",
+                        productInterpretation.explain(verified, text(values.get("query"), "")));
+            }
             case "format_product" -> {
                 Object selected = values.get("selected");
                 if (selected instanceof Map<?, ?> result && result.get("sharedResult") instanceof Map<?, ?> shared) {
@@ -117,6 +141,7 @@ final class BankWorkflowComponents extends WorkflowComponent {
                 yield productSourceWaiting(product);
             }
             case "format_balance" -> formatBalance(values.get("result"));
+            case AccountQueryL2Workflow.FORMAT_ACTION -> AccountQueryL2Workflow.format(values.get("result"), values.get("locale"));
             case "validate_transfer" -> {
                 String recipient = text(values.get("recipient"), "");
                 String rawAmount = text(values.get("amount"), "");
@@ -222,6 +247,10 @@ final class BankWorkflowComponents extends WorkflowComponent {
         data.put("status", knowledge.hasEvidence() ? "COMPLETED" : "NO_DATA");
         data.put("product", expectedProductName); data.put("sourceTool", "shared_product_knowledge");
         data.put("ragEvidence", safeKnowledge);
+        if (knowledge.hasEvidence() && knowledge.references().size() == 1) {
+            data.put("catalogFields", ProductInterpretationPresentation.fields(knowledge.evidenceText(),
+                    knowledge.references().get(0).productCode()));
+        }
         data.put("message", message);
         return Map.of("errCode", 0, "data", data);
     }

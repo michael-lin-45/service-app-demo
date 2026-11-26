@@ -24,9 +24,8 @@ final class WorkflowModelFactory {
         Objects.requireNonNull(observation, "observation");
         try {
             ModelRequestConfig.ModelRequestConfigBuilder request = ModelRequestConfig.builder().modelName(modelName);
-            if (enableThinking) {
-                request.extraFields(Map.of("enable_thinking", true));
-            }
+            // Spring sends an explicit boolean, including false; omission delegates to provider defaults.
+            request.extraFields(Map.of("enable_thinking", enableThinking));
             Model model = new Model(ModelClientConfig.builder().clientProvider("openai").apiBase(apiBase)
                     .apiKey(apiKey).timeout(30.0).build(), request.build());
             return () -> Objects.requireNonNull(observation.apply(model), "observed model");

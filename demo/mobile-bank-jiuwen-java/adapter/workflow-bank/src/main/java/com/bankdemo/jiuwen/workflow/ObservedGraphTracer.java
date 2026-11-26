@@ -26,6 +26,19 @@ public final class ObservedGraphTracer implements AutoCloseable {
 
     private final SdkTracerProvider provider;
     private final Tracer tracer;
+
+    Span startUnderstandingModel(String operation, WorkflowRequestContext request) {
+        return tracer.spanBuilder("bank." + operation + ".understanding.model")
+                .setSpanKind(io.opentelemetry.api.trace.SpanKind.CLIENT)
+                .setAttribute("session.id", request.sessionId())
+                .setAttribute("input.turn.id", request.inputTurnId())
+                .setAttribute("system.key", request.systemKey())
+                .setAttribute("producer", request.producer())
+                .setAttribute("gen_ai.operation.name", "chat")
+                .setAttribute("gen_ai.system", "openjiuwen")
+                .setAttribute("bank.observation.source", "bank-owned-model-invocation")
+                .startSpan();
+    }
     private WorkflowAgentTelemetry agentTelemetry;
     // Exact original SDK handles only; Context aliases never enter this registry.
     private final Map<Span, String> inputRoots = new java.util.IdentityHashMap<>();
@@ -38,6 +51,8 @@ public final class ObservedGraphTracer implements AutoCloseable {
     static ObservedGraphTracer forProvider(SdkTracerProvider provider) {
         return new ObservedGraphTracer(provider, provider.get("bank-workflow"));
     }
+
+    Tracer modelTracer() { return tracer; }
 
     Span inputSpan(String sessionId) {
         Span root = tracer.spanBuilder("workflow.input").setParent(Context.root())
@@ -82,7 +97,10 @@ public final class ObservedGraphTracer implements AutoCloseable {
     }
 
     synchronized WorkflowAgentTelemetry agentTelemetry() {
-        if (agentTelemetry == null) agentTelemetry = new WorkflowAgentTelemetry(tracer);
+        if (agentTelemetry == null) {
+            Tracer agentTracer = WorkflowAgentTelemetry.PERSIST_RAW ? provider.get("bank-workflow", "1.0.0") : tracer;
+            agentTelemetry = new WorkflowAgentTelemetry(agentTracer);
+        }
         return agentTelemetry;
     }
 
@@ -111,6 +129,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
                 }
                 var builder = tracer.spanBuilder("graph.run").setParent(parent)
                         .setAttribute("ai.span.kind", "GRAPH_RUN")
+                        .setAttribute("agent.layer", "L2")
                         .setAttribute("graph.id", definition.plan().graphId())
                         .setAttribute("graph.run.id", scope.runId())
                         .setAttribute("graph.definition", new String(WorkflowDefinitionExporter.canonicalBytes(definition.plan()), java.nio.charset.StandardCharsets.UTF_8))
@@ -127,6 +146,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
         }
         public Observation start(WorkflowRunScope scope, String nodeId, String executionId) {
             var builder = tracer.spanBuilder("graph.node." + nodeId).setParent(OwnedSpanContexts.with(request.observationContext(), run(scope)))
+                    .setAttribute("agent.layer", "L2")
                     .setAttribute("ai.span.kind", "GRAPH_NODE").setAttribute("graph.id", definitions.get(scope.runId()).plan().graphId())
                     .setAttribute("graph.run.id", scope.runId()).setAttribute("graph.node.id", nodeId)
                     .setAttribute("graph.node.execution.id", executionId).setAttribute("session.id", scope.sessionId())
@@ -137,6 +157,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
             nodeExecutions.put(scope.runId() + ":" + nodeId, executionId);
             var current = OwnedSpanContexts.alias(span).makeCurrent();
             return new Observation() {
+                public Span writableSpan() { return span; }
                 public void finish(boolean success) { span.setStatus(success ? StatusCode.OK : StatusCode.ERROR); }
                 public void close() { current.close(); span.end(); }
             };

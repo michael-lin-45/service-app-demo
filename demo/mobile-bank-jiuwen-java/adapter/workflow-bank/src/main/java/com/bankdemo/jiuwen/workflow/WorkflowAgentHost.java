@@ -31,6 +31,103 @@ final class WorkflowAgentHost {
     private final WorkflowAgentMetrics metrics;
 
     WorkflowToolBodyLedger toolBodyLedger() { return toolBodies; }
+    WorkflowPlanCompiler observeL2Tools(WorkflowPlanCompiler original) {
+        return metrics == null ? original : original.withObservedTools(metrics.workflowTools());
+    }
+
+    private static final WorkflowPlan UNDERSTAND_PLAN = WorkflowPlan.builder()
+            .graphId("bank.request.understand.v1")
+            .node(WorkflowPlan.node("start", WorkflowPlan.Kind.START)
+                    .withInputs(Map.of("message", "${message}", "stage", "${stage}")))
+            .node(WorkflowPlan.toolNode("understand", "understand_bank_request")
+                    .withInputs(Map.of("message", "${start.message}", "stage", "${start.stage}")))
+            .node(WorkflowPlan.endNode("end", Map.of("result", "${understand}")))
+            .edge("start", "understand").edge("understand", "end").build();
+
+    private static final WorkflowPlan WEALTH_UNDERSTAND_PLAN = WorkflowPlan.builder()
+            .graphId("bank.wealth.filter.understand.v1")
+            .node(WorkflowPlan.node("start", WorkflowPlan.Kind.START).withInputs(Map.of("message", "${message}")))
+            .node(WorkflowPlan.toolNode("understand", "understand_wealth_filter").withInputs(Map.of("message", "${start.message}")))
+            .node(WorkflowPlan.endNode("end", Map.of("result", "${understand}")))
+            .edge("start", "understand").edge("understand", "end").build();
+
+    WealthModelUnderstanding.Result understandWealth(String message, WorkflowRequestContext request) throws Exception {
+        var understanding = new WealthModelUnderstanding(models, tracer, request);
+        var metricRequest = com.bankdemo.jiuwen.result.meter.TrustedExecution.currentP05Request();
+        var card = ToolCard.builder().id("understand_wealth_filter").name("understand_wealth_filter")
+                .description("Extract wealth-filter preferences with the real model")
+                .inputParams(Map.of("type", "object", "properties", Map.of("message", Map.of("type", "string")),
+                        "required", List.of("message"))).build();
+        var tool = new LocalFunction(card, args -> {
+            try {
+                WealthModelUnderstanding.Result result;
+                try (var metricBinding = metricRequest == null ? null : com.bankdemo.jiuwen.result.meter.TrustedExecution.bindP05Request(metricRequest)) {
+                    result = understanding.understand(String.valueOf(args.get("message")));
+                }
+                return Map.of("risk", result.risk() == null ? "" : result.risk(),
+                        "productType", result.productType() == null ? "" : result.productType(),
+                        "focusArea", result.focusArea() == null ? "" : result.focusArea(),
+                        "question", result.question() == null ? "" : result.question());
+            } catch (Exception failure) { throw new Failure("WEALTH_UNDERSTANDING_FAILED"); }
+        });
+        var run = pipeline.handle(new WorkflowPlanCompiler(name -> tool), WEALTH_UNDERSTAND_PLAN,
+                Map.of("message", message), request);
+        if (run.output() == null || run.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED)
+            throw new Failure("WEALTH_UNDERSTANDING_FAILED");
+        if (!(run.output().getResult() instanceof Map<?,?> output) || !(output.get("result") instanceof Map<?,?> result))
+            throw new Failure("WEALTH_UNDERSTANDING_RESULT_INVALID");
+        if (result.get("data") instanceof Map<?,?> envelope) result = envelope;
+        return new WealthModelUnderstanding.Result(emptyToNull(result.get("risk")), emptyToNull(result.get("productType")),
+                emptyToNull(result.get("focusArea")), emptyToNull(result.get("question")));
+    }
+
+    private static String emptyToNull(Object value) {
+        if (!(value instanceof String text)) throw new Failure("UNDERSTANDING_RESULT_INVALID");
+        return text.isBlank() ? null : text;
+    }
+
+    TransferModelUnderstanding.Result understandTransfer(String message, String stage,
+            WorkflowRequestContext request) throws Exception {
+        var understanding = new TransferModelUnderstanding(models, tracer, request);
+        var metricRequest = com.bankdemo.jiuwen.result.meter.TrustedExecution.currentP05Request();
+        var card = ToolCard.builder().id("understand_bank_request").name("understand_bank_request")
+                .description("Use a real model to understand bank intent and transfer parameters")
+                .inputParams(Map.of("type", "object", "properties", Map.of(
+                        "message", Map.of("type", "string"), "stage", Map.of("type", "string")),
+                        "required", List.of("message", "stage"))).build();
+        var tool = new LocalFunction(card, args -> {
+            try {
+                TransferModelUnderstanding.Result result;
+                try (var metricBinding = metricRequest == null ? null : com.bankdemo.jiuwen.result.meter.TrustedExecution.bindP05Request(metricRequest)) {
+                    result = understanding.understand(String.valueOf(args.get("message")), String.valueOf(args.get("stage")));
+                }
+                Map<String,Object> out = new LinkedHashMap<>();
+                out.put("intent", result.intent());
+                out.put("recipient", result.recipient() == null ? "" : result.recipient());
+                out.put("amount", result.amount() == null ? "" : result.amount());
+                out.put("amountPresent", result.amountPresent());
+                out.put("question", result.question() == null ? "" : result.question());
+                return out;
+            } catch (Exception failure) { throw new Failure("TRANSFER_UNDERSTANDING_FAILED"); }
+        });
+        var graph = new WorkflowPlanCompiler(name -> tool);
+        var run = pipeline.handle(graph, UNDERSTAND_PLAN,
+                Map.of("message", message, "stage", stage == null ? "NONE" : stage), request);
+        if (run.output() == null || run.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED)
+            throw new Failure("TRANSFER_UNDERSTANDING_FAILED");
+        Object value = run.output().getResult();
+        if (!(value instanceof Map<?,?> output) || !(output.get("result") instanceof Map<?,?> result))
+            throw new Failure("TRANSFER_UNDERSTANDING_RESULT_INVALID");
+        if (result.get("data") instanceof Map<?,?> envelope) result = envelope;
+        String intent = String.valueOf(result.get("intent"));
+        if (!Set.of("TRANSFER", "OTHER").contains(intent)) throw new Failure("TRANSFER_UNDERSTANDING_RESULT_INVALID");
+        String recipient = String.valueOf(result.get("recipient"));
+        String amount = String.valueOf(result.get("amount"));
+        String question = String.valueOf(result.get("question"));
+        return new TransferModelUnderstanding.Result(intent, recipient.isBlank() ? null : recipient,
+                amount.isBlank() ? null : amount, Boolean.TRUE.equals(result.get("amountPresent")),
+                question.isBlank() ? null : question);
+    }
 
     record Result(String summary, List<WorkflowBankHandler.Result> runs) {
         Result { runs = List.copyOf(runs); }

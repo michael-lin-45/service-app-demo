@@ -116,7 +116,7 @@ public final class WorkflowBankPipeline implements AutoCloseable {
         try {
             var compiled = compiler.compileObserved(plan, scope, registry, evidence, claims,
                     sessionFactory.apply(request.sessionId()), runs, trace == null ? WorkflowExecutionObserver.NONE : trace,
-                    request.transferResultCapture());
+                    request.businessResultCapture());
             WorkflowOutput output = compiled.execute(businessInput, compiled.planHash());
             success = output.getState() == com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED;
             return new WorkflowBankHandler.Result(plan.graphId(), compiled.planHash(), runId, output);

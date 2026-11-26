@@ -30,7 +30,10 @@ class WorkflowAgentTelemetryTest {
         when(model.invoke(org.mockito.ArgumentMatchers.<java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage>>any(), any()))
                 .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(AssistantMessage.builder().content("").toolCalls(List.of(
                         ToolCall.builder().id("balance").name("run_balance_workflow").arguments("{}").index(0).build(),
-                        ToolCall.builder().id("wealth").name("run_wealth_workflow").arguments("{\"query\":\"低风险\"}").index(1).build())).build()),
+                        ToolCall.builder().id("wealth").name("run_wealth_workflow").arguments("{\"query\":\"低风险\"}").index(1).build()))
+                        .reasoningContent("private-raw-marker")
+                        .usageMetadata(UsageMetadata.builder().inputTokens(687).outputTokens(37).totalTokens(724).modelName("probe").build())
+                        .finishReason("tool_calls").build()),
                         java.util.concurrent.CompletableFuture.completedFuture(AssistantMessage.builder().content("done").build()));
         try (var tracer = ObservedGraphTracer.forProvider(provider);
              var pipeline = new WorkflowBankPipeline(temp.resolve("native.db"), new GraphPublisher((path, body) -> GraphReplies.reply(path, body, 200), "bank", "owner"), WorkflowBankSessions::newSession, tracer)) {
@@ -40,6 +43,15 @@ class WorkflowAgentTelemetryTest {
             new WorkflowAgentHost(pipeline, compiler, () -> model, tracer).execute("余额和理财", request);
             root.end();
         }
+        var models = spans.stream().filter(s -> s.getName().startsWith("llm.")).toList();
+        assertThat(models).hasSize(2);
+        assertThat(attr(models.get(0), "ai.io.prompt")).contains("[SYSTEM]", "[USER]", "余额和理财").doesNotStartWith("sha256:");
+        assertThat(attr(models.get(0), "ai.io.response")).contains("[TOOL] run_balance_workflow", "[TOOL] run_wealth_workflow");
+        assertThat(attr(models.get(0), "gen_ai.completion")).contains("run_balance_workflow").doesNotContain("private-raw-marker");
+        assertThat(models.get(0).getAttributes().get(io.opentelemetry.api.common.AttributeKey.longKey("gen_ai.usage.completion_tokens"))).isEqualTo(37L);
+        assertThat(attr(models.get(0), "gen_ai.response.finish_reason")).isEqualTo("tool_calls");
+        assertThat(attr(models.get(0), "gen_ai.response.model")).isEqualTo("probe");
+        assertThat(attr(models.get(1), "ai.io.response")).contains("[ASSISTANT] done");
         verify(model, times(2)).invoke(org.mockito.ArgumentMatchers.<java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage>>any(), any());
         assertThat(spans.stream().filter(span -> "chat".equals(attr(span,"gen_ai.operation.name")))).hasSize(2);
         var tools = spans.stream().filter(span -> "execute_tool".equals(attr(span,"gen_ai.operation.name"))).toList();

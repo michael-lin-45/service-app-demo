@@ -50,7 +50,7 @@
         <dependency>
             <groupId>com.bankdemo.jiuwen</groupId>
             <artifactId>business-result</artifactId>
-            <version>0.1.2-h02-capture-3469813b-1119-01</version>
+            <version>0.1.2-h02-product-explanation-20261126-01</version>
         </dependency>
         <!-- Fixed typed-time contract built from the pinned private source artifact. -->
         <dependency>
@@ -98,13 +98,13 @@
             <groupId>io.grpc</groupId>
             <artifactId>grpc-netty-shaded</artifactId>
             <version>1.82.1</version>
-            <scope>test</scope>
+            <scope>runtime</scope>
         </dependency>
         <!-- Reuse the frozen Solution root input boundary/outbox; no duplicate settlement queue. -->
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-service-adapters-agentcore-ext</artifactId>
-            <version>0.1.3-bank-compat-1120-java06-01</version>
+            <version>0.1.3-bank-product-explanation-20261126-01</version>
         </dependency>
         <dependency>
             <groupId>io.opentelemetry</groupId>
@@ -125,7 +125,7 @@
             <groupId>io.opentelemetry</groupId>
             <artifactId>opentelemetry-exporter-sender-grpc-managed-channel</artifactId>
             <version>${opentelemetry.version}</version>
-            <scope>test</scope>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>io.opentelemetry</groupId>
@@ -138,6 +138,13 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource><directory>src/main/resources</directory></resource>
+            <resource>
+                <directory>${project.basedir}/../../../../src/main/resources</directory>
+                <includes><include>prompts/l1-intention-rules.st</include><include>prompts/l0-domain-rules.st</include></includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>

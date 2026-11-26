@@ -19,6 +19,7 @@ final class WorkflowReadonlyCards {
         return switch (plan) {
             case BankWorkflowPlans.BALANCE -> account(data);
             case BankWorkflowPlans.WEALTH -> products(data.get("recommendations"));
+            case BankWorkflowPlans.PRODUCT -> ProductInterpretationPresentation.cards(data);
             default -> List.of();
         };
     }

@@ -29,6 +29,14 @@ final class WorkflowTurnLog {
 
     /** Source identities are from the same admitted bank input, not client metadata or SDK-native labels. */
     void observed(Span root, WorkflowRequestContext request, String requestId) {
+        observe(root, request, requestId, EVENT);
+    }
+
+    void failed(Span root, WorkflowRequestContext request, String requestId) {
+        observe(root, request, requestId, "workflow.turn.failed");
+    }
+
+    private void observe(Span root, WorkflowRequestContext request, String requestId, String event) {
         if (request == null || root == null
                 || !WorkflowBankApplication.SYSTEM_KEY.equals(request.systemKey())
                 || !WorkflowBankApplication.PRODUCER.equals(request.producer())
@@ -36,15 +44,15 @@ final class WorkflowTurnLog {
                 || !OwnedSpanContexts.sameIdentity(root.getSpanContext(), Span.fromContext(request.observationContext()).getSpanContext())) {
             return;
         }
-        emit(root, request.inputTurnId(), requestId, request);
+        emit(root, request.inputTurnId(), requestId, request, event);
     }
 
     /** Compatibility path: a real trace log without a session remains a valid trace log. */
     void observed(Span root, String turnId, String requestId) {
-        emit(root, turnId, requestId, null);
+        emit(root, turnId, requestId, null, EVENT);
     }
 
-    private void emit(Span root, String turnId, String requestId, WorkflowRequestContext request) {
+    private void emit(Span root, String turnId, String requestId, WorkflowRequestContext request, String event) {
         if (root == null || !root.getSpanContext().isValid() || !root.getSpanContext().isSampled()
                 || !validId(turnId) || !validId(requestId)) {
             return;
@@ -54,7 +62,7 @@ final class WorkflowTurnLog {
             if (execution != null && !root.isRecording()) return;
             root.setAttribute("input.request.id", requestId);
             var record = logger.logRecordBuilder().setContext(OwnedSpanContexts.with(Context.root(), root)).setTimestamp(Instant.now())
-                    .setEventName(EVENT).setBody(EVENT).setSeverity(Severity.INFO)
+                    .setEventName(event).setBody(event).setSeverity(EVENT.equals(event) ? Severity.INFO : Severity.ERROR)
                     .setAttribute("turn.id", turnId).setAttribute("request.id", requestId);
             if (request != null) {
                 record.setAttribute("session.id", request.sessionId())

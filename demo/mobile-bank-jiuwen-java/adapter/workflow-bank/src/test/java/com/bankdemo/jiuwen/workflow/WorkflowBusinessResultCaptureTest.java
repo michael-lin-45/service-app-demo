@@ -10,6 +10,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -39,6 +40,107 @@ class WorkflowBusinessResultCaptureTest {
         assertThat(retry.attempt()).isEqualTo(2);
         assertThat(retry.resultReturnedAtUtc()).isEqualTo(returnedAt.plusMillis(9));
         assertThat(capture.projection().operations()).extracting("attempt").containsExactly(1, 2);
+    }
+
+    @Test
+    void capturesRealBalanceAndOnlyWhitelistedFields() {
+        var capture = WorkflowBusinessResultCapture.create("turn-balance-1");
+        var projected = capture.recordToolResult("query_balance", BankWorkflowPlans.BALANCE_TOOL, "wfexec-balance",
+                envelope(0, Map.of("status", "COMPLETED", "account", "工资卡", "balance", 0.0, "currency", "CNY")),
+                Instant.parse("2026-11-25T00:00:00Z")).orElseThrow();
+
+        assertThat(projected.receiptKind()).isEqualTo("DEMO_QUERY_RESULT");
+        assertThat(projected.receipt()).containsEntry("balance", 0.0).containsEntry("currency", "CNY")
+                .doesNotContainKey("account");
+        assertThat(capture.projection().state()).isEqualTo("AVAILABLE");
+    }
+
+    @Test
+    void recommendationProjectionUsesTheObservedToolReturnAndRequiresItsExplicitOptIn() {
+        Object recommendation = envelope(0, Map.of("status", "COMPLETED", "recommendations",
+                List.of(Map.of("product", "产品甲", "risk", "R2", "annualRate", "2.1%"),
+                        Map.of("product", "产品乙", "risk", "R3", "annualRate", "2.5%"))));
+        var direct = WorkflowBusinessResultCapture.create("turn-rec-direct", true);
+        assertThat(direct.recordToolResult("recommend_wealth_tool", BankWorkflowPlans.WEALTH_TOOL,
+                "wfexec-rec-direct", recommendation, Instant.now())).isPresent();
+
+        var disabled = WorkflowBusinessResultCapture.create("turn-rec-off");
+        var disabledPlan = compiler(BankWorkflowPlans.WEALTH_TOOL, recommendation).compileObserved(
+                wealthRecommendationPlan(), new WorkflowRunScope("run-rec-off", null, "bank", "owner",
+                        "session-rec-off", "turn-rec-off", null), new EdgeTransferRegistry(),
+                new ArrayList<>(), new ArrayList<>(), TestSessions.newSession(), new LinkedHashMap<>(),
+                WorkflowExecutionObserver.NONE, disabled);
+        assertThat(disabledPlan.execute(Map.of(), disabledPlan.planHash()).getState())
+                .isEqualTo(WorkflowExecutionState.COMPLETED);
+        assertThat(disabled.projection().operations()).isEmpty();
+        assertThat(disabled.projection().state()).isEqualTo("WAITING_SOURCE");
+
+        var enabled = WorkflowBusinessResultCapture.create("turn-rec-on", true);
+        var enabledPlan = compiler(BankWorkflowPlans.WEALTH_TOOL, recommendation).compileObserved(
+                wealthRecommendationPlan(), new WorkflowRunScope("run-rec-on", null, "bank", "owner",
+                        "session-rec-on", "turn-rec-on", null), new EdgeTransferRegistry(),
+                new ArrayList<>(), new ArrayList<>(), TestSessions.newSession(), new LinkedHashMap<>(),
+                WorkflowExecutionObserver.NONE, enabled);
+        var enabledOutput = enabledPlan.execute(Map.of(), enabledPlan.planHash());
+        assertThat(enabledOutput.getState()).isEqualTo(WorkflowExecutionState.COMPLETED);
+        assertThat(enabled.projection().operations()).hasSize(1);
+        var projected = enabled.projection().operations().get(0);
+        assertThat(projected.toolCallId()).isEqualTo("workflow:turn-rec-on:recommend_wealth_tool");
+        assertThat(projected.attempt()).isEqualTo(1);
+        assertThat(projected.resultReturnedAtUtc()).isNotNull();
+        assertThat(projected.receiptKind()).isEqualTo("DEMO_RECOMMENDATION_RESULT_V1");
+        assertThat(projected.receipt()).containsExactlyEntriesOf(Map.of("recommendation_count", 2))
+                .doesNotContainKey("recommendations");
+    }
+
+    @Test
+    void productExplanationProjectionUsesTheActualRouterEvidenceAndDeduplicatesExecutionIdentity() {
+        var capture = WorkflowBusinessResultCapture.create("turn-product-hit");
+        Instant returnedAt = Instant.parse("2026-11-26T00:01:02Z");
+        Object actualRouterOutput = productRouterOutput("稳利宝稳健版", "WLB-WJ", "doc-7", "src-v3");
+
+        var first = capture.recordProductExplanation("select_product", "wfexec-product-1",
+                actualRouterOutput, returnedAt).orElseThrow();
+        assertThat(first.toolCallId()).isEqualTo("workflow:turn-product-hit:select_product");
+        assertThat(first.attempt()).isEqualTo(1);
+        assertThat(first.resultReturnedAtUtc()).isEqualTo(returnedAt);
+        assertThat(first.receiptKind()).isEqualTo("DEMO_PRODUCT_EXPLANATION_RESULT_V1");
+        assertThat(first.receipt()).containsOnlyKeys("product_code", "document_id", "source_version")
+                .containsEntry("product_code", "WLB-WJ")
+                .containsEntry("document_id", "doc-7")
+                .containsEntry("source_version", "src-v3");
+
+        assertThat(capture.recordProductExplanation("select_product", "wfexec-product-1",
+                actualRouterOutput, returnedAt)).isEmpty();
+        var retry = capture.recordProductExplanation("select_product", "wfexec-product-2",
+                actualRouterOutput, returnedAt.plusMillis(9)).orElseThrow();
+        assertThat(retry.attempt()).isEqualTo(2);
+        assertThat(capture.projection().operations()).extracting("attempt").containsExactly(1, 2);
+    }
+
+    @Test
+    void productExplanationDoesNotCreateReceiptsForEmptyWaitingErrorOrMismatchedEvidence() {
+        var capture = WorkflowBusinessResultCapture.create("turn-product-negative");
+        Instant returnedAt = Instant.parse("2026-11-26T00:02:03Z");
+        assertThat(capture.recordProductExplanation("select_product", "wfexec-empty",
+                productRouterEnvelope(Map.of("status", "NO_DATA", "product", "稳利宝稳健版",
+                        "sourceTool", "shared_product_knowledge", "ragEvidence", evidence("EMPTY", "EMPTY", "NONE", List.of()))),
+                returnedAt)).isEmpty();
+        assertThat(capture.recordProductExplanation("select_product", "wfexec-waiting",
+                productRouterEnvelope(Map.of("status", "WAITING_SOURCE", "product", "稳利宝稳健版",
+                        "sourceTool", "shared_product_knowledge")), returnedAt)).isEmpty();
+        assertThat(capture.recordProductExplanation("select_product", "wfexec-error",
+                productRouterEnvelope(Map.of("status", "WAITING_SOURCE", "product", "稳利宝稳健版",
+                        "sourceTool", "shared_product_knowledge",
+                        "ragEvidence", evidence("ERROR", "ERROR", "UNAVAILABLE", List.of()))), returnedAt)).isEmpty();
+        assertThat(capture.recordProductExplanation("select_product", "wfexec-wrong-code",
+                productRouterOutput("稳利宝稳健版", "OTHER", "doc-7", "src-v3"), returnedAt)).isEmpty();
+        assertThat(capture.recordProductExplanation("select_product", "wfexec-unknown-product",
+                productRouterOutput("未登记产品", "WLB-WJ", "doc-7", "src-v3"), returnedAt)).isEmpty();
+        assertThat(capture.recordProductExplanation("format_product", "wfexec-wrong-node",
+                productRouterOutput("稳利宝稳健版", "WLB-WJ", "doc-7", "src-v3"), returnedAt)).isEmpty();
+        assertThat(capture.projection().state()).isEqualTo("WAITING_SOURCE");
+        assertThat(capture.projection().operations()).isEmpty();
     }
 
     @Test
@@ -136,7 +238,11 @@ class WorkflowBusinessResultCaptureTest {
     }
 
     private static WorkflowPlanCompiler compiler(Object output) {
-        ToolCard card = ToolCard.builder().name("execute_transfer").description("test transfer tool")
+        return compiler("execute_transfer", output);
+    }
+
+    private static WorkflowPlanCompiler compiler(String toolName, Object output) {
+        ToolCard card = ToolCard.builder().name(toolName).description("test bank tool")
                 .inputParams(Map.of("type", "object", "properties", Map.of())).build();
         var tool = new LocalFunction(card, ignored -> output);
         return new WorkflowPlanCompiler(name -> tool);
@@ -148,6 +254,14 @@ class WorkflowBusinessResultCaptureTest {
                 .node(WorkflowPlan.toolNode("execute_transfer", "execute_transfer"))
                 .node(WorkflowPlan.endNode("end", Map.of("result", "${execute_transfer}")))
                 .edge("start", "execute_transfer").edge("execute_transfer", "end").build();
+    }
+
+    private static WorkflowPlan wealthRecommendationPlan() {
+        return WorkflowPlan.builder().graphId("capture.wealth.test")
+                .node(WorkflowPlan.node("start", WorkflowPlan.Kind.START))
+                .node(WorkflowPlan.toolNode("recommend_wealth_tool", BankWorkflowPlans.WEALTH_TOOL))
+                .node(WorkflowPlan.endNode("end", Map.of("result", "${recommend_wealth_tool}")))
+                .edge("start", "recommend_wealth_tool").edge("recommend_wealth_tool", "end").build();
     }
 
     private static Map<String, Object> transferResult() {
@@ -164,4 +278,25 @@ class WorkflowBusinessResultCaptureTest {
     private static Map<String, Object> envelope(Object errCode, Object data) {
         return Map.of("errCode", errCode, "data", data);
     }
+
+    private static Map<String, Object> productRouterOutput(String product, String productCode,
+            String documentId, String sourceVersion) {
+        return productRouterEnvelope(Map.of("status", "COMPLETED", "product", product,
+                "sourceTool", "shared_product_knowledge",
+                "message", "raw knowledge text must not enter the receipt",
+                "ragEvidence", evidence("HIT", "HIT", "RAG_KNOWLEDGE_BASE",
+                        List.of(Map.of("documentId", documentId, "productCode", productCode,
+                                "sourceVersion", sourceVersion)))));
+    }
+
+    private static Map<String, Object> productRouterEnvelope(Map<String, Object> data) {
+        return Map.of("classification", "READY", "sharedResult", envelope(0, data));
+    }
+
+    private static Map<String, Object> evidence(String retrieval, String business, String source,
+            List<Map<String, String>> references) {
+        return Map.of("retrievalOutcome", retrieval, "businessOutcome", business,
+                "knowledgeVersion", "kb-v8", "evidenceSource", source, "references", references);
+    }
+
 }

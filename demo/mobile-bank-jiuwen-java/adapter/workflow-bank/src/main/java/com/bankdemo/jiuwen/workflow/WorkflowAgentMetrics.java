@@ -18,11 +18,19 @@ final class WorkflowAgentMetrics implements AutoCloseable {
     private final OwnedSdkNativeMeterSource source;
     private final NativeExecutionMeter meter;
     private final WorkflowNativeEvidenceExporter evidence;
+    private final WorkflowToolBodyObservation workflowTools;
     private final List<Observation> observations=new ArrayList<>();
     private long lost;
     private final java.util.concurrent.ConcurrentHashMap<String,Scope> active=new java.util.concurrent.ConcurrentHashMap<>();
     WorkflowAgentMetrics(OwnedSdkNativeMeterSource source,NativeExecutionMeter meter){this(source,meter,WorkflowNativeEvidenceExporter.disabled());}
-    WorkflowAgentMetrics(OwnedSdkNativeMeterSource source,NativeExecutionMeter meter,WorkflowNativeEvidenceExporter evidence){this.source=source;this.meter=Objects.requireNonNull(meter);this.evidence=Objects.requireNonNull(evidence);}
+    WorkflowAgentMetrics(OwnedSdkNativeMeterSource source,NativeExecutionMeter meter,WorkflowNativeEvidenceExporter evidence){
+        this.source=source;this.meter=Objects.requireNonNull(meter);this.evidence=Objects.requireNonNull(evidence);
+        this.workflowTools=new WorkflowToolBodyObservation(source==null?null:source.meter()
+                .counterBuilder(OtelNativeExecutionMeter.TOOL_COUNT_NAME).setUnit("{call}")
+                .setDescription("Real tool executions from the adapter execution boundary").build(),
+                source==null?()->false:source::recordingEnabled);
+    }
+    WorkflowToolBodyObservation workflowTools(){return workflowTools;}
     static WorkflowAgentMetrics configured(Environment env) {
         if(!"agent".equals(env.getProperty("workflow.bank.execution-mode"))
                 ||env.getProperty("bank.native-execution-meter.enabled",Boolean.class,false))

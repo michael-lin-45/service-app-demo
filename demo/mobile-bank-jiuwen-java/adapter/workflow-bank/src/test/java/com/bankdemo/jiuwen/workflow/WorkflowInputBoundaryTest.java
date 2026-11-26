@@ -3,6 +3,9 @@ package com.bankdemo.jiuwen.workflow;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.*;
 import com.openjiuwen.example.bankintent.agent.BankTools;
 import io.opentelemetry.context.Context;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.*;
 import java.util.*;
@@ -105,5 +108,86 @@ class WorkflowInputBoundaryTest {
         }
         assertThat(events.get(2).path("safe_projection").path("business_result_state").asText())
                 .isEqualTo("WAITING_SOURCE");
+    }
+
+    @Test void productRouterHitReachesTheSameThreeFieldReceiptInTheFinalOutboxJson() throws Exception {
+        List<com.fasterxml.jackson.databind.JsonNode> events = new ArrayList<>();
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        SessionEventTransport transport = (id, producer, body) -> {
+            try { events.add(mapper.readTree(body)); } catch (Exception invalid) { throw new IllegalStateException(invalid); }
+            return new SessionEventTransport.DeliveryReceipt(SessionEventTransport.Disposition.ACCEPTED, id, null);
+        };
+        String knowledge = "来自共享知识库的已引用说明。";
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/internal/bank/product-knowledge", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] response = ("{\"productName\":\"稳利宝稳健版\",\"retrievalOutcome\":\"HIT\","
+                    + "\"businessOutcome\":\"HIT\",\"knowledgeVersion\":\"kb-v8\","
+                    + "\"evidenceSource\":\"RAG_KNOWLEDGE_BASE\",\"references\":["
+                    + "{\"documentId\":\"doc-7\",\"productCode\":\"WLB-WJ\",\"sourceVersion\":\"src-v3\"}],"
+                    + "\"evidenceText\":\"" + knowledge + "\"}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            try (var body = exchange.getResponseBody()) { body.write(response); }
+        });
+        server.start();
+        try (var outbox = new SessionEventOutbox(temp.resolve("product.db"), WorkflowBankApplication.PRODUCER,
+                     transport, Clock.systemUTC(), Duration.ZERO, Duration.ZERO);
+             var pipeline = new WorkflowBankPipeline(temp.resolve("product-graph.db"),
+                     new GraphPublisher((path, body) -> GraphReplies.reply(path, body, 200),
+                             WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER),
+                     WorkflowBankSessions::newSession)) {
+            var sharedKnowledge = SharedProductKnowledgeClient.configured("http://127.0.0.1:"
+                    + server.getAddress().getPort() + "/internal/bank/product-knowledge",
+                    "test-ingest-token-000000000000");
+            var compiler = new WorkflowPlanCompiler(BankWorkflowTools::resolve,
+                    BankWorkflowPlans::require, null, sharedKnowledge);
+            Map<String, Object> inputs = Map.of("product", "稳利宝稳健版", "query", "解读该产品的风险与期限");
+            WorkflowPlan productPlan = BankWorkflowPlans.require(BankWorkflowPlans.PRODUCT);
+            var baselineWorkflow = compiler.compileObserved(productPlan,
+                    WorkflowRunScope.minimal("product-baseline"), new EdgeTransferRegistry(),
+                    new ArrayList<>(), new ArrayList<>(), WorkflowBankSessions.newSession());
+            Object baseline = baselineWorkflow.execute(inputs, baselineWorkflow.planHash()).getResult();
+
+            var input = WorkflowInputBoundary.open(
+                    WorkflowBankChatController.inputFactory(false, true, outbox),
+                    WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER,
+                    "product-hit-session", "解读稳利宝稳健版", Context.root(), null, true);
+            var result = pipeline.handle(compiler, productPlan, inputs, input.request());
+            assertThat(result.output().getState()).isEqualTo(com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED);
+            assertThat(result.output().getResult()).isEqualTo(baseline);
+            assertThat(String.valueOf(result.output().getResult())).contains("COMPLETED", knowledge, "doc-7", "src-v3");
+            var live = input.request().transferResultCapture().projection();
+            assertThat(live.state()).isEqualTo("AVAILABLE");
+            assertThat(live.operations()).hasSize(1);
+            var operation = live.operations().get(0);
+            assertThat(operation.toolCallId()).isEqualTo("workflow:" + input.request().inputTurnId() + ":select_product");
+            assertThat(operation.receiptKind()).isEqualTo("DEMO_PRODUCT_EXPLANATION_RESULT_V1");
+            assertThat(operation.receipt()).containsOnlyKeys("product_code", "document_id", "source_version")
+                    .containsEntry("product_code", "WLB-WJ")
+                    .containsEntry("document_id", "doc-7")
+                    .containsEntry("source_version", "src-v3");
+
+            input.settleDurably(WorkflowInputBoundary.completed("product-hit-session", "产品解读已完成"));
+            assertThat(outbox.retryPending(true, 10)).isEqualTo(1);
+        } finally {
+            server.stop(0);
+        }
+
+        assertThat(events).hasSize(1);
+        var safe = events.get(0).path("safe_projection");
+        assertThat(safe.path("business_result_state").asText()).isEqualTo("AVAILABLE");
+        var operations = safe.path("business_result").path("operations");
+        assertThat(operations).hasSize(1);
+        var row = operations.get(0);
+        assertThat(row.path("tool_call_id").asText())
+                .isEqualTo("workflow:" + events.get(0).path("turn_id").asText() + ":select_product");
+        assertThat(row.path("receipt_kind").asText()).isEqualTo("DEMO_PRODUCT_EXPLANATION_RESULT_V1");
+        var receipt = row.path("receipt");
+        assertThat(receipt.size()).isEqualTo(3);
+        assertThat(receipt.path("product_code").asText()).isEqualTo("WLB-WJ");
+        assertThat(receipt.path("document_id").asText()).isEqualTo("doc-7");
+        assertThat(receipt.path("source_version").asText()).isEqualTo("src-v3");
+        assertThat(receipt.toString()).doesNotContain("来自共享知识库", "稳利宝", "kb-v8");
     }
 }

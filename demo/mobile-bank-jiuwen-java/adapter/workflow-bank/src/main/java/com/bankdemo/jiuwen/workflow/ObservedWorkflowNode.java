@@ -43,7 +43,7 @@ public final class ObservedWorkflowNode extends WorkflowComponent<Object, Object
     private final List<EdgeTransferRegistry.Claim> claimSink;
     private final WorkflowExecutionObserver observer;
     private final WorkflowPlan.Route route;
-    private final WorkflowBusinessResultCapture transferResultCapture;
+    private final WorkflowBusinessResultCapture businessResultCapture;
     private final String toolName;
 
     public ObservedWorkflowNode(WorkflowRunScope scope, EdgeTransferRegistry registry, String nodeId,
@@ -69,7 +69,7 @@ public final class ObservedWorkflowNode extends WorkflowComponent<Object, Object
     ObservedWorkflowNode(WorkflowRunScope scope, EdgeTransferRegistry registry, String nodeId,
             WorkflowPlan.Kind kind, ComponentComposable delegate, List<String> downstreamNodeIds,
             List<NodeEvidence> evidenceSink, List<EdgeTransferRegistry.Claim> claimSink, WorkflowExecutionObserver observer,
-            WorkflowPlan.Route route, WorkflowBusinessResultCapture transferResultCapture, String toolName) {
+            WorkflowPlan.Route route, WorkflowBusinessResultCapture businessResultCapture, String toolName) {
         this.scope = Objects.requireNonNull(scope, "scope");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId");
@@ -80,7 +80,7 @@ public final class ObservedWorkflowNode extends WorkflowComponent<Object, Object
         this.claimSink = claimSink;
         this.observer = observer;
         this.route = route;
-        this.transferResultCapture = transferResultCapture;
+        this.businessResultCapture = businessResultCapture;
         this.toolName = toolName;
     }
 
@@ -97,7 +97,7 @@ public final class ObservedWorkflowNode extends WorkflowComponent<Object, Object
         claimInbound(handoffInputs, executionId);
         boolean success;
         var observation = observer.start(scope, nodeId, executionId);
-        try {
+        try (var bodyContext = WorkflowToolExecutionContext.bind(scope, nodeId, executionId, observation.writableSpan())) {
             // Concrete components execute through their compiled executable; the
             // ComponentComposable surface itself does not expose invoke().
             @SuppressWarnings("unchecked")
@@ -110,9 +110,14 @@ public final class ObservedWorkflowNode extends WorkflowComponent<Object, Object
                 // technically returned object is not a successfully executed node.
                 throw new IllegalStateException("WORKFLOW_TOOL_EXECUTION_FAILED");
             }
-            if (kind == WorkflowPlan.Kind.TOOL && transferResultCapture != null) {
+            if (businessResultCapture != null && (kind == WorkflowPlan.Kind.TOOL
+                    || kind == WorkflowPlan.Kind.ROUTER && "select_product".equals(nodeId))) {
                 try {
-                    transferResultCapture.recordToolResult(nodeId, toolName, executionId, output, resultReturnedAtUtc);
+                    if (kind == WorkflowPlan.Kind.TOOL) {
+                        businessResultCapture.recordToolResult(nodeId, toolName, executionId, output, resultReturnedAtUtc);
+                    } else {
+                        businessResultCapture.recordProductExplanation(nodeId, executionId, output, resultReturnedAtUtc);
+                    }
                 } catch (RuntimeException captureFailure) {
                     org.slf4j.LoggerFactory.getLogger(ObservedWorkflowNode.class)
                             .warn("WORKFLOW_BUSINESS_RESULT_CAPTURE_FAILED");
@@ -131,7 +136,7 @@ public final class ObservedWorkflowNode extends WorkflowComponent<Object, Object
             record(success, issued, executionId);
             observation.finish(true);
             return enriched;
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | Error failure) {
             record(false, List.of(), executionId);
             observation.finish(false);
             throw failure;

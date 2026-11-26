@@ -8,7 +8,7 @@ import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.Inp
 public record WorkflowRequestContext(String systemKey, String producer, String sessionId,
                                      String inputTurnId, Context observationContext,
                                      InputExecutionIdentity inputExecution,
-                                     WorkflowBusinessResultCapture transferResultCapture) {
+                                     WorkflowBusinessResultCapture businessResultCapture) {
     public WorkflowRequestContext(String systemKey, String producer, String sessionId,
             String inputTurnId, Context observationContext) {
         this(systemKey, producer, sessionId, inputTurnId, observationContext, null, null);
@@ -27,6 +27,11 @@ public record WorkflowRequestContext(String systemKey, String producer, String s
     }
     public WorkflowRequestContext withObservationContext(Context observationContext) {
         return new WorkflowRequestContext(systemKey, producer, sessionId, inputTurnId, observationContext,
-                inputExecution, transferResultCapture);
+                inputExecution, businessResultCapture);
+    }
+
+    /** Compatibility accessor retained for existing transfer-focused callers. */
+    public WorkflowBusinessResultCapture transferResultCapture() {
+        return businessResultCapture;
     }
 }

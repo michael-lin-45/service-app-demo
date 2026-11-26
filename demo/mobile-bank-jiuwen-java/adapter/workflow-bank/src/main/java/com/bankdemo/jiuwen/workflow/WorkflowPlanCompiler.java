@@ -63,6 +63,7 @@ public final class WorkflowPlanCompiler {
     private final ToolResolver toolResolver;
     private final P10FixtureSeam fixture;
     private final SharedProductKnowledgeClient sharedKnowledge;
+    private final ProductInterpretationModel productInterpretation;
     private final java.util.function.Function<String, WorkflowPlan> childPlanResolver;
 
     public WorkflowPlanCompiler(ToolResolver toolResolver) {
@@ -81,10 +82,23 @@ public final class WorkflowPlanCompiler {
 
     WorkflowPlanCompiler(ToolResolver toolResolver, java.util.function.Function<String, WorkflowPlan> childPlanResolver,
                          P10FixtureSeam fixture, SharedProductKnowledgeClient sharedKnowledge) {
+        this(toolResolver, childPlanResolver, fixture, sharedKnowledge, null);
+    }
+
+    WorkflowPlanCompiler(ToolResolver toolResolver, java.util.function.Function<String, WorkflowPlan> childPlanResolver,
+                         P10FixtureSeam fixture, SharedProductKnowledgeClient sharedKnowledge,
+                         ProductInterpretationModel productInterpretation) {
         this.fixture = fixture;
         this.sharedKnowledge = sharedKnowledge;
+        this.productInterpretation = productInterpretation;
         this.toolResolver = Objects.requireNonNull(toolResolver, "toolResolver");
         this.childPlanResolver = Objects.requireNonNull(childPlanResolver, "childPlanResolver");
+    }
+
+    /** Retains every compiler binding; decorates only actual supported LocalFunction bodies. */
+    WorkflowPlanCompiler withObservedTools(WorkflowToolBodyObservation observation) {
+        return new WorkflowPlanCompiler(name -> observation.wrap(toolResolver.apply(name)),
+                childPlanResolver, fixture, sharedKnowledge, productInterpretation);
     }
 
     /** @return a fresh Core Workflow compiled from the plan for this run */
@@ -123,7 +137,7 @@ public final class WorkflowPlanCompiler {
                                     : new java.util.LinkedHashMap<>(node.inputsTemplate()),
                             null);
                 }
-                case TRANSFORM, ROUTER -> workflow.addWorkflowComp(node.id(), new BankWorkflowComponents(node.action(), fixture, sharedKnowledge),
+                case TRANSFORM, ROUTER -> workflow.addWorkflowComp(node.id(), new BankWorkflowComponents(node.action(), fixture, sharedKnowledge, productInterpretation),
                         node.inputsTemplate() == null ? Map.of() : node.inputsTemplate(), null);
                 case SUB_WORKFLOW -> {
                     WorkflowPlan child = childPlanResolver.apply(node.childGraphId());
@@ -176,9 +190,9 @@ public final class WorkflowPlanCompiler {
     CompiledBankWorkflow compileObserved(WorkflowPlan plan, WorkflowRunScope scope,
             EdgeTransferRegistry registry, List<ObservedWorkflowNode.NodeEvidence> evidenceSink,
             List<EdgeTransferRegistry.Claim> claimSink, Object session, Map<String, RunDefinition> runs,
-            WorkflowExecutionObserver observer, WorkflowBusinessResultCapture transferResultCapture) {
+            WorkflowExecutionObserver observer, WorkflowBusinessResultCapture businessResultCapture) {
         Workflow workflow = compileObservedCore(plan, scope, registry, evidenceSink, claimSink, 0, runs, null,
-                observer, transferResultCapture);
+                observer, businessResultCapture);
         return new CompiledBankWorkflow(workflow, WorkflowDefinitionExporter.planHash(plan),
                 new WorkflowRunContext(scope.runId(), scope.parentRunId(), session));
     }
@@ -187,7 +201,7 @@ public final class WorkflowPlanCompiler {
             EdgeTransferRegistry registry, List<ObservedWorkflowNode.NodeEvidence> evidenceSink,
             List<EdgeTransferRegistry.Claim> claimSink, int depth, Map<String, RunDefinition> runs,
             String parentNodeId, WorkflowExecutionObserver observer,
-            WorkflowBusinessResultCapture transferResultCapture) {
+            WorkflowBusinessResultCapture businessResultCapture) {
         if (depth > 4) {
             throw new IllegalArgumentException("SUB_WORKFLOW_DEPTH_EXCEEDED");
         }
@@ -218,7 +232,7 @@ public final class WorkflowPlanCompiler {
                 workflow.setEndComp(node.id(),
                         new ObservedWorkflowNode(scope, registry, node.id(), node.kind(),
                                 new PassThroughComponent(), targets, evidenceSink, claimSink, observer, route,
-                                transferResultCapture, node.toolName()),
+                                businessResultCapture, node.toolName()),
                         template, null);
                 continue;
             }
@@ -231,7 +245,7 @@ public final class WorkflowPlanCompiler {
                             toolResolver.apply(node.toolName()),
                             "tool not registered: " + node.toolName()));
                 }
-                case TRANSFORM, ROUTER -> new BankWorkflowComponents(node.action(), fixture, sharedKnowledge);
+                case TRANSFORM, ROUTER -> new BankWorkflowComponents(node.action(), fixture, sharedKnowledge, productInterpretation);
                 case SUB_WORKFLOW -> {
                     WorkflowPlan child = childPlanResolver.apply(node.childGraphId());
                     if (child == null) {
@@ -244,7 +258,7 @@ public final class WorkflowPlanCompiler {
                             compileObservedCore(child, scope.child("wfrun-child-" + node.id()
                                     + "-" + java.util.UUID.randomUUID()),
                                     registry, evidenceSink, claimSink, depth + 1, runs, node.id(), observer,
-                                    transferResultCapture));
+                                    businessResultCapture));
                 }
                 default -> throw new IllegalArgumentException("unknown kind: " + node.kind());
             };
@@ -252,12 +266,12 @@ public final class WorkflowPlanCompiler {
                 workflow.setStartComp(node.id(),
                         new ObservedWorkflowNode(scope, registry, node.id(), node.kind(),
                                 delegate, targets, evidenceSink, claimSink, observer, route,
-                                transferResultCapture, node.toolName()), template);
+                                businessResultCapture, node.toolName()), template);
             } else {
                 workflow.addWorkflowComp(node.id(),
                         new ObservedWorkflowNode(scope, registry, node.id(), node.kind(),
                                 delegate, targets, evidenceSink, claimSink, observer, route,
-                                transferResultCapture, node.toolName()), template, null);
+                                businessResultCapture, node.toolName()), template, null);
             }
         }
         connect(workflow, plan);

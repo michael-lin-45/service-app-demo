@@ -18,8 +18,13 @@ final class SharedProductKnowledgeClient {
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private final URI endpoint;
     private final String token;
+    private final io.opentelemetry.api.trace.Tracer tracer;
 
     static SharedProductKnowledgeClient configured(String endpoint, String token) {
+        return configured(endpoint, token, io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-shared-rag"));
+    }
+
+    static SharedProductKnowledgeClient configured(String endpoint, String token, io.opentelemetry.api.trace.Tracer tracer) {
         if (endpoint.isBlank() && token.isBlank()) {
             return null;
         }
@@ -29,12 +34,13 @@ final class SharedProductKnowledgeClient {
                 || uri.getQuery() != null || uri.getFragment() != null || !token.matches("[A-Za-z0-9_-]{24,}")) {
             throw new IllegalArgumentException("Invalid shared product RAG binding");
         }
-        return new SharedProductKnowledgeClient(uri, token);
+        return new SharedProductKnowledgeClient(uri, token, tracer);
     }
 
-    private SharedProductKnowledgeClient(URI endpoint, String token) {
+    private SharedProductKnowledgeClient(URI endpoint, String token, io.opentelemetry.api.trace.Tracer tracer) {
         this.endpoint = endpoint;
         this.token = token;
+        this.tracer = java.util.Objects.requireNonNull(tracer);
     }
 
     record Reference(String documentId, String productCode, String sourceVersion) { }
@@ -107,6 +113,24 @@ final class SharedProductKnowledgeClient {
     }
 
     Knowledge lookup(String productName, String question) {
+        var span = tracer.spanBuilder("RAG:shared_product_knowledge")
+                .setSpanKind(io.opentelemetry.api.trace.SpanKind.CLIENT).setAttribute("ai.span.kind", "RAG")
+                .setAttribute("agent.layer", "L2").setAttribute("rag.retriever", "shared_product_knowledge")
+                .setAttribute("server.address", endpoint.getHost()).setAttribute("server.port", endpoint.getPort()).startSpan();
+        try (var scope = span.makeCurrent()) {
+            var result = lookupActual(productName, question);
+            if (result != null) {
+                span.setAttribute("rag.retrieval.outcome", result.retrievalOutcome());
+                span.setAttribute("rag.business.outcome", result.businessOutcome());
+                span.setAttribute("rag.reference.count", result.references() == null ? 0 : result.references().size());
+                if (result.knowledgeVersion() != null) span.setAttribute("rag.knowledge.version", result.knowledgeVersion());
+                if ("ERROR".equals(result.retrievalOutcome())) span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
+            }
+            return result;
+        } finally { span.end(); }
+    }
+
+    private Knowledge lookupActual(String productName, String question) {
         String requestedName = productName == null ? "" : productName.strip();
         String requestedQuestion = question == null ? "" : question;
         if (requestedName.isBlank() || requestedName.length() > 200 || requestedQuestion.length() > 4096) {
