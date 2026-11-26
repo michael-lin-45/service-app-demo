@@ -3,6 +3,7 @@ package com.bankdemo.jiuwen.workflow;
 import com.bankdemo.jiuwen.result.meter.GenAiModelMeter;
 import com.bankdemo.jiuwen.result.meter.NativeModelMeterObservation;
 import com.bankdemo.jiuwen.result.meter.ProviderStreamMessageModel;
+import com.bankdemo.jiuwen.result.meter.WorkflowCallAdmission;
 import com.openjiuwen.core.foundation.llm.Model;
 import io.opentelemetry.sdk.common.CompletableResultCode;
 import jakarta.annotation.PreDestroy;
@@ -112,11 +113,27 @@ final class WorkflowGenAiOwner implements AutoCloseable {
         @Override public java.util.concurrent.CompletionStage<com.openjiuwen.core.foundation.llm.schema.AssistantMessage> invoke(
                 java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,com.openjiuwen.core.foundation.llm.ModelInvokeOptions options){
             var target=WorkflowFirstOutput.current();
-            if(target==null)return java.util.concurrent.CompletableFuture.failedFuture(new IllegalStateException("MODEL_STREAM_CALL_SCOPE_REQUIRED"));
+            if(target==null||target.model!=this)
+                return NativeModelMeterObservation.actualProvider(original,sessionSource==null?owner.recorder():sessionSource)
+                        .invoke(messages,options); // No source admission and no prior stream: one original invocation, no witness.
             var properties=new java.util.Properties();properties.setProperty("bank.provider-stream-message.enabled","true");
             var limits=new ProviderStreamMessageModel.Limits(target.remaining(),8192,1_000_000);
-            return ProviderStreamMessageModel.configured(original,sessionSource==null?owner.recorder():sessionSource,
-                    properties,streamEngine,limits,target::observed).invoke(messages,options);
+            var meter=sessionSource==null?owner.recorder():sessionSource;
+            // A present Agent, including a conflict/foreign placeholder, always stays in strict original mode.
+            if(com.bankdemo.jiuwen.result.meter.TrustedExecution.currentAgent()!=null)
+                return ProviderStreamMessageModel.configured(original,meter,properties,streamEngine,limits,target::observed).invoke(messages,options);
+            java.util.Optional<WorkflowCallAdmission> admission=java.util.Optional.empty();
+            if(target.span instanceof io.opentelemetry.sdk.trace.ReadableSpan readable) {
+                var role=WorkflowCallAdmission.Role.forOperation(readable.getName());
+                if(role.isPresent())admission=WorkflowCallAdmission.admit(original,target.span,role.get(),
+                        com.bankdemo.jiuwen.result.meter.TrustedExecution.currentP05Request(),target.live::get);
+            }
+            var lease=admission.orElse(null);
+            var stage=ProviderStreamMessageModel.configuredWorkflow(original,meter,properties,streamEngine,limits,lease,target::observed)
+                    .invoke(messages,options);
+            // Register cleanup on the original future; do not return a dependent future that swallows physical cancellation.
+            if(lease!=null)stage.whenComplete((result,error)->lease.close());
+            return stage;
         }
         @Override public java.util.Iterator<com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk> stream(
                 java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,com.openjiuwen.core.foundation.llm.ModelInvokeOptions options){

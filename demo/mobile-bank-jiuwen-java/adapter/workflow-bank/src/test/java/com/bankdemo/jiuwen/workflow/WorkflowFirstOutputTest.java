@@ -33,9 +33,10 @@ class WorkflowFirstOutputTest {
   }assertNull(WorkflowFirstOutput.current());
   try(var b=WorkflowFirstOutput.bind(null,m,System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(50))){assertTrue(WorkflowFirstOutput.current().remaining().toMillis()<=50);}
  }
- @Test void missingLeaseFailsBeforeProvider(){
+ @Test void missingLeaseKeepsOriginalSingleInvokeWithoutWitness(){
   try(var on=new WorkflowGenAiOwner(TtftMeterFixture.create(),true)){
-   assertThrows(CompletionException.class,()->on.observe(raw()).invoke(List.of(new UserMessage("fixture"))).toCompletableFuture().join());
+   assertEquals("fixture",on.observe(raw()).invoke(List.of(new UserMessage("fixture"))).toCompletableFuture().join().getContentAsString());
+   assertTrue(on.modelObservations().isEmpty());
   }
  }
  @Test void arbitraryRootEndedAndWrongIdentityCannotReceiveNineAttributes()throws Exception{
@@ -78,7 +79,9 @@ class WorkflowFirstOutputTest {
   var model=new Model(client,ModelClientConfig.builder().clientProvider("openai").apiBase("http://127.0.0.1:1").apiKey("fixture").maxRetries(0).build(),ModelRequestConfig.builder().modelName("fixture").build());
   try(var owner=new WorkflowGenAiOwner(TtftMeterFixture.create(),true)){
    var observed=owner.observe(model);
-   try(var first=WorkflowFirstOutput.bind(null,observed,System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(15))){assertThrows(ExecutionException.class,()->observed.invoke(List.of(new UserMessage("a"))).toCompletableFuture().get(1,TimeUnit.SECONDS));}
+   try(var first=WorkflowFirstOutput.bind(null,observed,System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(15))){var failure=assertThrows(Exception.class,()->observed.invoke(List.of(new UserMessage("a"))).toCompletableFuture().get(1,TimeUnit.SECONDS));
+    if(failure instanceof ExecutionException){assertInstanceOf(TimeoutException.class,failure.getCause());assertEquals("STREAM_DEADLINE",failure.getCause().getMessage());}
+    else {assertInstanceOf(IllegalStateException.class,failure);assertEquals("MODEL_ROLE_BUDGET_EXPIRED",failure.getMessage());}}
    try(var second=WorkflowFirstOutput.bind(null,observed,System.nanoTime()+TimeUnit.SECONDS.toNanos(1))){assertEquals("fixture",observed.invoke(List.of(new UserMessage("b"))).toCompletableFuture().get(1,TimeUnit.SECONDS).getContentAsString());}
   }
  }

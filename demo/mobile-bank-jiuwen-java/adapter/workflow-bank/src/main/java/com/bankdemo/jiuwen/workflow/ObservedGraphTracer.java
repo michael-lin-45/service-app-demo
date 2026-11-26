@@ -111,6 +111,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
     final class ExecutionTrace implements WorkflowExecutionObserver {
         private final WorkflowRequestContext request;
         private final com.bankdemo.jiuwen.result.meter.TrustedExecution.P05RequestContext inputRequest;
+        private final com.bankdemo.jiuwen.result.meter.TrustedExecution.AgentExecutionIdentity inputAgent;
         private final Map<String, WorkflowPlanCompiler.RunDefinition> definitions;
         private final Map<String, Span> runSpans = new ConcurrentHashMap<>();
         private final Map<String, Span> nodeSpans = new ConcurrentHashMap<>();
@@ -126,6 +127,11 @@ public final class ObservedGraphTracer implements AutoCloseable {
                     && parent.getTraceId().equals(upstream.traceId())
                     && upstream.requestId() != null
                     && upstream.requestId().matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}") ? upstream : null;
+            var actualAgent=com.bankdemo.jiuwen.result.meter.TrustedExecution.currentAgent();
+            this.inputAgent=inputRequest!=null&&actualAgent!=null
+                    &&request.sessionId().equals(actualAgent.sessionId())&&request.inputTurnId().equals(actualAgent.inputTurnId())
+                    &&actualAgent.agentId()!=null&&!actualAgent.agentId().isBlank()
+                    &&actualAgent.executionId()!=null&&!actualAgent.executionId().isBlank()?actualAgent:null;
         }
         private Span run(WorkflowRunScope scope) {
             return runSpans.computeIfAbsent(scope.runId(), ignored -> {
@@ -178,13 +184,23 @@ public final class ObservedGraphTracer implements AutoCloseable {
                 inputScope = com.bankdemo.jiuwen.result.meter.TrustedExecution.bindP05Request(
                         new com.bankdemo.jiuwen.result.meter.TrustedExecution.P05RequestContext(null, null, null, null));
             else inputScope = () -> { };
+            // Capture/rebind an existing admitted Agent identity only. Core Workflow services do not create one.
+            var admittedAgent=admitted!=null?inputAgent:null;
+            AutoCloseable agentScope;
+            if(admittedAgent!=null)agentScope=com.bankdemo.jiuwen.result.meter.TrustedExecution.bindAgent(admittedAgent);
+            else if(com.bankdemo.jiuwen.result.meter.TrustedExecution.currentAgent()!=null)
+                // Empty observation scope masks a foreign worker identity; emits no Agent lifecycle/sample.
+                agentScope=com.bankdemo.jiuwen.result.meter.TrustedExecution.bindAgent(
+                        new com.bankdemo.jiuwen.result.meter.TrustedExecution.AgentExecutionIdentity(null,null,null,null));
+            else agentScope=()->{};
             return new Observation() {
                 public Span writableSpan() { return span; }
                 public void finish(boolean success) { span.setStatus(success ? StatusCode.OK : StatusCode.ERROR); }
                 public void close() {
-                    try { inputScope.close(); }
+                    try { agentScope.close(); }
                     catch (Exception ignored) { /* observation must not replace the original node result */ }
-                    finally { try { current.close(); } finally { span.end(); } }
+                    finally {try { inputScope.close(); }catch(Exception ignored){}
+                        finally { try { current.close(); } finally { span.end(); } }}
                 }
             };
         }
