@@ -134,6 +134,9 @@ public final class BankBusinessResultProjector {
                 return Optional.empty();
             }
         }
+        if (BankBusinessResultBindings.SHARED_PRODUCT_KNOWLEDGE.equals(toolName) && !validProductExplanation(result)) {
+            return Optional.empty();
+        }
 
         Map<String, Object> receipt = new LinkedHashMap<>();
         if (BankBusinessResultBindings.RECOMMEND_WEALTH.equals(toolName)) {
@@ -168,6 +171,21 @@ public final class BankBusinessResultProjector {
         if (!(raw instanceof Map<?, ?> item)) return false;
         return boundedText(item.get("product"), 128) && boundedText(item.get("annualRate"), 32)
                 && item.get("risk") instanceof String risk && java.util.Set.of("R1", "R2", "R3", "R4", "R5").contains(risk);
+    }
+
+    private static boolean validProductExplanation(Map<?, ?> result) {
+        return "shared_product_knowledge".equals(result.get("sourceTool"))
+                && "HIT".equals(result.get("retrievalOutcome"))
+                && "HIT".equals(result.get("businessOutcome"))
+                && "RAG_KNOWLEDGE_BASE".equals(result.get("evidenceSource"))
+                && safeIdentifier(result.get("product_code"))
+                && safeIdentifier(result.get("document_id"))
+                && safeIdentifier(result.get("source_version"));
+    }
+
+    private static boolean safeIdentifier(Object raw) {
+        return boundedText(raw, 128)
+                && ((String) raw).codePoints().noneMatch(Character::isISOControl);
     }
 
     private static boolean boundedText(Object raw, int max) {

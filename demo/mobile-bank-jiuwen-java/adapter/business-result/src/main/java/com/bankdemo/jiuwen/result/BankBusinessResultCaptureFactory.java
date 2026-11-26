@@ -72,9 +72,16 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
     public BankBusinessResultCapture restore(Map<?, ?> snapshot) {
         BankBusinessResultCapture capture = BankBusinessResultCapture.restore(scope, profile, snapshot, moneyPolicy);
         // A persisted result never grants a disabled deployment the new capability.
-        for (var operation : capture.accumulator().snapshot().operations()) validateRestoredRecommendation(operation);
+        for (var operation : capture.accumulator().snapshot().operations()) {
+            validateRestoredRecommendation(operation);
+            validateRestoredSharedProductKnowledge(operation);
+        }
         for (Object raw : (List<?>) capture.registry().snapshot().get("frozen")) {
-            if (raw instanceof Map<?, ?> row) validateRestoredRecommendation(BusinessOperationRegistry.decodeResult(row.get("result")));
+            if (raw instanceof Map<?, ?> row) {
+                var operation = BusinessOperationRegistry.decodeResult(row.get("result"));
+                validateRestoredRecommendation(operation);
+                validateRestoredSharedProductKnowledge(operation);
+            }
         }
         return capture;
     }
@@ -122,6 +129,32 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
             int count = new java.math.BigDecimal(number.toString()).intValueExact();
             if (count < 0 || count > 32) throw new IllegalArgumentException("INVALID_EXTENSION");
         } catch (RuntimeException malformed) { throw new IllegalArgumentException("INVALID_EXTENSION"); }
+    }
+
+    private void validateRestoredSharedProductKnowledge(
+            com.openjiuwen.service.spec.dto.BusinessOperationResult op) {
+        if (!BankBusinessResultBindings.SHARED_PRODUCT_KNOWLEDGE.equals(op.toolName())) return;
+        java.util.Set<String> fields = java.util.Set.of("product_code", "document_id", "source_version");
+        Map<String, Object> receipt = op.receipt();
+        if (!"COMPLETED".equals(op.outcome()) || !"COMPLETED".equals(op.resultCode())
+                || !"TOOL_STATUS".equals(op.codeSource())
+                || !BankBusinessResultBindings.RECEIPT_DEMO_PRODUCT_EXPLANATION_RESULT_V1.equals(op.receiptKind())
+                || op.confirmationDecision() != null || op.confirmationWaitMs() != null
+                || !fields.equals(receipt.keySet())
+                || !safeIdentifier(receipt.get("product_code"))
+                || !safeIdentifier(receipt.get("document_id"))
+                || !safeIdentifier(receipt.get("source_version"))) {
+            throw new IllegalArgumentException("INVALID_EXTENSION");
+        }
+    }
+
+    private static boolean safeIdentifier(Object value) {
+        return boundedText(value, 128)
+                && ((String) value).codePoints().noneMatch(Character::isISOControl);
+    }
+
+    private static boolean boundedText(Object value, int max) {
+        return value instanceof String text && !text.isBlank() && text.length() <= max;
     }
 
     private BusinessOperationProfile buildProfile() {

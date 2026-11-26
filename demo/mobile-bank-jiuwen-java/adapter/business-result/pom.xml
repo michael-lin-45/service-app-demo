@@ -13,7 +13,7 @@
 
     <groupId>com.bankdemo.jiuwen</groupId>
     <artifactId>business-result</artifactId>
-    <version>0.1.2</version>
+    <version>0.1.2-bank-result-repro-20261127-01</version>
     <packaging>jar</packaging>
 
     <name>business-result</name>
@@ -57,7 +57,7 @@
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-service-spec</artifactId>
-            <version>${agent-runtime-java.version}</version>
+            <version>0.1.3-d86-h02-p09dispatch-abi-compat-1119-01</version>
         </dependency>
 
         <!-- Typed handler validation for the opt-in money admission deployment. -->
@@ -74,7 +74,7 @@
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-service-adapters-agentcore-ext</artifactId>
-            <version>0.1.2</version>
+            <version>0.1.3-bank-product-explanation-20261126-01</version>
             <scope>test</scope>
         </dependency>
 
@@ -142,7 +142,7 @@
     <build>
         <plugins>
             <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><configuration><excludes><exclude>com/bankdemo/jiuwen/result/meter/GenAiModelMeter.java</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeModelMeterObservation.java</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeExecutionMeter.java</exclude><exclude>com/bankdemo/jiuwen/result/meter/TrustedExecution.java</exclude><exclude>com/bankdemo/jiuwen/result/meter/OwnedSdkNativeMeterSource.java</exclude><exclude>com/bankdemo/jiuwen/result/meter/HealthTrackingMetricExporter.java</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeMeterSource.java</exclude><exclude>com/bankdemo/jiuwen/result/meter/OtelNativeExecutionMeter.java</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeMeterScopes.java</exclude></excludes><implicit>none</implicit><compilerArgs><arg>-sourcepath</arg><arg>${project.build.directory}/no-implicit-sources</arg></compilerArgs></configuration></plugin>
-            <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><configuration><excludes><exclude>com/bankdemo/jiuwen/result/meter/GenAiModelMeter*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeModelMeterObservation*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeExecutionMeter*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/TrustedExecution*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/OwnedSdkNativeMeterSource*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/HealthTrackingMetricExporter*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeMeterSource*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/OtelNativeExecutionMeter*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeMeterScopes*.class</exclude></excludes></configuration></plugin>
+            <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><configuration><excludes><exclude>com/bankdemo/jiuwen/result/meter/GenAiModelMeter*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeModelMeterObservation*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeExecutionMeter.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeExecutionMeter$*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/TrustedExecution*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/OwnedSdkNativeMeterSource*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/HealthTrackingMetricExporter*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeMeterSource*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/OtelNativeExecutionMeter*.class</exclude><exclude>com/bankdemo/jiuwen/result/meter/NativeMeterScopes*.class</exclude></excludes></configuration></plugin>
 
             <!-- Compile the one canonical Spring matcher; never maintain a second keyword list. -->
             <plugin>

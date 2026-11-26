@@ -86,8 +86,10 @@ public final class BankBusinessResultCapture implements BusinessResultCapture {
     public BusinessResultProjection projection() {
         var value = accumulator.snapshot();
         String reason = recommendationDiagnostic.get();
+        // NOT_ENABLED remains an internal/restorable diagnostic; the pinned SDK wire enum uses NO_EXTENSION.
+        String wireReason = "NOT_ENABLED".equals(reason) ? "NO_EXTENSION" : reason;
         return reason == null ? value : new BusinessResultProjection(value.scope(), value.summary(),
-                "WAITING_SOURCE", reason, value.operations());
+                "WAITING_SOURCE", wireReason, value.operations());
     }
 
     /** Deployment scope for runtime-synthesized remote failures (REMOTE_ERROR_CODE). */

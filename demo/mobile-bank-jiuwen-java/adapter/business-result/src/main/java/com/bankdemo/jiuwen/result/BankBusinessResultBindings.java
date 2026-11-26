@@ -73,6 +73,7 @@ public final class BankBusinessResultBindings {
             }
             if (!RECEIPT_DEMO_QUERY_RESULT.equals(receiptKind)
                     && !RECEIPT_DEMO_SIMULATION_RESULT.equals(receiptKind)
+                    && !RECEIPT_DEMO_PRODUCT_EXPLANATION_RESULT_V1.equals(receiptKind)
                     && !"DEMO_RECOMMENDATION_RESULT_V1".equals(receiptKind)) {
                 throw new IllegalArgumentException("receiptKind is not an approved value: " + receiptKind);
             }
@@ -90,10 +91,19 @@ public final class BankBusinessResultBindings {
 
     /** V1 never carries products, rates or recommendation quality. */
     public static final String RECEIPT_DEMO_RECOMMENDATION_RESULT_V1 = "DEMO_RECOMMENDATION_RESULT_V1";
+    /** One actual product knowledge document, without retrieved prose or catalog facts. */
+    public static final String RECEIPT_DEMO_PRODUCT_EXPLANATION_RESULT_V1 = "DEMO_PRODUCT_EXPLANATION_RESULT_V1";
     static final String RECOMMEND_WEALTH = "recommend_wealth";
+    /** Read-only source invocation used by the product explanation workflow. */
+    public static final String SHARED_PRODUCT_KNOWLEDGE = "shared_product_knowledge";
     private static final OperationBinding RECOMMENDATION = new OperationBinding(
             RECOMMEND_WEALTH, RECEIPT_DEMO_RECOMMENDATION_RESULT_V1,
             List.of("recommendations"), List.of(), List.of());
+    private static final OperationBinding PRODUCT_EXPLANATION = new OperationBinding(
+            SHARED_PRODUCT_KNOWLEDGE, RECEIPT_DEMO_PRODUCT_EXPLANATION_RESULT_V1,
+            List.of("sourceTool", "retrievalOutcome", "businessOutcome", "evidenceSource",
+                    "product_code", "document_id", "source_version"),
+            List.of(), List.of("product_code", "document_id", "source_version"));
 
     private static final Map<String, OperationBinding> BINDINGS;
 
@@ -117,6 +127,7 @@ public final class BankBusinessResultBindings {
                 List.of("amount", "currency", "purchaseId"),
                 List.of("amount"),
                 List.of("amount", "currency", "purchaseId")));
+        map.put(SHARED_PRODUCT_KNOWLEDGE, PRODUCT_EXPLANATION);
         BINDINGS = Map.copyOf(map);
     }
 

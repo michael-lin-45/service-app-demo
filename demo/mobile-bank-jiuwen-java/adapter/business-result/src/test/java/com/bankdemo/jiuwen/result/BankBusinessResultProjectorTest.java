@@ -190,6 +190,44 @@ class BankBusinessResultProjectorTest {
                 .isEmpty();
     }
 
+    @Test
+    @DisplayName("产品解读只接收正向共享知识命中，并只保留受控字段")
+    void productExplanationRequiresPositiveSharedKnowledge() {
+        Map<String, Object> hit = Map.ofEntries(
+                Map.entry("status", "COMPLETED"),
+                Map.entry("sourceTool", "shared_product_knowledge"),
+                Map.entry("retrievalOutcome", "HIT"),
+                Map.entry("businessOutcome", "HIT"),
+                Map.entry("evidenceSource", "RAG_KNOWLEDGE_BASE"),
+                Map.entry("product_code", "WLB-WJ"),
+                Map.entry("document_id", "doc-1"),
+                Map.entry("source_version", "src-v3"),
+                Map.entry("message", "raw retrieved text"));
+        var projected = projector.fromExecutedTool("op-explain", "call-explain", 1,
+                BankBusinessResultBindings.SHARED_PRODUCT_KNOWLEDGE, hit).orElseThrow();
+
+        assertThat(projected.receiptKind()).isEqualTo("DEMO_PRODUCT_EXPLANATION_RESULT_V1");
+        assertThat(projected.toolName()).isEqualTo("shared_product_knowledge");
+        assertThat(projected.receipt()).containsEntry("product_code", "WLB-WJ")
+                .containsEntry("document_id", "doc-1")
+                .containsEntry("source_version", "src-v3")
+                .containsOnlyKeys("product_code", "document_id", "source_version");
+
+        Map<String, Object> fallback = new LinkedHashMap<>(hit);
+        fallback.put("retrievalOutcome", "EMPTY");
+        fallback.put("businessOutcome", "FALLBACK_HIT");
+        fallback.put("evidenceSource", "PRODUCT_CATALOG");
+        assertThat(projector.fromExecutedTool("op-explain", "call-explain", 1,
+                BankBusinessResultBindings.SHARED_PRODUCT_KNOWLEDGE, fallback)).isEmpty();
+        fallback.put("retrievalOutcome", "HIT");
+        assertThat(projector.fromExecutedTool("op-explain", "call-explain", 1,
+                BankBusinessResultBindings.SHARED_PRODUCT_KNOWLEDGE, fallback)).isEmpty();
+        hit = new LinkedHashMap<>(hit);
+        hit.put("document_id", "doc-1\n");
+        assertThat(projector.fromExecutedTool("op-explain", "call-explain", 1,
+                BankBusinessResultBindings.SHARED_PRODUCT_KNOWLEDGE, hit)).isEmpty();
+    }
+
     /** Invoke a real BankTools tool through its public invoke path. */
     private static Object invoke(Tool tool, Map<String, Object> inputs) {
         try {
