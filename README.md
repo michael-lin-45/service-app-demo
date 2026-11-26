@@ -72,6 +72,8 @@ $bytes = New-Object byte[] 32
   Set-Content -NoNewline -Encoding ascii observability\backend\data\obs-ingest-token.txt
 ```
 
+业务采集默认 `OBS_INGEST_SYSTEMS=ALL`，覆盖所有框架/系统；未设置或空值同样为 ALL。带完整 OTLP resource `system_key`、`producer.id`、`service.name` 的新来源会在现有目录自动登记，保留已有管理员映射，身份缺失或冲突不会归到银行。平台用户的可读系统权限和指标公式资格分别沿用其原合同。仅需隔离收窄某个接收实例时，才设置显式名单，例如 `OBS_INGEST_SYSTEMS=mobile-bank-jiuwen-java`。采集接口 `401` 查与目标实例匹配的令牌；`403` 再查该实例是否选择了显式受限模式。详情见 [平台采集范围](observability/backend/README.md#业务来源范围与首次登记)与 [Jiuwen 启动说明](demo/mobile-bank-jiuwen-java/README.md#workflow-bank-接入令牌)。
+
 令牌文件缺失时，`restart-observability-stack.ps1` 在停任何进程之前就失败。
 
 ### 4. 第一次的管理员账号
