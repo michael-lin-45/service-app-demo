@@ -63,6 +63,10 @@ public class WorkflowBankChatController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private WorkflowTurnLog turnLog;
     private final WorkflowGenAiOwner genAiOwner;
+    private final ThreadLocal<WorkflowSessionObservationSource.Turn> sessionObservationTurn=new ThreadLocal<>();
+    private void sessionEntry(WorkflowSessionObservationSource.Role role,String intent){
+        var turn=sessionObservationTurn.get();if(turn!=null)turn.entered(role,intent);
+    }
     private final java.util.concurrent.ThreadPoolExecutor workers = new java.util.concurrent.ThreadPoolExecutor(
             2, 2, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(32),
             task -> { var thread = new Thread(task, "workflow-bank-chat"); thread.setDaemon(true); return thread; },
@@ -478,9 +482,10 @@ public class WorkflowBankChatController {
             try {
                 var observation = root == null ? io.opentelemetry.context.Context.root()
                         : OwnedSpanContexts.with(io.opentelemetry.context.Context.root(), root);
-                input = openInput(inputExecutionObservationEnabled, businessResultCaptureEnabled,
-                        recommendationBusinessResultEnabled,
-                        inputFactoryForRequest(), sid, message, observation, root);
+                input = WorkflowInputBoundary.openObserved(inputExecutionObservationEnabled,inputFactoryForRequest(),
+                        WorkflowBankApplication.SYSTEM_KEY,WorkflowBankApplication.PRODUCER,sid,message,observation,root,
+                        businessResultCaptureEnabled,recommendationBusinessResultEnabled,requestId,traceId,
+                        genAiOwner==null?null:genAiOwner.sessionSource());
                 if (graphTracer != null) graphTracer.bindInputExecution(root, input.request());
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
                         traceId, null, traceSampled);
@@ -488,9 +493,12 @@ public class WorkflowBankChatController {
                 var requestContext = new TrustedExecution.P05RequestContext(sid,
                         input.request().inputTurnId(), requestId, traceId);
                 Execution result;
+                var previousTurn=sessionObservationTurn.get();
+                sessionObservationTurn.set(input.observationTurn());
                 try (AutoCloseable ignored = TrustedExecution.bindP05Request(requestContext)) {
                     result = executeRequest(message, input.request(), productCodes);
-                }
+                    if(input.observationTurn()!=null)input.observationTurn().selectedIntent(result.intent());
+                } finally {if(previousTurn==null)sessionObservationTurn.remove();else sessionObservationTurn.set(previousTurn);}
                 if (root != null) root.setAttribute("intent", result.intent());
                 providerAttempts = p05ProviderAttempts(requestContext);
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
@@ -616,6 +624,7 @@ public class WorkflowBankChatController {
                     emitter.completeWithError(delivery.transportFailure());
                 }
             } finally {
+                if(input!=null)input.closeObservation();
                 if (root != null) {
                     graphTracer.releaseInputSpan(root);
                     root.end();
@@ -685,7 +694,7 @@ public class WorkflowBankChatController {
             case "L1-LLM1" -> "context";
             default -> "intent";
         }).get(), tracer, configuration.keywords,
-                configuration.intents, configuration.intentDescriptions);
+                configuration.intents, configuration.intentDescriptions,35_000L,role->sessionEntry(role,null));
         transferL2 = new TransferL2Service(agentHost, pipeline, compiler);
         wealthFilterL2 = new WealthFilterL2Service(agentHost, pipeline, compiler);
     }
@@ -827,6 +836,7 @@ public class WorkflowBankChatController {
             result = new Execution("WEALTH_INTERPRET", render(run), "shared_product_knowledge", cardsFor(run),
                     ProductInterpretationL2Workflow.question(run.output().getResult()), java.util.Optional.empty(), knowledgeFrom(List.of(run)));
         } else if ("BILL_ACCOUNT_QUERY".equals(decision.intent().name())) {
+            sessionEntry(WorkflowSessionObservationSource.Role.L2,"BILL_ACCOUNT_QUERY");
             var tracer = graphTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow") : graphTracer.modelTracer();
             var run = AccountQueryL2Observation.handle(pipeline, request,
                     isEnglishWealthMessage(message) ? "en" : "zh-CN", tracer,
@@ -856,6 +866,7 @@ public class WorkflowBankChatController {
     private Execution executeIndependentL2(String original, String rewritten, BankLayeredIntentRouter.Decision decision,
             WorkflowRequestContext request) throws Exception {
         String intent = decision.intent().name();
+        sessionEntry(WorkflowSessionObservationSource.Role.L2,intent);
         var tracer = graphTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow") : graphTracer.modelTracer();
         var span = tracer.spanBuilder("L2-" + intent).setAttribute("agent.layer", "L2")
                 .setAttribute("agent.name", intent).setAttribute("intent", intent).startSpan();
@@ -888,6 +899,7 @@ public class WorkflowBankChatController {
     }
 
     private WorkflowBankHandler.Result executeProductL2(String input, WorkflowRequestContext request) throws Exception {
+        sessionEntry(WorkflowSessionObservationSource.Role.L2,"WEALTH_INTERPRET");
         var tracer = graphTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow") : graphTracer.modelTracer();
         var span = tracer.spanBuilder("L2-WEALTH_INTERPRET").setAttribute("agent.layer", "L2")
                 .setAttribute("agent.name", "WEALTH_INTERPRET").setAttribute("intent", "WEALTH_INTERPRET").startSpan();

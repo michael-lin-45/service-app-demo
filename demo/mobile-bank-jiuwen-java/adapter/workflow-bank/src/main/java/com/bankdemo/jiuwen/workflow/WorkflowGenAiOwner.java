@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 @org.springframework.context.annotation.Conditional(WorkflowGenAiOwner.Enabled.class)
 final class WorkflowGenAiOwner implements AutoCloseable {
     private final GenAiModelMeter owner;
+    private final WorkflowSessionObservationSource sessionSource;
     private final WorkflowAgentMetrics agentMetrics;
     private final AtomicBoolean closed = new AtomicBoolean();
 
@@ -50,6 +51,8 @@ final class WorkflowGenAiOwner implements AutoCloseable {
             if(environment.getProperty("workflow.bank.native-metrics.enabled",Boolean.class,false))nativeOwner=WorkflowAgentMetrics.configured(environment);
         } catch(RuntimeException failure){created.close();throw failure;}
         owner=created;agentMetrics=nativeOwner;
+        sessionSource=environment.getProperty("workflow.bank.session-observation.enabled",Boolean.class,false)
+                ? new WorkflowSessionObservationSource(owner.recorder()) : null;
     }
 
     /** Reuses the container's standard provider; never owns or closes it or a second queue. */
@@ -84,13 +87,14 @@ final class WorkflowGenAiOwner implements AutoCloseable {
 
     Model observe(Model original) {
         Objects.requireNonNull(original, "original");
-        return closed.get() ? original : NativeModelMeterObservation.actualProvider(original, owner.recorder());
+        return closed.get() ? original : NativeModelMeterObservation.actualProvider(original, sessionSource == null ? owner.recorder() : sessionSource);
     }
 
     CompletableResultCode forceFlush() {
         return agentMetrics==null?owner.forceFlush():CompletableResultCode.ofAll(java.util.List.of(owner.forceFlush(),agentMetrics.forceFlush()));
     }
     WorkflowAgentMetrics agentMetrics(){return agentMetrics;}
+    WorkflowSessionObservationSource sessionSource(){return sessionSource;}
     java.util.List<com.bankdemo.jiuwen.result.meter.TrustedExecution.ModelObservation> modelObservations(){return owner.observations();}
 
     boolean exporting() {

@@ -16,6 +16,9 @@ final class WorkflowInputBoundary {
     private final ServeRequest serveRequest;
     private final ServeInputBoundary boundary;
     private final WorkflowRequestContext request;
+    private WorkflowSessionObservationSource.Turn observationTurn;
+    WorkflowSessionObservationSource.Turn observationTurn(){return observationTurn;}
+    void closeObservation(){if(observationTurn!=null)observationTurn.close();}
 
     private WorkflowInputBoundary(ServeRequest serveRequest, ServeInputBoundary boundary, WorkflowRequestContext request) {
         this.serveRequest = serveRequest;
@@ -93,6 +96,39 @@ final class WorkflowInputBoundary {
         if (capture != null) serve.setBusinessResultCapture(capture.sdkCapture());
         return new WorkflowInputBoundary(serve, boundary,
                 new WorkflowRequestContext(system, producer, session, turn, observationContext, execution, capture));
+    }
+
+    /** Source is server-owned and opened only after the original SDK has minted this turn. */
+    static WorkflowInputBoundary openObserved(boolean owned, InputTurnBoundaryFactory factory,
+            String system, String producer, String session, String message, Context observationContext,
+            io.opentelemetry.api.trace.Span inputRoot, boolean businessCapture, boolean recommendation,
+            String requestId, String traceId, WorkflowSessionObservationSource source) {
+        if(source==null) return owned
+                ? openOwned(factory,system,producer,session,message,observationContext,inputRoot,businessCapture,recommendation)
+                : open(factory,system,producer,session,message,observationContext,inputRoot,businessCapture,recommendation);
+        var serve=new ServeRequest();serve.setConversationId(session);
+        serve.setMessages(List.of(Map.of("role","user","content",message)));
+        serve.setObservationContext(inputRoot==null?observationContext:OwnedSpanContexts.alias(inputRoot));
+        var turnRef=new java.util.concurrent.atomic.AtomicReference<WorkflowSessionObservationSource.Turn>();
+        com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnObservationSource projection=expected->{
+            var turn=turnRef.get();
+            if(turn==null || !producer.equals(expected.producer())
+                    || !java.util.Objects.equals(owned?system:null,expected.systemKey())
+                    || !turn.key.equals(new WorkflowSessionObservationSource.Key(expected.sessionId(),expected.turnId(),expected.requestId(),expected.traceId())))return null;
+            var fields=turn.freeze().fields();
+            return new com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnObservationSource.Observation(
+                    expected,(String)fields.get("intent"),(String)fields.get("agent_path"),(Integer)fields.get("tokens"));
+        };
+        var boundary=owned?factory.openOwned(serve,requestId,projection):factory.open(serve,requestId,projection);
+        serve.setInputTurnContext(boundary);
+        var execution=owned?factory.requireExecutionOf(boundary,serve):null;
+        String turnId=InputTurnBoundaryFactory.currentTurnId(serve);
+        var capture=captureForTurn(businessCapture,recommendation,turnId);
+        if(capture!=null)serve.setBusinessResultCapture(capture.sdkCapture());
+        var result=new WorkflowInputBoundary(serve,boundary,new WorkflowRequestContext(system,producer,session,turnId,observationContext,execution,capture));
+        try{result.observationTurn=source.open(new WorkflowSessionObservationSource.Key(session,turnId,requestId,traceId));turnRef.set(result.observationTurn);}
+        catch(RuntimeException unavailableEvidence){/* optional source must not replace the admitted business result */}
+        return result;
     }
 
     private static WorkflowBusinessResultCapture captureForTurn(boolean enabled, boolean recommendationResultEnabled,

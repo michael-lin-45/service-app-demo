@@ -45,6 +45,7 @@ final class BankLayeredIntentRouter {
     private final Map<String, String> intentDescriptions;
     private final String intentRules;
     private final String domainRules;
+    private final java.util.function.Consumer<WorkflowSessionObservationSource.Role> actualEntry;
 
     BankLayeredIntentRouter(Supplier<Model> models, Tracer tracer, Map<String, Set<String>> domainKeywords,
                             Map<String, Set<String>> domainIntents) {
@@ -63,6 +64,12 @@ final class BankLayeredIntentRouter {
 
     BankLayeredIntentRouter(Function<String, Model> models, Tracer tracer, Map<String, Set<String>> domainKeywords,
                             Map<String, Set<String>> domainIntents, Map<String, String> intentDescriptions, long callTimeoutMillis) {
+        this(models,tracer,domainKeywords,domainIntents,intentDescriptions,callTimeoutMillis,role->{});
+    }
+    BankLayeredIntentRouter(Function<String, Model> models, Tracer tracer, Map<String, Set<String>> domainKeywords,
+            Map<String, Set<String>> domainIntents, Map<String,String> intentDescriptions, long callTimeoutMillis,
+            java.util.function.Consumer<WorkflowSessionObservationSource.Role> actualEntry) {
+        this.actualEntry=Objects.requireNonNull(actualEntry);
         if (callTimeoutMillis <= 0) throw new IllegalArgumentException("ROUTING_TIMEOUT_INVALID");
         this.callTimeoutMillis = callTimeoutMillis;
         this.models = Objects.requireNonNull(models);
@@ -96,6 +103,7 @@ final class BankLayeredIntentRouter {
 
     String domain(String input, Context context) {
         requireInput(input);
+        try{actualEntry.accept(WorkflowSessionObservationSource.Role.DOMAIN);}catch(RuntimeException ignored){}
         var span = tracer.spanBuilder("L0-DomainRouter").setAttribute("agent.layer", "L0").setAttribute("agent.name", "DomainRouter").startSpan();
         try (var scope = span.makeCurrent()) {
             var matches = domainKeywords.entrySet().stream()
@@ -139,6 +147,7 @@ final class BankLayeredIntentRouter {
 
     ContextDecision context(String input, Context context) {
         requireInput(input);
+        try{actualEntry.accept(WorkflowSessionObservationSource.Role.CONTEXT);}catch(RuntimeException ignored){}
         var span = tracer.spanBuilder("L1-ContextRouter").setAttribute("agent.layer", "L1-LLM1").setAttribute("agent.name", "ContextRouter").startSpan();
         try (var scope = span.makeCurrent()) {
             if (!context.active()) {
@@ -165,6 +174,7 @@ final class BankLayeredIntentRouter {
 
     Intent intent(String domain, String input, Context context) {
         requireInput(input);
+        try{actualEntry.accept(WorkflowSessionObservationSource.Role.SUBGRAPH);}catch(RuntimeException ignored){}
         Set<String> allowed = domainIntents.get(domain);
         if (allowed == null || allowed.isEmpty()) throw new IllegalArgumentException("DOMAIN_NOT_REGISTERED");
         var span = tracer.spanBuilder("L1-SubGraphRouter").setAttribute("agent.layer", "L1-LLM2").setAttribute("agent.name", "SubGraphRouter").startSpan();

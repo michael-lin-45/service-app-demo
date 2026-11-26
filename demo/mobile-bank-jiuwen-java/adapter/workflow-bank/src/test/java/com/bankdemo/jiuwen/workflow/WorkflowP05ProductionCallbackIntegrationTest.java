@@ -189,13 +189,13 @@ class WorkflowP05ProductionCallbackIntegrationTest {
             Class<?> captureClass = Class.forName("com.bankdemo.jiuwen.result.BankBusinessResultCapture");
             Path captureJar = Path.of(captureClass.getProtectionDomain().getCodeSource().getLocation().toURI());
             assertThat(captureJar.getFileName().toString())
-                    .isEqualTo("business-result-0.1.2-h02-capture-3469813b-1119-01.jar");
+                    .isEqualTo("business-result-0.1.2-h02-product-explanation-20261126-01.jar");
             assertArtifactFingerprint(captureJar);
             Class<?> identityClass = Class.forName(
                     "com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputExecutionIdentity");
             Path extJar = Path.of(identityClass.getProtectionDomain().getCodeSource().getLocation().toURI());
             assertThat(extJar.getFileName().toString()).isEqualTo(
-                    "agent-service-adapters-agentcore-ext-0.1.3-bank-compat-1120-01.jar");
+                    "agent-service-adapters-agentcore-ext-0.1.3-bank-session-projection-20261127-01.jar");
             assertArtifactFingerprint(extJar);
             Class<?> coreClient = Class.forName("com.openjiuwen.core.foundation.llm.modelclients.OpenAIModelClient");
             Path coreJar = Path.of(coreClient.getProtectionDomain().getCodeSource().getLocation().toURI());

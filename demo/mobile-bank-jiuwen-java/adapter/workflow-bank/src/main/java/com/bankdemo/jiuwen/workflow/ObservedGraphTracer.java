@@ -110,6 +110,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
 
     final class ExecutionTrace implements WorkflowExecutionObserver {
         private final WorkflowRequestContext request;
+        private final com.bankdemo.jiuwen.result.meter.TrustedExecution.P05RequestContext inputRequest;
         private final Map<String, WorkflowPlanCompiler.RunDefinition> definitions;
         private final Map<String, Span> runSpans = new ConcurrentHashMap<>();
         private final Map<String, Span> nodeSpans = new ConcurrentHashMap<>();
@@ -117,6 +118,14 @@ public final class ObservedGraphTracer implements AutoCloseable {
         ExecutionTrace(WorkflowRequestContext request, Map<String, WorkflowPlanCompiler.RunDefinition> definitions) {
             this.request = request;
             this.definitions = definitions;
+            var upstream = com.bankdemo.jiuwen.result.meter.TrustedExecution.currentP05Request();
+            var parent = Span.fromContext(request.observationContext()).getSpanContext();
+            this.inputRequest = upstream != null && parent.isValid()
+                    && request.sessionId().equals(upstream.sessionId())
+                    && request.inputTurnId().equals(upstream.turnId())
+                    && parent.getTraceId().equals(upstream.traceId())
+                    && upstream.requestId() != null
+                    && upstream.requestId().matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}") ? upstream : null;
         }
         private Span run(WorkflowRunScope scope) {
             return runSpans.computeIfAbsent(scope.runId(), ignored -> {
@@ -156,10 +165,27 @@ public final class ObservedGraphTracer implements AutoCloseable {
             nodeSpans.put(scope.runId() + ":" + nodeId, span);
             nodeExecutions.put(scope.runId() + ":" + nodeId, executionId);
             var current = OwnedSpanContexts.alias(span).makeCurrent();
+            // Core invokes graph nodes on worker threads. Reuse only the server scope
+            // captured before execution, and restore the worker's previous scope afterwards.
+            boolean sameInput = request.systemKey().equals(scope.systemKey())
+                    && request.producer().equals(scope.producer()) && request.sessionId().equals(scope.sessionId())
+                    && request.inputTurnId().equals(scope.inputTurnId());
+            var admitted = sameInput ? inputRequest : null;
+            AutoCloseable inputScope;
+            if (admitted != null) inputScope = com.bankdemo.jiuwen.result.meter.TrustedExecution.bindP05Request(admitted);
+            else if (com.bankdemo.jiuwen.result.meter.TrustedExecution.currentP05Request() != null)
+                // Missing identity contains no keys; never borrow an unrelated worker turn.
+                inputScope = com.bankdemo.jiuwen.result.meter.TrustedExecution.bindP05Request(
+                        new com.bankdemo.jiuwen.result.meter.TrustedExecution.P05RequestContext(null, null, null, null));
+            else inputScope = () -> { };
             return new Observation() {
                 public Span writableSpan() { return span; }
                 public void finish(boolean success) { span.setStatus(success ? StatusCode.OK : StatusCode.ERROR); }
-                public void close() { current.close(); span.end(); }
+                public void close() {
+                    try { inputScope.close(); }
+                    catch (Exception ignored) { /* observation must not replace the original node result */ }
+                    finally { try { current.close(); } finally { span.end(); } }
+                }
             };
         }
         String traceId(String runId) { return runSpans.containsKey(runId) ? runSpans.get(runId).getSpanContext().getTraceId() : null; }
