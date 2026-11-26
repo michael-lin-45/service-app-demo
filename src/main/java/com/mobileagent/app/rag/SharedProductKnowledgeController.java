@@ -76,7 +76,7 @@ public class SharedProductKnowledgeController {
             var snapshot = productCatalog.snapshot();
             catalogVersion = snapshot.version();
             var result = banking.wealthFilter(blankToNull(input.risk()),
-                    blankToNull(input.productType()), blankToNull(input.focusArea()));
+                    blankToNull(input.productType()), blankToNull(input.focusArea()), "zh-CN");
             List<String> recommendationLines = recommendationLines(result.message());
             List<ProductRecommendation> recommendations = projectRecommendations(recommendationLines, snapshot);
             if (!recommendationLines.isEmpty() && recommendations.size() != recommendationLines.size()) {

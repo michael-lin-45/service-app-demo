@@ -105,7 +105,7 @@ class SharedProductKnowledgeControllerTest {
     @Test
     void reportsUnavailableWhenFilteredProductCannotMapToSpringCatalog() {
         var banking = mock(MockBankingService.class);
-        when(banking.wealthFilter("稳健", "理财", "全部")).thenReturn(
+        when(banking.wealthFilter("稳健", "理财", "全部", "zh-CN")).thenReturn(
                 new MockBankingService.WealthFilterResult(true, "稳健", "理财", "全部",
                         "- 未登记产品: 不应回退到另一套目录", "synthetic contract negative"));
         controller = new SharedProductKnowledgeController(
@@ -118,6 +118,26 @@ class SharedProductKnowledgeControllerTest {
         assertNotNull(response.getBody());
         assertEquals("UNAVAILABLE", response.getBody().status());
         assertTrue(response.getBody().recommendations().isEmpty());
+    }
+
+    @Test
+    void fundRecommendationMatchesLocalizedCustomerFlowAndCatalogIdentity() {
+        String candidatePath = System.getProperty("shared.catalog.candidate.path", "");
+        Assumptions.assumeTrue(!candidatePath.isBlank(), "isolated candidate DB required");
+        var reader = new SharedProductCatalogReader(Path.of(candidatePath));
+        var banking = new MockBankingService();
+        controller = new SharedProductKnowledgeController(mock(RagKnowledgeService.class), banking, reader, TOKEN);
+        var response = controller.recommend(new SharedProductKnowledgeController.RecommendationLookup(
+                "基金", "稳健", "基金", "全部"), authorizedLoopback());
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertNotNull(response.getBody());
+        assertEquals("COMPLETED", response.getBody().status());
+        assertEquals(1, response.getBody().recommendations().size());
+        var expected = reader.findByCodeOrName("HTF-WJ").orElseThrow();
+        assertEquals(expected.code(), response.getBody().recommendations().get(0).code());
+        assertEquals(expected.riskLevel(), response.getBody().recommendations().get(0).riskLevel());
+        assertTrue(banking.wealthFilter("稳健", "基金", "全部", "zh-CN").message().contains(expected.name()));
+        assertFalse(response.getBody().recommendations().stream().anyMatch(p -> p.code().equals("JJ-HS300")));
     }
 
     @Test
