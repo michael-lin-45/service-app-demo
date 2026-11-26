@@ -42,9 +42,51 @@ final class WorkflowAgentMetrics implements AutoCloseable {
         long interval=env.getProperty(p+"interval-ms",Long.class,10000L),fresh=env.getProperty(p+"freshness-ms",Long.class,30000L),timeout=env.getProperty(p+"timeout-ms",Long.class,5000L);
         if(interval<100||interval>3600000||fresh<interval||fresh>7200000||timeout<=0||timeout>30000)throw new IllegalArgumentException("WORKFLOW_NATIVE_TIMING_INVALID");
         String token=env.getProperty("OBS_INGEST_TOKEN","");var headers=token.isBlank()?Map.<String,String>of():Map.of("Authorization","Bearer "+token);
-        var source=OwnedSdkNativeMeterSource.otlp(env.getProperty(p+"endpoint",""),Resource.create(Attributes.builder().put("system_key",system).put("service.name",service).put("producer.id",producer).build()),Duration.ofMillis(interval),Duration.ofMillis(fresh),Duration.ofMillis(timeout),headers);
+        var source=source(env,Resource.create(Attributes.builder().put("system_key",system).put("service.name",service).put("producer.id",producer).build()),Duration.ofMillis(interval),Duration.ofMillis(fresh),Duration.ofMillis(timeout),headers);
         try{return new WorkflowAgentMetrics(source,new OtelNativeExecutionMeter(source.meter(),source::recordingEnabled,source::exporting,false),WorkflowNativeEvidenceExporter.configured(env));}
         catch(RuntimeException|Error failure){source.close();throw failure;}
+    }
+    /** Opt-in evidence decorates the one existing exporter; disabled uses the original factory unchanged. */
+    static OwnedSdkNativeMeterSource source(Environment env,Resource resource,Duration interval,Duration fresh,Duration timeout,Map<String,String> headers) {
+        String endpoint=env.getProperty("bank.native-metrics.endpoint","");
+        if(!env.getProperty("workflow.bank.tool-metric-evidence.enabled",Boolean.class,false))
+            return OwnedSdkNativeMeterSource.otlp(endpoint,resource,interval,fresh,timeout,headers);
+        java.net.URI uri;
+        try{uri=java.net.URI.create(endpoint);}catch(RuntimeException invalid){throw new IllegalArgumentException("METER_ENDPOINT_INVALID");}
+        if(!("http".equals(uri.getScheme())||"https".equals(uri.getScheme()))||uri.getHost()==null
+                ||uri.getUserInfo()!=null||uri.getQuery()!=null||uri.getFragment()!=null||!"/v1/metrics".equals(uri.getPath()))
+            throw new IllegalArgumentException("METER_ENDPOINT_INVALID");
+        if(timeout.isNegative()||timeout.isZero())throw new IllegalArgumentException("METER_TIMEOUT_INVALID");
+        var binding=new WorkflowToolMetricEvidenceExporter.Binding(env.getProperty("workflow.bank.tool-metric-evidence.candidate-sha256",""),
+                env.getProperty("workflow.bank.tool-metric-evidence.runtime-id",""),ProcessHandle.current().pid());
+        if(!binding.candidateSha256().equalsIgnoreCase(env.getProperty("workflow.bank.closure-fingerprint","")))
+            throw new IllegalArgumentException("METRIC_EVIDENCE_CANDIDATE_MISMATCH");
+        var path=evidenceDirectory(env,binding);
+        var limits=new WorkflowToolMetricEvidenceExporter.Limits(env.getProperty("workflow.bank.tool-metric-evidence.max-exports",Integer.class,6),
+                env.getProperty("workflow.bank.tool-metric-evidence.max-bytes",Long.class,65536L),
+                env.getProperty("workflow.bank.tool-metric-evidence.max-seconds",Integer.class,120));
+        var builder=io.opentelemetry.exporter.otlp.http.metrics.OtlpHttpMetricExporter.builder().setEndpoint(endpoint).setTimeout(timeout);
+        headers.forEach(builder::addHeader);
+        var delegate=builder.build();
+        try{return new OwnedSdkNativeMeterSource(new WorkflowToolMetricEvidenceExporter(delegate,WorkflowToolMetricEvidenceExporter.directory(path),binding,limits,System::nanoTime),resource,interval,fresh,System::nanoTime);}
+        catch(RuntimeException|Error failure){delegate.close();throw failure;}
+    }
+    static java.nio.file.Path evidenceDirectory(Environment env,WorkflowToolMetricEvidenceExporter.Binding binding) {
+        String data=env.getProperty("workflow.bank.data-dir","");
+        if(data.isBlank())throw new IllegalArgumentException("METRIC_EVIDENCE_RUN_DATA_REQUIRED");
+        var declared=java.nio.file.Path.of(data);
+        if(!declared.isAbsolute()||declared.getParent()==null||!binding.runtimeId().equals(declared.getParent().getFileName().toString()))
+            throw new IllegalArgumentException("METRIC_EVIDENCE_RUN_DIRECTORY_MISMATCH");
+        try {
+            var real=declared.toRealPath();
+            var expected=real.resolve("tool-metric-evidence");
+            String configured=env.getProperty("workflow.bank.tool-metric-evidence.directory",expected.toString());
+            if(!java.nio.file.Path.of(configured).toAbsolutePath().normalize().equals(expected))
+                throw new IllegalArgumentException("METRIC_EVIDENCE_RUN_DIRECTORY_MISMATCH");
+            if(java.nio.file.Files.exists(expected)&&!expected.toRealPath().equals(expected))
+                throw new IllegalArgumentException("METRIC_EVIDENCE_DIRECTORY_REDIRECTED");
+            return expected;
+        } catch(java.io.IOException failure){throw new IllegalArgumentException("METRIC_EVIDENCE_RUN_DATA_UNAVAILABLE");}
     }
     synchronized List<Observation> observations(){return List.copyOf(observations);}
     synchronized long lostObservations(){return lost;}
