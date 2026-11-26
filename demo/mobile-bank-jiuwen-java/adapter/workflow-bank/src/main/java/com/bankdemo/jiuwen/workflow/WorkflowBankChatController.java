@@ -179,8 +179,9 @@ public class WorkflowBankChatController {
             var modelTracer = createdTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow")
                     : createdTracer.modelTracer();
             ProductInterpretationModel productModel = this.executionMode.equals("agent")
-                    ? new ProductInterpretationModel(WorkflowModelFactory.configured(this.modelApiBase, modelApiKey,
-                        modelName, modelEnableThinking, model -> this.genAiOwner == null ? model : this.genAiOwner.observe(model)), modelTracer)
+                    ? new ProductInterpretationModel(
+                        () -> productRoleModel("param-extract", modelApiKey, modelName),
+                        () -> productRoleModel("wealth-interpret", modelApiKey, modelName), modelTracer)
                     : null;
             this.compiler = new WorkflowPlanCompiler(
                     toolName -> BankWorkflowPlans.BALANCE_TOOL.equals(toolName) && accountDbBound
@@ -663,6 +664,13 @@ public class WorkflowBankChatController {
     private WorkflowReadOnlyContext readOnlyContext;
 
     private BankLayeredIntentRouter layeredRouter;
+    private volatile org.springframework.core.env.Environment productRoleEnvironment = new org.springframework.core.env.StandardEnvironment();
+    private final java.util.Map<String, java.util.function.Supplier<com.openjiuwen.core.foundation.llm.Model>> productRoleModels = new java.util.concurrent.ConcurrentHashMap<>();
+    private com.openjiuwen.core.foundation.llm.Model productRoleModel(String role, String fallbackKey, String fallbackModel) {
+        return productRoleModels.computeIfAbsent(role, name -> WorkflowModelFactory.productRole(productRoleEnvironment,
+                name, this.modelApiBase, fallbackKey, fallbackModel,
+                model -> this.genAiOwner == null ? model : this.genAiOwner.observe(model))).get();
+    }
     private Map<String, Map<String, Object>> layeredModelBindings = Map.of();
     private TransferL2Service transferL2;
     private WealthFilterL2Service wealthFilterL2;
@@ -673,6 +681,7 @@ public class WorkflowBankChatController {
 
     @org.springframework.beans.factory.annotation.Autowired
     void configureLayeredRouting(org.springframework.core.env.Environment environment) {
+        this.productRoleEnvironment = environment;
         if (!executionMode.equals("agent") || !environment.getProperty("workflow.bank.layered-routing.enabled", Boolean.class, true)) return;
         var configuration = BankRoutingConfiguration.from(environment);
         layeredIntentDescriptions = configuration.intentDescriptions;

@@ -191,6 +191,12 @@ public final class WorkflowPlanCompiler {
             EdgeTransferRegistry registry, List<ObservedWorkflowNode.NodeEvidence> evidenceSink,
             List<EdgeTransferRegistry.Claim> claimSink, Object session, Map<String, RunDefinition> runs,
             WorkflowExecutionObserver observer, WorkflowBusinessResultCapture businessResultCapture) {
+        // Product stages are bounded at 35s extraction + 15s RAG + 30s supplement;
+        // this one graph needs a finite budget above their sum, rather than Core's 60s default.
+        if (BankWorkflowPlans.PRODUCT.equals(plan.graphId()) && "2.0.0".equals(plan.version())
+                && session instanceof com.openjiuwen.core.session.BaseSession base && base.config() != null) {
+            base.config().setEnvs(Map.of(com.openjiuwen.core.session.constants.SessionConstants.WORKFLOW_EXECUTE_TIMEOUT, 90.0));
+        }
         Workflow workflow = compileObservedCore(plan, scope, registry, evidenceSink, claimSink, 0, runs, null,
                 observer, businessResultCapture);
         return new CompiledBankWorkflow(workflow, WorkflowDefinitionExporter.planHash(plan),

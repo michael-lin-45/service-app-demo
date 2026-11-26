@@ -111,7 +111,8 @@ public final class ObservedWorkflowNode extends WorkflowComponent<Object, Object
                 throw new IllegalStateException("WORKFLOW_TOOL_EXECUTION_FAILED");
             }
             if (businessResultCapture != null && (kind == WorkflowPlan.Kind.TOOL
-                    || kind == WorkflowPlan.Kind.ROUTER && "select_product".equals(nodeId))) {
+                    || (kind == WorkflowPlan.Kind.ROUTER || kind == WorkflowPlan.Kind.TRANSFORM)
+                    && "select_product".equals(nodeId))) {
                 try {
                     if (kind == WorkflowPlan.Kind.TOOL) {
                         businessResultCapture.recordToolResult(nodeId, toolName, executionId, output, resultReturnedAtUtc);
