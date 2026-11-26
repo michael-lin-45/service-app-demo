@@ -37,6 +37,9 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  */
 @RestController
 public class WorkflowBankChatController {
+    private final com.mobilebank.contract.ClientTimingIssuer clientTimingIssuer =
+            com.mobilebank.contract.ClientTimingIssuer.fromEnvironment(
+                    WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER);
 
     private static final org.slf4j.Logger LOG =
             org.slf4j.LoggerFactory.getLogger(WorkflowBankChatController.class);
@@ -528,6 +531,7 @@ public class WorkflowBankChatController {
                                 }
                                 emit(emitter, wire.attach(chunk, eventSeq.incrementAndGet()));
                                 Map<String, Object> complete = completeEvent(result);
+                                attachClientTiming(complete, clientTimingIssuer, sid, wire);
                                 emit(emitter, wire.attach(complete, eventSeq.incrementAndGet()));
                                 emitter.send(SseEmitter.event().data("[DONE]"));
                                 emitter.complete();
@@ -998,6 +1002,15 @@ public class WorkflowBankChatController {
         requireAccountSuccess(result);
         return new Execution(planId, render(result), businessType(planId), cardsFor(result), null,
                 recommendationsFrom(List.of(result)), knowledgeFrom(List.of(result)));
+    }
+
+    /** Called only by the durable confirmed COMPLETE sender; never reads client/ambient identities. */
+    static void attachClientTiming(Map<String, Object> complete,
+            com.mobilebank.contract.ClientTimingIssuer issuer, String sessionId, P05WireIdentity wire) {
+        if (issuer == null || wire == null || !"COMPLETE".equals(complete.get("type"))
+                || !"completed".equals(complete.get("outcome"))) return;
+        String binding = issuer.issue(sessionId, wire.turnId(), wire.traceId());
+        if (binding != null) complete.put("client_timing_binding", binding);
     }
 
     private static Map<String, Object> completeEvent(Execution result) {
