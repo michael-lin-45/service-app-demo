@@ -46,7 +46,7 @@
 <dependency><groupId>com.squareup.okio</groupId><artifactId>okio-jvm</artifactId><version>3.17.0</version></dependency>
 </dependencies></dependencyManagement>
     <dependencies>
-        <dependency><groupId>com.bankdemo.jiuwen</groupId><artifactId>genai-metrics</artifactId><version>0.1.2-bank-http-exchange-1120-04</version></dependency>
+        <dependency><groupId>com.bankdemo.jiuwen</groupId><artifactId>genai-metrics</artifactId><version>0.1.2-bank-stream-ttft-20261127-01</version></dependency>
         <dependency>
             <groupId>com.bankdemo.jiuwen</groupId>
             <artifactId>business-result</artifactId>

@@ -2,6 +2,7 @@ package com.bankdemo.jiuwen.workflow;
 
 import com.bankdemo.jiuwen.result.meter.GenAiModelMeter;
 import com.bankdemo.jiuwen.result.meter.NativeModelMeterObservation;
+import com.bankdemo.jiuwen.result.meter.ProviderStreamMessageModel;
 import com.openjiuwen.core.foundation.llm.Model;
 import io.opentelemetry.sdk.common.CompletableResultCode;
 import jakarta.annotation.PreDestroy;
@@ -19,11 +20,15 @@ final class WorkflowGenAiOwner implements AutoCloseable {
     private final WorkflowSessionObservationSource sessionSource;
     private final WorkflowAgentMetrics agentMetrics;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final boolean streamEnabled;
+    private final ProviderStreamMessageModel.Engine streamEngine;
+    private java.time.Duration transferBudget=java.time.Duration.ofSeconds(30),wealthBudget=java.time.Duration.ofSeconds(30);
 
     static final class Enabled implements org.springframework.context.annotation.Condition {
         public boolean matches(org.springframework.context.annotation.ConditionContext c,org.springframework.core.type.AnnotatedTypeMetadata m) {
             return c.getEnvironment().getProperty("workflow.bank.genai-metrics.enabled",Boolean.class,false)
-                    ||c.getEnvironment().getProperty("workflow.bank.token-qualification.enabled",Boolean.class,false);
+                    ||c.getEnvironment().getProperty("workflow.bank.token-qualification.enabled",Boolean.class,false)
+                    ||c.getEnvironment().getProperty("bank.provider-stream-message.enabled",Boolean.class,false);
         }
     }
     WorkflowGenAiOwner(Environment environment){this(environment,java.util.Optional.empty());}
@@ -45,6 +50,9 @@ final class WorkflowGenAiOwner implements AutoCloseable {
                 || environment.getProperty("bank.native-model-observation.enabled", Boolean.class, false)) {
             throw new IllegalArgumentException("WORKFLOW_GENAI_DUPLICATE_OWNER");
         }
+        streamEnabled=environment.getProperty("bank.provider-stream-message.enabled",Boolean.class,false);
+        if(streamEnabled&&!environment.getProperty("workflow.bank.genai-metrics.enabled",Boolean.class,false))throw new IllegalArgumentException("STREAM_REQUIRES_GENAI_OWNER");
+        if(streamEnabled){transferBudget=understandingBudget(environment,"transfer");wealthBudget=understandingBudget(environment,"wealth-filter");}
         GenAiModelMeter created=GenAiModelMeter.configured(environment,qualification?new TokenQualificationLog(provider.orElseThrow()):null);
         WorkflowAgentMetrics nativeOwner=null;
         try {
@@ -53,6 +61,13 @@ final class WorkflowGenAiOwner implements AutoCloseable {
         owner=created;agentMetrics=nativeOwner;
         sessionSource=environment.getProperty("workflow.bank.session-observation.enabled",Boolean.class,false)
                 ? new WorkflowSessionObservationSource(owner.recorder()) : null;
+        streamEngine=streamEnabled?new ProviderStreamMessageModel.Engine():null;
+    }
+    /** Component seam: real owner/meter, in-process exporter, no independent network exporter. */
+    WorkflowGenAiOwner(GenAiModelMeter meter,boolean enabled){owner=meter;sessionSource=null;agentMetrics=null;streamEnabled=enabled;streamEngine=enabled?new ProviderStreamMessageModel.Engine():null;}
+    private static java.time.Duration understandingBudget(Environment e,String role){
+        long ms=e.getProperty("bank.provider-stream-message."+role+"-budget-ms",Long.class,30000L);
+        if(ms<1||ms>180000)throw new IllegalArgumentException("UNDERSTANDING_ROLE_BUDGET_INVALID");return java.time.Duration.ofMillis(ms);
     }
 
     /** Reuses the container's standard provider; never owns or closes it or a second queue. */
@@ -87,7 +102,28 @@ final class WorkflowGenAiOwner implements AutoCloseable {
 
     Model observe(Model original) {
         Objects.requireNonNull(original, "original");
-        return closed.get() ? original : NativeModelMeterObservation.actualProvider(original, sessionSource == null ? owner.recorder() : sessionSource);
+        if(closed.get())return original;
+        return streamEnabled?new StreamingModel(original):NativeModelMeterObservation.actualProvider(original, sessionSource == null ? owner.recorder() : sessionSource);
+    }
+    private final class StreamingModel extends Model implements WorkflowModelFactory.ProviderStreamOptIn {
+        private final Model original;
+        StreamingModel(Model original){super(original);this.original=original;}
+        public java.time.Duration understandingBudget(String role){return switch(role){case "TRANSFER"->transferBudget;case "WEALTH_FILTER"->wealthBudget;default->throw new IllegalArgumentException("UNDERSTANDING_ROLE_REQUIRED");};}
+        @Override public java.util.concurrent.CompletionStage<com.openjiuwen.core.foundation.llm.schema.AssistantMessage> invoke(
+                java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,com.openjiuwen.core.foundation.llm.ModelInvokeOptions options){
+            var target=WorkflowFirstOutput.current();
+            if(target==null)return java.util.concurrent.CompletableFuture.failedFuture(new IllegalStateException("MODEL_STREAM_CALL_SCOPE_REQUIRED"));
+            var properties=new java.util.Properties();properties.setProperty("bank.provider-stream-message.enabled","true");
+            var limits=new ProviderStreamMessageModel.Limits(target.remaining(),8192,1_000_000);
+            return ProviderStreamMessageModel.configured(original,sessionSource==null?owner.recorder():sessionSource,
+                    properties,streamEngine,limits,target::observed).invoke(messages,options);
+        }
+        @Override public java.util.Iterator<com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk> stream(
+                java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,com.openjiuwen.core.foundation.llm.ModelInvokeOptions options){
+            var target=WorkflowFirstOutput.current();
+            return NativeModelMeterObservation.actualProvider(original,sessionSource==null?owner.recorder():sessionSource,
+                    value->{if(target!=null)target.observed(value);}).stream(messages,options);
+        }
     }
 
     CompletableResultCode forceFlush() {
@@ -105,7 +141,7 @@ final class WorkflowGenAiOwner implements AutoCloseable {
     @PreDestroy
     public void close() {
         if (closed.compareAndSet(false, true)) {
-            try{owner.close();}finally{if(agentMetrics!=null)agentMetrics.close();}
+            try{if(streamEngine!=null)streamEngine.close();}finally{try{owner.close();}finally{if(agentMetrics!=null)agentMetrics.close();}}
         }
     }
 }

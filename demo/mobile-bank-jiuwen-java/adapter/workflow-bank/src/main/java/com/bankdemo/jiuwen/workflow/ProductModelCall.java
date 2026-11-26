@@ -19,13 +19,16 @@ final class ProductModelCall {
  static AssistantMessage invoke(Model model,List<BaseMessage> messages,Duration budget) throws Exception {
   if(budget.isNegative()||budget.isZero())throw new IllegalArgumentException("PRODUCT_MODEL_BUDGET_REQUIRED");
   long deadline=System.nanoTime()+budget.toNanos();
+  try(var modelCall=WorkflowFirstOutput.bind(Span.current(),model,deadline)) {
   Context context=Context.current();
+  var agent=TrustedExecution.currentAgent();
   var upstream=TrustedExecution.currentP05Request();
   var span=Span.fromContext(context).getSpanContext();
   var admitted=upstream!=null&&span.isValid()&&span.getTraceId().equals(upstream.traceId())
           && upstream.sessionId()!=null&&upstream.turnId()!=null&&upstream.requestId()!=null?upstream:null;
   FutureTask<AssistantMessage> task=new FutureTask<>(context.wrap(()->{
-   try(var binding=TrustedExecution.bindP05Request(admitted==null
+   try(AutoCloseable agentBinding=agent==null?()->{}:TrustedExecution.bindAgent(agent);
+       var binding=TrustedExecution.bindP05Request(admitted==null
            ?new TrustedExecution.P05RequestContext(null,null,null,null):admitted)) {
     var stage=model.invoke(messages).toCompletableFuture();
     try {
@@ -47,5 +50,6 @@ final class ProductModelCall {
    if(cause instanceof Error original)throw original;
    throw failure;
   }finally{if(!task.isDone())task.cancel(true);}
+  }
  }
 }

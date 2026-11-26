@@ -35,8 +35,10 @@ final class TransferModelUnderstanding {
             var model = models.get();
             List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages = List.of(new UserMessage(prompt));
             if (span != null) WorkflowModelObservation.request(span, model, messages);
+            try(var call = WorkflowFirstOutput.bind(span,model,WorkflowFirstOutput.understandingDeadline(model,"TRANSFER"))) {
             reply = model.invoke(messages, null, null, null, null,
                     null, null, null, null, Map.of());
+            }
             if (span != null) WorkflowModelObservation.response(span, reply);
             if (span != null) span.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
         } catch (Exception | Error failure) {

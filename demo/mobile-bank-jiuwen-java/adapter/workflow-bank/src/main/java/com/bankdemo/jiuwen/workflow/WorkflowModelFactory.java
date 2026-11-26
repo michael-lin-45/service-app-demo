@@ -10,6 +10,8 @@ import java.util.function.UnaryOperator;
 
 /** The existing real provider factory, with an optional observation applied when the request obtains its model. */
 final class WorkflowModelFactory {
+    /** Returned only by the bank owner's enabled wrapper, never a configuration guessed from arbitrary lambdas. */
+    interface ProviderStreamOptIn { java.time.Duration understandingBudget(String role); }
     private WorkflowModelFactory() {
     }
 
@@ -57,7 +59,12 @@ final class WorkflowModelFactory {
             // Routing owns its retry; product calls own a wall-clock budget. Neither permits hidden transport retries.
             if (routing) client.maxRetries(0);
             Model model = new Model(client.build(), request.build());
-            return () -> Objects.requireNonNull(observation.apply(model), "observed model");
+            return () -> {
+                Model observed=Objects.requireNonNull(observation.apply(model), "observed model");
+                // The Host's general model is used for TRANSFER/WEALTH understanding. Off preserves old retry policy.
+                if(!routing&&observed instanceof ProviderStreamOptIn)model.getModelClientConfig().setMaxRetries(0);
+                return observed;
+            };
         } catch (RuntimeException invalid) {
             throw new WorkflowAgentHost.Failure("MODEL_CONFIGURATION_INVALID");
         }

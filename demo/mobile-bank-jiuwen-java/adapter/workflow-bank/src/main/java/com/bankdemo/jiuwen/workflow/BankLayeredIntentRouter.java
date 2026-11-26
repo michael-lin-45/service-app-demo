@@ -252,10 +252,13 @@ final class BankLayeredIntentRouter {
             var model = Objects.requireNonNull(models.apply(layer), "model");
             WorkflowModelObservation.request(span, model, messages);
             span.setAttribute("routing.model.stage", "INVOKING");
+            AssistantMessage response;
+            try(var call = WorkflowFirstOutput.bind(span,model,deadline)) {
             pending = model.invoke(messages).toCompletableFuture();
             long waitNanos = deadline - System.nanoTime();
             if (waitNanos <= 0) throw new java.util.concurrent.TimeoutException("ROUTING_DEADLINE");
-            var response = pending.get(waitNanos, TimeUnit.NANOSECONDS);
+            response = pending.get(waitNanos, TimeUnit.NANOSECONDS);
+            }
             span.setAttribute("routing.model.stage", "RESPONSE_RECEIVED");
             WorkflowModelObservation.response(span, response);
             span.setAttribute("routing.model.stage", "PARSING");
