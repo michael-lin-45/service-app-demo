@@ -103,6 +103,7 @@ public final class ObservedWorkflowNode extends WorkflowComponent<Object, Object
             @SuppressWarnings("unchecked")
             Executable<Object, Object> executable = (Executable<Object, Object>) delegate.toExecutable();
             Object output = executable.onInvoke(stripTokensDeep(inputs), session, kwargs);
+            if (kind == WorkflowPlan.Kind.SUB_WORKFLOW) childReturned(null, session);
             java.time.Instant resultReturnedAtUtc = java.time.Instant.now();
             if (kind == WorkflowPlan.Kind.TOOL && output instanceof Map<?,?> result
                     && result.get("errCode") instanceof Number code && code.intValue() != 0) {
@@ -138,11 +139,22 @@ public final class ObservedWorkflowNode extends WorkflowComponent<Object, Object
             observation.finish(true);
             return enriched;
         } catch (RuntimeException | Error failure) {
+            if (kind == WorkflowPlan.Kind.SUB_WORKFLOW) childReturned(failure, session);
             record(false, List.of(), executionId);
             observation.finish(false);
             throw failure;
         } finally {
             observation.close();
+        }
+    }
+
+    private void childReturned(Throwable failure, BaseSession session) {
+        try {
+            var cancellation = failure == null ? null : com.openjiuwen.core.session.WorkflowCancellation.from(session);
+            observer.childReturned(scope, nodeId, failure, cancellation != null && cancellation.isCancelled());
+        } catch (RuntimeException observationFailure) {
+            // A missing lifecycle source cannot replace the real delegate result/cause.
+            org.slf4j.LoggerFactory.getLogger(ObservedWorkflowNode.class).warn("WORKFLOW_CHILD_LIFECYCLE_OBSERVATION_FAILED");
         }
     }
 

@@ -114,6 +114,77 @@ public final class ObservedGraphTracer implements AutoCloseable {
         private final com.bankdemo.jiuwen.result.meter.TrustedExecution.AgentExecutionIdentity inputAgent;
         private final Map<String, WorkflowPlanCompiler.RunDefinition> definitions;
         private final Map<String, Span> runSpans = new ConcurrentHashMap<>();
+        private final Map<String, RunLease> leases = new ConcurrentHashMap<>();
+        private final class RunLease {
+            final Span span;
+            final boolean child;
+            final java.util.concurrent.CompletableFuture<Void> closed = new java.util.concurrent.CompletableFuture<>();
+            int activeNodes;
+            boolean failedNode, completedEnd, closeRequested, ended;
+            String terminal;
+            RunLease(Span span, boolean child) { this.span = span; this.child = child; this.activeNodes = 1; }
+            synchronized boolean entered() {
+                if (closeRequested || ended) return false;
+                activeNodes++;
+                return true;
+            }
+            synchronized void nodeEnded(boolean success, boolean end) {
+                failedNode |= !success;
+                completedEnd |= success && end;
+                activeNodes--;
+                tryEnd();
+            }
+            synchronized void returned(Throwable failure, boolean cancellationObserved) {
+                if (closeRequested) return;
+                terminal = failure != null && (cancellationObserved || cancelled(failure)) ? "CANCELLED" : failure != null || failedNode ? "FAILED"
+                        : completedEnd ? "COMPLETED" : "UNKNOWN";
+                closeRequested = true;
+                span.setAttribute("graph.run.lifecycle.source", "CHILD_DELEGATE_RETURN_V1");
+                tryEnd();
+            }
+            synchronized void fallback(String state) {
+                if (closeRequested) return;
+                terminal = state;
+                closeRequested = true;
+                span.setAttribute("graph.run.lifecycle.source", "OUTER_FINISH_FALLBACK_V1");
+                tryEnd();
+            }
+            private void tryEnd() {
+                if (!closeRequested || activeNodes != 0 || ended) return;
+                ended = true;
+                if (child && "COMPLETED".equals(terminal) && failedNode) terminal = "FAILED";
+                span.setAttribute("graph.run.state", terminal);
+                if ("COMPLETED".equals(terminal)) span.setStatus(StatusCode.OK);
+                else if (!"UNKNOWN".equals(terminal)) span.setStatus(StatusCode.ERROR);
+                span.end();
+                closed.complete(null);
+            }
+        }
+        private boolean cancelled(Throwable failure) {
+            var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable,Boolean>());
+            for (var cause = failure; cause != null && seen.add(cause); cause = cause.getCause())
+                if (cause instanceof java.util.concurrent.CancellationException || cause instanceof InterruptedException)
+                    return true;
+            return false;
+        }
+        public void childReturned(WorkflowRunScope parent, String parentNodeId, Throwable failure, boolean cancellationObserved) {
+            var own = definitions.get(parent.runId());
+            if (own == null || !own.scope().equals(parent)
+                    || !request.systemKey().equals(parent.systemKey()) || !request.producer().equals(parent.producer())
+                    || !request.sessionId().equals(parent.sessionId()) || !request.inputTurnId().equals(parent.inputTurnId())) return;
+            definitions.values().stream().filter(d -> parent.runId().equals(d.scope().parentRunId())
+                    && parentNodeId.equals(d.parentNodeId())).forEach(d -> {
+                var lease = leases.get(d.scope().runId());
+                if (lease != null) lease.returned(failure, cancellationObserved); // Not entered means no span and no invented execution.
+            });
+        }
+        private void afterChildren(WorkflowRunScope parent, String nodeId, Runnable endNode) {
+            var children = definitions.values().stream().filter(d -> parent.runId().equals(d.scope().parentRunId())
+                    && nodeId.equals(d.parentNodeId())).map(d -> leases.get(d.scope().runId()))
+                    .filter(java.util.Objects::nonNull).map(l -> l.closed).toArray(java.util.concurrent.CompletableFuture[]::new);
+            if (children.length == 0) endNode.run();
+            else java.util.concurrent.CompletableFuture.allOf(children).thenRun(endNode);
+        }
         private final Map<String, Span> nodeSpans = new ConcurrentHashMap<>();
         private final Map<String, String> nodeExecutions = new ConcurrentHashMap<>();
         ExecutionTrace(WorkflowRequestContext request, Map<String, WorkflowPlanCompiler.RunDefinition> definitions) {
@@ -133,8 +204,14 @@ public final class ObservedGraphTracer implements AutoCloseable {
                     &&actualAgent.agentId()!=null&&!actualAgent.agentId().isBlank()
                     &&actualAgent.executionId()!=null&&!actualAgent.executionId().isBlank()?actualAgent:null;
         }
-        private Span run(WorkflowRunScope scope) {
-            return runSpans.computeIfAbsent(scope.runId(), ignored -> {
+        private RunLease enterRun(WorkflowRunScope scope) {
+            var admission = new java.util.concurrent.atomic.AtomicReference<RunLease>();
+            runSpans.compute(scope.runId(), (ignored, existing) -> {
+                if (existing != null) {
+                    var lease = leases.get(scope.runId());
+                    if (lease.entered()) admission.set(lease);
+                    return existing;
+                }
                 var definition = definitions.get(scope.runId());
                 Context parent = request.observationContext();
                 if (scope.parentRunId() != null) {
@@ -156,11 +233,37 @@ public final class ObservedGraphTracer implements AutoCloseable {
                 }
                 if (definition.plan().sampleOrigin() != null) builder.setAttribute("sample.origin", definition.plan().sampleOrigin());
                 inputAttributes(builder, request);
-                return builder.startSpan();
+                Span span = builder.startSpan();
+                var lease = new RunLease(span, scope.parentRunId() != null);
+                leases.put(scope.runId(), lease);
+                admission.set(lease);
+                return span;
             });
+            return admission.get();
+        }
+        private Observation lateObservation() {
+            // A late node still executes business; it cannot reuse an already settled run/source.
+            org.slf4j.LoggerFactory.getLogger(ObservedGraphTracer.class).warn("WORKFLOW_GRAPH_LATE_NODE_OBSERVATION_DROPPED");
+            var current = Context.current().with(Span.getInvalid()).makeCurrent();
+            var p05 = com.bankdemo.jiuwen.result.meter.TrustedExecution.bindP05Request(
+                    new com.bankdemo.jiuwen.result.meter.TrustedExecution.P05RequestContext(null,null,null,null));
+            var agent = com.bankdemo.jiuwen.result.meter.TrustedExecution.bindAgent(
+                    new com.bankdemo.jiuwen.result.meter.TrustedExecution.AgentExecutionIdentity(null,null,null,null));
+            return new Observation() {
+                private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+                public void finish(boolean success) { }
+                public void close() {
+                    if (!closed.compareAndSet(false,true)) return;
+                    try { agent.close(); } catch(Exception ignored) { }
+                    finally { try { p05.close(); } catch(Exception ignored) { }
+                        finally { current.close(); } }
+                }
+            };
         }
         public Observation start(WorkflowRunScope scope, String nodeId, String executionId) {
-            var builder = tracer.spanBuilder("graph.node." + nodeId).setParent(request.observationContext().with(run(scope)))
+            var lease = enterRun(scope);
+            if (lease == null) return lateObservation();
+            var builder = tracer.spanBuilder("graph.node." + nodeId).setParent(request.observationContext().with(lease.span))
                     .setAttribute("agent.layer", "L2")
                     .setAttribute("ai.span.kind", "GRAPH_NODE").setAttribute("graph.id", definitions.get(scope.runId()).plan().graphId())
                     .setAttribute("graph.run.id", scope.runId()).setAttribute("graph.node.id", nodeId)
@@ -194,23 +297,34 @@ public final class ObservedGraphTracer implements AutoCloseable {
                         new com.bankdemo.jiuwen.result.meter.TrustedExecution.AgentExecutionIdentity(null,null,null,null));
             else agentScope=()->{};
             return new Observation() {
+                private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+                private final java.util.concurrent.atomic.AtomicReference<Boolean> outcome = new java.util.concurrent.atomic.AtomicReference<>();
                 public Span writableSpan() { return span; }
-                public void finish(boolean success) { span.setStatus(success ? StatusCode.OK : StatusCode.ERROR); }
+                public void finish(boolean success) { if (!closed.get() && outcome.compareAndSet(null, success)) span.setStatus(success ? StatusCode.OK : StatusCode.ERROR); }
                 public void close() {
+                    if (!closed.compareAndSet(false, true)) return;
+                    boolean success = Boolean.TRUE.equals(outcome.get());
                     try { agentScope.close(); }
                     catch (Exception ignored) { /* observation must not replace the original node result */ }
                     finally {try { inputScope.close(); }catch(Exception ignored){}
-                        finally { try { current.close(); } finally { span.end(); } }}
+                        finally { try { current.close(); } finally {
+                            afterChildren(scope, nodeId, () -> {
+                                span.end();
+                                boolean end = definitions.get(scope.runId()).plan().nodes().stream()
+                                        .anyMatch(n -> n.id().equals(nodeId) && n.kind() == WorkflowPlan.Kind.END);
+                                lease.nodeEnded(success, end);
+                            });
+                        } }}
                 }
             };
         }
         String traceId(String runId) { return runSpans.containsKey(runId) ? runSpans.get(runId).getSpanContext().getTraceId() : null; }
         void finish(Map<String,Boolean> outcomes) {
-            runSpans.forEach((runId, span) -> {
-                boolean success = Boolean.TRUE.equals(outcomes.get(runId));
-                span.setAttribute("graph.run.state", success ? "COMPLETED" : "FAILED");
-                span.setStatus(success ? StatusCode.OK : StatusCode.ERROR);
-                span.end();
+            leases.forEach((runId, lease) -> {
+                var definition = definitions.get(runId);
+                String state = definition.scope().parentRunId() == null
+                        ? Boolean.TRUE.equals(outcomes.get(runId)) ? "COMPLETED" : "FAILED" : "UNKNOWN";
+                lease.fallback(state); // Closed child leases keep their own outcome and end instant.
             });
         }
     }
