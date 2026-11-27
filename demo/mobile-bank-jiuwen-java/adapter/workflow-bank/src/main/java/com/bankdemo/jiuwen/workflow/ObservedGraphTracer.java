@@ -140,7 +140,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
                 if (scope.parentRunId() != null) {
                     Span actualParent = nodeSpans.get(scope.parentRunId() + ":" + definition.parentNodeId());
                     if (actualParent == null) throw new IllegalStateException("CHILD_PARENT_EXECUTION_MISSING");
-                    parent = OwnedSpanContexts.with(parent, actualParent);
+                    parent = parent.with(actualParent); // Builder-local SDK handle; never changes the external request context.
                 }
                 var builder = tracer.spanBuilder("graph.run").setParent(parent)
                         .setAttribute("ai.span.kind", "GRAPH_RUN")
@@ -160,7 +160,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
             });
         }
         public Observation start(WorkflowRunScope scope, String nodeId, String executionId) {
-            var builder = tracer.spanBuilder("graph.node." + nodeId).setParent(OwnedSpanContexts.with(request.observationContext(), run(scope)))
+            var builder = tracer.spanBuilder("graph.node." + nodeId).setParent(request.observationContext().with(run(scope)))
                     .setAttribute("agent.layer", "L2")
                     .setAttribute("ai.span.kind", "GRAPH_NODE").setAttribute("graph.id", definitions.get(scope.runId()).plan().graphId())
                     .setAttribute("graph.run.id", scope.runId()).setAttribute("graph.node.id", nodeId)
@@ -170,7 +170,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
             Span span = builder.startSpan();
             nodeSpans.put(scope.runId() + ":" + nodeId, span);
             nodeExecutions.put(scope.runId() + ":" + nodeId, executionId);
-            var current = OwnedSpanContexts.alias(span).makeCurrent();
+            var current = OwnedSpanContexts.internalNode(Context.current(),span,tracer).makeCurrent();
             // Core invokes graph nodes on worker threads. Reuse only the server scope
             // captured before execution, and restore the worker's previous scope afterwards.
             boolean sameInput = request.systemKey().equals(scope.systemKey())

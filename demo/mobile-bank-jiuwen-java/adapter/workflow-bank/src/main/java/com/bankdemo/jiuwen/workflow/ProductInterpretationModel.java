@@ -49,7 +49,7 @@ final class ProductInterpretationModel {
         if (known.isPresent()) return Map.of("product", known.get().name(), "query", question == null ? "" : question);
         String input = question == null ? "" : question;
         if (input.length() > 2000) throw new IllegalArgumentException("PRODUCT_INPUT_TOO_LONG");
-        var span = tracer.spanBuilder("product.extract.model").setAttribute("gen_ai.operation.name", "chat")
+        var span = tracer.spanBuilder("product.extract.model").setParent(OwnedSpanContexts.forChildSpan(io.opentelemetry.context.Context.current(),tracer)).setAttribute("gen_ai.operation.name", "chat")
                 .setAttribute("agent.layer", "L2").setAttribute("agent.name", "WEALTH_INTERPRET").startSpan();
         try (var scope = span.makeCurrent()) {
             List<BaseMessage> messages = List.of(new SystemMessage("从当前用户输入提取明确提到的产品名称或代码。"
@@ -80,7 +80,7 @@ final class ProductInterpretationModel {
         String boundedQuestion = question == null ? "" : question.substring(0, Math.min(question.length(), 2000));
         List<BaseMessage> messages = List.of(new SystemMessage(INSTRUCTIONS), new UserMessage(
                 "用户问题：\n" + boundedQuestion + "\n\n已验证产品资料及其原始引用：\n" + evidence));
-        Span span = tracer.spanBuilder("product.interpret.model").setAttribute("gen_ai.operation.name", "chat")
+        Span span = tracer.spanBuilder("product.interpret.model").setParent(OwnedSpanContexts.forChildSpan(io.opentelemetry.context.Context.current(),tracer)).setAttribute("gen_ai.operation.name", "chat")
                 .setAttribute("agent.layer", "L2").setAttribute("agent.name", "WEALTH_INTERPRET")
                 .setAttribute("bank.product.interpretation", true).startSpan();
         try (var ignored = span.makeCurrent()) {
