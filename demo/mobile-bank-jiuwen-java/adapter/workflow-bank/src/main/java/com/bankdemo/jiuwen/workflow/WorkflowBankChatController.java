@@ -80,6 +80,21 @@ public class WorkflowBankChatController {
     private WorkflowSessionOutboxClose.Result sessionOutboxCloseObservation;
     private Map<String, Object> stopReceipt;
     private boolean resourcesClosed;
+    private volatile WorkflowServerTurnMetricsOwner serverTurnMetrics = WorkflowServerTurnMetricsOwner.disabled();
+    private boolean serverTurnMetricsBound;
+
+    /** Future startup wiring only: construct/configure the sole owner before accepting requests. */
+    @org.springframework.beans.factory.annotation.Autowired
+    synchronized void bindServerTurnMetrics(WorkflowServerTurnMetricsOwner owner) {
+        if (serverTurnMetricsBound || resourcesClosed) throw new IllegalStateException("WORKFLOW_SERVER_TURN_OWNER_ALREADY_BOUND");
+        java.util.Objects.requireNonNull(owner);
+        if (owner.enabled() && (!inputExecutionObservationEnabled || inputFactory == null || !owner.readiness().recording())) {
+            owner.close();
+            throw new IllegalStateException("WORKFLOW_SERVER_TURN_CONTROLLER_SOURCE_NOT_READY");
+        }
+        serverTurnMetrics = owner;
+        serverTurnMetricsBound = true;
+    }
 
     public WorkflowBankChatController(
             @Value("${workflow.bank.owner-registered:false}") boolean ownerRegistered,
@@ -328,6 +343,8 @@ public class WorkflowBankChatController {
         }
         resourcesClosed = true;
         pipeline.close();
+        try { serverTurnMetrics.close(); }
+        catch (RuntimeException unavailableMetrics) { LOG.debug("Workflow server-turn metric close unavailable"); }
         var target = stopTarget.get();
         sessionOutboxCloseObservation = WorkflowSessionOutboxClose.close(sessionOutbox,
                 sessionCloseTargetAmbiguous.get() || target == null ? null : target.terminal(),
@@ -473,6 +490,8 @@ public class WorkflowBankChatController {
         SseEmitter emitter = new SseEmitter(executionMode.equals("agent") ? 180_000L : 60_000L);
         Runnable worker = () -> {
             WorkflowInputBoundary input = null;
+            var serverTurnOwner = serverTurnMetrics;
+            var serverTurn = new java.util.concurrent.atomic.AtomicReference<WorkflowServerTurnMetricsOwner.Turn>();
             List<P05EvidenceJournal.ModelAttempt> providerAttempts = List.of();
             var root = graphTracer == null ? null : graphTracer.inputSpan(sid);
             boolean traceSampled = root != null && root.getSpanContext().isSampled();
@@ -483,10 +502,15 @@ public class WorkflowBankChatController {
             try {
                 var observation = root == null ? io.opentelemetry.context.Context.root()
                         : OwnedSpanContexts.with(io.opentelemetry.context.Context.root(), root);
-                input = WorkflowInputBoundary.openObserved(inputExecutionObservationEnabled,inputFactoryForRequest(),
+                var serverTurnPending = serverTurnOwner.businessStarted();
+                // Capture once: inputFactoryForRequest can create a new factory when capture is enabled.
+                var actualInputFactory = inputFactoryForRequest();
+                input = WorkflowInputBoundary.openObserved(inputExecutionObservationEnabled,actualInputFactory,
                         WorkflowBankApplication.SYSTEM_KEY,WorkflowBankApplication.PRODUCER,sid,message,observation,root,
                         businessResultCaptureEnabled,recommendationBusinessResultEnabled,requestId,traceId,
                         genAiOwner==null?null:genAiOwner.sessionSource());
+                serverTurn.set(serverTurnPending.admit(actualInputFactory, input.serveRequest(),
+                        (com.openjiuwen.service.spec.spi.ServeInputBoundary) input.serveRequest().getInputTurnContext()));
                 if (graphTracer != null) graphTracer.bindInputExecution(root, input.request());
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
                         traceId, null, traceSampled);
@@ -524,9 +548,8 @@ public class WorkflowBankChatController {
                                     Map<String, Object> ask = event("INTERRUPTED", result.intent(),
                                             result.question(), result.question(), null);
                                     if (!result.cards().isEmpty()) ask.put("cards", result.cards());
-                                    emit(emitter, wire.attach(ask, eventSeq.incrementAndGet()));
-                                    emitter.send(SseEmitter.event().data("[DONE]"));
-                                    emitter.complete();
+                                    emitObserved(emitter, wire.attach(ask, eventSeq.incrementAndGet()), serverTurn.get());
+                                    finishObserved(emitter, serverTurn.get());
                                     return;
                                 }
                                 Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
@@ -538,12 +561,11 @@ public class WorkflowBankChatController {
                                         chunk.put("businessResultAtUtc", java.time.Instant.now().toString());
                                     }
                                 }
-                                emit(emitter, wire.attach(chunk, eventSeq.incrementAndGet()));
+                                emitObserved(emitter, wire.attach(chunk, eventSeq.incrementAndGet()), serverTurn.get());
                                 Map<String, Object> complete = completeEvent(result);
                                 attachClientTiming(complete, clientTimingIssuer, sid, wire);
-                                emit(emitter, wire.attach(complete, eventSeq.incrementAndGet()));
-                                emitter.send(SseEmitter.event().data("[DONE]"));
-                                emitter.complete();
+                                emitObserved(emitter, wire.attach(complete, eventSeq.incrementAndGet()), serverTurn.get());
+                                finishObserved(emitter, serverTurn.get());
                             }
 
                             @Override
@@ -553,9 +575,8 @@ public class WorkflowBankChatController {
                                         "ROOT_UNSETTLED");
                                 unsettled.put("errorMessage", "结算未确认，请稍后重试");
                                 unsettled.put("settlementReason", reason);
-                                emit(emitter, wire.attach(unsettled, eventSeq.incrementAndGet()));
-                                emitter.send(SseEmitter.event().data("[DONE]"));
-                                emitter.complete();
+                                emitObserved(emitter, wire.attach(unsettled, eventSeq.incrementAndGet()), serverTurn.get());
+                                finishObserved(emitter, serverTurn.get());
                             }
                         });
                 durableSettlement.set(delivery.settled());
@@ -571,6 +592,7 @@ public class WorkflowBankChatController {
                     emitter.completeWithError(delivery.transportFailure());
                 }
             } catch (Exception failure) {
+                if (serverTurn.get() != null) serverTurn.get().logicalFailure();
                 if (input != null) {
                     if (turnLog != null) turnLog.failed(root, input.request(), requestId);
                     var requestContext = new TrustedExecution.P05RequestContext(sid,
@@ -598,13 +620,13 @@ public class WorkflowBankChatController {
                             new P05RootDelivery.Transport() {
                                 @Override
                                 public void confirmed() throws Exception {
-                                    emitFailure(emitter, wire, failureEvent, eventSeq);
+                                    emitFailureObserved(emitter, wire, failureEvent, eventSeq, serverTurn.get());
                                 }
 
                                 @Override
                                 public void unconfirmed(String reason) throws Exception {
                                     // 失败路径未结算：仍是失败语义，不写 failed 终态，也不伪造成功。
-                                    emitFailure(emitter, wire, failureEvent, eventSeq);
+                                    emitFailureObserved(emitter, wire, failureEvent, eventSeq, serverTurn.get());
                                 }
                             });
                     durableSettlement.set(delivery.settled());
@@ -613,9 +635,8 @@ public class WorkflowBankChatController {
                             journalTurn(wire, sid, requestId, traceId, "failed", providerAttempts), delivery);
                 } else {
                     try {
-                        emit(emitter, wire.attach(failureEvent, eventSeq.incrementAndGet()));
-                        emitter.send(SseEmitter.event().data("[DONE]"));
-                        emitter.complete();
+                        emitObserved(emitter, wire.attach(failureEvent, eventSeq.incrementAndGet()), serverTurn.get());
+                        finishObserved(emitter, serverTurn.get());
                     } catch (Exception ignored) {
                         emitter.completeWithError(failure);
                     }
@@ -625,6 +646,9 @@ public class WorkflowBankChatController {
                     emitter.completeWithError(delivery.transportFailure());
                 }
             } finally {
+                // Fallback only: normal/error producer terminal has already closed the turn in finishObserved.
+                // An abrupt exception/Error must not become completed; no container callback or abort inference.
+                if (serverTurn.get() != null) serverTurn.get().terminal(WorkflowServerTurnMetricsOwner.Terminal.ERROR);
                 if(input!=null)input.closeObservation();
                 if (root != null) {
                     graphTracer.releaseInputSpan(root);
@@ -2150,6 +2174,34 @@ public class WorkflowBankChatController {
         emit(emitter, wire.attach(failureEvent, eventSeq.incrementAndGet()));
         emitter.send(SseEmitter.event().data("[DONE]"));
         emitter.complete();
+    }
+
+    private static void emitObserved(SseEmitter emitter, Map<String, Object> event,
+            WorkflowServerTurnMetricsOwner.Turn turn) throws Exception {
+        if (turn != null) turn.published(WorkflowTurnBusinessEvent.fromPublishedMap(event));
+        try { emit(emitter, event); }
+        catch (Exception failure) {
+            if (turn != null) turn.logicalFailure();
+            throw failure;
+        }
+    }
+
+    private static void finishObserved(SseEmitter emitter, WorkflowServerTurnMetricsOwner.Turn turn) throws Exception {
+        try {
+            emitter.send(SseEmitter.event().data("[DONE]"));
+            emitter.complete(); // producer termination request, not Servlet/container delivery completion
+            if (turn != null) turn.terminal(WorkflowServerTurnMetricsOwner.Terminal.COMPLETED);
+        } catch (Exception failure) {
+            if (turn != null) turn.terminal(WorkflowServerTurnMetricsOwner.Terminal.ERROR);
+            throw failure;
+        }
+    }
+
+    private static void emitFailureObserved(SseEmitter emitter, P05WireIdentity wire,
+            Map<String, Object> failureEvent, java.util.concurrent.atomic.AtomicInteger eventSeq,
+            WorkflowServerTurnMetricsOwner.Turn turn) throws Exception {
+        emitObserved(emitter, wire.attach(failureEvent, eventSeq.incrementAndGet()), turn);
+        finishObserved(emitter, turn);
     }
 
     private static void emit(SseEmitter emitter, Map<String, Object> event) throws Exception {
