@@ -486,6 +486,21 @@ public class WorkflowBankChatController {
             }
             admissionIdentity = new WorkflowAdmissionGate.Input(requestId, WorkflowBankDrain.sha256(input));
         }
+        String requestUserId = null;
+        if (payload != null) {
+            if (payload.get("userId") instanceof String u && !u.isBlank()) requestUserId = u.trim();
+            else if (payload.get("user_id") instanceof String u && !u.isBlank()) requestUserId = u.trim();
+        }
+        if (requestUserId == null && servletRequest != null) {
+            String headerUser = servletRequest.getHeader("X-User-Id");
+            if (headerUser != null && !headerUser.isBlank()) requestUserId = headerUser.trim();
+        }
+        if (requestUserId == null) {
+            String fallbackUser = System.getenv("WORKFLOW_BANK_ACCOUNT_DEFAULT_ACCOUNT");
+            if (fallbackUser == null || fallbackUser.isBlank()) fallbackUser = System.getenv("WORKFLOW_BANK_ACCOUNT_CUSTOMER");
+            if (fallbackUser != null && !fallbackUser.isBlank()) requestUserId = fallbackUser.trim();
+        }
+        final String resolvedUserId = requestUserId;
         var durableSettlement = new java.util.concurrent.atomic.AtomicBoolean();
         SseEmitter emitter = new SseEmitter(executionMode.equals("agent") ? 180_000L : 60_000L);
         Runnable worker = () -> {
@@ -493,7 +508,7 @@ public class WorkflowBankChatController {
             var serverTurnOwner = serverTurnMetrics;
             var serverTurn = new java.util.concurrent.atomic.AtomicReference<WorkflowServerTurnMetricsOwner.Turn>();
             List<P05EvidenceJournal.ModelAttempt> providerAttempts = List.of();
-            var root = graphTracer == null ? null : graphTracer.inputSpan(sid);
+            var root = graphTracer == null ? null : graphTracer.inputSpan(sid, resolvedUserId);
             boolean traceSampled = root != null && root.getSpanContext().isSampled();
             String traceId = traceSampled ? root.getSpanContext().getTraceId() : null;
             // 五个身份键：turn 由服务端签发，attempt 只在真实重试方下发时存在；缺省即缺省。

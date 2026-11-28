@@ -105,6 +105,7 @@ final class BankLayeredIntentRouter {
         requireInput(input);
         try{actualEntry.accept(WorkflowSessionObservationSource.Role.DOMAIN);}catch(RuntimeException ignored){}
         var span = tracer.spanBuilder("L0-DomainRouter").setAttribute("agent.layer", "L0").setAttribute("agent.name", "DomainRouter").startSpan();
+        WorkflowModelIo.write(span, "ai.io.prompt", input);
         try (var scope = span.makeCurrent()) {
             var matches = domainKeywords.entrySet().stream()
                     .filter(row -> row.getValue().stream().anyMatch(input::contains)).map(Map.Entry::getKey).toList();
@@ -112,6 +113,7 @@ final class BankLayeredIntentRouter {
                 span.setAttribute("routing.mode", "deterministic");
                 span.setAttribute("routing.domain", matches.get(0));
                 span.setAttribute("intent", matches.get(0));
+                WorkflowModelIo.write(span, "ai.io.response", matches.get(0));
                 return matches.get(0);
             }
             // Spring keeps an unqualified slot reply in the pending business domain. L1 still
@@ -127,6 +129,7 @@ final class BankLayeredIntentRouter {
                 span.setAttribute("routing.mode", "slot_fill");
                 span.setAttribute("routing.domain", context.lastDomain());
                 span.setAttribute("intent", context.lastDomain());
+                WorkflowModelIo.write(span, "ai.io.response", context.lastDomain());
                 return context.lastDomain();
             }
             var result = call(domainRules + "\n\n=== 当前运行领域 ===\n"
@@ -138,6 +141,7 @@ final class BankLayeredIntentRouter {
             span.setAttribute("routing.mode", "llm");
             span.setAttribute("routing.domain", domain);
             span.setAttribute("intent", domain);
+            WorkflowModelIo.write(span, "ai.io.response", domain);
             return domain;
         } catch (RuntimeException error) {
             span.setStatus(StatusCode.ERROR, "DOMAIN_ROUTING_FAILED");
@@ -149,11 +153,13 @@ final class BankLayeredIntentRouter {
         requireInput(input);
         try{actualEntry.accept(WorkflowSessionObservationSource.Role.CONTEXT);}catch(RuntimeException ignored){}
         var span = tracer.spanBuilder("L1-ContextRouter").setAttribute("agent.layer", "L1-LLM1").setAttribute("agent.name", "ContextRouter").startSpan();
+        WorkflowModelIo.write(span, "ai.io.prompt", input);
         try (var scope = span.makeCurrent()) {
             if (!context.active()) {
                 span.setAttribute("routing.mode", "short_circuit");
                 span.setAttribute("routing.decision", "SWITCH");
                 span.setAttribute("intent", "SWITCH");
+                WorkflowModelIo.write(span, "ai.io.response", "SWITCH");
                 return ContextDecision.SWITCH;
             }
             var result = call("判断当前输入与活跃业务的关系：回答正在等待的问题或补充参数为 FOLLOW；"
@@ -165,6 +171,7 @@ final class BankLayeredIntentRouter {
             span.setAttribute("routing.mode", "llm");
             span.setAttribute("routing.decision", decision.name());
             span.setAttribute("intent", decision.name());
+            WorkflowModelIo.write(span, "ai.io.response", decision.name());
             return decision;
         } catch (RuntimeException error) {
             span.setStatus(StatusCode.ERROR, "CONTEXT_ROUTING_FAILED");
@@ -178,6 +185,7 @@ final class BankLayeredIntentRouter {
         Set<String> allowed = domainIntents.get(domain);
         if (allowed == null || allowed.isEmpty()) throw new IllegalArgumentException("DOMAIN_NOT_REGISTERED");
         var span = tracer.spanBuilder("L1-SubGraphRouter").setAttribute("agent.layer", "L1-LLM2").setAttribute("agent.name", "SubGraphRouter").startSpan();
+        WorkflowModelIo.write(span, "ai.io.prompt", input);
         try (var scope = span.makeCurrent()) {
             var result = call(intentRules + "\n\n=== 当前领域意图 ===\n"
                     + allowed.stream().sorted().map(name -> name + ": " + intentDescriptions.getOrDefault(name, name))
@@ -208,6 +216,7 @@ final class BankLayeredIntentRouter {
             if (rewrite.length() > 2000 || rewrite.chars().anyMatch(c -> c == 0)) throw invalid();
             span.setAttribute("routing.intent", name);
             span.setAttribute("intent", name);
+            WorkflowModelIo.write(span, "ai.io.response", name);
             return new Intent(name, rewrite, belongs, ambiguous, candidates);
         } catch (EmptyOrdinaryResponse empty) {
             span.setAttribute("routing.mode", "empty_response_exhausted");

@@ -54,6 +54,8 @@ final class WorkflowFirstOutput {
                 span.setAttribute("bank.model.dispatch.epoch_ns",w.dispatchEpochNanos());
                 span.setAttribute("bank.model.first_output.epoch_ns",w.firstOutputEpochNanos());
                 span.setAttribute("bank.model.time_to_first_output_ns",w.elapsedNanos());
+                span.setAttribute("llm.first_token_time",w.firstOutputEpochNanos()/1_000_000L);
+                span.setAttribute("gen_ai.client.operation.time_to_first_chunk_ms",w.elapsedNanos()/1_000_000L);
                 span.setAttribute("bank.model.first_output.session_id",request.sessionId());
                 span.setAttribute("bank.model.first_output.turn_id",request.turnId());
                 span.setAttribute("bank.model.first_output.request_id",request.requestId());

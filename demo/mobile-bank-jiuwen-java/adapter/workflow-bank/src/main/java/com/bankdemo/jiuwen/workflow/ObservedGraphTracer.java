@@ -55,9 +55,20 @@ public final class ObservedGraphTracer implements AutoCloseable {
     Tracer modelTracer() { return tracer; }
 
     Span inputSpan(String sessionId) {
-        Span root = tracer.spanBuilder("workflow.input").setParent(Context.root())
-                .setAttribute("session.id", sessionId).setAttribute("system.key", WorkflowBankApplication.SYSTEM_KEY)
-                .startSpan();
+        return inputSpan(sessionId, null);
+    }
+
+    Span inputSpan(String sessionId, String userId) {
+        var builder = tracer.spanBuilder("workflow.input").setParent(Context.root())
+                .setAttribute("ai.span.kind", "HTTP")
+                .setAttribute("http.request.method", "POST")
+                .setAttribute("url.path", "/api/jiuwen/workflow-bank/chat")
+                .setAttribute("session.id", sessionId)
+                .setAttribute("system.key", WorkflowBankApplication.SYSTEM_KEY);
+        if (userId != null && !userId.isBlank()) {
+            builder.setAttribute("user.id", userId.trim());
+        }
+        Span root = builder.startSpan();
         synchronized (inputRoots) { inputRoots.put(root, null); }
         return root;
     }

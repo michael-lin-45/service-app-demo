@@ -8,8 +8,11 @@ import io.opentelemetry.api.trace.Span;
 final class WorkflowModelObservation {
     static void request(Span span, Model model, Object messages) {
         try {
+            span.setAttribute("gen_ai.system", "openjiuwen");
             if (model.getModelConfig() != null && model.getModelConfig().getModelName() != null) {
-                span.setAttribute("gen_ai.request.model", model.getModelConfig().getModelName());
+                String modelName = model.getModelConfig().getModelName();
+                span.setAttribute("gen_ai.request.model", modelName);
+                span.setAttribute("gen_ai.response.model", modelName);
             }
             WorkflowModelIo.write(span, "ai.io.prompt", WorkflowModelIo.ordinaryPayload(messages));
         } catch (RuntimeException ignored) { }
