@@ -2,6 +2,7 @@ package com.bankdemo.jiuwen.workflow;
 
 import com.bankdemo.jiuwen.result.meter.NativeMeterSource;
 import com.bankdemo.jiuwen.result.meter.OwnedSdkNativeMeterSource;
+import com.mobileagent.app.observability.HandoffKeyword;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputExecutionIdentity;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory;
 import com.openjiuwen.service.spec.dto.ServeRequest;
@@ -11,6 +12,7 @@ import io.opentelemetry.api.metrics.DoubleHistogram;
 import org.springframework.core.env.Environment;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.WeakHashMap;
 import java.util.function.LongSupplier;
@@ -37,6 +39,7 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
     private final LongSupplier nanoTime;
     private final DoubleHistogram duration;
     private final DoubleHistogram first;
+    private final WorkflowLifecycleMeters lifecycleMeters;
     // SDK Boundary owns each identity. Values retain no identity/request/boundary/session IDs.
     private final WeakHashMap<InputExecutionIdentity, Turn> admitted = new WeakHashMap<>();
     private volatile boolean closed;
@@ -44,13 +47,19 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
     private WorkflowServerTurnMetricsOwner(NativeMeterSource source, LongSupplier nanoTime) {
         this.source = source;
         this.nanoTime = nanoTime;
-        if (source == null) { duration = null; first = null; return; }
+        if (source == null) {
+            duration = null;
+            first = null;
+            lifecycleMeters = WorkflowLifecycleMeters.NOOP;
+            return;
+        }
         duration = source.meter().histogramBuilder(DURATION).setUnit("ms")
                 .setDescription(SOURCE + ": admitted business producer start to terminal; excludes pre-worker queue and HTTP delivery")
                 .setExplicitBucketBoundariesAdvice(BUCKETS).build();
         first = source.meter().histogramBuilder(FIRST).setUnit("ms")
                 .setDescription(SOURCE + ": first Spring-visible outer business publication; not provider TTFT or client receipt")
                 .setExplicitBucketBoundariesAdvice(BUCKETS).build();
+        lifecycleMeters = WorkflowLifecycleMeters.create(source.meter(), () -> !closed && source.recordingEnabled());
     }
 
     static WorkflowServerTurnMetricsOwner disabled() { return new WorkflowServerTurnMetricsOwner(null, null); }
@@ -66,7 +75,9 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
         NativeMeterSource source = Objects.requireNonNull(factory.get(), "source");
         try {
             if (!source.recordingEnabled()) throw new IllegalStateException("WORKFLOW_SERVER_TURN_RECORDING_REQUIRED");
-            return new WorkflowServerTurnMetricsOwner(source, nanoTime);
+            WorkflowServerTurnMetricsOwner owner = new WorkflowServerTurnMetricsOwner(source, nanoTime);
+            WorkflowLifecycleMeters.bindActive(owner.lifecycleMeters);
+            return owner;
         }
         catch (RuntimeException failure) {
             try { source.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
@@ -100,6 +111,7 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
                     if (turn == null) {
                         turn = new Turn(owner, started);
                         owner.admitted.put(verified, turn);
+                        owner.lifecycleMeters.recordTurnAdmitted(matchesHandoff(request));
                     }
                 }
                 identity = verified;
@@ -133,6 +145,7 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
         synchronized void terminal(Terminal signal) {
             if (owner == null || ended || signal == null) return;
             ended = true;
+            owner.lifecycleMeters.recordTurnEnded();
             String result = logicalError || signal == Terminal.ERROR ? "error"
                     : signal == Terminal.PRODUCER_CANCELLED ? "cancelled" : "completed";
             owner.record(owner.duration, started, Attributes.builder()
@@ -163,9 +176,31 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
         } catch (RuntimeException unavailable) { return new Readiness(true, false, false, "SOURCE_UNAVAILABLE"); }
     }
 
+    private static boolean matchesHandoff(ServeRequest request) {
+        if (request == null) return false;
+        String userQuery = request.lastUserQuery();
+        if (userQuery != null && !userQuery.isBlank()) {
+            return HandoffKeyword.matches(userQuery);
+        }
+        List<Map<String, Object>> messages = request.getMessages();
+        if (messages != null) {
+            for (int i = messages.size() - 1; i >= 0; i--) {
+                Map<String, Object> message = messages.get(i);
+                if (message != null && "user".equals(message.get("role"))) {
+                    Object content = message.get("content");
+                    if (content instanceof String text && !text.isBlank()) {
+                        return HandoffKeyword.matches(text);
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
+        lifecycleMeters.close();
         if (source != null) {
             try {
                 if (source instanceof OwnedSdkNativeMeterSource owned)

@@ -1,5 +1,6 @@
 package com.bankdemo.jiuwen.workflow;
 
+import com.bankdemo.jiuwen.result.meter.NativeModelMeterObservation;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
@@ -9,34 +10,68 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /** Projects actual Core model boundary values through the existing governed IO writer. */
 final class WorkflowModelObservation {
     private static final String SOURCE_INSTANCE = UUID.randomUUID().toString();
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ThreadLocal<PendingObservation> CURRENT = new ThreadLocal<>();
     static final String REASONING_REDACTION_VERSION = "jiuwen-reasoning-v1";
     static final String REASONING_IMPL_REF = sha256("jiuwen-model-reasoning-v1");
     private static final int MAX_REASONING_UTF8_BYTES = 3800;
+
+    private record PendingObservation(String modelName, boolean observedByOwner, boolean streamingActive) { }
+
     static void request(Span span, Model model, Object messages) {
+        request(span, model, messages, WorkflowLifecycleMeters::activeOrNoop);
+    }
+
+    static void request(Span span, Model model, Object messages, Supplier<WorkflowLifecycleMeters> lifecycleMeters) {
+        String modelName = null;
         try {
             span.setAttribute("gen_ai.system", "openjiuwen");
-            if (model.getModelConfig() != null && model.getModelConfig().getModelName() != null) {
-                String modelName = model.getModelConfig().getModelName();
+            if (model != null && model.getModelConfig() != null && model.getModelConfig().getModelName() != null) {
+                modelName = model.getModelConfig().getModelName();
                 span.setAttribute("gen_ai.request.model", modelName);
                 span.setAttribute("gen_ai.response.model", modelName);
             }
             WorkflowModelIo.write(span, "ai.io.prompt", WorkflowModelIo.ordinaryPayload(messages));
         } catch (RuntimeException ignored) { }
+        boolean observedByOwner = (model instanceof NativeModelMeterObservation)
+                || (model instanceof WorkflowModelFactory.ProviderStreamOptIn);
+        var streamTarget = WorkflowFirstOutput.current();
+        boolean streamingActive = (model instanceof WorkflowModelFactory.ProviderStreamOptIn)
+                && streamTarget != null && streamTarget.model == model;
+        CURRENT.set(new PendingObservation(modelName, observedByOwner, streamingActive));
+        if (!observedByOwner) {
+            resolveMeters(lifecycleMeters).recordLlmCallStarted(modelName);
+        }
     }
+
     static void response(Span span, AssistantMessage response) {
+        response(span, response, WorkflowLifecycleMeters::activeOrNoop);
+    }
+
+    static void response(Span span, AssistantMessage response, Supplier<WorkflowLifecycleMeters> lifecycleMeters) {
+        PendingObservation pending = CURRENT.get();
+        CURRENT.remove();
         if (response == null) {
             span.setAttribute("gen_ai.response.content.state", "NULL_MESSAGE");
+            if (pending != null && !pending.streamingActive()) {
+                resolveMeters(lifecycleMeters).recordLlmCallFailed(pending.modelName(), "empty_response");
+            }
             return;
         }
         try {
             String content = response.getContentAsString();
             span.setAttribute("gen_ai.response.content.state", response.getContent() == null ? "ABSENT"
                     : content == null || content.isBlank() ? "BLANK" : "PRESENT");
+            boolean noToolCalls = response.getToolCalls() == null || response.getToolCalls().isEmpty();
+            if (noToolCalls && pending != null && !pending.streamingActive() && (content == null || content.isBlank())) {
+                // Non-streaming NativeModelMeterObservation skips firstOutput, so inspect the returned message here.
+                resolveMeters(lifecycleMeters).recordLlmCallFailed(pending.modelName(), "empty_response");
+            }
             if (content != null) span.setAttribute("gen_ai.response.content.length", (long) content.length());
             String finish = response.getFinishReason();
             if (finish != null) span.setAttribute("gen_ai.response.finish_reason",
@@ -55,6 +90,27 @@ final class WorkflowModelObservation {
                 span.setAttribute("gen_ai.usage.output_tokens", usage.outputTokens());
             }
         } catch (RuntimeException ignored) { }
+    }
+
+    static void error(Model model, Throwable failure) {
+        error(model, failure, WorkflowLifecycleMeters::activeOrNoop);
+    }
+
+    static void error(Model model, Throwable failure, Supplier<WorkflowLifecycleMeters> lifecycleMeters) {
+        PendingObservation pending = CURRENT.get();
+        CURRENT.remove();
+        if (pending != null && pending.observedByOwner()) {
+            return;
+        }
+        String modelName = pending != null && pending.modelName() != null ? pending.modelName()
+                : (model != null && model.getModelConfig() != null ? model.getModelConfig().getModelName() : null);
+        String errorType = failure == null ? "error" : failure.getClass().getSimpleName();
+        resolveMeters(lifecycleMeters).recordLlmCallFailed(modelName, errorType);
+    }
+
+    private static WorkflowLifecycleMeters resolveMeters(Supplier<WorkflowLifecycleMeters> supplier) {
+        WorkflowLifecycleMeters meters = supplier == null ? null : supplier.get();
+        return meters == null ? WorkflowLifecycleMeters.NOOP : meters;
     }
 
     /** Unified L0/L1/L2 reasoning capture: emits governed obs.process.record.v1 when thinking returns reasoningContent. */

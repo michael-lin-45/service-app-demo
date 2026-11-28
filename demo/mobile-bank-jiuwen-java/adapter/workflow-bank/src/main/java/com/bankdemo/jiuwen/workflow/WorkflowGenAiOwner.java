@@ -1,14 +1,19 @@
 package com.bankdemo.jiuwen.workflow;
 
 import com.bankdemo.jiuwen.result.meter.GenAiModelMeter;
+import com.bankdemo.jiuwen.result.meter.NativeExecutionMeter;
 import com.bankdemo.jiuwen.result.meter.NativeModelMeterObservation;
 import com.bankdemo.jiuwen.result.meter.ProviderStreamMessageModel;
+import com.bankdemo.jiuwen.result.meter.TrustedExecution;
 import com.bankdemo.jiuwen.result.meter.WorkflowCallAdmission;
 import com.openjiuwen.core.foundation.llm.Model;
 import io.opentelemetry.sdk.common.CompletableResultCode;
 import jakarta.annotation.PreDestroy;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
@@ -20,6 +25,7 @@ final class WorkflowGenAiOwner implements AutoCloseable {
     private final GenAiModelMeter owner;
     private final WorkflowSessionObservationSource sessionSource;
     private final WorkflowAgentMetrics agentMetrics;
+    private final Supplier<WorkflowLifecycleMeters> lifecycleMeters;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final boolean streamEnabled;
     private final ProviderStreamMessageModel.Engine streamEngine;
@@ -63,9 +69,15 @@ final class WorkflowGenAiOwner implements AutoCloseable {
         sessionSource=environment.getProperty("workflow.bank.session-observation.enabled",Boolean.class,false)
                 ? new WorkflowSessionObservationSource(owner.recorder()) : null;
         streamEngine=streamEnabled?new ProviderStreamMessageModel.Engine():null;
+        lifecycleMeters=WorkflowLifecycleMeters::activeOrNoop;
     }
     /** Component seam: real owner/meter, in-process exporter, no independent network exporter. */
-    WorkflowGenAiOwner(GenAiModelMeter meter,boolean enabled){owner=meter;sessionSource=null;agentMetrics=null;streamEnabled=enabled;streamEngine=enabled?new ProviderStreamMessageModel.Engine():null;}
+    WorkflowGenAiOwner(GenAiModelMeter meter,boolean enabled){this(meter,enabled,WorkflowLifecycleMeters::activeOrNoop);}
+    WorkflowGenAiOwner(GenAiModelMeter meter,boolean enabled,Supplier<WorkflowLifecycleMeters> lifecycleMeters){
+        owner=meter;sessionSource=null;agentMetrics=null;streamEnabled=enabled;
+        streamEngine=enabled?new ProviderStreamMessageModel.Engine():null;
+        this.lifecycleMeters=Objects.requireNonNull(lifecycleMeters,"lifecycleMeters");
+    }
     private static java.time.Duration understandingBudget(Environment e,String role){
         long ms=e.getProperty("bank.provider-stream-message."+role+"-budget-ms",Long.class,30000L);
         if(ms<1||ms>180000)throw new IllegalArgumentException("UNDERSTANDING_ROLE_BUDGET_INVALID");return java.time.Duration.ofMillis(ms);
@@ -104,7 +116,11 @@ final class WorkflowGenAiOwner implements AutoCloseable {
     Model observe(Model original) {
         Objects.requireNonNull(original, "original");
         if(closed.get())return original;
-        return streamEnabled?new StreamingModel(original):NativeModelMeterObservation.actualProvider(original, sessionSource == null ? owner.recorder() : sessionSource);
+        return streamEnabled?new StreamingModel(original):NativeModelMeterObservation.actualProvider(original, meterRecorder());
+    }
+    private NativeExecutionMeter meterRecorder() {
+        NativeExecutionMeter delegate = sessionSource == null ? owner.recorder() : sessionSource;
+        return new LlmLifecycleMeter(delegate, lifecycleMeters);
     }
     private final class StreamingModel extends Model implements WorkflowModelFactory.ProviderStreamOptIn {
         private final Model original;
@@ -114,11 +130,11 @@ final class WorkflowGenAiOwner implements AutoCloseable {
                 java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,com.openjiuwen.core.foundation.llm.ModelInvokeOptions options){
             var target=WorkflowFirstOutput.current();
             if(target==null||target.model!=this)
-                return NativeModelMeterObservation.actualProvider(original,sessionSource==null?owner.recorder():sessionSource)
+                return NativeModelMeterObservation.actualProvider(original,meterRecorder())
                         .invoke(messages,options); // No source admission and no prior stream: one original invocation, no witness.
             var properties=new java.util.Properties();properties.setProperty("bank.provider-stream-message.enabled","true");
             var limits=new ProviderStreamMessageModel.Limits(target.remaining(),8192,1_000_000);
-            var meter=sessionSource==null?owner.recorder():sessionSource;
+            var meter=meterRecorder();
             // A present Agent, including a conflict/foreign placeholder, always stays in strict original mode.
             if(com.bankdemo.jiuwen.result.meter.TrustedExecution.currentAgent()!=null)
                 return ProviderStreamMessageModel.configured(original,meter,properties,streamEngine,limits,target::observed).invoke(messages,options);
@@ -138,8 +154,107 @@ final class WorkflowGenAiOwner implements AutoCloseable {
         @Override public java.util.Iterator<com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk> stream(
                 java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,com.openjiuwen.core.foundation.llm.ModelInvokeOptions options){
             var target=WorkflowFirstOutput.current();
-            return NativeModelMeterObservation.actualProvider(original,sessionSource==null?owner.recorder():sessionSource,
+            return NativeModelMeterObservation.actualProvider(original,meterRecorder(),
                     value->{if(target!=null)target.observed(value);}).stream(messages,options);
+        }
+    }
+
+    private static final class LlmLifecycleMeter implements NativeExecutionMeter {
+        private final NativeExecutionMeter delegate;
+        private final Supplier<WorkflowLifecycleMeters> lifecycleMeters;
+
+        private LlmLifecycleMeter(NativeExecutionMeter delegate, Supplier<WorkflowLifecycleMeters> lifecycleMeters) {
+            this.delegate = Objects.requireNonNull(delegate, "delegate");
+            this.lifecycleMeters = Objects.requireNonNull(lifecycleMeters, "lifecycleMeters");
+        }
+
+        @Override
+        public LlmMeasurement beginLlm(TrustedExecution.TrustedLlmCall call) {
+            WorkflowLifecycleMeters meters = resolveMeters();
+            String modelName = call == null ? null : call.model();
+            boolean streamingCall = call != null && call.stream();
+            meters.recordLlmCallStarted(modelName);
+            LlmMeasurement inner = delegate.beginLlm(call);
+            AtomicBoolean firstOutputSeen = new AtomicBoolean();
+            AtomicBoolean finished = new AtomicBoolean();
+            AtomicReference<String> exchangeFailureReason = new AtomicReference<>();
+            return new LlmMeasurement() {
+                @Override
+                public void startedAt(long monotonicNanos) {
+                    inner.startedAt(monotonicNanos);
+                }
+
+                @Override
+                public void providerStartedAt(long monotonicNanos, long epochNanos) {
+                    inner.providerStartedAt(monotonicNanos, epochNanos);
+                }
+
+                @Override
+                public void providerUsage(TrustedExecution.TrustedProviderUsage usage) {
+                    inner.providerUsage(usage);
+                }
+
+                @Override
+                public void providerExchange(TrustedExecution.ProviderExchangeObservation observation) {
+                    if (observation != null
+                            && !"OK".equals(observation.outcome())
+                            && !"COMPLETED".equals(observation.outcome())
+                            && observation.reason() != null
+                            && !observation.reason().isBlank()) {
+                        exchangeFailureReason.set(observation.reason());
+                    }
+                    inner.providerExchange(observation);
+                }
+
+                @Override
+                public void firstOutput(long monotonicNanos) {
+                    firstOutputSeen.set(true);
+                    inner.firstOutput(monotonicNanos);
+                }
+
+                @Override
+                public void finish(TrustedExecution.TrustedLlmCompletion completion) {
+                    try {
+                        inner.finish(completion);
+                    } finally {
+                        if (finished.compareAndSet(false, true)) {
+                            String outcome = completion == null ? null : completion.outcome();
+                            if ("FAILED".equals(outcome) || "CANCELLED".equals(outcome)) {
+                                String reason = exchangeFailureReason.get();
+                                String errorType = reason != null ? reason : outcome.toLowerCase(Locale.ROOT);
+                                meters.recordLlmCallFailed(modelName, errorType);
+                            } else if (streamingCall && "COMPLETED".equals(outcome) && !firstOutputSeen.get()) {
+                                meters.recordLlmCallFailed(modelName, "empty_response");
+                            }
+                        }
+                    }
+                }
+            };
+        }
+
+        @Override
+        public AgentMeasurement beginAgent(TrustedExecution.TrustedAgentCall call) {
+            return delegate.beginAgent(call);
+        }
+
+        @Override
+        public void toolExecuted(TrustedExecution.TrustedToolExecution execution) {
+            delegate.toolExecuted(execution);
+        }
+
+        @Override
+        public boolean exporting() {
+            return delegate.exporting();
+        }
+
+        @Override
+        public boolean recordingEnabled() {
+            return delegate.recordingEnabled();
+        }
+
+        private WorkflowLifecycleMeters resolveMeters() {
+            WorkflowLifecycleMeters meters = lifecycleMeters.get();
+            return meters == null ? WorkflowLifecycleMeters.NOOP : meters;
         }
     }
 

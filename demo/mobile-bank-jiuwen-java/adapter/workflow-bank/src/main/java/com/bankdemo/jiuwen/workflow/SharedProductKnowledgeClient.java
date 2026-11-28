@@ -11,6 +11,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 final class SharedProductKnowledgeClient {
@@ -19,12 +21,23 @@ final class SharedProductKnowledgeClient {
     private final URI endpoint;
     private final String token;
     private final io.opentelemetry.api.trace.Tracer tracer;
+    private final Supplier<WorkflowLifecycleMeters> lifecycleMeters;
+    private final LongSupplier nanoTime;
 
     static SharedProductKnowledgeClient configured(String endpoint, String token) {
         return configured(endpoint, token, io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-shared-rag"));
     }
 
     static SharedProductKnowledgeClient configured(String endpoint, String token, io.opentelemetry.api.trace.Tracer tracer) {
+        return configured(endpoint, token, tracer, WorkflowLifecycleMeters::activeOrNoop, System::nanoTime);
+    }
+
+    static SharedProductKnowledgeClient configured(
+            String endpoint,
+            String token,
+            io.opentelemetry.api.trace.Tracer tracer,
+            Supplier<WorkflowLifecycleMeters> lifecycleMeters,
+            LongSupplier nanoTime) {
         if (endpoint.isBlank() && token.isBlank()) {
             return null;
         }
@@ -34,13 +47,20 @@ final class SharedProductKnowledgeClient {
                 || uri.getQuery() != null || uri.getFragment() != null || !token.matches("[A-Za-z0-9_-]{24,}")) {
             throw new IllegalArgumentException("Invalid shared product RAG binding");
         }
-        return new SharedProductKnowledgeClient(uri, token, tracer);
+        return new SharedProductKnowledgeClient(uri, token, tracer, lifecycleMeters, nanoTime);
     }
 
-    private SharedProductKnowledgeClient(URI endpoint, String token, io.opentelemetry.api.trace.Tracer tracer) {
+    private SharedProductKnowledgeClient(
+            URI endpoint,
+            String token,
+            io.opentelemetry.api.trace.Tracer tracer,
+            Supplier<WorkflowLifecycleMeters> lifecycleMeters,
+            LongSupplier nanoTime) {
         this.endpoint = endpoint;
         this.token = token;
         this.tracer = java.util.Objects.requireNonNull(tracer);
+        this.lifecycleMeters = java.util.Objects.requireNonNull(lifecycleMeters, "lifecycleMeters");
+        this.nanoTime = java.util.Objects.requireNonNull(nanoTime, "nanoTime");
     }
 
     record Reference(String documentId, String productCode, String sourceVersion) { }
@@ -117,14 +137,21 @@ final class SharedProductKnowledgeClient {
                 .setSpanKind(io.opentelemetry.api.trace.SpanKind.CLIENT).setAttribute("ai.span.kind", "RAG")
                 .setAttribute("agent.layer", "L2").setAttribute("rag.retriever", "shared_product_knowledge")
                 .setAttribute("server.address", endpoint.getHost()).setAttribute("server.port", endpoint.getPort()).startSpan();
+        long startedNanos = nanoTime.getAsLong();
         try (var scope = span.makeCurrent()) {
             var result = lookupActual(productName, question);
+            long elapsedNanos = Math.max(0L, nanoTime.getAsLong() - startedNanos);
             if (result != null) {
+                int refCount = result.references() == null ? 0 : result.references().size();
                 span.setAttribute("rag.retrieval.outcome", result.retrievalOutcome());
                 span.setAttribute("rag.business.outcome", result.businessOutcome());
-                span.setAttribute("rag.reference.count", result.references() == null ? 0 : result.references().size());
+                span.setAttribute("rag.reference.count", refCount);
                 if (result.knowledgeVersion() != null) span.setAttribute("rag.knowledge.version", result.knowledgeVersion());
                 if ("ERROR".equals(result.retrievalOutcome())) span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
+                WorkflowLifecycleMeters meters = lifecycleMeters.get();
+                if (meters != null) {
+                    meters.recordRagLookup(elapsedNanos, result.retrievalOutcome(), refCount);
+                }
             }
             return result;
         } finally { span.end(); }
