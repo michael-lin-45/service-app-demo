@@ -2,6 +2,7 @@ package com.bankdemo.jiuwen.workflow;
 
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
@@ -11,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -118,6 +120,68 @@ class WorkflowRoutingResponseTest {
             assertTrue(spans.stream().allMatch(s -> s.getTraceId().equals(root.getSpanContext().getTraceId())));
             var modelSpan = spans.stream().filter(s -> s.getName().equals("layered-routing.model")).findFirst().orElseThrow();
             assertEquals("L1-LLM2", modelSpan.getAttributes().get(AttributeKey.stringKey("agent.layer")));
+        }
+    }
+
+    @Test void unqualifiedFundCodeUsesL0ThenSelectsWealthInterpretation() {
+        Model model = mock(Model.class);
+        when(model.invoke(any(List.class))).thenReturn(
+                CompletableFuture.completedFuture(AssistantMessage.builder().content("{\"domain\":\"WEALTH\"}").build()),
+                CompletableFuture.completedFuture(AssistantMessage.builder().content(
+                        "{\"intent_name\":\"WEALTH_INTERPRET\",\"rewritten_input\":\"519066怎么样？\"}").build()));
+        try (var exporter = InMemorySpanExporter.create(); var provider = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+            var router = new BankLayeredIntentRouter(() -> model, provider.get("test"),
+                    Map.of("WEALTH", Set.of("基金"), "BILL", Set.of("余额")),
+                    Map.of("WEALTH", Set.of("WEALTH_INTERPRET"), "BILL", Set.of("BILL_ACCOUNT_QUERY"),
+                            "ORCHESTRATION", Set.of("ORCHESTRATION")));
+            var result = router.route("519066怎么样？",
+                    new BankLayeredIntentRouter.Context(null, null, null, List.of()));
+
+            assertEquals("WEALTH", result.domain());
+            assertEquals(BankLayeredIntentRouter.ContextDecision.SWITCH, result.contextDecision());
+            assertEquals("WEALTH_INTERPRET", result.intent().name());
+            assertEquals("519066怎么样？", result.intent().rewrittenInput());
+            @SuppressWarnings("unchecked") ArgumentCaptor<List<BaseMessage>> messages = ArgumentCaptor.forClass(List.class);
+            verify(model, times(2)).invoke(messages.capture());
+            assertTrue(messages.getAllValues().get(0).get(0).getContentAsString().contains("519066怎么样"));
+
+            var spans = exporter.getFinishedSpanItems();
+            var domain = spans.stream().filter(s -> s.getName().equals("L0-DomainRouter")).findFirst().orElseThrow();
+            assertEquals("llm", domain.getAttributes().get(AttributeKey.stringKey("routing.mode")));
+            assertEquals("WEALTH", domain.getAttributes().get(AttributeKey.stringKey("routing.domain")));
+            assertTrue(spans.stream().anyMatch(s -> s.getName().equals("L1-SubGraphRouter")
+                    && "WEALTH_INTERPRET".equals(s.getAttributes().get(AttributeKey.stringKey("intent")))));
+        }
+    }
+
+    @Test void bareProductCodeFollowUpUsesSlotFillThenL1Follow() {
+        Model model = mock(Model.class);
+        when(model.invoke(any(List.class))).thenReturn(CompletableFuture.completedFuture(AssistantMessage.builder()
+                .content("{\"route_type\":\"FOLLOW\"}").build()));
+        try (var exporter = InMemorySpanExporter.create(); var provider = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+            var router = new BankLayeredIntentRouter(() -> model, provider.get("test"),
+                    Map.of("WEALTH", Set.of("基金"), "BILL", Set.of("余额")),
+                    Map.of("WEALTH", Set.of("WEALTH_INTERPRET"), "BILL", Set.of("BILL_ACCOUNT_QUERY"),
+                            "ORCHESTRATION", Set.of("ORCHESTRATION")));
+            var context = new BankLayeredIntentRouter.Context("WEALTH_INTERPRET", "WEALTH",
+                    "请提供需要解读的产品代码。", List.of("请解读一只基金"));
+            var result = router.route("519066", context);
+
+            assertEquals("WEALTH", result.domain());
+            assertEquals(BankLayeredIntentRouter.ContextDecision.FOLLOW, result.contextDecision());
+            assertEquals("WEALTH_INTERPRET", result.intent().name());
+            assertEquals("519066", result.intent().rewrittenInput());
+            verify(model, times(1)).invoke(any(List.class));
+
+            var spans = exporter.getFinishedSpanItems();
+            var domain = spans.stream().filter(s -> s.getName().equals("L0-DomainRouter")).findFirst().orElseThrow();
+            assertEquals("slot_fill", domain.getAttributes().get(AttributeKey.stringKey("routing.mode")));
+            assertEquals("WEALTH", domain.getAttributes().get(AttributeKey.stringKey("routing.domain")));
+            var contextSpan = spans.stream().filter(s -> s.getName().equals("L1-ContextRouter")).findFirst().orElseThrow();
+            assertEquals("FOLLOW", contextSpan.getAttributes().get(AttributeKey.stringKey("routing.decision")));
+            assertFalse(spans.stream().anyMatch(s -> s.getName().equals("L1-SubGraphRouter")));
         }
     }
 }
