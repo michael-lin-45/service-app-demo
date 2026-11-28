@@ -526,14 +526,15 @@ final class BankWorkflowComponents extends WorkflowComponent {
         return matcher.find() ? matcher.group(1) : null;
     }
 
-    /** 与 Spring matchAccountFromList 同序：last4 → 序号 → label 前缀 → 卡类型。 */
+    /** 与 Spring matchAccountFromList 同序：last4 → 序号 → label 前缀 → 卡类型；显式给出未登记尾号/账号时拒绝兜底。 */
     static Map<String, String> matchAccount(String input) {
         if (input == null || input.isBlank()) {
             return null;
         }
         String text = input.trim();
         for (var account : DEMO_ACCOUNTS) {
-            if (text.contains(account.get("last4"))) {
+            if (java.util.regex.Pattern.compile("(?<!\\d)" + java.util.regex.Pattern.quote(account.get("last4")) + "(?!\\d)")
+                    .matcher(text).find()) {
                 return account;
             }
         }
@@ -543,6 +544,11 @@ final class BankWorkflowComponents extends WorkflowComponent {
                 return DEMO_ACCOUNTS.get(index);
             }
         } catch (NumberFormatException ignored) { }
+        // 若用户显式指定了未登记的 4 位尾号、账户 ID 或信用卡，禁止静默回落到演示账户。
+        if (java.util.regex.Pattern.compile("(?<!\\d)\\d{4}(?!\\d)|ACC_[A-Z0-9_-]+", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(text).find() || text.contains("信用卡")) {
+            return null;
+        }
         for (var account : DEMO_ACCOUNTS) {
             String label = account.get("label");
             if (text.contains(label.substring(0, Math.min(4, label.length())))) {

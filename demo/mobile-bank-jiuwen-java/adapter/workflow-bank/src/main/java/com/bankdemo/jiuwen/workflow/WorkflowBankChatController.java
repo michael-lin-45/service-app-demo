@@ -719,6 +719,28 @@ public class WorkflowBankChatController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.opentelemetry.sdk.logs.SdkLoggerProvider layeredLogProvider;
     private final Map<String, BankLayeredIntentRouter.Context> layeredContexts = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile java.util.function.Supplier<com.openjiuwen.core.foundation.llm.Model> chatModelSupplier;
+    private volatile io.opentelemetry.api.trace.Tracer testTracer;
+
+    void setLayeredRouterForTest(BankLayeredIntentRouter router) {
+        this.layeredRouter = router;
+    }
+
+    void setChatModelSupplierForTest(java.util.function.Supplier<com.openjiuwen.core.foundation.llm.Model> supplier) {
+        this.chatModelSupplier = supplier;
+    }
+
+    void setTracerForTest(io.opentelemetry.api.trace.Tracer tracer) {
+        this.testTracer = tracer;
+    }
+
+    private io.opentelemetry.api.trace.Tracer effectiveTracer() {
+        if (testTracer != null) {
+            return testTracer;
+        }
+        return graphTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow")
+                : graphTracer.modelTracer();
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     void configureLayeredRouting(org.springframework.core.env.Environment environment) {
@@ -739,6 +761,7 @@ public class WorkflowBankChatController {
                     "transport_max_retries", 0));
         }
         layeredModelBindings = Map.copyOf(roleBindings);
+        this.chatModelSupplier = resolveChatModelSupplier(environment);
         layeredRouter = new BankLayeredIntentRouter(layer -> roleModels.get(switch (layer) {
             case "L0" -> "domain";
             case "L1-LLM1" -> "context";
@@ -747,6 +770,58 @@ public class WorkflowBankChatController {
                 configuration.intents, configuration.intentDescriptions,35_000L,role->sessionEntry(role,null));
         transferL2 = new TransferL2Service(agentHost, pipeline, compiler);
         wealthFilterL2 = new WealthFilterL2Service(agentHost, pipeline, compiler);
+    }
+
+    private java.util.function.Supplier<com.openjiuwen.core.foundation.llm.Model> resolveChatModelSupplier(
+            org.springframework.core.env.Environment environment) {
+        String baseUrl = firstNonBlank(
+                environment.getProperty("models.chat.base-url"),
+                environment.getProperty("models.context.base-url"),
+                modelApiBase);
+        String apiKey = firstNonBlank(
+                environment.getProperty("models.chat.api-key"),
+                environment.getProperty("models.context.api-key"),
+                modelApiKey);
+        String resolvedModel = firstNonBlank(
+                environment.getProperty("models.chat.model"),
+                environment.getProperty("models.context.model"),
+                modelName);
+        if (baseUrl.isBlank() || apiKey.isBlank() || resolvedModel.isBlank()) {
+            return null;
+        }
+        Boolean thinking = environment.getProperty("models.thinking.roles.chat", Boolean.class);
+        if (thinking == null) {
+            thinking = environment.getProperty("models.thinking.enabled", Boolean.class, false);
+        }
+        var chatEnv = new org.springframework.core.env.StandardEnvironment();
+        chatEnv.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("chat-role", Map.of(
+                "models.chat.base-url", baseUrl,
+                "models.chat.api-key", apiKey,
+                "models.chat.model", resolvedModel,
+                "models.thinking.roles.chat", Boolean.TRUE.equals(thinking))));
+        return WorkflowModelFactory.routing(chatEnv, "chat", modelApiBase, modelApiKey, modelName,
+                model -> genAiOwner == null ? model : genAiOwner.observe(model));
+    }
+
+    private java.util.function.Supplier<com.openjiuwen.core.foundation.llm.Model> effectiveChatModelSupplier() {
+        if (chatModelSupplier != null) {
+            return chatModelSupplier;
+        }
+        if ("agent".equals(executionMode) && !modelApiBase.isBlank() && !modelApiKey.isBlank() && !modelName.isBlank()) {
+            chatModelSupplier = WorkflowModelFactory.configured(modelApiBase, modelApiKey, modelName, false,
+                    model -> genAiOwner == null ? model : genAiOwner.observe(model));
+            return chatModelSupplier;
+        }
+        return null;
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value.trim();
+            }
+        }
+        return "";
     }
 
     private final String modelApiBase;
@@ -864,51 +939,82 @@ public class WorkflowBankChatController {
         try (var routingObservation = request.observationContext().makeCurrent()) {
         String sid = request.sessionId();
         var context = layeredContexts.getOrDefault(sid, new BankLayeredIntentRouter.Context(null, null, null, List.of()));
+        PurchaseSession pendingPurchase = purchaseSessions.get(sid);
         var decision = layeredRouter.route(message, context);
         Execution result;
         String rewritten = decision.intent().rewrittenInput();
-        if (decision.intent().ambiguous()) {
+        String intentName = decision.intent().name();
+        if (isHandoff(message) || isHandoff(rewritten)
+                || "HUMAN_SERVICE".equals(intentName) || "TRANSFER_TO_HUMAN".equals(intentName)) {
+            purchaseSessions.remove(sid);
+            result = new Execution("CHAT", HANDSHAKE_REPLY, "chat", List.of(), null);
+        } else if (pendingPurchase != null && isPendingPurchaseReply(message, pendingPurchase)) {
+            if (decision.contextDecision() == BankLayeredIntentRouter.ContextDecision.CANCEL || isCancel(message)) {
+                purchaseSessions.remove(sid);
+                result = new Execution("wealth_purchase", "已取消本次购买，未提交任何扣款。",
+                        "wealth_purchase", List.of(), null);
+            } else {
+                result = executePurchase(message, request, productCodes);
+            }
+        } else if (decision.intent().ambiguous()) {
             String choices = decision.intent().candidates().stream().map(name -> layeredIntentDescriptions.getOrDefault(name, name))
                     .map(description -> description.split("；", 2)[0].replaceFirst("^\\[[^]]*]\\s*", ""))
                     .collect(java.util.stream.Collectors.joining("、"));
             String question = "您希望办理哪类业务？请选择：" + choices + "。";
             result = new Execution("ROUTING_CLARIFICATION", question, "routing_clarification", List.of(), question);
-        } else if (!decision.intent().belongsToDomain() || "UNKNOWN".equals(decision.intent().name())) {
-            result = new Execution("UNSUPPORTED", "当前演示暂不支持这类问题。您可以查询账户余额、筛选理财产品、解读具体产品或办理模拟转账。",
-                    "unsupported", List.of(), null);
-        } else if ("WEALTH_INTERPRET".equals(decision.intent().name()) && decision.contextDecision() == BankLayeredIntentRouter.ContextDecision.CANCEL) {
+        } else if (!decision.intent().belongsToDomain() || "UNKNOWN".equals(intentName) || "UNSUPPORTED".equals(intentName)) {
+            purchaseSessions.remove(sid);
+            result = new Execution("UNSUPPORTED", UNSUPPORTED_GUIDANCE_REPLY, "unsupported", List.of(), null);
+        } else if ("WEALTH_INTERPRET".equals(intentName) && decision.contextDecision() == BankLayeredIntentRouter.ContextDecision.CANCEL) {
+            purchaseSessions.remove(sid);
             result = new Execution("WEALTH_INTERPRET", "已取消本次产品解读。", "shared_product_knowledge", List.of(), null);
-        } else if ("WEALTH_INTERPRET".equals(decision.intent().name())) {
+        } else if ("WEALTH_INTERPRET".equals(intentName)) {
+            purchaseSessions.remove(sid);
             var run = executeProductL2(rewritten, request);
             if (run.output() == null || run.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
                 throw new WorkflowAgentHost.Failure("PRODUCT_WORKFLOW_NOT_COMPLETED");
             }
             result = new Execution("WEALTH_INTERPRET", render(run), "shared_product_knowledge", cardsFor(run),
                     ProductInterpretationL2Workflow.question(run.output().getResult()), java.util.Optional.empty(), knowledgeFrom(List.of(run)));
-        } else if ("BILL_ACCOUNT_QUERY".equals(decision.intent().name())) {
+        } else if ("BILL_ACCOUNT_QUERY".equals(intentName)) {
+            purchaseSessions.remove(sid);
             sessionEntry(WorkflowSessionObservationSource.Role.L2,"BILL_ACCOUNT_QUERY");
             var tracer = graphTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow") : graphTracer.modelTracer();
             var run = AccountQueryL2Observation.handle(pipeline, request,
                     isEnglishWealthMessage(message) ? "en" : "zh-CN", tracer,
                     layeredLogProvider == null ? null : layeredLogProvider.get("bank-workflow.account"));
             result = new Execution("BILL_ACCOUNT_QUERY", render(run), "query_balance", cardsFor(run), null);
-        } else if ("TRANSFER".equals(decision.intent().name())
-                || "WEALTH_FILTER".equals(decision.intent().name()) || "WEALTH_RECOMMEND".equals(decision.intent().name())) {
+        } else if ("TRANSFER".equals(intentName)
+                || "WEALTH_FILTER".equals(intentName) || "WEALTH_RECOMMEND".equals(intentName)) {
+            purchaseSessions.remove(sid);
             result = executeIndependentL2(message, rewritten, decision, request);
-        } else if (java.util.Set.of("WEALTH_PURCHASE", "WEALTH_PORTFOLIO_COMPARE", "CHAT", "ORCHESTRATION")
-                .contains(decision.intent().name())) {
+        } else if ("CHAT".equals(intentName)) {
+            purchaseSessions.remove(sid);
+            result = executeChat(message, context, request);
+        } else if ("WEALTH_PURCHASE".equals(intentName)) {
+            String purchaseInput = isPurchaseIntent(message) || pendingPurchase != null ? message : rewritten;
+            Execution purchase = executePurchase(purchaseInput, request, productCodes);
+            result = purchase != null ? purchase : new Execution("WEALTH_PURCHASE",
+                    "请告诉我您想购买的产品名称和购买金额，例如「我要购买汇添富稳健债券，金额10000元」。",
+                    "wealth_purchase", List.of(),
+                    "请告诉我您想购买的产品名称和购买金额，例如「我要购买汇添富稳健债券，金额10000元」。");
+        } else if ("WEALTH_PORTFOLIO_COMPARE".equals(intentName) || "ORCHESTRATION".equals(intentName)) {
+            purchaseSessions.remove(sid);
             result = executeLegacyRequest(rewritten, request, productCodes);
         } else {
-            // A classified but unsupported L2 must not be disguised by a different ReAct tool.
-            throw new WorkflowAgentHost.Failure("L2_NOT_IMPLEMENTED");
+            purchaseSessions.remove(sid);
+            result = new Execution("UNSUPPORTED", UNSUPPORTED_GUIDANCE_REPLY, "unsupported", List.of(), null);
         }
         var history = new java.util.ArrayList<>(context.history());
         history.add(message.substring(0, Math.min(2000, message.length())));
         history.add(result.summary().substring(0, Math.min(2000, result.summary().length())));
         if (history.size() > 20) history = new java.util.ArrayList<>(history.subList(history.size() - 20, history.size()));
-        layeredContexts.put(sid, new BankLayeredIntentRouter.Context(result.question() == null || decision.intent().ambiguous()
-                ? null : decision.intent().name(),
-                decision.domain(), result.question(), history));
+        boolean pendingPurchaseActive = purchaseSessions.containsKey(sid);
+        String nextActiveIntent = result.question() == null || decision.intent().ambiguous()
+                ? null : (pendingPurchaseActive ? "WEALTH_PURCHASE" : decision.intent().name());
+        String nextDomain = pendingPurchaseActive ? "WEALTH" : decision.domain();
+        layeredContexts.put(sid, new BankLayeredIntentRouter.Context(nextActiveIntent,
+                nextDomain, result.question(), history));
         return result;
         }
     }
@@ -1004,15 +1110,19 @@ public class WorkflowBankChatController {
             }
             wealthFilters = recommendationWorkflowInputs(message, null);
         }
-        if (BankWorkflowPlans.BALANCE.equals(planId) && EXPLICIT_ACCOUNT_SELECTOR.matcher(message).find()) {
+        if (BankWorkflowPlans.BALANCE.equals(planId)
+                && !purchaseSessions.containsKey(sid)
+                && !isPurchaseIntent(message)
+                && !isTransferIntent(message)
+                && EXPLICIT_ACCOUNT_SELECTOR.matcher(message).find()) {
             throw new AccountQueryFailure("UNSUPPORTED_ACCOUNT", "演示模式仅支持已登记的账户别名");
         }
-        // B1 确定性话术：与 Spring AI 版一致，不进入工作流，也不静默丢给兜底。
-        if (isWeather(message)) {
-            return new Execution("CHAT", WEATHER_REPLY, "chat", List.of(), null);
-        }
+        // 人工客服请求与闲聊：人工客服返回友好引导，闲聊（含天气）真实调用独立闲聊模型并记录 GEN_AI Span。
         if (isHandoff(message)) {
             return new Execution("CHAT", HANDSHAKE_REPLY, "chat", List.of(), null);
+        }
+        if (isWeather(message)) {
+            return executeChat(message, null, request);
         }
         // 转账先走会话状态机：只有用户看到收款人与金额并明确确认后才触发本地 MOCK 工具。
         Execution transfer = executeTransfer(message, request);
@@ -1045,9 +1155,12 @@ public class WorkflowBankChatController {
                         recommendationsFrom(result.runs()), knowledgeFrom(result.runs()));
             } catch (WorkflowAgentHost.Failure failure) {
                 String code = failure.getMessage();
-                // 裁定 2：输入未被演示支持（负控）或模型侧不可用时给可读引导，不把异常/5xx 当兜底结果。
+                // 裁定 2：输入未被演示支持（负控）、未调用业务工具或模型侧不可用时给可读引导，不把异常/5xx 当兜底结果。
                 if ("DEMO_INPUT_UNSUPPORTED".equals(code) || "MODEL_UNAVAILABLE".equals(code)) {
                     return new Execution("CHAT", GUIDANCE_REPLY, "chat", List.of(), null);
+                }
+                if ("MODEL_NO_WORKFLOW_CALL".equals(code)) {
+                    return new Execution("UNSUPPORTED", UNSUPPORTED_GUIDANCE_REPLY, "unsupported", List.of(), null);
                 }
                 throw failure;
             }
@@ -1151,6 +1264,10 @@ public class WorkflowBankChatController {
                         "wealth_purchase", List.of(), null);
             }
             if (pending.stage == PurchaseStage.ASK_ACCOUNT) {
+                if (message != null && message.contains("余额") && !isPurchaseIntent(message)) {
+                    purchaseSessions.remove(sid, pending);
+                    return null;
+                }
                 Map<String, String> account = BankWorkflowComponents.matchAccount(message);
                 if (account == null) {
                     // 未命中任何候选：保持同一追问并重发候选，不猜测账户。
@@ -1160,42 +1277,95 @@ public class WorkflowBankChatController {
                 pending.stage = PurchaseStage.ASK_CONFIRM;
                 return purchaseTurn("CONFIRM", pending, request);
             }
-            // 复述确认：五项确定性兜底先跑（不依赖模型）——账户归属、金额一致性、账户尾号一致性、
-            // 确认词表授权；订单身份与重复提交在下面提交分支处理。模型只保留「否决取消」这一票，
-            // 不能单独放行，也不能把词表外的输入当确认。
-            String deterministic = deterministicConfirmation(message, pending);
-            if ("MISMATCH_AMOUNT".equals(deterministic)) {
-                return notSubmitted("复述的购买金额与待确认交易不一致，本次未提交。"
-                        + "请按提示重新复述正确金额后再确认。");
+            // 复述确认：在标准 SKILL Span（fund_purchase_confirmation）内完成确定性兜底与模型否决校验。
+            var tracer = effectiveTracer();
+            var active = io.opentelemetry.api.trace.Span.fromContext(io.opentelemetry.context.Context.current())
+                    .getSpanContext().isValid()
+                    ? io.opentelemetry.context.Context.current() : request.observationContext();
+            var skillSpan = tracer.spanBuilder("skill:fund_purchase_confirmation")
+                    .setParent(active)
+                    .setAttribute("ai.span.kind", "SKILL")
+                    .setAttribute("skill.name", "fund_purchase_confirmation")
+                    .setAttribute("agent.layer", "L2")
+                    .setAttribute("agent.name", "WEALTH_PURCHASE")
+                    .setAttribute("intent", "WEALTH_PURCHASE")
+                    .setAttribute("session.id", request.sessionId())
+                    .setAttribute("input.turn.id", request.inputTurnId())
+                    .setAttribute("system.key", request.systemKey())
+                    .setAttribute("producer", request.producer())
+                    .startSpan();
+            WorkflowModelIo.write(skillSpan, "ai.io.prompt", WorkflowModelIo.ordinaryPayload(
+                    "待确认交易：产品=" + pending.product + "，金额=" + pending.amount
+                            + "元，扣款账户=" + pending.accountLabel + "\n[USER] " + message));
+            String skillResponse = "UNCLEAR";
+            String skillOutcome = "UNCLEAR";
+            boolean proceedSubmit = false;
+            String idempotencyKey = null;
+            Execution confirmationOutcome;
+            try (var skillScope = skillSpan.makeCurrent()) {
+                String deterministic = deterministicConfirmation(message, pending);
+                if ("MISMATCH_AMOUNT".equals(deterministic)) {
+                    skillOutcome = "MISMATCH_AMOUNT";
+                    skillResponse = "复述的购买金额与待确认交易不一致，本次未提交。请按提示重新复述正确金额后再确认。";
+                    confirmationOutcome = notSubmitted(skillResponse);
+                } else if ("MISMATCH_ACCOUNT".equals(deterministic)) {
+                    skillOutcome = "MISMATCH_ACCOUNT";
+                    skillResponse = "复述的扣款账户尾号与本次选择的账户不一致，本次未提交。请重新选择账户并复述后确认。";
+                    confirmationOutcome = notSubmitted(skillResponse);
+                } else if ("ACCOUNT_UNOWNED".equals(deterministic)) {
+                    skillOutcome = "ACCOUNT_UNOWNED";
+                    skillResponse = "所选扣款账户不属于当前会话，本次未提交。请重新选择账户。";
+                    confirmationOutcome = notSubmitted(skillResponse);
+                } else if (!"CONFIRM".equals(deterministic)) {
+                    skillOutcome = "UNCLEAR";
+                    confirmationOutcome = purchaseTurn("CONFIRM", pending, request);
+                    skillResponse = confirmationOutcome.summary();
+                } else {
+                    String verdict = judgeConfirmation(message, pending);
+                    if ("CANCEL".equals(verdict)) {
+                        purchaseSessions.remove(sid);
+                        skillOutcome = "CANCEL";
+                        skillResponse = "已取消本次购买，未提交任何扣款。";
+                        confirmationOutcome = new Execution("wealth_purchase", skillResponse,
+                                "wealth_purchase", List.of(), null);
+                    } else {
+                        // 提交前能力复核：确认通过后重新解析产品并复核起购金额；失败则不提交、不出回执。
+                        String recheckFailure = recheckBeforeSubmit(pending);
+                        if (recheckFailure != null) {
+                            purchaseSessions.remove(sid);
+                            skillOutcome = "RECHECK_FAILED";
+                            skillResponse = recheckFailure;
+                            confirmationOutcome = notSubmitted(recheckFailure);
+                        } else {
+                            // 订单身份：幂等键由会话 + 产品 + 金额 + 账户决定；同一键第二次确认不再提交。
+                            idempotencyKey = purchaseIdempotencyKey(sid, pending);
+                            if (!submittedPurchaseKeys.add(idempotencyKey)) {
+                                purchaseSessions.remove(sid);
+                                skillOutcome = "DUPLICATE";
+                                skillResponse = "该笔购买已经提交，本次未重复扣款。如需再买一笔，请修改金额或重新选择产品。";
+                                confirmationOutcome = new Execution("wealth_purchase", skillResponse,
+                                        "wealth_purchase", List.of(), null);
+                            } else {
+                                skillOutcome = "CONFIRM";
+                                skillResponse = "CONFIRM: product=" + pending.product
+                                        + ", amount=" + pending.amount + ", account=" + pending.accountLabel;
+                                proceedSubmit = true;
+                                confirmationOutcome = null;
+                            }
+                        }
+                    }
+                }
+                skillSpan.setAttribute("skill.outcome", skillOutcome);
+                WorkflowModelIo.write(skillSpan, "ai.io.response", WorkflowModelIo.ordinaryPayload(skillResponse));
+                skillSpan.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
+            } catch (Exception failure) {
+                skillSpan.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "CONFIRMATION_SKILL_FAILED");
+                throw failure;
+            } finally {
+                skillSpan.end();
             }
-            if ("MISMATCH_ACCOUNT".equals(deterministic)) {
-                return notSubmitted("复述的扣款账户尾号与本次选择的账户不一致，本次未提交。"
-                        + "请重新选择账户并复述后确认。");
-            }
-            if ("ACCOUNT_UNOWNED".equals(deterministic)) {
-                return notSubmitted("所选扣款账户不属于当前会话，本次未提交。请重新选择账户。");
-            }
-            if (!"CONFIRM".equals(deterministic)) {
-                return purchaseTurn("CONFIRM", pending, request);
-            }
-            String verdict = judgeConfirmation(message, pending);
-            if ("CANCEL".equals(verdict)) {
-                purchaseSessions.remove(sid);
-                return new Execution("wealth_purchase", "已取消本次购买，未提交任何扣款。",
-                        "wealth_purchase", List.of(), null);
-            }
-            // 提交前能力复核：确认通过后重新解析产品并复核起购金额；失败则不提交、不出回执。
-            String recheckFailure = recheckBeforeSubmit(pending);
-            if (recheckFailure != null) {
-                purchaseSessions.remove(sid);
-                return notSubmitted(recheckFailure);
-            }
-            // 订单身份：幂等键由会话 + 产品 + 金额 + 账户决定；同一键第二次确认不再提交。
-            String idempotencyKey = purchaseIdempotencyKey(sid, pending);
-            if (!submittedPurchaseKeys.add(idempotencyKey)) {
-                purchaseSessions.remove(sid);
-                return new Execution("wealth_purchase", "该笔购买已经提交，本次未重复扣款。"
-                        + "如需再买一笔，请修改金额或重新选择产品。", "wealth_purchase", List.of(), null);
+            if (!proceedSubmit) {
+                return confirmationOutcome;
             }
             // 提交前先摘除会话：即使工具异常，重复“确认”也不会产生第二笔演示订单。
             purchaseSessions.remove(sid);
@@ -1659,8 +1829,8 @@ public class WorkflowBankChatController {
         if (name.isEmpty()) {
             return null;
         }
-        var chineseCard = Pattern.compile(Pattern.quote(name.replace(" ", "")) + "，购买("
-                + CONFIRMATION_AMOUNT + ")元，扣款账户尾号([0-9]{4})").matcher(text);
+        var chineseCard = Pattern.compile(Pattern.quote(name.replace(" ", ""))
+                + "\\h*[,，]\\h*购买\\h*(" + CONFIRMATION_AMOUNT + ")\\h*元\\h*[,，]\\h*(?:扣款账户)?尾号\\h*\\**([0-9]{4})").matcher(text);
         if (chineseCard.matches()) {
             return new PurchaseRestatement(chineseCard.group(1), false, chineseCard.group(2));
         }
@@ -1745,6 +1915,118 @@ public class WorkflowBankChatController {
         }
     }
 
+    private static boolean isPendingPurchaseReply(String message, PurchaseSession pending) {
+        if (message == null || message.isBlank() || pending == null) {
+            return false;
+        }
+        if (isCancel(message)) {
+            return true;
+        }
+        if (message.contains("余额") || message.contains("账单") || message.contains("流水")
+                || message.contains("转账") || message.contains("推荐") || message.contains("解读")
+                || message.contains("对比") || isWeather(message) || isHandoff(message)) {
+            return false;
+        }
+        if (pending.stage == PurchaseStage.ASK_ACCOUNT) {
+            return BankWorkflowComponents.matchAccount(message) != null
+                    || message.contains("尾号") || message.contains("卡号")
+                    || message.contains("扣款账户") || message.contains("储蓄卡")
+                    || message.contains("理财户") || message.contains("信用卡");
+        }
+        if (!"UNCLEAR".equals(deterministicConfirmation(message, pending))) {
+            return true;
+        }
+        return isPurchaseIntent(message) || message.contains("确认") || message.contains("确定")
+                || message.contains("同意") || message.contains("提交")
+                || message.contains("尾号") || message.contains("扣款账户")
+                || message.contains("debit account");
+    }
+
+    private Execution executeChat(String message, BankLayeredIntentRouter.Context context,
+            WorkflowRequestContext request) throws Exception {
+        var supplier = effectiveChatModelSupplier();
+        if (supplier == null) {
+            return new Execution("CHAT", isWeather(message) ? WEATHER_REPLY : CHAT_FALLBACK_REPLY,
+                    "chat", List.of(), null);
+        }
+        var messages = new ArrayList<com.openjiuwen.core.foundation.llm.schema.BaseMessage>();
+        messages.add(new com.openjiuwen.core.foundation.llm.schema.SystemMessage(CHAT_SYSTEM_PROMPT));
+        if (context != null && !context.history().isEmpty()) {
+            var history = context.history();
+            for (int i = 0; i < history.size(); i++) {
+                String text = history.get(i);
+                messages.add(i % 2 == 0
+                        ? new com.openjiuwen.core.foundation.llm.schema.UserMessage(text)
+                        : com.openjiuwen.core.foundation.llm.schema.AssistantMessage.builder().content(text).build());
+            }
+        }
+        messages.add(new com.openjiuwen.core.foundation.llm.schema.UserMessage(message));
+        var tracer = effectiveTracer();
+        var parent = io.opentelemetry.api.trace.Span.fromContext(io.opentelemetry.context.Context.current())
+                .getSpanContext().isValid()
+                ? io.opentelemetry.context.Context.current() : request.observationContext();
+        var span = tracer.spanBuilder("L1-ChatService")
+                .setParent(parent)
+                .setAttribute("ai.span.kind", "GEN_AI")
+                .setAttribute("gen_ai.operation.name", "chat")
+                .setAttribute("agent.layer", "L1")
+                .setAttribute("agent.name", "ChatService")
+                .setAttribute("intent", "CHAT")
+                .setAttribute("session.id", request.sessionId())
+                .setAttribute("input.turn.id", request.inputTurnId())
+                .setAttribute("system.key", request.systemKey())
+                .setAttribute("producer", request.producer())
+                .startSpan();
+        try (var scope = span.makeCurrent()) {
+            var model = java.util.Objects.requireNonNull(supplier.get(), "chatModel");
+            WorkflowModelObservation.request(span, model, messages);
+            var response = ProductModelCall.invoke(model, messages, java.time.Duration.ofSeconds(30));
+            WorkflowModelObservation.response(span, response);
+            String reply = response == null || response.getContentAsString() == null
+                    ? "" : response.getContentAsString().strip();
+            if (reply.isBlank()) {
+                span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "CHAT_EMPTY_RESPONSE");
+                return new Execution("CHAT", isWeather(message) ? WEATHER_REPLY : CHAT_FALLBACK_REPLY,
+                        "chat", List.of(), null);
+            }
+            span.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
+            return new Execution("CHAT", reply, "chat", List.of(), null);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "CHAT_INTERRUPTED");
+            throw interrupted;
+        } catch (Exception unavailable) {
+            LOG.warn("chat.model.unavailable type={}", unavailable.getClass().getSimpleName());
+            span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "CHAT_MODEL_UNAVAILABLE");
+            return new Execution("CHAT", isWeather(message) ? WEATHER_REPLY : CHAT_FALLBACK_REPLY,
+                    "chat", List.of(), null);
+        } finally {
+            span.end();
+        }
+    }
+
+    static final String CHAT_SYSTEM_PROMPT = """
+            你是一个专业的手机银行助手。你的能力包括:
+            1. 闲聊: 与用户自然对话（如天气、问候等日常话题友好回应，并适度引导银行服务）
+            2. 银行知识FAQ: 回答银行业务相关问题，如:
+               - 解释概念: "什么是风险等级"、"什么是理财产品"、"什么是账单周期"
+               - 说明流程: "怎么转账"、"如何查询账单"
+               - 通用咨询: "理财有风险吗"、"活期和定期有什么区别"
+            3. 引导: 当用户表达具体操作需求时，引导他们使用对应功能
+
+            回答原则:
+            - 简洁专业，不超过3句话
+            - 涉及具体操作时，引导用户直接说出需求(如"您可以说'帮我转账'")
+            - 不确定的信息不要编造，建议用户咨询客服
+            """;
+
+    static final String CHAT_FALLBACK_REPLY =
+            "您好，我是手机银行助手，当前对话服务暂时繁忙。您可以直接查询余额、筛选理财产品、解读产品或办理模拟转账。";
+
+    static final String UNSUPPORTED_GUIDANCE_REPLY =
+            "当前演示暂不支持该业务场景。您可以体验以下功能：查询账户余额、筛选与推荐理财产品、"
+                    + "解读具体理财产品（如稳利宝、汇添富稳健债券）、购买理财、产品对比、办理模拟转账或进行日常对话。";
+
     static final String WEATHER_REPLY =
             "抱歉，我是手机银行助手，暂时无法提供天气查询服务。您可以关注手机自带的天气应用获取实时气象信息。";
 
@@ -1778,8 +2060,13 @@ public class WorkflowBankChatController {
     }
 
     private static boolean isHandoff(String message) {
-        String text = message == null ? "" : message.replaceAll("\\s+", "");
-        return text.matches(".*(转人工客服|人工客服|转人工|转客服|人工(?!智能)).*");
+        if (message == null || message.isBlank()) return false;
+        String text = message.replaceAll("\\s+", "");
+        if (text.matches(".*(转人工客服|人工客服|转人工|转客服|人工(?!智能)).*")) return true;
+        String lower = message.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("human agent") || lower.contains("customer service")
+                || lower.contains("human service") || lower.contains("human support")
+                || lower.contains("live agent");
     }
 
     private static List<Map<String, Object>> cardsFor(WorkflowBankHandler.Result result) {
@@ -1818,6 +2105,9 @@ public class WorkflowBankChatController {
         // 「解读 活钱A ETF的收益」含“收益”，必须先判解读/产品，再判余额收益类关键词。
         if (text.contains("解读")) {
             return BankWorkflowPlans.PRODUCT;
+        }
+        if (isPurchaseIntent(text)) {
+            return BankWorkflowPlans.PURCHASE;
         }
         if (text.contains("转账") || text.contains("汇款")) {
             return BankWorkflowPlans.TRANSFER;
@@ -1974,7 +2264,8 @@ public class WorkflowBankChatController {
             name = name.replace(token, "");
         }
         name = name.replaceAll("[，。！？!?]", "").trim();
-        for (String suffix : List.of("的收益怎么样", "收益怎么样", "怎么样", "如何", "的收益", "收益", "的详情", "详情")) {
+        for (String suffix : List.of("的收益怎么样", "收益怎么样", "的收益怎样", "收益怎样",
+                "怎么样", "怎样", "如何", "的收益", "收益", "的详情", "详情")) {
             if (name.endsWith(suffix)) {
                 name = name.substring(0, name.length() - suffix.length()).trim();
             }

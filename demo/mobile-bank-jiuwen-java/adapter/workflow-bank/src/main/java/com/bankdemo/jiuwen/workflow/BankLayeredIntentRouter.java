@@ -107,6 +107,20 @@ final class BankLayeredIntentRouter {
         var span = tracer.spanBuilder("L0-DomainRouter").setAttribute("agent.layer", "L0").setAttribute("agent.name", "DomainRouter").startSpan();
         WorkflowModelIo.write(span, "ai.io.prompt", input);
         try (var scope = span.makeCurrent()) {
+            if (isHumanServiceRequest(input) && domainIntents.containsKey("CHAT")) {
+                span.setAttribute("routing.mode", "deterministic");
+                span.setAttribute("routing.domain", "CHAT");
+                span.setAttribute("intent", "CHAT");
+                WorkflowModelIo.write(span, "ai.io.response", "CHAT");
+                return "CHAT";
+            }
+            if (isPurchaseSlotReply(input, context) && domainIntents.containsKey(context.lastDomain())) {
+                span.setAttribute("routing.mode", "slot_fill");
+                span.setAttribute("routing.domain", context.lastDomain());
+                span.setAttribute("intent", context.lastDomain());
+                WorkflowModelIo.write(span, "ai.io.response", context.lastDomain());
+                return context.lastDomain();
+            }
             var matches = domainKeywords.entrySet().stream()
                     .filter(row -> row.getValue().stream().anyMatch(input::contains)).map(Map.Entry::getKey).toList();
             if (matches.size() == 1) {
@@ -313,6 +327,33 @@ final class BankLayeredIntentRouter {
         } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
             throw new IllegalArgumentException("MALFORMED_JSON", failure);
         }
+    }
+
+    private static boolean isHumanServiceRequest(String input) {
+        if (input == null || input.isBlank()) return false;
+        String compact = input.replaceAll("\\s+", "");
+        if (compact.matches(".*(转人工客服|人工客服|转人工|转客服|人工(?!智能)).*")) return true;
+        String lower = input.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("human agent") || lower.contains("customer service")
+                || lower.contains("human service") || lower.contains("human support")
+                || lower.contains("live agent");
+    }
+
+    private static boolean isPurchaseSlotReply(String input, Context context) {
+        if (input == null || input.isBlank() || !context.active()
+                || !"WEALTH_PURCHASE".equals(context.activeIntent())) {
+            return false;
+        }
+        boolean purchaseSlotSignal = input.contains("扣款账户") || input.contains("尾号")
+                || input.contains("储蓄卡") || input.contains("理财户")
+                || input.contains("购买") || input.contains("买入")
+                || input.contains("确认") || input.contains("debit account");
+        if (!purchaseSlotSignal) return false;
+        return !input.contains("余额") && !input.contains("账单") && !input.contains("流水")
+                && !input.contains("明细") && !input.contains("收支")
+                && !input.contains("转账") && !input.contains("汇款")
+                && !input.contains("推荐") && !input.contains("解读") && !input.contains("对比")
+                && !input.contains("天气") && !input.contains("气温");
     }
 
     private static void requireInput(String input) {
