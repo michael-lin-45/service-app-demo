@@ -141,6 +141,12 @@ final class WorkflowInputBoundary {
                 new QueryResponse(Map.of("role", "assistant", "content", visibleSummary), sessionId), null);
     }
 
+    static ServeRootResult waitingInput(String sessionId, String question) {
+        String visible = question == null ? "" : question;
+        return new ServeRootResult(ServeRootState.WAITING_INPUT,
+                new QueryResponse(Map.of("_interrupt", Map.of("message", visible)), sessionId), null);
+    }
+
     static ServeRootResult failed(String sessionId) {
         return new ServeRootResult(ServeRootState.FAILED,
                 new QueryResponse(Map.of("role", "assistant", "content", "只读工作流未完成"), sessionId), null);

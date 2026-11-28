@@ -536,14 +536,16 @@ public class WorkflowBankChatController {
                         sid, identity.turnId(), requestId, result.intent(), result.businessType(),
                         traceId, traceSampled);
                 P05WireIdentity wire = identity;
+                boolean waitingInput = result.question() != null;
                 // 顺序：持久结算拿回执 → 采裁定时间 → 写出终态 → 采写出时间。
                 var delivery = P05RootDelivery.deliver(input::settleDurably,
-                        WorkflowInputBoundary.completed(sid, result.summary()),
+                        waitingInput ? WorkflowInputBoundary.waitingInput(sid, result.question())
+                                : WorkflowInputBoundary.completed(sid, result.summary()),
                         new P05RootDelivery.Transport() {
                             @Override
                             public void confirmed() throws Exception {
                                 rememberReadOnlyRecommendations(sid, result);
-                                if (result.question() != null) {
+                                if (waitingInput) {
                                     // 需要用户选择/复述时发 INTERRUPTED + question，前端据此渲染选项卡或确认卡。
                                     Map<String, Object> ask = event("INTERRUPTED", result.intent(),
                                             result.question(), result.question(), null);
@@ -582,7 +584,7 @@ public class WorkflowBankChatController {
                 durableSettlement.set(delivery.settled());
                 rememberStopTarget(delivery, wire, sid, requestId);
                 P05RootDelivery.record(p05Journal,
-                        journalTurn(wire, sid, requestId, traceId, "completed", providerAttempts), delivery);
+                        journalTurn(wire, sid, requestId, traceId, waitingInput ? "waiting_user" : "completed", providerAttempts), delivery);
                 if (root != null) {
                     root.setStatus(delivery.stage() == P05RootDelivery.Stage.DELIVERED
                             ? io.opentelemetry.api.trace.StatusCode.OK

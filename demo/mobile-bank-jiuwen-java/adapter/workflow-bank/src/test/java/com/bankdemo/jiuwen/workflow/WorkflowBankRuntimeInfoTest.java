@@ -137,6 +137,31 @@ class WorkflowBankRuntimeInfoTest {
         }
     }
 
+    @Test
+    void wealthClarificationTurnEmitsInterruptedSseAndSettlesAsWaitingUser() throws Exception {
+        int port = boot(true);
+        var response = post(port, "/api/jiuwen/workflow-bank/chat?sessionId=wealth-wait-http-session",
+                "{\"message\":\"看看有什么理财产品\"}");
+        assertThat(response.body()).contains("\"type\":\"INTERRUPTED\"", "\"question\"", "[DONE]")
+                .doesNotContain("\"type\":\"COMPLETE\"");
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(3).toNanos();
+        while (acceptedEvents.get() == 0 && System.nanoTime() < deadline) Thread.sleep(10);
+        assertThat(acceptedEvents.get()).isEqualTo(1);
+        var database = data.resolve("wf-session-events.db");
+        assertThat(database).exists();
+        try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database);
+             var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT event_json FROM session_event_outbox")) {
+            assertThat(rows.next()).isTrue();
+            var event = new com.fasterxml.jackson.databind.ObjectMapper().readTree(rows.getString(1));
+            assertThat(event.path("session_id").asText()).isEqualTo("wealth-wait-http-session");
+            assertThat(event.path("event_type").asText()).isEqualTo("TURN_WAITING_USER");
+            assertThat(event.path("status").asText()).isEqualTo("WAITING_USER");
+            assertThat(event.path("safe_projection").path("outcome_reason").asText()).isEqualTo("WAITING_USER");
+            assertThat(rows.next()).isFalse();
+        }
+    }
+
     @Test void missingMessageIsRejectedBeforeOpeningInputBoundary() throws Exception {
         int port = boot(true);
         assertThat(post(port, "/api/jiuwen/workflow-bank/chat", "{}").statusCode()).isEqualTo(400);

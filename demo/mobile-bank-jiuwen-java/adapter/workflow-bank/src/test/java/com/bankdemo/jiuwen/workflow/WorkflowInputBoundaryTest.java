@@ -190,4 +190,31 @@ class WorkflowInputBoundaryTest {
         assertThat(receipt.path("source_version").asText()).isEqualTo("src-v3");
         assertThat(receipt.toString()).doesNotContain("来自共享知识库", "稳利宝", "kb-v8");
     }
+
+    @Test void waitingInputSettlesAsTurnWaitingUserWithOutcomeReason() throws Exception {
+        List<com.fasterxml.jackson.databind.JsonNode> events = new ArrayList<>();
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        SessionEventTransport transport = (id, producer, body) -> {
+            try { events.add(mapper.readTree(body)); } catch (Exception invalid) { throw new IllegalStateException(invalid); }
+            return new SessionEventTransport.DeliveryReceipt(SessionEventTransport.Disposition.ACCEPTED, id, null);
+        };
+        try (var outbox = new SessionEventOutbox(temp.resolve("waiting.db"), WorkflowBankApplication.PRODUCER,
+                transport, Clock.systemUTC(), Duration.ZERO, Duration.ZERO)) {
+            var factory = WorkflowBankChatController.inputFactory(true, true, outbox);
+            var input = WorkflowInputBoundary.openOwned(factory, WorkflowBankApplication.SYSTEM_KEY,
+                    WorkflowBankApplication.PRODUCER, "wealth-wait-session", "看看有什么理财产品",
+                    Context.root(), null, true);
+            input.settleDurably(WorkflowInputBoundary.waitingInput("wealth-wait-session", "请选择您偏好的理财类别："));
+            assertThat(outbox.retryPending(true, 10)).isEqualTo(1);
+        }
+        assertThat(events).hasSize(1);
+        var event = events.get(0);
+        assertThat(event.path("schema_version").asText()).isEqualTo("1.1");
+        assertThat(event.path("event_type").asText()).isEqualTo("TURN_WAITING_USER");
+        assertThat(event.path("status").asText()).isEqualTo("WAITING_USER");
+        var projection = event.path("safe_projection");
+        assertThat(projection.path("outcome_reason").asText()).isEqualTo("WAITING_USER");
+        assertThat(projection.path("output_summary").asText()).isEqualTo("请选择您偏好的理财类别：");
+        assertThat(projection.path("input_execution_id").asText()).isNotBlank();
+    }
 }
