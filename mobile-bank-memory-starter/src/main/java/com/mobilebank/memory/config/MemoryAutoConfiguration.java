@@ -20,6 +20,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Map;
 
 @Configuration
@@ -162,10 +164,34 @@ public class MemoryAutoConfiguration {
         @ConditionalOnProperty(prefix = "memory.storage", name = "cold", havingValue = "SQLITE")
         public javax.sql.DataSource memorySqliteDataSource(MemoryProperties properties) {
             String url = properties.getSqlite().getUrl();
+            ensureSqliteParentDirectory(url);
             log.info("[DatabaseColdRepositoryConfig] Creating SQLite DataSource: {}", url);
             org.sqlite.SQLiteDataSource ds = new org.sqlite.SQLiteDataSource();
             ds.setUrl(url);
             return ds;
+        }
+
+        private static void ensureSqliteParentDirectory(String url) {
+            if (url == null || !url.startsWith("jdbc:sqlite:")) {
+                return;
+            }
+            String databasePath = url.substring("jdbc:sqlite:".length());
+            int options = databasePath.indexOf('?');
+            if (options >= 0) {
+                databasePath = databasePath.substring(0, options);
+            }
+            if (databasePath.isBlank() || databasePath.startsWith(":") || databasePath.startsWith("file:")) {
+                return;
+            }
+            Path parent = Path.of(databasePath).toAbsolutePath().normalize().getParent();
+            if (parent == null) {
+                return;
+            }
+            try {
+                java.nio.file.Files.createDirectories(parent);
+            } catch (IOException exception) {
+                throw new IllegalStateException("Cannot create SQLite database parent directory", exception);
+            }
         }
 
         @Bean
