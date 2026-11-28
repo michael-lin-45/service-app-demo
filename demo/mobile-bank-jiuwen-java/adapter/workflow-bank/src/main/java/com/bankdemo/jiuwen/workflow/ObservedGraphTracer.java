@@ -49,7 +49,8 @@ public final class ObservedGraphTracer implements AutoCloseable {
     }
 
     static ObservedGraphTracer forProvider(SdkTracerProvider provider) {
-        return new ObservedGraphTracer(provider, provider.get("bank-workflow"));
+        return new ObservedGraphTracer(provider,
+                WorkflowAgentTelemetry.PERSIST_RAW ? provider.get("bank-workflow", "1.0.0") : provider.get("bank-workflow"));
     }
 
     Tracer modelTracer() { return tracer; }
