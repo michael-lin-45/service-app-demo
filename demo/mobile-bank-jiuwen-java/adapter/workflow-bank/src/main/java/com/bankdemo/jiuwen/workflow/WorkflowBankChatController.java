@@ -182,6 +182,8 @@ public class WorkflowBankChatController {
         String baseUrl = platformBaseUrl == null || platformBaseUrl.isBlank()
                 ? "http://127.0.0.1:9090" : platformBaseUrl;
         String token = ingestToken == null ? "" : ingestToken;
+        this.businessEventsUrl = this.localDemoBusinessEnabled ? "" : baseUrl.replaceAll("/+$", "") + "/api/v1/business-events";
+        this.businessEventsToken = token;
         var data = java.nio.file.Path.of(dataDirectory == null || dataDirectory.isBlank()
                 ? System.getProperty("workflow.bank.data.dir", "data") : dataDirectory);
         ObservedGraphTracer createdTracer = null;
@@ -317,6 +319,10 @@ public class WorkflowBankChatController {
     }
 
     private final ObservedGraphTracer graphTracer;
+    private final String businessEventsUrl;
+    private final String businessEventsToken;
+    private final java.net.http.HttpClient businessEventHttp = java.net.http.HttpClient.newBuilder()
+            .connectTimeout(java.time.Duration.ofSeconds(3)).build();
 
     @jakarta.annotation.PreDestroy
     void shutdownTracer() throws Exception {
@@ -334,6 +340,44 @@ public class WorkflowBankChatController {
                 }
             }
             closeResources();
+        }
+    }
+
+    private void publishAnswerPresentedAsync(String sessionId, String turnId, String answerId,
+            String userId, String intent, String answerStatus) {
+        if (!ownerRegistered || businessEventsUrl == null || businessEventsUrl.isBlank()
+                || businessEventsToken == null || businessEventsToken.isBlank()
+                || sessionId == null || sessionId.isBlank() || answerId == null || answerId.isBlank()) {
+            return;
+        }
+        String effectiveTurnId = (turnId == null || turnId.isBlank()) ? answerId : turnId;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("event_id", "ap-" + answerId);
+        body.put("event_type", "mbank_answer_presented");
+        body.put("session_id", sessionId);
+        body.put("turn_id", effectiveTurnId);
+        body.put("answer_id", answerId);
+        body.put("answer_status", answerStatus == null || answerStatus.isBlank() ? "completed" : answerStatus);
+        body.put("presentation_version", 1);
+        if (userId != null && !userId.isBlank()) body.put("user_id", userId);
+        if (intent != null && !intent.isBlank()) body.put("intent", intent);
+        body.put("source", WorkflowBankApplication.SYSTEM_KEY);
+        body.put("ts", java.time.Instant.now().toString());
+        try {
+            String json = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(body);
+            var req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(businessEventsUrl))
+                    .timeout(java.time.Duration.ofSeconds(5))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + businessEventsToken)
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(json, java.nio.charset.StandardCharsets.UTF_8))
+                    .build();
+            businessEventHttp.sendAsync(req, java.net.http.HttpResponse.BodyHandlers.discarding())
+                    .exceptionally(err -> {
+                        LOG.debug("answer_presented.ingest.failed session={} answer={}", sessionId, answerId);
+                        return null;
+                    });
+        } catch (Exception ignored) {
+            // Best-effort telemetry; never fail the user response.
         }
     }
 
@@ -468,6 +512,8 @@ public class WorkflowBankChatController {
             return ResponseEntity.status(503).contentType(MediaType.APPLICATION_JSON).body(refusal);
         }
         String message = payload != null && payload.get("message") instanceof String text ? text : "";
+        String clientTurnId = payload != null && payload.get("turnId") instanceof String t && !t.isBlank() && t.length() <= 128 ? t.trim() : null;
+        String clientUserId = payload != null && payload.get("userId") instanceof String u && !u.isBlank() && u.length() <= 128 ? u.trim() : null;
         List<String> productCodes = productCodesOf(payload);
         String sid = sessionId == null || sessionId.isBlank()
                 ? "wfsession-" + java.util.UUID.randomUUID() : sessionId;
@@ -560,6 +606,9 @@ public class WorkflowBankChatController {
                             @Override
                             public void confirmed() throws Exception {
                                 rememberReadOnlyRecommendations(sid, result);
+                                String answerId = clientTurnId != null ? clientTurnId : wire.turnId();
+                                publishAnswerPresentedAsync(sid, wire.turnId(), answerId, clientUserId,
+                                        result.intent(), waitingInput ? "interrupted" : "completed");
                                 if (waitingInput) {
                                     // 需要用户选择/复述时发 INTERRUPTED + question，前端据此渲染选项卡或确认卡。
                                     Map<String, Object> ask = event("INTERRUPTED", result.intent(),
