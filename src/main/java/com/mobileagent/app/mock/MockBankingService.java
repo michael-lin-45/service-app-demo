@@ -562,7 +562,7 @@ public class MockBankingService implements BankingPort {
         }
         boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
         AccountTruthProvider.AccountFacts facts = AccountTruthProvider.current(demoCustomerId);
-        if (facts == null) {
+        if (facts == null || facts.currency() == null || facts.currency().isBlank()) {
             String message = english ? "Account balance is unavailable from the account source."
                     : "【账户余额】\n- 可用余额：未接入账户真源（customer_account 不可达或该客户无可用账户）";
             return new AccountBalanceResult(false, null, null, null, null, null, null, null, null, null,
@@ -570,11 +570,15 @@ public class MockBankingService implements BankingPort {
         }
         BigDecimal balance = facts.availableBalance().setScale(2, java.math.RoundingMode.HALF_UP);
         String displayLabel = com.mobileagent.app.i18n.AccountLabels.display(facts.label(), locale);
+        if (displayLabel == null || displayLabel.isBlank()) {
+            displayLabel = english ? "Current account" : "当前账户";
+        }
+        String unit = "CNY".equals(facts.currency()) ? "元" : " " + facts.currency();
         String message = english
                 ? "Account: %s\nAvailable balance: %s %s\nTotal assets and holdings are unavailable."
                         .formatted(displayLabel, facts.currency(), balance)
-                : "【账户余额】\n- 账户：%s\n- 可用余额：%s元\n- 币种：%s\n- 资产合计与持仓数据尚未接入。"
-                        .formatted(displayLabel, balance, facts.currency());
+                : "【账户余额】\n- 账户：%s\n- 可用余额：%s%s\n- 币种：%s\n- 资产合计与持仓数据尚未接入。"
+                        .formatted(displayLabel, balance, unit, facts.currency());
         var card = Map.of("accountLabel", displayLabel, "currency", facts.currency(),
                 "available", balance.toPlainString());
         return new AccountBalanceResult(true, null, balance, facts.frozenAmount(), null, null, null, null,

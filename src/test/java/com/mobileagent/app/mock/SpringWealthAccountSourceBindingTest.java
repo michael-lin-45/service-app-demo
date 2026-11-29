@@ -1,7 +1,9 @@
 package com.mobileagent.app.mock;
 
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.tools.ScriptProcessSupport;
+import com.mobileagent.app.workflow.AccountBalanceGraphConfig;
 import com.mobileagent.app.workflow.ScriptExecutor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -44,7 +46,8 @@ class SpringWealthAccountSourceBindingTest {
         assertThat(Files.isSameFile(resolved.path(), selected)).isTrue();
         assertThat(Files.isSameFile(resolved.path(), adjacent)).isFalse();
 
-        var balance = bank().accountBalanceQuery();
+        var actualBank = bank();
+        var balance = actualBank.accountBalanceQuery();
         assertThat(balance.success()).isTrue();
         assertThat(balance.availableBalance()).isEqualByComparingTo("9021.75");
         assertThat(balance.totalBalance()).isNull();
@@ -54,7 +57,12 @@ class SpringWealthAccountSourceBindingTest {
         assertThat(balance.message()).contains("9021.75", "资产合计与持仓数据尚未接入")
                 .doesNotContain("328650.00", "120000.00");
         assertThat(balance.accountId()).isEqualTo("ACC-SHARED");
-        assertThat(balance.cards()).hasSize(1);
+        assertThat(balance.cards()).containsExactly(Map.of("kind", "account", "account",
+                Map.of("accountLabel", "Fixture account", "currency", "CNY", "available", "9021.75")));
+        var graph = new AccountBalanceGraphConfig(null, null, actualBank, new ObjectMapper(), null, null);
+        Map<String, Object> graphOutput =
+                ReflectionTestUtils.invokeMethod(graph, "executeBalanceQueryNode", new OverAllState());
+        assertThat(graphOutput).containsEntry("__readonlyCards", balance.cards());
 
         var python = listOwnerAccounts();
         assertThat(python.isSuccess()).isTrue();
@@ -86,6 +94,7 @@ class SpringWealthAccountSourceBindingTest {
         assertThat(AccountTruthProvider.resolveLocation().source()).isEqualTo(AccountTruthProvider.PathSource.NONE);
         assertThat(bank().accountBalanceQuery().success()).isFalse();
         assertThat(bank().accountBalanceQuery().availableBalance()).isNull();
+        assertThat(bank().accountBalanceQuery().cards()).isEmpty();
         assertThat(listOwnerAccounts().isSuccess()).isFalse();
 
         Path missing = sandbox.resolve("missing-selected.db");
@@ -110,6 +119,36 @@ class SpringWealthAccountSourceBindingTest {
             if (process.isAlive()) {
                 process.destroyForcibly();
             }
+        }
+    }
+
+    @Test
+    void accountCardPreservesBilingualFallbackAndActualCurrency() throws Exception {
+        Path selected = sandbox.resolve("selected.db");
+        createDatabase(selected, "9021.75");
+        bind(selected.toString(), null, null);
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + selected);
+             var statement = connection.createStatement()) {
+            statement.executeUpdate(
+                    "UPDATE customer_account SET account_label = ' ', currency = 'USD' WHERE account_id = 'ACC-SHARED'");
+            var service = bank();
+            var zh = service.accountBalanceQuery("zh-CN");
+            var en = service.accountBalanceQuery("en-US");
+            assertThat(zh.success()).isTrue();
+            assertThat(zh.message()).contains("当前账户", "9021.75 USD").doesNotContain("9021.75元");
+            assertThat(zh.cards()).containsExactly(Map.of("kind", "account", "account",
+                    Map.of("accountLabel", "当前账户", "currency", "USD", "available", "9021.75")));
+            assertThat(en.success()).isTrue();
+            assertThat(en.message()).contains("Current account", "USD", "9021.75");
+            assertThat(en.cards()).containsExactly(Map.of("kind", "account", "account",
+                    Map.of("accountLabel", "Current account", "currency", "USD", "available", "9021.75")));
+
+            statement.executeUpdate("UPDATE customer_account SET currency = ' ' WHERE account_id = 'ACC-SHARED'");
+            var unavailable = service.accountBalanceQuery("en-US");
+            assertThat(unavailable.success()).isFalse();
+            assertThat(unavailable.availableBalance()).isNull();
+            assertThat(unavailable.cards()).isEmpty();
+            assertThat(unavailable.message()).contains("unavailable");
         }
     }
 

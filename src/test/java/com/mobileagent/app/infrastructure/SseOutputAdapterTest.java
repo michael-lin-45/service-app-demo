@@ -12,6 +12,7 @@ import reactor.core.publisher.Flux;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -49,6 +50,33 @@ class SseOutputAdapterTest {
         assertThat(output.getStatus()).isEqualTo(com.mobileagent.app.data.WorkflowStatus.COMPLETED);
         assertThat(output.getIntent()).isEqualTo("WEALTH_INTERPRET");
         assertThat(output.getContent()).isEqualTo("朝朝盈是低风险产品");
+    }
+
+    @Test
+    void accountCardsAppearOnlyInCompleteAndSurviveJsonTextAggregation() throws Exception {
+        TestEmitter emitter = new TestEmitter();
+        SseOutputAdapter adapter = adapter(emitter);
+        ObjectMapper mapper = new ObjectMapper();
+        List<Map<String, Object>> cards = List.of(Map.of("kind", "account", "account",
+                Map.of("accountLabel", "demo account", "currency", "CNY", "available", "10.20")));
+        var text = StreamChunk.chunk("BILL_ACCOUNT_QUERY", "available");
+        var finalChunk = StreamChunk.streamingDone("BILL_ACCOUNT_QUERY").toBuilder().cards(cards).build();
+
+        adapter.toSse(Flux.just(text, finalChunk), new MockHttpServletResponse());
+
+        assertThat(emitter.sent).hasSize(3);
+        assertThat(mapper.readTree((String) emitter.sent.get(0)).has("cards")).isFalse();
+        var complete = mapper.readTree((String) emitter.sent.get(1));
+        assertThat(complete.path("type").asText()).isEqualTo("COMPLETE");
+        assertThat(complete.path("cards")).isEqualTo(mapper.valueToTree(cards));
+        assertThat(emitter.sent.get(2)).isEqualTo("[DONE]");
+
+        var json = (WorkflowOutput) adapter.toJson(Flux.just(text, finalChunk));
+        assertThat(json.getContent()).isEqualTo("available");
+        assertThat(json.getCards()).isEqualTo(cards);
+        assertThat(mapper.valueToTree(json).path("cards")).isEqualTo(mapper.valueToTree(cards));
+        assertThat(mapper.valueToTree(WorkflowOutput.completed("CHAT", "hello").withCards(List.of())).has("cards"))
+                .isFalse();
     }
 
     @Test
