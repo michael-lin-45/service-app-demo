@@ -176,6 +176,13 @@ final class BankLayeredIntentRouter {
                 WorkflowModelIo.write(span, "ai.io.response", "SWITCH");
                 return ContextDecision.SWITCH;
             }
+            if (isWealthFilterSlotReply(input, context)) {
+                span.setAttribute("routing.mode", "slot_fill");
+                span.setAttribute("routing.decision", "FOLLOW");
+                span.setAttribute("intent", "FOLLOW");
+                WorkflowModelIo.write(span, "ai.io.response", "FOLLOW");
+                return ContextDecision.FOLLOW;
+            }
             var result = call("判断当前输入与活跃业务的关系：回答正在等待的问题或补充参数为 FOLLOW；"
                     + "明确取消活跃业务为 CANCEL；新问题或不同业务为 SWITCH。"
                     + "只输出 JSON {\"route_type\":\"FOLLOW|CANCEL|SWITCH\"}。", input, context, "L1-LLM1");
@@ -259,6 +266,13 @@ final class BankLayeredIntentRouter {
         for (int attempt = 1; attempt <= attempts; attempt++) {
             try { return invokeAttempt(messages, layer, attempt, deadline); }
             catch (EmptyOrdinaryResponse empty) { if (attempt == attempts) throw empty; }
+            catch (IllegalStateException failure) {
+                boolean malformed = failure.getCause() instanceof IllegalArgumentException iae
+                        && ("MALFORMED_JSON".equals(iae.getMessage()) || "NOT_OBJECT".equals(iae.getMessage()));
+                if (!malformed || attempt == attempts) throw failure;
+                messages = new ArrayList<>(messages);
+                messages.add(new UserMessage("上一次输出不是合法 JSON。请严格只输出一个合法 JSON 对象，不要包含任何【】、说明文字或 Markdown 之外的前缀。"));
+            }
         }
         throw new IllegalStateException("ROUTING_ATTEMPT_BOUND_BROKEN");
     }
@@ -337,6 +351,17 @@ final class BankLayeredIntentRouter {
         return lower.contains("human agent") || lower.contains("customer service")
                 || lower.contains("human service") || lower.contains("human support")
                 || lower.contains("live agent");
+    }
+
+    private static boolean isWealthFilterSlotReply(String input, Context context) {
+        if (input == null || input.isBlank() || !context.active()
+                || !"WEALTH_FILTER".equals(context.activeIntent())) {
+            return false;
+        }
+        String compact = input.trim();
+        return Set.of("理财", "基金", "股票", "保险", "黄金", "1", "2", "3", "4", "5",
+                "低风险", "中低风险", "中风险", "中高风险", "高风险", "稳健", "保守", "进取", "全部")
+                .contains(compact);
     }
 
     private static boolean isPurchaseSlotReply(String input, Context context) {

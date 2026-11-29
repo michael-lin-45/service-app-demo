@@ -102,7 +102,10 @@ public final class ObservedWorkflowNode extends WorkflowComponent<Object, Object
             // ComponentComposable surface itself does not expose invoke().
             @SuppressWarnings("unchecked")
             Executable<Object, Object> executable = (Executable<Object, Object>) delegate.toExecutable();
-            Object output = executable.onInvoke(stripTokensDeep(inputs), session, kwargs);
+            Object cleanInputs = stripTokensDeep(inputs);
+            WorkflowModelIo.writeJson(observation.writableSpan(), "graph.node.input", cleanInputs);
+            Object output = executable.onInvoke(cleanInputs, session, kwargs);
+            WorkflowModelIo.writeJson(observation.writableSpan(), "graph.node.output", output);
             if (kind == WorkflowPlan.Kind.SUB_WORKFLOW) childReturned(null, session);
             java.time.Instant resultReturnedAtUtc = java.time.Instant.now();
             if (kind == WorkflowPlan.Kind.TOOL && output instanceof Map<?,?> result

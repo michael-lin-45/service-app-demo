@@ -80,6 +80,24 @@ final class WorkflowModelIo {
         }
     }
 
+    /** Writes masked JSON payload for graph node input/output spans. */
+    static void writeJson(Span span, String key, Object payload) {
+        if (span == null || payload == null) return;
+        try {
+            Object sanitized = ordinaryPayload(payload);
+            if (sanitized == null) return;
+            String json = MAPPER.writeValueAsString(sanitized);
+            if (json == null || json.isBlank()) return;
+            if (json.length() > MAX_CHARS) {
+                int end = Character.isHighSurrogate(json.charAt(MAX_CHARS - 1)) ? MAX_CHARS - 1 : MAX_CHARS;
+                json = json.substring(0, end) + "\n[truncated]";
+            }
+            span.setAttribute(key, json);
+        } catch (Exception unavailable) {
+            // Observation must not change the model or business result.
+        }
+    }
+
     private static void appendMessages(StringBuilder text, JsonNode node) {
         if (node == null || node.isNull()) return;
         if (node.isArray()) {
