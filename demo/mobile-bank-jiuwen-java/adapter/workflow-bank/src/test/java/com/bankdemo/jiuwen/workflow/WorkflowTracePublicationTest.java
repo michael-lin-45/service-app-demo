@@ -29,8 +29,7 @@ class WorkflowTracePublicationTest {
             if (path.endsWith("graph-runs")) delivered.add(new com.fasterxml.jackson.databind.ObjectMapper().readTree(body));
             return GraphReplies.reply(path, body, 200);
         }, "bank", "owner");
-        var compiler = new WorkflowPlanCompiler(name -> BankTools.WEALTH_RECOMMEND.equals(name)
-                ? BankTools.wealthRecommendation() : BankTools.balance(), BankWorkflowPlans::require);
+        var compiler = new WorkflowPlanCompiler(BankWorkflowTools::resolve, BankWorkflowPlans::require);
         try (var tracer = ObservedGraphTracer.forProvider(provider);
              var pipeline = new WorkflowBankPipeline(temp.resolve("trace.db"), publisher, WorkflowBankSessions::newSession, tracer)) {
             pipeline.handle(compiler, BankWorkflowPlans.require(BankWorkflowPlans.WEALTH), Map.of("query", "低风险"),

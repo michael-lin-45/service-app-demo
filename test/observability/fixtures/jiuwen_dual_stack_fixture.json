@@ -1,0 +1,43 @@
+{
+  "schema": "1",
+  "fixtureId": "fe11-dual-stack-1102",
+  "version": "2026-11-02",
+  "note": "只读账户/产品/风险夹具，两栈消费同一份语义；展示格式可不同，规范值必须一致。不触发任何资金动作。",
+  "account": {
+    "accountLabel": "储蓄卡（尾号8888）",
+    "currency": "CNY",
+    "balance": "12345.67",
+    "availableBalance": "12000.00"
+  },
+  "risk": {
+    "level": "R2",
+    "assessmentNote": null
+  },
+  "products": [
+    {
+      "id": "P-001",
+      "name": "稳健增利A",
+      "currency": "CNY",
+      "minAmount": "10000.00",
+      "annualRatePct": "3.25",
+      "risk": "R2"
+    },
+    {
+      "id": "P-002",
+      "name": "现金管理B",
+      "currency": "CNY",
+      "minAmount": "1.00",
+      "annualRatePct": "1.85",
+      "risk": "R1"
+    },
+    {
+      "id": "P-003",
+      "name": "增强收益C",
+      "currency": "CNY",
+      "minAmount": "50000.00",
+      "annualRatePct": "4.10",
+      "risk": "R3"
+    }
+  ],
+  "sha256": "97e0b3c274cafde45d89961dbb4d3dcc3f9410a0e6c977cb5358c8644a44c19c"
+}

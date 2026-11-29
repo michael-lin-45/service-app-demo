@@ -27,20 +27,32 @@ class WorkflowAgentTelemetryTest {
         };
         var provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build();
         Model model = mock(Model.class);
-        when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(AssistantMessage.builder().content("").toolCalls(List.of(
+        when(model.invoke(org.mockito.ArgumentMatchers.<java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage>>any(), any()))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(AssistantMessage.builder().content("").toolCalls(List.of(
                         ToolCall.builder().id("balance").name("run_balance_workflow").arguments("{}").index(0).build(),
-                        ToolCall.builder().id("wealth").name("run_wealth_workflow").arguments("{\"query\":\"低风险\"}").index(1).build())).build(),
-                        AssistantMessage.builder().content("done").build());
+                        ToolCall.builder().id("wealth").name("run_wealth_workflow").arguments("{\"query\":\"低风险\"}").index(1).build()))
+                        .reasoningContent("private-raw-marker")
+                        .usageMetadata(UsageMetadata.builder().inputTokens(687).outputTokens(37).totalTokens(724).modelName("probe").build())
+                        .finishReason("tool_calls").build()),
+                        java.util.concurrent.CompletableFuture.completedFuture(AssistantMessage.builder().content("done").build()));
         try (var tracer = ObservedGraphTracer.forProvider(provider);
              var pipeline = new WorkflowBankPipeline(temp.resolve("native.db"), new GraphPublisher((path, body) -> GraphReplies.reply(path, body, 200), "bank", "owner"), WorkflowBankSessions::newSession, tracer)) {
             var root = provider.get("input-test").spanBuilder("admitted-input").startSpan();
             var request = new WorkflowRequestContext("bank", "owner", "native-session", "native-turn", Context.root().with(root));
-            var compiler = new WorkflowPlanCompiler(name -> BankTools.BALANCE.equals(name) ? BankTools.balance() : BankTools.wealthRecommendation(), BankWorkflowPlans::require);
+            var compiler = new WorkflowPlanCompiler(BankWorkflowTools::resolve, BankWorkflowPlans::require);
             new WorkflowAgentHost(pipeline, compiler, () -> model, tracer).execute("余额和理财", request);
             root.end();
         }
-        verify(model, times(2)).invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        var models = spans.stream().filter(s -> s.getName().startsWith("llm.")).toList();
+        assertThat(models).hasSize(2);
+        assertThat(attr(models.get(0), "ai.io.prompt")).contains("[SYSTEM]", "[USER]", "余额和理财").doesNotStartWith("sha256:");
+        assertThat(attr(models.get(0), "ai.io.response")).contains("[TOOL] run_balance_workflow", "[TOOL] run_wealth_workflow");
+        assertThat(attr(models.get(0), "gen_ai.completion")).contains("run_balance_workflow").doesNotContain("private-raw-marker");
+        assertThat(models.get(0).getAttributes().get(io.opentelemetry.api.common.AttributeKey.longKey("gen_ai.usage.completion_tokens"))).isEqualTo(37L);
+        assertThat(attr(models.get(0), "gen_ai.response.finish_reason")).isEqualTo("tool_calls");
+        assertThat(attr(models.get(0), "gen_ai.response.model")).isEqualTo("probe");
+        assertThat(attr(models.get(1), "ai.io.response")).contains("[ASSISTANT] done");
+        verify(model, times(2)).invoke(org.mockito.ArgumentMatchers.<java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage>>any(), any());
         assertThat(spans.stream().filter(span -> "chat".equals(attr(span,"gen_ai.operation.name")))).hasSize(2);
         var tools = spans.stream().filter(span -> "execute_tool".equals(attr(span,"gen_ai.operation.name"))).toList();
         assertThat(tools).hasSize(2);
@@ -63,20 +75,21 @@ class WorkflowAgentTelemetryTest {
         var spans = Collections.synchronizedList(new ArrayList<SpanData>());
         var provider = provider(spans);
         var barrier = new java.util.concurrent.CyclicBarrier(2);
-        var compiler = new WorkflowPlanCompiler(name -> BankTools.balance());
+        var compiler = new WorkflowPlanCompiler(BankWorkflowTools::resolve);
         try (var tracer = ObservedGraphTracer.forProvider(provider);
              var pipeline = new WorkflowBankPipeline(temp.resolve("native-overlap.db"), new GraphPublisher((path, body) -> GraphReplies.reply(path, body, 200), "bank", "owner"), WorkflowBankSessions::newSession, tracer)) {
             var host = new WorkflowAgentHost(pipeline, compiler, () -> {
                 Model model = mock(Model.class);
                 var count = new java.util.concurrent.atomic.AtomicInteger();
                 try {
-                    when(model.invoke(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+                    when(model.invoke(org.mockito.ArgumentMatchers.<java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage>>any(), any())).thenAnswer(invocation -> {
                         if (count.incrementAndGet() == 1) {
                             barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
-                            return AssistantMessage.builder().content("").toolCalls(List.of(ToolCall.builder().id("same-call-id")
-                                    .name("run_balance_workflow").arguments("{}").index(0).build())).build();
+                            return java.util.concurrent.CompletableFuture.completedFuture(
+                                    AssistantMessage.builder().content("").toolCalls(List.of(ToolCall.builder().id("same-call-id")
+                                    .name("run_balance_workflow").arguments("{}").index(0).build())).build());
                         }
-                        return AssistantMessage.builder().content("done").build();
+                        return java.util.concurrent.CompletableFuture.completedFuture(AssistantMessage.builder().content("done").build());
                     });
                 } catch (Exception invalid) { throw new IllegalStateException(invalid); }
                 return model;
