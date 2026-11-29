@@ -220,7 +220,7 @@ public class SseOutputAdapter {
                         streamedContent,
                         terminal.getSummary(),
                         terminal.getBusinessType(),
-                        terminal.getBusinessResultCode()).withKnowledgeEvidence(terminal.getKnowledgeEvidence()).withWireIdentity(terminal.getServerSessionId(), terminal.getServerTurnId(), terminal.getServerTraceId());
+                        terminal.getBusinessResultCode()).withCards(terminal.getCards()).withKnowledgeEvidence(terminal.getKnowledgeEvidence()).withWireIdentity(terminal.getServerSessionId(), terminal.getServerTurnId(), terminal.getServerTraceId());
             }
         }
         return terminal.toWorkflowOutput();

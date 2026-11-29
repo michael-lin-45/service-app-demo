@@ -1,11 +1,12 @@
 package com.mobileagent.app.data;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Builder;
 import lombok.Data;
-import java.util.Map;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Graph执行结果DTO - Controller返回给前端的统一响应格式
@@ -65,6 +66,14 @@ public class WorkflowOutput {
     }
     public WorkflowOutput withKnowledgeEvidence(Map<?, ?> value) {
         this.knowledgeEvidence = status == WorkflowStatus.COMPLETED ? com.mobilebank.contract.KnowledgeEvidence.project(value) : null;
+        return this;
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<Map<String, Object>> cards;
+
+    public WorkflowOutput withCards(List<Map<String, Object>> value) {
+        this.cards = value;
         return this;
     }
 

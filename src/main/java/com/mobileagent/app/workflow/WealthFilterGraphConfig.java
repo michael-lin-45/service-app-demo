@@ -96,6 +96,7 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
 
     @Override
     protected void registerCustomKeys(Map<String, KeyStrategy> strategies) {
+        strategies.put("__readonlyCards", new ReplaceStrategy());
         strategies.put(KEY_RISK, new ReplaceStrategy());
         strategies.put(KEY_PRODUCT_TYPE, new ReplaceStrategy());
         strategies.put(KEY_FOCUS, new ReplaceStrategy());
@@ -278,6 +279,7 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
         result.put("_outputType", "TEXT");
         result.put("_isFinal", true);
         result.put("_summaryContent", filterResult.summary());
+        result.put("__readonlyCards", filterResult.cards());
         return result;
     }
 

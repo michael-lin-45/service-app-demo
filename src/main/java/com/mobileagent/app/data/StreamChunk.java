@@ -67,6 +67,10 @@ public class StreamChunk {
     /** 候选意图 (DISAMBIGUATION时) */
     private List<String> candidateIntents;
 
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<Map<String, Object>> cards;
+
+
     /** REROUTE信息 — 仅L1→L0内部信号，不暴露给前端 */
     @JsonIgnore
     private String rerouteIntent;
@@ -194,7 +198,7 @@ public class StreamChunk {
     public WorkflowOutput toWorkflowOutput() {
         WorkflowOutput converted = switch (type) {
             case COMPLETE -> WorkflowOutput.completed(
-                    intent, content, summary, businessType, businessResultCode).withKnowledgeEvidence(getKnowledgeEvidence());
+                    intent, content, summary, businessType, businessResultCode).withCards(cards).withKnowledgeEvidence(getKnowledgeEvidence());
             case INTERRUPTED -> WorkflowOutput.interrupted(intent, question);
             case DISAMBIGUATION -> WorkflowOutput.disambiguation(question, candidateIntents);
             case ERROR -> WorkflowOutput.error(errorMessage, outcomeReason);
@@ -209,7 +213,8 @@ public class StreamChunk {
     public static StreamChunk fromWorkflowOutput(WorkflowOutput output) {
         StreamChunk converted = switch (output.getStatus()) {
             case COMPLETED -> complete(output.getIntent(), output.getContent(), output.getSummary())
-                    .withBusinessResult(output.getBusinessType(), output.getBusinessResultCode()).withKnowledgeEvidence(output.getKnowledgeEvidence());
+                    .withBusinessResult(output.getBusinessType(), output.getBusinessResultCode())
+                    .toBuilder().cards(output.getCards()).build().withKnowledgeEvidence(output.getKnowledgeEvidence());
             case INTERRUPTED -> interrupted(output.getIntent(), output.getQuestion());
             case DISAMBIGUATION -> disambiguation(output.getQuestion(), output.getCandidateIntents());
             case ERROR -> error(output.getErrorMessage()).withOutcome("error", output.getErrorCode());
