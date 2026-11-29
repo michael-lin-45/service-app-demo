@@ -1862,7 +1862,7 @@ metrics:
     percentiles: []
     allowed_tags: ["skill_name", "skill_version", "agent_id", "workflow_id", "result"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "Skill 开始事件数量，以 skill_run_id 去重；按 Skill 名称和版本统计。"
@@ -1892,13 +1892,13 @@ metrics:
     derived_formula: ""
     minimum_sample_count: null
     legacy_canonical_names: []
-    evidence_type: ""
-    producer_ref: ""
-    source_signal: ""
-    query_ref: ""
-    test_ref: ""
-    dependency_owner: "Agent 编排平台"
-    missing_contract: "缺少 skill_run_id 去重的 Skill 开始事件"
+    evidence_type: "STANDARD_TELEMETRY_MAPPING"
+    producer_ref: "demo/mobile-bank-jiuwen-java/adapter/workflow-bank/src/main/java/com/bankdemo/jiuwen/workflow/WorkflowLifecycleMeters.java;observability/prometheus/recording-rules.yml"
+    source_signal: "ai.skill.execution.total / gen_ai.skill.call.count -> AGT-016 counter"
+    query_ref: "observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;observability/backend/src/main/java/com/observability/metrics/PrometheusMetricQueryAdapter.java;observability/backend/src/main/java/com/observability/metrics/SqlMetricQueryAdapter.java"
+    test_ref: "observability/prometheus/rule-tests.yml;observability/backend/src/test/java/com/observability/metrics/Wave5P0MetricsPlatformContractTest.java"
+    dependency_owner: "N/A"
+    missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "AGT-017"
     canonical_metric_id: "AGT-017"
@@ -1916,7 +1916,7 @@ metrics:
     percentiles: [0.5, 0.9, 0.95, 0.99]
     allowed_tags: ["skill_name", "skill_version", "result", "error_type", "agent_id"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "Skill 开始到成功、失败或超时结束的耗时，输出 P50/P90/P95/P99。"
@@ -1946,13 +1946,13 @@ metrics:
     derived_formula: ""
     minimum_sample_count: null
     legacy_canonical_names: []
-    evidence_type: ""
-    producer_ref: ""
-    source_signal: ""
-    query_ref: ""
-    test_ref: ""
-    dependency_owner: "Agent 编排平台"
-    missing_contract: "缺少 Skill 开始到成功失败超时的终态时延事件"
+    evidence_type: "STANDARD_TELEMETRY_MAPPING"
+    producer_ref: "demo/mobile-bank-jiuwen-java/adapter/workflow-bank/src/main/java/com/bankdemo/jiuwen/workflow/WorkflowLifecycleMeters.java;observability/prometheus/recording-rules.yml"
+    source_signal: "ai.skill.execution.duration / gen_ai.skill.duration -> AGT-017 timer"
+    query_ref: "observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;observability/backend/src/main/java/com/observability/metrics/PrometheusMetricQueryAdapter.java;observability/backend/src/main/java/com/observability/metrics/SqlMetricQueryAdapter.java"
+    test_ref: "observability/prometheus/rule-tests.yml;observability/backend/src/test/java/com/observability/metrics/Wave5P0MetricsPlatformContractTest.java"
+    dependency_owner: "N/A"
+    missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "AGT-018"
     canonical_metric_id: "AGT-018"
@@ -1970,7 +1970,7 @@ metrics:
     percentiles: []
     allowed_tags: ["skill_name", "skill_version", "result", "error_type", "agent_id"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "正常结束且结果通过 Skill 基础校验的 Skill 执行数除以已开始 Skill 执行数。"
@@ -2000,13 +2000,13 @@ metrics:
     derived_formula: "(成功 Skill 执行数) / (已开始 Skill 执行数)"
     minimum_sample_count: null
     legacy_canonical_names: []
-    evidence_type: ""
-    producer_ref: ""
-    source_signal: ""
-    query_ref: ""
-    test_ref: ""
-    dependency_owner: "Agent 编排平台"
-    missing_contract: "缺少 Skill 基础校验结果和 started 分母"
+    evidence_type: "PROMETHEUS_RULE"
+    producer_ref: "demo/mobile-bank-jiuwen-java/adapter/workflow-bank/src/main/java/com/bankdemo/jiuwen/workflow/WorkflowLifecycleMeters.java;observability/prometheus/recording-rules.yml"
+    source_signal: "AGT-016{result=success} / AGT-016 total"
+    query_ref: "observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;observability/backend/src/main/java/com/observability/metrics/PrometheusMetricQueryAdapter.java;observability/backend/src/main/java/com/observability/metrics/RecordingRuleDerivedQuery.java"
+    test_ref: "observability/prometheus/rule-tests.yml;observability/backend/src/test/java/com/observability/metrics/RecordingRuleDerivedQueryTest.java;observability/backend/src/test/java/com/observability/metrics/Wave5P0MetricsPlatformContractTest.java"
+    dependency_owner: "N/A"
+    missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "AGT-019"
     canonical_metric_id: "AGT-019"
@@ -2024,7 +2024,7 @@ metrics:
     percentiles: []
     allowed_tags: ["skill_name", "skill_version", "error_type", "environment"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "Skill 配置、脚本或元数据加载/解析失败的次数除以 Skill 加载/执行尝试总数。"
@@ -2054,13 +2054,13 @@ metrics:
     derived_formula: "(Skill 加载/解析失败次数) / (Skill 加载/执行尝试总数)"
     minimum_sample_count: null
     legacy_canonical_names: []
-    evidence_type: ""
-    producer_ref: ""
-    source_signal: ""
-    query_ref: ""
-    test_ref: ""
-    dependency_owner: "Skill 管理平台"
-    missing_contract: "缺少 Skill 加载解析尝试及互斥错误分类事件"
+    evidence_type: "PROMETHEUS_RULE"
+    producer_ref: "demo/mobile-bank-jiuwen-java/adapter/workflow-bank/src/main/java/com/bankdemo/jiuwen/workflow/WorkflowLifecycleMeters.java;observability/prometheus/recording-rules.yml"
+    source_signal: "ai.skill.load.failed.total / (ai.skill.load.failed.total + AGT-016)"
+    query_ref: "observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;observability/backend/src/main/java/com/observability/metrics/PrometheusMetricQueryAdapter.java;observability/backend/src/main/java/com/observability/metrics/RecordingRuleDerivedQuery.java"
+    test_ref: "observability/prometheus/rule-tests.yml;observability/backend/src/test/java/com/observability/metrics/RecordingRuleDerivedQueryTest.java;observability/backend/src/test/java/com/observability/metrics/Wave5P0MetricsPlatformContractTest.java"
+    dependency_owner: "N/A"
+    missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "AGT-020"
     canonical_metric_id: "AGT-020"
@@ -2078,7 +2078,7 @@ metrics:
     percentiles: []
     allowed_tags: ["tool_name"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "进入Core实际工具执行并结束的总次数，正常返回或执行异常各计一次；等待、确认轨取消、执行前跳过及缺可信执行身份不计。不表示资金成功、业务成功率或外部副作用exactly-once。"
@@ -2108,13 +2108,13 @@ metrics:
     derived_formula: ""
     minimum_sample_count: null
     legacy_canonical_names: []
-    evidence_type: ""
-    producer_ref: ""
-    source_signal: ""
-    query_ref: ""
-    test_ref: ""
-    dependency_owner: "Agent适配/观测平台"
-    missing_contract: "计数目录已批准；缺受治理tool_name、完整Meter/OTLP单owner及平台查询/UI证据"
+    evidence_type: "STANDARD_TELEMETRY_MAPPING"
+    producer_ref: "demo/mobile-bank-jiuwen-java/adapter/workflow-bank/src/main/java/com/bankdemo/jiuwen/workflow/WorkflowLifecycleMeters.java;observability/prometheus/recording-rules.yml"
+    source_signal: "ai.tool.execution.total / gen_ai.tool.calls / bank.jiuwen.tool.execution.count -> AGT-020 counter"
+    query_ref: "observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;observability/backend/src/main/java/com/observability/metrics/PrometheusMetricQueryAdapter.java;observability/backend/src/main/java/com/observability/metrics/SqlMetricQueryAdapter.java"
+    test_ref: "observability/prometheus/rule-tests.yml;observability/backend/src/test/java/com/observability/metrics/Wave5P0MetricsPlatformContractTest.java"
+    dependency_owner: "N/A"
+    missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "REL-001"
     canonical_metric_id: "REL-001"
@@ -2240,7 +2240,7 @@ metrics:
     percentiles: []
     allowed_tags: ["intent", "result", "modality", "agent_id", "endpoint"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "业务错误码为成功且满足业务完成条件的轮次除以具备完成条件的有效轮次。"
@@ -2270,13 +2270,13 @@ metrics:
     derived_formula: "(业务成功轮次) / (具备完成条件的有效轮次)"
     minimum_sample_count: null
     legacy_canonical_names: []
-    evidence_type: ""
-    producer_ref: ""
-    source_signal: ""
-    query_ref: ""
-    test_ref: ""
-    dependency_owner: "Agent/业务结果平台"
-    missing_contract: "缺少具备完成条件的有效轮次和权威业务成功码"
+    evidence_type: "PROMETHEUS_RULE"
+    producer_ref: "demo/mobile-bank-jiuwen-java/adapter/workflow-bank/src/main/java/com/bankdemo/jiuwen/workflow/WorkflowServerTurnMetricsOwner.java;observability/prometheus/recording-rules.yml"
+    source_signal: "ai.request.outcome.total{outcome=success} / REL-016 (fallback RUN-002 completed / REL-016)"
+    query_ref: "observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;observability/backend/src/main/java/com/observability/metrics/PrometheusMetricQueryAdapter.java;observability/backend/src/main/java/com/observability/metrics/RecordingRuleDerivedQuery.java"
+    test_ref: "observability/prometheus/rule-tests.yml;observability/backend/src/test/java/com/observability/metrics/RecordingRuleDerivedQueryTest.java;observability/backend/src/test/java/com/observability/metrics/Wave5P0MetricsPlatformContractTest.java"
+    dependency_owner: "N/A"
+    missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "REL-005"
     canonical_metric_id: "REL-005"
@@ -2348,7 +2348,7 @@ metrics:
     percentiles: []
     allowed_tags: ["service", "endpoint", "region", "environment"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "可用请求数 ÷ 有效请求总数。“可用”指请求同时满足以下全部5项：①结果成功（最终业务返回码成功，HTTP 2xx 或 gRPC OK，排除5xx/4xx）；②时效达标（端到端耗时 ≤ 延迟SLO，如 P99≤2s，超时不计入可用）；③内容完整（响应体完整、未被截断、符合接口契约，无序列化/解析错误）；④真实结果（返回最终结论或工具执行结果，非中间态、非兜底降级占位）；⑤安全通过（通过鉴权与风控校验）。不计入可用的情况：服务异常（5xx/未捕获异常/依赖故障→REL-005服务异常报错率）、客户端错误（4xx参数/鉴权失败/越权→客户端错误率）、超时/无响应（超延迟SLO/网关超时→超时率）、业务拒答/安全偏转（能力边界或安全策略拒绝→拒答率）、降级/部分成功（兜底/降级占位/截断→降级率）。分母统一为有效请求总数时，可用率+异常报错率+客户端错误率+超时率+拒答率+降级率=1（完备结局分类）。"
@@ -2378,13 +2378,13 @@ metrics:
     derived_formula: "(可用请求数) / (有效请求总数)"
     minimum_sample_count: null
     legacy_canonical_names: []
-    evidence_type: ""
-    producer_ref: ""
-    source_signal: ""
-    query_ref: ""
-    test_ref: ""
-    dependency_owner: "SRE/Agent/安全平台"
-    missing_contract: "缺少五类可用请求条件和完备互斥结局分类"
+    evidence_type: "PROMETHEUS_RULE"
+    producer_ref: "demo/mobile-bank-jiuwen-java/adapter/workflow-bank/src/main/java/com/bankdemo/jiuwen/workflow/WorkflowServerTurnMetricsOwner.java;observability/prometheus/recording-rules.yml"
+    source_signal: "ai.request.outcome.total{outcome=success} / valid mutually-exclusive outcomes (fallback RUN-002 completed / REL-016)"
+    query_ref: "observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;observability/backend/src/main/java/com/observability/metrics/PrometheusMetricQueryAdapter.java;observability/backend/src/main/java/com/observability/metrics/RecordingRuleDerivedQuery.java"
+    test_ref: "observability/prometheus/rule-tests.yml;observability/backend/src/test/java/com/observability/metrics/RecordingRuleDerivedQueryTest.java;observability/backend/src/test/java/com/observability/metrics/Wave5P0MetricsPlatformContractTest.java"
+    dependency_owner: "N/A"
+    missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "REL-010"
     canonical_metric_id: "REL-010"
@@ -2564,7 +2564,7 @@ metrics:
     percentiles: [0.5, 0.9, 0.95, 0.99]
     allowed_tags: ["dependency", "operation", "provider", "result"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "依赖调用开始到结束的耗时，按模型、ASR、TTS、向量库和业务 API 拆分。"
@@ -2594,13 +2594,13 @@ metrics:
     derived_formula: ""
     minimum_sample_count: null
     legacy_canonical_names: []
-    evidence_type: ""
-    producer_ref: ""
-    source_signal: ""
-    query_ref: ""
-    test_ref: ""
-    dependency_owner: "基础设施/SRE"
-    missing_contract: "现有规则仅覆盖未验证的 Redis Lettuce 子集，缺少统一 dependency 标签和可执行 fixture"
+    evidence_type: "STANDARD_TELEMETRY_MAPPING"
+    producer_ref: "demo/mobile-bank-jiuwen-java/adapter/workflow-bank/src/main/java/com/bankdemo/jiuwen/workflow/WorkflowLifecycleMeters.java;observability/prometheus/recording-rules.yml"
+    source_signal: "ai.external.dependency.duration (closed dependency enum) / ai.tool.execution.duration / lettuce -> REL-015 timer"
+    query_ref: "observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;observability/backend/src/main/java/com/observability/metrics/PrometheusMetricQueryAdapter.java;observability/backend/src/main/java/com/observability/metrics/SqlMetricQueryAdapter.java"
+    test_ref: "observability/prometheus/rule-tests.yml;observability/backend/src/test/java/com/observability/metrics/Wave5P0MetricsPlatformContractTest.java"
+    dependency_owner: "N/A"
+    missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "REL-007"
     canonical_metric_id: "REL-007"
@@ -2996,7 +2996,7 @@ metrics:
     percentiles: []
     allowed_tags: ["intent", "modality", "model", "confidence_bucket", "channel"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "MEDIUM"
     definition: "模型意图预测置信度低于业务阈值的轮次除以有置信度输出的意图预测轮次。"
@@ -3026,13 +3026,13 @@ metrics:
     derived_formula: "(低置信度意图轮次) / (意图预测轮次)"
     minimum_sample_count: null
     legacy_canonical_names: []
-    evidence_type: ""
-    producer_ref: ""
-    source_signal: ""
-    query_ref: ""
-    test_ref: ""
-    dependency_owner: "意图识别平台"
-    missing_contract: "缺少业务阈值版本和低置信度二值事件"
+    evidence_type: "PROMETHEUS_RULE"
+    producer_ref: "demo/mobile-bank-jiuwen-java/adapter/workflow-bank/src/main/java/com/bankdemo/jiuwen/workflow/BankLayeredIntentRouter.java;observability/prometheus/recording-rules.yml"
+    source_signal: "ai.intent.routing.total{confidence_bucket=low or ambiguous=true} / ai.intent.routing.total"
+    query_ref: "observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;observability/backend/src/main/java/com/observability/metrics/PrometheusMetricQueryAdapter.java;observability/backend/src/main/java/com/observability/metrics/RecordingRuleDerivedQuery.java"
+    test_ref: "observability/prometheus/rule-tests.yml;observability/backend/src/test/java/com/observability/metrics/RecordingRuleDerivedQueryTest.java;observability/backend/src/test/java/com/observability/metrics/Wave5P0MetricsPlatformContractTest.java"
+    dependency_owner: "N/A"
+    missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "QLT-025"
     canonical_metric_id: "QLT-025"
@@ -4292,7 +4292,7 @@ metrics:
     percentiles: []
     allowed_tags: ["business_type", "intent", "channel", "modality", "source_type"]
     fixed_tags: {}
-    status: "WAITING_SOURCE"
+    status: "AVAILABLE"
     implementation_priority: "STANDARD"
     business_priority: "HIGH"
     definition: "业务交互中 Agent 未能获得可支撑回答的有效检索结果（含 RAG 知识库无匹配、业务数据源无匹配或候选全部低于阈值）的查询轮次，除以业务检索查询轮次。"
@@ -4322,13 +4322,13 @@ metrics:
     derived_formula: "(业务无有效检索结果查询轮次) / (业务检索查询轮次)"
     minimum_sample_count: null
     legacy_canonical_names: []
-    evidence_type: ""
-    producer_ref: ""
-    source_signal: ""
-    query_ref: ""
-    test_ref: ""
-    dependency_owner: "RAG/业务数据平台"
-    missing_contract: "缺少业务检索范围、source_type 和独立分母，不能复用 QLT-011"
+    evidence_type: "PROMETHEUS_RULE"
+    producer_ref: "src/main/java/com/mobileagent/app/observability/rag/RagMetrics.java;observability/prometheus/recording-rules.yml"
+    source_signal: "ai.business.retrieval.empty.total / ai.business.retrieval.total (fallback QLT-011 same-source deepflux.rag.retrieval.hit_rate)"
+    query_ref: "observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;observability/backend/src/main/java/com/observability/metrics/PrometheusMetricQueryAdapter.java;observability/backend/src/main/java/com/observability/metrics/RecordingRuleDerivedQuery.java"
+    test_ref: "observability/prometheus/rule-tests.yml;observability/backend/src/test/java/com/observability/metrics/RecordingRuleDerivedQueryTest.java;observability/backend/src/test/java/com/observability/metrics/Wave5P0MetricsPlatformContractTest.java"
+    dependency_owner: "N/A"
+    missing_contract: "N/A"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "BUS-020"
     canonical_metric_id: "BUS-020"
