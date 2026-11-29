@@ -1,7 +1,9 @@
 package com.mobileagent.app.mock;
 
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.tools.ScriptProcessSupport;
+import com.mobileagent.app.workflow.AccountBalanceGraphConfig;
 import com.mobileagent.app.workflow.ScriptExecutor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -44,7 +46,8 @@ class SpringWealthAccountSourceBindingTest {
         assertThat(Files.isSameFile(resolved.path(), selected)).isTrue();
         assertThat(Files.isSameFile(resolved.path(), adjacent)).isFalse();
 
-        var balance = bank().accountBalanceQuery();
+        var actualBank = bank();
+        var balance = actualBank.accountBalanceQuery();
         assertThat(balance.success()).isTrue();
         assertThat(balance.availableBalance()).isEqualByComparingTo("9021.75");
         assertThat(balance.totalBalance()).isNull();
@@ -52,6 +55,12 @@ class SpringWealthAccountSourceBindingTest {
         assertThat(balance.fundValue()).isNull();
         assertThat(balance.threeMonthIncome()).isNull();
         assertThat(balance.message()).contains("9021.75", "暂无数据").doesNotContain("328650.00", "120000.00");
+        assertThat(balance.cards()).containsExactly(Map.of("kind", "account", "account",
+                Map.of("accountLabel", "Fixture account", "currency", "CNY", "available", "9021.75")));
+        var graph = new AccountBalanceGraphConfig(null, null, actualBank, new ObjectMapper(), null, null);
+        Map<String, Object> graphOutput =
+                ReflectionTestUtils.invokeMethod(graph, "executeBalanceQueryNode", new OverAllState());
+        assertThat(graphOutput).containsEntry("__readonlyCards", balance.cards());
 
         var python = listOwnerAccounts();
         assertThat(python.isSuccess()).isTrue();
@@ -83,6 +92,7 @@ class SpringWealthAccountSourceBindingTest {
         assertThat(AccountTruthProvider.resolveLocation().source()).isEqualTo(AccountTruthProvider.PathSource.NONE);
         assertThat(bank().accountBalanceQuery().success()).isFalse();
         assertThat(bank().accountBalanceQuery().availableBalance()).isNull();
+        assertThat(bank().accountBalanceQuery().cards()).isEmpty();
         assertThat(listOwnerAccounts().isSuccess()).isFalse();
 
         Path missing = sandbox.resolve("missing-selected.db");

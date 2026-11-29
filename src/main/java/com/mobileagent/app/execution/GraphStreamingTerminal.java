@@ -3,6 +3,9 @@ package com.mobileagent.app.execution;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.mobileagent.app.data.StreamChunk;
 
+import java.util.List;
+import java.util.Map;
+
 /**
  * Streaming-path terminal: keep the same business fields as {@code checkGraphResult}.
  * COMPLETE may carry {@code _outputContent} for WorkflowOutput / L2 bridging;
@@ -23,12 +26,17 @@ final class GraphStreamingTerminal {
                 .intent(intent)
                 .content(content != null && !content.isBlank() ? content : null)
                 .summary(summary != null && !summary.isBlank() ? summary : null)
+                .cards(cards(state))
                 .build();
         if (businessType != null && !businessType.isBlank()
                 && businessResultCode != null && !businessResultCode.isBlank()) {
             return chunk.withBusinessResult(businessType, businessResultCode);
         }
         return chunk;
+    }
+
+    static List<Map<String, Object>> cards(OverAllState state) {
+        return state == null ? List.of() : state.<List<Map<String, Object>>>value("__readonlyCards").orElse(List.of());
     }
 
     private static String text(OverAllState state, String key) {

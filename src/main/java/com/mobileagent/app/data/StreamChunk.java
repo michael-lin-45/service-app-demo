@@ -6,6 +6,7 @@ import lombok.Builder;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 流式传输单元 — L0/L1/GES之间的唯一数据载体
@@ -55,6 +56,9 @@ public class StreamChunk {
 
     /** 候选意图 (DISAMBIGUATION时) */
     private List<String> candidateIntents;
+
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<Map<String, Object>> cards;
 
     /** REROUTE信息 — 仅L1→L0内部信号，不暴露给前端 */
     @JsonIgnore
@@ -164,7 +168,7 @@ public class StreamChunk {
     public WorkflowOutput toWorkflowOutput() {
         return switch (type) {
             case COMPLETE -> WorkflowOutput.completed(
-                    intent, content, summary, businessType, businessResultCode);
+                    intent, content, summary, businessType, businessResultCode).withCards(cards);
             case INTERRUPTED -> WorkflowOutput.interrupted(intent, question);
             case DISAMBIGUATION -> WorkflowOutput.disambiguation(question, candidateIntents);
             case ERROR -> WorkflowOutput.error(errorMessage);
@@ -178,7 +182,8 @@ public class StreamChunk {
     public static StreamChunk fromWorkflowOutput(WorkflowOutput output) {
         return switch (output.getStatus()) {
             case COMPLETED -> complete(output.getIntent(), output.getContent(), output.getSummary())
-                    .withBusinessResult(output.getBusinessType(), output.getBusinessResultCode());
+                    .withBusinessResult(output.getBusinessType(), output.getBusinessResultCode())
+                    .toBuilder().cards(output.getCards()).build();
             case INTERRUPTED -> interrupted(output.getIntent(), output.getQuestion());
             case DISAMBIGUATION -> disambiguation(output.getQuestion(), output.getCandidateIntents());
             case ERROR -> error(output.getErrorMessage());

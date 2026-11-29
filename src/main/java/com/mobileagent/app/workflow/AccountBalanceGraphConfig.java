@@ -61,7 +61,7 @@ public class AccountBalanceGraphConfig extends AbstractGraphConfig {
 
     @Override
     protected void registerCustomKeys(Map<String, KeyStrategy> strategies) {
-        // No custom keys needed — balance query takes no params
+        strategies.put("__readonlyCards", new ReplaceStrategy());
     }
 
     @Bean("accountBalanceGraph")
@@ -89,6 +89,7 @@ public class AccountBalanceGraphConfig extends AbstractGraphConfig {
         output.put("_outputType", "TEXT");
         output.put("_isFinal", true);
         output.put("_summaryContent", result.summary());
+        output.put("__readonlyCards", result.cards());
         return output;
     }
 

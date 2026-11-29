@@ -518,12 +518,9 @@ public class GraphExecutionEngine {
             finishGraphTrace(graph, currentState, "COMPLETED");
 
             // D16: 传播 summaryContent 到 WorkflowOutput，供 AbstractDomainService 写 Memory
-            if (summaryContent != null && !summaryContent.isEmpty()) {
-                return WorkflowOutput.completed(
-                        intent, content, summaryContent, businessType, businessResultCode);
-            }
-            return WorkflowOutput.completed(
-                    intent, content, null, businessType, businessResultCode);
+            return WorkflowOutput.completed(intent, content,
+                    summaryContent == null || summaryContent.isEmpty() ? null : summaryContent,
+                    businessType, businessResultCode).withCards(GraphStreamingTerminal.cards(currentState));
 
         } catch (Exception e) {
             log.error("[GraphExec] Failed to check graph result: errorType={}",
