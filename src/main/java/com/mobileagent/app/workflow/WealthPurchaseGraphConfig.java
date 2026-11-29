@@ -149,6 +149,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         strategies.put("risk.lossTolerance", new ReplaceStrategy());
         strategies.put("fundPurchase.accountId", new ReplaceStrategy());
         strategies.put("fundPurchase.accountLabel", new ReplaceStrategy());
+        strategies.put("fundPurchase.debitAccount", new ReplaceStrategy());
         strategies.put("fundPurchase.accountBalance", new ReplaceStrategy());
         strategies.put("fundPurchase.availableAccounts", new ReplaceStrategy());
         strategies.put("fundPurchase.validated", new ReplaceStrategy());
@@ -685,6 +686,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                         ? result.getData().get("reasons").toString() : "验证失败";
                 updates.put("_question", "金额验证失败：" + reasons + "，请重新输入购买金额");
             } else {
+                updates.put("fundPurchase.accountId", accountId);
                 String mode = result.getString("mode");
                 if (mode != null && !"transaction_enabled".equals(mode)) {
                     updates.put("_outputContent", "该基金当前仅支持预览，无法完成交易。请稍后再试或选择其他基金。");
@@ -771,9 +773,17 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         String previewRef = getStringValue(state, "fundPurchase.previewRef");
         String authId = getStringValue(state, "fundPurchase.authId");
         String fundCode = getStringValue(state, "fundPurchase.fundCode");
+        String debitAccount = getStringValue(state, "fundPurchase.debitAccount");
+        String selectedAccount = getStringValue(state, "fundPurchase.accountId");
         Map<String, Object> result = new HashMap<>();
-        // 幂等守卫
-        if (previewRef != null && submittedPreviewRefs.contains(previewRef)) {
+        if (debitAccount == null || debitAccount.isBlank() || !debitAccount.equals(selectedAccount)
+                || previewRef == null || previewRef.isBlank() || authId == null || authId.isBlank()) {
+            result.put("_outputContent", "订单提交失败：账户、预览或授权信息不一致。");
+            result.put("_isFinal", true);
+            return result;
+        }
+        // 快速拒绝已处理的预览。真正的并发提交资格在重验后原子取得。
+        if (submittedPreviewRefs.contains(previewRef)) {
             result.put("_outputContent", "该预览已提交，请勿重复操作。");
             result.put("_isFinal", true);
             return result;
@@ -789,18 +799,29 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 return result;
             }
         }
+        if (!submittedPreviewRefs.add(previewRef)) {
+            result.put("_outputContent", "该预览已提交，请勿重复操作。");
+            result.put("_isFinal", true);
+            return result;
+        }
         ScriptExecutor.ScriptResult submitResult = scriptExecutor.execute(SCRIPT,
                 "--action", "submit", "--customer-id", customerId,
-                "--confirmation-id", previewRef != null ? previewRef : "",
-                "--auth-id", authId != null ? authId : "");
-        if (!submitResult.isSuccess()) {
+                "--confirmation-id", previewRef, "--auth-id", authId,
+                "--account-id", debitAccount, "--idempotency-key", previewRef);
+        String orderId = submitResult.getString("orderId");
+        if (!submitResult.isSuccess() || orderId == null || orderId.isBlank()
+                || !"ACCEPTED".equals(submitResult.getString("orderStatus"))
+                || !debitAccount.equals(submitResult.getString("accountId"))) {
+            String code = submitResult.getErrorCode();
+            if ("SUBMIT_BINDING_INVALID".equals(code) || "SUBMIT_ACCOUNT_UNAVAILABLE".equals(code)) {
+                submittedPreviewRefs.remove(previewRef);
+            }
             result.put("_outputContent", "订单提交失败，请通过手机银行APP确认订单状态或联系客服。");
             result.put("_isFinal", true);
             log.warn("[Timing] submitNode took {}ms (FAILED)", System.currentTimeMillis() - start);
             return result;
         }
-        if (previewRef != null) submittedPreviewRefs.add(previewRef);
-        result.put("fundPurchase.orderId", submitResult.getString("orderId"));
+        result.put("fundPurchase.orderId", orderId);
         result.putAll(submitResult.getStateUpdates());
         log.info("[Timing] submitNode took {}ms (OK)", System.currentTimeMillis() - start);
         return result;
@@ -850,7 +871,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             String fee,
             String feeRate) {
         StringBuilder sb = new StringBuilder();
-        if ("ACCEPTED".equals(orderStatus)) sb.append("您的基金购买申请已受理。\n\n");
+        if ("ACCEPTED".equals(orderStatus)) sb.append("您的基金购买申请已受理（模拟）。\n\n");
         else if ("PROCESSING".equals(orderStatus)) sb.append("您的基金购买正在处理中。\n\n");
         else if ("FAILED".equals(orderStatus)) sb.append("您的基金购买未成功。\n\n");
         else sb.append("购买流程已完成。\n\n");
@@ -863,7 +884,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         sb.append("订单编号：").append(orderId != null ? orderId : "—").append("\n");
         sb.append("订单状态：").append(orderStatus != null ? orderStatus : "—").append("\n\n");
 
-        if ("ACCEPTED".equals(orderStatus)) sb.append("份额将在 T+1 确认，您可以在持仓中查看该基金。");
+        if ("ACCEPTED".equals(orderStatus)) sb.append("此回执仅供演示。");
         else if ("FAILED".equals(orderStatus)) sb.append("如有疑问，请联系客服。");
         else sb.append("请勿重复提交，请通过手机银行 APP 查看最新状态。");
 
