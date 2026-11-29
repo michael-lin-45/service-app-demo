@@ -128,6 +128,9 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
         private boolean firstPublished;
         private boolean logicalError;
         private boolean ended;
+        private String outcomeOverride;
+        private String statusClassOverride;
+        private String errorTypeOverride;
         private Turn(WorkflowServerTurnMetricsOwner owner, long started) { this.owner = owner; this.started = started; }
 
         /** Called before the downstream emitter, matching Spring doOnNext publication semantics. */
@@ -141,11 +144,29 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
 
         synchronized void logicalFailure() { if (owner != null && !ended) logicalError = true; }
 
+        synchronized void outcome(String outcome, String statusClass, String errorType) {
+            if (owner == null || ended) return;
+            this.outcomeOverride = outcome;
+            this.statusClassOverride = statusClass;
+            this.errorTypeOverride = errorType;
+        }
+
         /** Only producer terminal signals; never synthesize PRODUCER_CANCELLED from an IOException. */
         synchronized void terminal(Terminal signal) {
             if (owner == null || ended || signal == null) return;
             ended = true;
             owner.lifecycleMeters.recordTurnEnded();
+            String resolvedOutcome = outcomeOverride;
+            String resolvedStatusClass = statusClassOverride;
+            String resolvedErrorType = errorTypeOverride;
+            if (resolvedOutcome == null || (logicalError && "success".equals(resolvedOutcome))) {
+                resolvedOutcome = logicalError || signal == Terminal.ERROR ? "error"
+                        : signal == Terminal.PRODUCER_CANCELLED ? "cancelled" : "success";
+                resolvedStatusClass = "success".equals(resolvedOutcome) ? "2xx" : "5xx";
+                resolvedErrorType = "success".equals(resolvedOutcome) ? "none"
+                        : "cancelled".equals(resolvedOutcome) ? "cancelled" : "turn_error";
+            }
+            owner.lifecycleMeters.recordRequestOutcome(resolvedOutcome, resolvedStatusClass, resolvedErrorType);
             String result = logicalError || signal == Terminal.ERROR ? "error"
                     : signal == Terminal.PRODUCER_CANCELLED ? "cancelled" : "completed";
             owner.record(owner.duration, started, Attributes.builder()

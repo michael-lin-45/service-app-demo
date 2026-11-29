@@ -8,6 +8,7 @@ import io.opentelemetry.api.metrics.Meter;
 import io.opentelemetry.api.metrics.ObservableLongGauge;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -15,8 +16,8 @@ import java.util.function.BooleanSupplier;
 
 /**
  * Shared OTLP metric instruments for workflow-bank runtime lifecycle events that feed
- * Prometheus recording rules and catalog metrics (REL-016/001/005/RUN-024, AGT-001/002,
- * USG-003, RUN-017, BUS-001, REL-018, RUN-008, QLT-011).
+ * Prometheus recording rules and catalog metrics (REL-016/001/003/005/006/015, AGT-001/002/016-020,
+ * USG-003, RUN-017, BUS-001, REL-018, RUN-008, QLT-011/024).
  */
 final class WorkflowLifecycleMeters implements AutoCloseable {
     static final String REL_016_METRIC = "ai.agent.http.request.count";
@@ -28,6 +29,14 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
     static final String LLM_CALL_FAILED_METRIC = "llm.call.failed";
     static final String RUN_008_METRIC = "ai.agent.rag.retrieval.total.duration";
     static final String RAG_HIT_RATE_METRIC = "deepflux.rag.retrieval.hit_rate";
+    static final String SKILL_EXECUTION_TOTAL_METRIC = "ai.skill.execution.total";
+    static final String SKILL_EXECUTION_DURATION_METRIC = "ai.skill.execution.duration";
+    static final String SKILL_LOAD_FAILED_TOTAL_METRIC = "ai.skill.load.failed.total";
+    static final String INTENT_ROUTING_TOTAL_METRIC = "ai.intent.routing.total";
+    static final String TOOL_EXECUTION_TOTAL_METRIC = "ai.tool.execution.total";
+    static final String EXTERNAL_DEPENDENCY_DURATION_METRIC = "ai.external.dependency.duration";
+    static final String REQUEST_OUTCOME_TOTAL_METRIC = "ai.request.outcome.total";
+    static final String INTENT_CONFIDENCE_THRESHOLD_VERSION = "v1";
 
     static final String SHARED_RAG_COLLECTION = "demo-product-catalog-v1";
     static final String SHARED_RAG_RETRIEVER = "shared_product_knowledge";
@@ -35,6 +44,11 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
     private static final List<Double> TIMER_BUCKETS_MS = List.of(
             5d, 10d, 25d, 50d, 100d, 200d, 500d, 1000d, 2000d, 5000d, 10000d, 30000d, 60000d);
     private static final List<Double> RATIO_BUCKETS = List.of(0.5d);
+    private static final Set<String> ALLOWED_DEPENDENCIES = Set.of(
+            "redis", "sqlite", "h2", "rag_vector", "llm_gateway", "bank_core");
+    private static final Set<String> ALLOWED_REQUEST_OUTCOMES = Set.of(
+            "success", "fallback", "rejected", "client_error", "timeout", "error", "cancelled");
+    private static final Set<String> ALLOWED_STATUS_CLASSES = Set.of("2xx", "4xx", "5xx");
 
     private static final AttributeKey<String> AI_METRIC_ID = AttributeKey.stringKey("ai.metric.id");
     private static final AttributeKey<String> AI_METRIC_KIND = AttributeKey.stringKey("ai.metric.kind");
@@ -48,6 +62,15 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
     private static final AttributeKey<String> CANDIDATE_COUNT = AttributeKey.stringKey("candidate_count");
     private static final AttributeKey<String> COLLECTION = AttributeKey.stringKey("collection");
     private static final AttributeKey<String> RETRIEVER = AttributeKey.stringKey("retriever");
+    private static final AttributeKey<String> SYSTEM_KEY = AttributeKey.stringKey("system_key");
+    private static final AttributeKey<String> SKILL_NAME = AttributeKey.stringKey("skill_name");
+    private static final AttributeKey<String> OUTCOME = AttributeKey.stringKey("outcome");
+    private static final AttributeKey<String> CONFIDENCE_BUCKET = AttributeKey.stringKey("confidence_bucket");
+    private static final AttributeKey<String> AMBIGUOUS = AttributeKey.stringKey("ambiguous");
+    private static final AttributeKey<String> CONFIDENCE_THRESHOLD_VERSION = AttributeKey.stringKey("confidence_threshold_version");
+    private static final AttributeKey<String> TOOL_NAME = AttributeKey.stringKey("tool_name");
+    private static final AttributeKey<String> DEPENDENCY = AttributeKey.stringKey("dependency");
+    private static final AttributeKey<String> STATUS_CLASS = AttributeKey.stringKey("status_class");
 
     private static final Attributes REL_016_ATTRS = Attributes.of(
             AI_METRIC_ID, "REL-016",
@@ -86,6 +109,13 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
     private final LongCounter llmCallFailed;
     private final DoubleHistogram ragRetrievalDuration;
     private final DoubleHistogram ragRetrievalHitRate;
+    private final LongCounter skillExecutionTotal;
+    private final DoubleHistogram skillExecutionDuration;
+    private final LongCounter skillLoadFailedTotal;
+    private final LongCounter intentRoutingTotal;
+    private final LongCounter toolExecutionTotal;
+    private final DoubleHistogram externalDependencyDuration;
+    private final LongCounter requestOutcomeTotal;
 
     private final AtomicLong activeTurns = new AtomicLong();
     private final AtomicLong peakTurns = new AtomicLong();
@@ -107,6 +137,13 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
             this.llmCallFailed = null;
             this.ragRetrievalDuration = null;
             this.ragRetrievalHitRate = null;
+            this.skillExecutionTotal = null;
+            this.skillExecutionDuration = null;
+            this.skillLoadFailedTotal = null;
+            this.intentRoutingTotal = null;
+            this.toolExecutionTotal = null;
+            this.externalDependencyDuration = null;
+            this.requestOutcomeTotal = null;
             return;
         }
         this.rel016RequestCount = meter.counterBuilder(REL_016_METRIC)
@@ -142,6 +179,36 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
                 .setUnit("1")
                 .setDescription("Binary shared RAG retrieval hit indicator")
                 .setExplicitBucketBoundariesAdvice(RATIO_BUCKETS)
+                .build();
+        this.skillExecutionTotal = meter.counterBuilder(SKILL_EXECUTION_TOTAL_METRIC)
+                .setUnit("1")
+                .setDescription("Workflow-bank skill execution terminal count")
+                .build();
+        this.skillExecutionDuration = meter.histogramBuilder(SKILL_EXECUTION_DURATION_METRIC)
+                .setUnit("ms")
+                .setDescription("Workflow-bank skill execution duration")
+                .setExplicitBucketBoundariesAdvice(TIMER_BUCKETS_MS)
+                .build();
+        this.skillLoadFailedTotal = meter.counterBuilder(SKILL_LOAD_FAILED_TOTAL_METRIC)
+                .setUnit("1")
+                .setDescription("Workflow-bank skill load or parse failure count")
+                .build();
+        this.intentRoutingTotal = meter.counterBuilder(INTENT_ROUTING_TOTAL_METRIC)
+                .setUnit("1")
+                .setDescription("Workflow-bank layered intent routing classification count")
+                .build();
+        this.toolExecutionTotal = meter.counterBuilder(TOOL_EXECUTION_TOTAL_METRIC)
+                .setUnit("{call}")
+                .setDescription("Workflow-bank single-owner tool terminal execution count")
+                .build();
+        this.externalDependencyDuration = meter.histogramBuilder(EXTERNAL_DEPENDENCY_DURATION_METRIC)
+                .setUnit("ms")
+                .setDescription("Workflow-bank external dependency and tool duration")
+                .setExplicitBucketBoundariesAdvice(TIMER_BUCKETS_MS)
+                .build();
+        this.requestOutcomeTotal = meter.counterBuilder(REQUEST_OUTCOME_TOTAL_METRIC)
+                .setUnit("1")
+                .setDescription("Workflow-bank request terminal outcome count for REL-003/REL-006")
                 .build();
     }
 
@@ -215,6 +282,109 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
         ragRetrievalDuration.record(elapsedMs, durationAttrs);
         double hit = "HIT".equals(retrievalOutcome) ? 1.0d : 0.0d;
         ragRetrievalHitRate.record(hit, RAG_HIT_RATE_ATTRS);
+        String depOutcome = "ERROR".equals(retrievalOutcome) ? "error" : "success";
+        recordExternalDependency("rag_vector", depOutcome, elapsedNanos);
+    }
+
+    void recordSkillExecution(String skillName, String outcome, long elapsedNanos) {
+        if (!isActive()) {
+            return;
+        }
+        String normalizedSkill = normalizeText(skillName, "unknown");
+        String normalizedOutcome = "success".equals(outcome) ? "success" : "error";
+        skillExecutionTotal.add(1L, Attributes.of(
+                SKILL_NAME, normalizedSkill,
+                OUTCOME, normalizedOutcome,
+                SYSTEM_KEY, WorkflowBankApplication.SYSTEM_KEY));
+        double elapsedMs = Math.max(0d, elapsedNanos / 1_000_000d);
+        skillExecutionDuration.record(elapsedMs, Attributes.of(
+                SKILL_NAME, normalizedSkill,
+                SYSTEM_KEY, WorkflowBankApplication.SYSTEM_KEY));
+    }
+
+    void recordSkillLoadFailed(String skillName) {
+        recordSkillLoadFailed(skillName, null);
+    }
+
+    void recordSkillLoadFailed(String skillName, String errorType) {
+        if (!isActive()) {
+            return;
+        }
+        String normalizedSkill = normalizeText(skillName, "unknown");
+        if (errorType == null || errorType.isBlank()) {
+            skillLoadFailedTotal.add(1L, Attributes.of(
+                    SKILL_NAME, normalizedSkill,
+                    SYSTEM_KEY, WorkflowBankApplication.SYSTEM_KEY));
+            return;
+        }
+        skillLoadFailedTotal.add(1L, Attributes.of(
+                SKILL_NAME, normalizedSkill,
+                ERROR_TYPE, normalizeText(errorType, "load_failed"),
+                SYSTEM_KEY, WorkflowBankApplication.SYSTEM_KEY));
+    }
+
+    void recordIntentRouting(String confidenceBucket, boolean ambiguous) {
+        if (!isActive()) {
+            return;
+        }
+        String normalizedBucket = "low".equals(confidenceBucket) ? "low" : "normal";
+        intentRoutingTotal.add(1L, Attributes.of(
+                CONFIDENCE_BUCKET, normalizedBucket,
+                AMBIGUOUS, Boolean.toString(ambiguous),
+                CONFIDENCE_THRESHOLD_VERSION, INTENT_CONFIDENCE_THRESHOLD_VERSION,
+                SYSTEM_KEY, WorkflowBankApplication.SYSTEM_KEY));
+    }
+
+    void recordToolExecution(String toolName, String outcome) {
+        if (!isActive()) {
+            return;
+        }
+        String normalizedTool = normalizeText(toolName, "unknown");
+        String normalizedOutcome = "success".equals(outcome) ? "success" : "error";
+        toolExecutionTotal.add(1L, Attributes.of(
+                TOOL_NAME, normalizedTool,
+                OUTCOME, normalizedOutcome,
+                SYSTEM_KEY, WorkflowBankApplication.SYSTEM_KEY));
+    }
+
+    void recordExternalDependency(String dependency, String outcome, long elapsedNanos) {
+        if (!isActive()) {
+            return;
+        }
+        String normalizedDependency = dependency != null && ALLOWED_DEPENDENCIES.contains(dependency.trim())
+                ? dependency.trim() : "other";
+        String normalizedOutcome = "success".equals(outcome) ? "success" : "error";
+        double elapsedMs = Math.max(0d, elapsedNanos / 1_000_000d);
+        externalDependencyDuration.record(elapsedMs, Attributes.of(
+                DEPENDENCY, normalizedDependency,
+                OUTCOME, normalizedOutcome,
+                SYSTEM_KEY, WorkflowBankApplication.SYSTEM_KEY));
+    }
+
+    void recordRequestOutcome(String outcome, String statusClass, String errorType) {
+        if (!isActive()) {
+            return;
+        }
+        String normalizedOutcome = outcome != null && ALLOWED_REQUEST_OUTCOMES.contains(outcome.trim())
+                ? outcome.trim() : "error";
+        String defaultStatusClass = switch (normalizedOutcome) {
+            case "success", "fallback", "rejected" -> "2xx";
+            case "client_error" -> "4xx";
+            default -> "5xx";
+        };
+        String normalizedStatusClass = statusClass != null && ALLOWED_STATUS_CLASSES.contains(statusClass.trim())
+                ? statusClass.trim() : defaultStatusClass;
+        String defaultErrorType = "success".equals(normalizedOutcome) ? "none" : normalizedOutcome;
+        String normalizedErrorType = normalizeText(errorType, defaultErrorType);
+        requestOutcomeTotal.add(1L, Attributes.of(
+                OUTCOME, normalizedOutcome,
+                STATUS_CLASS, normalizedStatusClass,
+                ERROR_TYPE, normalizedErrorType,
+                SYSTEM_KEY, WorkflowBankApplication.SYSTEM_KEY));
+    }
+
+    boolean isRecordingActive() {
+        return isActive();
     }
 
     @Override

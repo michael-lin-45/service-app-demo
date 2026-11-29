@@ -32,23 +32,76 @@ final class BankWorkflowTools {
         if (BankTools.WEALTH_RECOMMEND.equals(toolName)) {
             var fixture = P10BusinessFixture.current();
             return new LocalFunction(recommendationCard(), inputs -> {
-                if (fixture != null) {
-                    var products = fixture.products().stream().map(BankWorkflowComponents::fixtureRow).toList();
-                    return Map.of("errCode", 0, "data", Map.of("status", "COMPLETED", "recommendations", products));
+                long startedNanos = System.nanoTime();
+                String outcome = "error";
+                try {
+                    if (fixture != null) {
+                        var products = fixture.products().stream().map(BankWorkflowComponents::fixtureRow).toList();
+                        outcome = "success";
+                        return Map.of("errCode", 0, "data", Map.of("status", "COMPLETED", "recommendations", products));
+                    }
+                    Map<String, Object> result = sharedRecommendations == null
+                            ? SharedProductRecommendationClient.unavailable("SHARED_PRODUCT_SOURCE_NOT_CONFIGURED")
+                            : sharedRecommendations.recommend(inputs);
+                    outcome = isErrorEnvelope(result, "UNAVAILABLE") ? "error" : "success";
+                    return result;
+                } finally {
+                    long elapsedNanos = Math.max(0L, System.nanoTime() - startedNanos);
+                    WorkflowLifecycleMeters meters = WorkflowLifecycleMeters.activeOrNoop();
+                    meters.recordToolExecution(BankTools.WEALTH_RECOMMEND, outcome);
+                    meters.recordExternalDependency("bank_core", outcome, elapsedNanos);
                 }
-                return sharedRecommendations == null
-                        ? SharedProductRecommendationClient.unavailable("SHARED_PRODUCT_SOURCE_NOT_CONFIGURED")
-                        : sharedRecommendations.recommend(inputs);
             });
         }
         if (BankTools.TRANSFER.equals(toolName)) {
-            return BankTools.transfer();
+            Tool upstream = BankTools.transfer();
+            return new LocalFunction(upstream.getCard(), inputs -> {
+                long startedNanos = System.nanoTime();
+                String outcome = "error";
+                try {
+                    Object result = invokeTool(upstream, inputs);
+                    outcome = isErrorEnvelope(result, "FAILED") ? "error" : "success";
+                    return result;
+                } finally {
+                    long elapsedNanos = Math.max(0L, System.nanoTime() - startedNanos);
+                    WorkflowLifecycleMeters meters = WorkflowLifecycleMeters.activeOrNoop();
+                    meters.recordToolExecution(BankTools.TRANSFER, outcome);
+                    meters.recordExternalDependency("bank_core", outcome, elapsedNanos);
+                }
+            });
         }
         if (BankTools.WEALTH_PURCHASE.equals(toolName)) {
             // 账户/幂等键作为可选执行参数由 adapter 包装层声明；见 BankWorkflowPurchaseTool。
             return BankWorkflowPurchaseTool.extended();
         }
         return null;
+    }
+
+    private static Object invokeTool(Tool upstream, Map<String, Object> inputs) {
+        try {
+            return upstream.invoke(inputs);
+        } catch (RuntimeException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new IllegalStateException("WORKFLOW_TOOL_EXECUTION_FAILED", failure);
+        }
+    }
+
+    static boolean isErrorEnvelope(Object result, String failedStatus) {
+        if (result == null) {
+            return true;
+        }
+        if (result instanceof Map<?, ?> map) {
+            if (map.get("errCode") instanceof Number code && code.intValue() != 0) {
+                return true;
+            }
+            Object payload = map.get("data") instanceof Map<?, ?> data ? data : map;
+            if (payload instanceof Map<?, ?> body) {
+                Object status = body.get("status");
+                return failedStatus.equals(status) || "ERROR".equals(status);
+            }
+        }
+        return false;
     }
 
     private static ToolCard recommendationCard() {

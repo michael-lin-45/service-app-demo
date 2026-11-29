@@ -502,10 +502,12 @@ public class WorkflowBankChatController {
             @RequestBody(required = false) Map<String, Object> payload,
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         if (readOnlyContext != null && !readOnlyContext.admits(servletRequest)) {
+            WorkflowLifecycleMeters.activeOrNoop().recordRequestOutcome("rejected", "4xx", "gateway_required");
             return ResponseEntity.status(403).contentType(MediaType.APPLICATION_JSON)
                     .body(Map.of("reason", "WORKFLOW_READ_ONLY_CONTEXT_GATEWAY_REQUIRED"));
         }
         if (!ownerRegistered && !localDemoBusinessEnabled) {
+            WorkflowLifecycleMeters.activeOrNoop().recordRequestOutcome("error", "5xx", "owner_not_registered");
             Map<String, Object> refusal = new LinkedHashMap<>();
             refusal.put("ready", false);
             refusal.put("reason", "OWNER_NOT_REGISTERED");
@@ -520,6 +522,7 @@ public class WorkflowBankChatController {
         if (message.isBlank() || message.length() > 4096 || sid.length() > 128 || sid.chars().anyMatch(Character::isISOControl)
                 || productCodes.size() > 8
                 || productCodes.stream().anyMatch(code -> code.length() > 64 || code.chars().anyMatch(Character::isISOControl))) {
+            WorkflowLifecycleMeters.activeOrNoop().recordRequestOutcome("client_error", "4xx", "input_invalid");
             return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", "INPUT_INVALID"));
         }
         String requestId = java.util.UUID.randomUUID().toString();
@@ -527,6 +530,7 @@ public class WorkflowBankChatController {
         if (admission != null) {
             byte[] input = WorkflowDrainInputFilter.capturedBody(servletRequest);
             if (input == null || input.length == 0) {
+                WorkflowLifecycleMeters.activeOrNoop().recordRequestOutcome("error", "5xx", "drain_input_unavailable");
                 return ResponseEntity.status(503).contentType(MediaType.APPLICATION_JSON)
                         .body(Map.of("reason", "WORKFLOW_DRAIN_INPUT_IDENTITY_UNAVAILABLE"));
             }
@@ -609,6 +613,7 @@ public class WorkflowBankChatController {
                                 String answerId = clientTurnId != null ? clientTurnId : wire.turnId();
                                 publishAnswerPresentedAsync(sid, wire.turnId(), answerId, clientUserId,
                                         result.intent(), waitingInput ? "interrupted" : "completed");
+                                applyBusinessTurnOutcome(serverTurn.get(), result);
                                 if (waitingInput) {
                                     // 需要用户选择/复述时发 INTERRUPTED + question，前端据此渲染选项卡或确认卡。
                                     Map<String, Object> ask = event("INTERRUPTED", result.intent(),
@@ -637,6 +642,9 @@ public class WorkflowBankChatController {
                             @Override
                             public void unconfirmed(String reason) throws Exception {
                                 // 未取得持久裁定：只发未确认语义，绝不发 COMPLETE/outcome=completed。
+                                if (serverTurn.get() != null) {
+                                    serverTurn.get().outcome("error", "5xx", "root_unsettled");
+                                }
                                 Map<String, Object> unsettled = event("ERROR", result.intent(), null, null,
                                         "ROOT_UNSETTLED");
                                 unsettled.put("errorMessage", "结算未确认，请稍后重试");
@@ -671,6 +679,13 @@ public class WorkflowBankChatController {
                 String code = failure instanceof AccountQueryL2Observation.Failure accountFailure ? accountFailure.code()
                         : failure instanceof WorkflowAgentHost.Failure || failure instanceof AccountQueryFailure
                         ? failure.getMessage() : "UPSTREAM_ERROR";
+                String requestOutcome = isTimeoutFailure(failure, code) ? "timeout"
+                        : isCancellationFailure(failure) ? "cancelled" : "error";
+                if (serverTurn.get() != null) {
+                    serverTurn.get().outcome(requestOutcome, "5xx", code);
+                } else {
+                    WorkflowLifecycleMeters.activeOrNoop().recordRequestOutcome(requestOutcome, "5xx", code);
+                }
                 LOG.error("workflow.chat.failed code={} type={}", code, failure.getClass().getName(), failure);
                 Map<String, Object> failureEvent = event("ERROR", null, null, null, code);
                 failureEvent.put("errorMessage", failure instanceof AccountQueryL2Observation.Failure l2Failure ? l2Failure.guidance()
@@ -727,11 +742,14 @@ public class WorkflowBankChatController {
             if (admitted != WorkflowAdmissionGate.Admission.ACCEPTED) {
                 String reason = admitted == WorkflowAdmissionGate.Admission.QUIESCING
                         ? "WORKFLOW_INPUT_QUIESCING" : "WORKFLOW_CAPACITY_EXHAUSTED";
+                WorkflowLifecycleMeters.activeOrNoop().recordRequestOutcome("error", "5xx",
+                        admitted == WorkflowAdmissionGate.Admission.QUIESCING ? "input_quiescing" : "capacity_exhausted");
                 return ResponseEntity.status(503).contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", reason));
             }
         } else {
             try { workers.execute(worker); }
             catch (java.util.concurrent.RejectedExecutionException full) {
+                WorkflowLifecycleMeters.activeOrNoop().recordRequestOutcome("error", "5xx", "capacity_exhausted");
                 return ResponseEntity.status(503).contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", "WORKFLOW_CAPACITY_EXHAUSTED"));
             }
         }
@@ -1351,6 +1369,8 @@ public class WorkflowBankChatController {
             boolean proceedSubmit = false;
             String idempotencyKey = null;
             Execution confirmationOutcome;
+            long skillStartedNanos = System.nanoTime();
+            boolean skillSucceeded = false;
             try (var skillScope = skillSpan.makeCurrent()) {
                 String deterministic = deterministicConfirmation(message, pending);
                 if ("MISMATCH_AMOUNT".equals(deterministic)) {
@@ -1407,10 +1427,14 @@ public class WorkflowBankChatController {
                 skillSpan.setAttribute("skill.outcome", skillOutcome);
                 WorkflowModelIo.write(skillSpan, "ai.io.response", WorkflowModelIo.ordinaryPayload(skillResponse));
                 skillSpan.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
+                skillSucceeded = true;
             } catch (Exception failure) {
                 skillSpan.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "CONFIRMATION_SKILL_FAILED");
                 throw failure;
             } finally {
+                long skillElapsedNanos = Math.max(0L, System.nanoTime() - skillStartedNanos);
+                WorkflowLifecycleMeters.activeOrNoop().recordSkillExecution(
+                        "fund_purchase_confirmation", skillSucceeded ? "success" : "error", skillElapsedNanos);
                 skillSpan.end();
             }
             if (!proceedSubmit) {
@@ -2559,6 +2583,61 @@ public class WorkflowBankChatController {
             WorkflowServerTurnMetricsOwner.Turn turn) throws Exception {
         emitObserved(emitter, wire.attach(failureEvent, eventSeq.incrementAndGet()), turn);
         finishObserved(emitter, turn);
+    }
+
+    private static void applyBusinessTurnOutcome(WorkflowServerTurnMetricsOwner.Turn turn, Execution result) {
+        if (turn == null || result == null) {
+            return;
+        }
+        if ("UNSUPPORTED".equals(result.intent())) {
+            turn.outcome("rejected", "2xx", "unsupported");
+            return;
+        }
+        if (GUIDANCE_REPLY.equals(result.summary())) {
+            turn.outcome("fallback", "2xx", "model_guidance_fallback");
+            return;
+        }
+        if (CHAT_FALLBACK_REPLY.equals(result.summary())) {
+            turn.outcome("fallback", "2xx", "chat_fallback");
+            return;
+        }
+        if (result.knowledgeEvidence() != null) {
+            Object businessOutcome = result.knowledgeEvidence().get("businessOutcome");
+            if ("FALLBACK_HIT".equals(businessOutcome)) {
+                turn.outcome("fallback", "2xx", "rag_fallback");
+                return;
+            }
+            if ("ERROR".equals(businessOutcome)) {
+                turn.outcome("fallback", "2xx", "rag_error");
+            }
+        }
+    }
+
+    private static boolean isTimeoutFailure(Throwable failure, String code) {
+        if (code != null && (code.contains("TIMEOUT") || code.contains("DEADLINE"))) {
+            return true;
+        }
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            if (current instanceof java.util.concurrent.TimeoutException) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isCancellationFailure(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            if (current instanceof java.util.concurrent.CancellationException || current instanceof InterruptedException) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+        }
+        return false;
     }
 
     private static void emit(SseEmitter emitter, Map<String, Object> event) throws Exception {

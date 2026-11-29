@@ -57,16 +57,27 @@ final class BankWorkflowPurchaseTool {
                 .inputParams(extendedParams)
                 .build();
         return new LocalFunction(card, inputs -> {
-            Map<String, Object> delegate = new LinkedHashMap<>();
-            delegate.put("product", inputs.get("product"));
-            delegate.put("amount", inputs.get("amount"));
-            if (nativeAccount && inputs.get(ACCOUNT) != null) {
-                delegate.put(ACCOUNT, inputs.get(ACCOUNT));
+            long startedNanos = System.nanoTime();
+            String outcome = "error";
+            try {
+                Map<String, Object> delegate = new LinkedHashMap<>();
+                delegate.put("product", inputs.get("product"));
+                delegate.put("amount", inputs.get("amount"));
+                if (nativeAccount && inputs.get(ACCOUNT) != null) {
+                    delegate.put(ACCOUNT, inputs.get(ACCOUNT));
+                }
+                if (nativeIdempotency && inputs.get(IDEMPOTENCY_KEY) != null) {
+                    delegate.put(IDEMPOTENCY_KEY, inputs.get(IDEMPOTENCY_KEY));
+                }
+                Object enriched = enrich(invokeUpstream(upstream, delegate), inputs);
+                outcome = BankWorkflowTools.isErrorEnvelope(enriched, "FAILED") ? "error" : "success";
+                return enriched;
+            } finally {
+                long elapsedNanos = Math.max(0L, System.nanoTime() - startedNanos);
+                WorkflowLifecycleMeters meters = WorkflowLifecycleMeters.activeOrNoop();
+                meters.recordToolExecution(BankTools.WEALTH_PURCHASE, outcome);
+                meters.recordExternalDependency("bank_core", outcome, elapsedNanos);
             }
-            if (nativeIdempotency && inputs.get(IDEMPOTENCY_KEY) != null) {
-                delegate.put(IDEMPOTENCY_KEY, inputs.get(IDEMPOTENCY_KEY));
-            }
-            return enrich(invokeUpstream(upstream, delegate), inputs);
         });
     }
 

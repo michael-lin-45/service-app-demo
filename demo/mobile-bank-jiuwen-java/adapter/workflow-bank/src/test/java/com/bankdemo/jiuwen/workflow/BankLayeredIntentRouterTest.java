@@ -8,6 +8,12 @@ import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.sdk.metrics.SdkMeterProvider;
+import io.opentelemetry.sdk.metrics.data.LongPointData;
+import io.opentelemetry.sdk.metrics.data.MetricData;
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -114,5 +120,67 @@ class BankLayeredIntentRouterTest {
         assertEquals(BankLayeredIntentRouter.ContextDecision.FOLLOW, result.contextDecision());
         assertEquals("WEALTH_INTERPRET", result.intent().name());
         verify(model, times(1)).invoke(any(List.class));
+    }
+
+    @Test void intentRoutingEmitsQlt024MetricsForNormalAmbiguousUnknownAndLowConfidence() {
+        var reader = InMemoryMetricReader.create();
+        try (var provider = SdkMeterProvider.builder().registerMetricReader(reader).build();
+             var meters = WorkflowLifecycleMeters.create(provider.get("router-qlt024"), () -> true)) {
+            Model model = mock(Model.class);
+            when(model.invoke(any(List.class))).thenReturn(
+                    CompletableFuture.completedFuture(AssistantMessage.builder()
+                            .content("{\"intent_name\":\"WEALTH_INTERPRET\",\"rewritten_input\":\"基金519066怎么样？\",\"confidence\":0.95}")
+                            .build()),
+                    CompletableFuture.completedFuture(AssistantMessage.builder()
+                            .content("{\"intent_name\":\"WEALTH\",\"is_ambiguous\":true,\"candidate_intents\":[\"WEALTH_FILTER\",\"WEALTH_INTERPRET\"]}")
+                            .build()),
+                    CompletableFuture.completedFuture(AssistantMessage.builder()
+                            .content("{\"domain\":\"UNKNOWN\"}")
+                            .build()),
+                    CompletableFuture.completedFuture(AssistantMessage.builder()
+                            .content("{\"intent_name\":\"WEALTH_FILTER\",\"rewritten_input\":\"推荐理财\",\"confidence\":0.42}")
+                            .build()));
+            var router = new BankLayeredIntentRouter(
+                    layer -> model,
+                    GlobalOpenTelemetry.getTracer("router-test"),
+                    Map.of("WEALTH", Set.of("基金"), "ACCOUNT", Set.of("余额")),
+                    Map.of("WEALTH", Set.of("WEALTH_INTERPRET", "WEALTH_FILTER"), "ACCOUNT", Set.of("ACCOUNT_QUERY")),
+                    Map.of(),
+                    35_000L,
+                    role -> {},
+                    () -> meters);
+
+            assertEquals("WEALTH_INTERPRET", router.route("基金519066怎么样？", EMPTY).intent().name());
+            assertTrue(router.route("基金", EMPTY).intent().ambiguous());
+            assertEquals("UNKNOWN", router.route("今天天气如何", EMPTY).intent().name());
+            assertEquals("WEALTH_FILTER", router.route("基金买哪个好", EMPTY).intent().name());
+
+            MetricData metric = reader.collectAllMetrics().stream()
+                    .filter(m -> WorkflowLifecycleMeters.INTENT_ROUTING_TOTAL_METRIC.equals(m.getName()))
+                    .findFirst().orElseThrow();
+            assertEquals("1", metric.getUnit());
+            List<LongPointData> points = metric.getLongSumData().getPoints().stream().toList();
+            assertEquals(4L, points.stream().mapToLong(LongPointData::getValue).sum());
+
+            AttributeKey<String> bucketKey = AttributeKey.stringKey("confidence_bucket");
+            AttributeKey<String> ambiguousKey = AttributeKey.stringKey("ambiguous");
+            AttributeKey<String> systemKey = AttributeKey.stringKey("system_key");
+
+            assertEquals(1L, points.stream()
+                    .filter(p -> "normal".equals(p.getAttributes().get(bucketKey))
+                            && "false".equals(p.getAttributes().get(ambiguousKey))
+                            && WorkflowBankApplication.SYSTEM_KEY.equals(p.getAttributes().get(systemKey)))
+                    .mapToLong(LongPointData::getValue).sum());
+            assertEquals(1L, points.stream()
+                    .filter(p -> "low".equals(p.getAttributes().get(bucketKey))
+                            && "true".equals(p.getAttributes().get(ambiguousKey))
+                            && WorkflowBankApplication.SYSTEM_KEY.equals(p.getAttributes().get(systemKey)))
+                    .mapToLong(LongPointData::getValue).sum());
+            assertEquals(2L, points.stream()
+                    .filter(p -> "low".equals(p.getAttributes().get(bucketKey))
+                            && "false".equals(p.getAttributes().get(ambiguousKey))
+                            && WorkflowBankApplication.SYSTEM_KEY.equals(p.getAttributes().get(systemKey)))
+                    .mapToLong(LongPointData::getValue).sum());
+        }
     }
 }

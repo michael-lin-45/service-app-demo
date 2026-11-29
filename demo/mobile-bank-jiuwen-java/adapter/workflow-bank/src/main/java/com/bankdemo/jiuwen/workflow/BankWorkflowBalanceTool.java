@@ -53,40 +53,50 @@ final class BankWorkflowBalanceTool {
     }
 
     static Map<String, Object> execute(Map<String, Object> inputs, P10FixtureSeam.AccountExpectation fixture) {
-        String requested = inputs.get("account") instanceof String account ? account : null;
-        AccountTruthProvider.Lookup lookup = AccountTruthProvider.lookup(requested, fixture);
-        if (!lookup.ok()) {
-            var failure = new LinkedHashMap<String, Object>();
-            failure.put("handledBy", "balance-agent");
-            failure.put("status", lookup.status() == AccountTruthProvider.Status.NOT_EVALUABLE
-                    ? "NOT_EVALUABLE" : "FAILED");
-            // 不用 code/data/message 三键组合，避免被 ToolComponent 当成工具异常信封，
-            // 从而把可读错误折叠成 WORKFLOW_TOOL_EXECUTION_FAILED。
-            failure.put("errorCode", lookup.code());
-            failure.put("message", lookup.message());
-            failure.put("source", SOURCE);
-            failure.put("sourceTool", SOURCE_TOOL);
-            failure.put("queriedAccount", requested == null ? "" : requested);
-            failure.put("detail", lookup.detail());
-            return failure;
+        long startedNanos = System.nanoTime();
+        String outcome = "error";
+        try {
+            String requested = inputs.get("account") instanceof String account ? account : null;
+            AccountTruthProvider.Lookup lookup = AccountTruthProvider.lookup(requested, fixture);
+            if (!lookup.ok()) {
+                var failure = new LinkedHashMap<String, Object>();
+                failure.put("handledBy", "balance-agent");
+                failure.put("status", lookup.status() == AccountTruthProvider.Status.NOT_EVALUABLE
+                        ? "NOT_EVALUABLE" : "FAILED");
+                // 不用 code/data/message 三键组合，避免被 ToolComponent 当成工具异常信封，
+                // 从而把可读错误折叠成 WORKFLOW_TOOL_EXECUTION_FAILED。
+                failure.put("errorCode", lookup.code());
+                failure.put("message", lookup.message());
+                failure.put("source", SOURCE);
+                failure.put("sourceTool", SOURCE_TOOL);
+                failure.put("queriedAccount", requested == null ? "" : requested);
+                failure.put("detail", lookup.detail());
+                return failure;
+            }
+            outcome = "success";
+            AccountTruthProvider.AccountFacts facts = lookup.facts();
+            var result = new LinkedHashMap<String, Object>();
+            result.put("handledBy", "balance-agent");
+            result.put("status", "COMPLETED");
+            result.put("account", facts.label());
+            result.put("accountId", facts.accountId());
+            result.put("customerId", facts.customerId());
+            if (facts.totalBalance() != null) {
+                result.put("totalBalance", facts.totalBalance().toPlainString());
+                result.put("balance", facts.availableBalance().toPlainString());
+            } else {
+                result.put("balance", facts.availableBalance().setScale(2, RoundingMode.HALF_UP).toPlainString());
+            }
+            result.put("currency", facts.currency() == null ? "CNY" : facts.currency());
+            result.put("source", SOURCE);
+            result.put("sourceTool", SOURCE_TOOL);
+            result.put("queriedAccount", requested == null ? "" : requested);
+            return result;
+        } finally {
+            long elapsedNanos = Math.max(0L, System.nanoTime() - startedNanos);
+            WorkflowLifecycleMeters meters = WorkflowLifecycleMeters.activeOrNoop();
+            meters.recordToolExecution(SOURCE_TOOL, outcome);
+            meters.recordExternalDependency("sqlite", outcome, elapsedNanos);
         }
-        AccountTruthProvider.AccountFacts facts = lookup.facts();
-        var result = new LinkedHashMap<String, Object>();
-        result.put("handledBy", "balance-agent");
-        result.put("status", "COMPLETED");
-        result.put("account", facts.label());
-        result.put("accountId", facts.accountId());
-        result.put("customerId", facts.customerId());
-        if (facts.totalBalance() != null) {
-            result.put("totalBalance", facts.totalBalance().toPlainString());
-            result.put("balance", facts.availableBalance().toPlainString());
-        } else {
-            result.put("balance", facts.availableBalance().setScale(2, RoundingMode.HALF_UP).toPlainString());
-        }
-        result.put("currency", facts.currency() == null ? "CNY" : facts.currency());
-        result.put("source", SOURCE);
-        result.put("sourceTool", SOURCE_TOOL);
-        result.put("queriedAccount", requested == null ? "" : requested);
-        return result;
     }
 }

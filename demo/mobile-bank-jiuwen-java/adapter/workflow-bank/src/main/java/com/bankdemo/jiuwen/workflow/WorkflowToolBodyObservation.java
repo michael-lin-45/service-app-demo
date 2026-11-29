@@ -91,8 +91,11 @@ final class WorkflowToolBodyObservation {
                         .setAttribute("tool.name", name);
             } catch (Throwable ignored) { lost.incrementAndGet(); }
             // This is the existing counter's Workflow body source, never a kernel invocation claim.
+            // When WorkflowLifecycleMeters is active as the single AGT-020 owner (ai.tool.execution.total),
+            // avoid emitting a second tool execution counter on the same call chain.
             try {
-                if (counter != null && execution != null && recording.getAsBoolean())
+                if (counter != null && execution != null && recording.getAsBoolean()
+                        && !WorkflowLifecycleMeters.activeOrNoop().isRecordingActive())
                     counter.add(1, Attributes.builder().put("tool_name", name).build());
             } catch (Throwable ignored) { lost.incrementAndGet(); }
         }

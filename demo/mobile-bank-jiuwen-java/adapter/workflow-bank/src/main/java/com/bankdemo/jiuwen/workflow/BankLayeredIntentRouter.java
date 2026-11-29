@@ -46,6 +46,7 @@ final class BankLayeredIntentRouter {
     private final String intentRules;
     private final String domainRules;
     private final java.util.function.Consumer<WorkflowSessionObservationSource.Role> actualEntry;
+    private final Supplier<WorkflowLifecycleMeters> lifecycleMeters;
 
     BankLayeredIntentRouter(Supplier<Model> models, Tracer tracer, Map<String, Set<String>> domainKeywords,
                             Map<String, Set<String>> domainIntents) {
@@ -69,7 +70,15 @@ final class BankLayeredIntentRouter {
     BankLayeredIntentRouter(Function<String, Model> models, Tracer tracer, Map<String, Set<String>> domainKeywords,
             Map<String, Set<String>> domainIntents, Map<String,String> intentDescriptions, long callTimeoutMillis,
             java.util.function.Consumer<WorkflowSessionObservationSource.Role> actualEntry) {
+        this(models, tracer, domainKeywords, domainIntents, intentDescriptions, callTimeoutMillis,
+                actualEntry, WorkflowLifecycleMeters::activeOrNoop);
+    }
+    BankLayeredIntentRouter(Function<String, Model> models, Tracer tracer, Map<String, Set<String>> domainKeywords,
+            Map<String, Set<String>> domainIntents, Map<String,String> intentDescriptions, long callTimeoutMillis,
+            java.util.function.Consumer<WorkflowSessionObservationSource.Role> actualEntry,
+            Supplier<WorkflowLifecycleMeters> lifecycleMeters) {
         this.actualEntry=Objects.requireNonNull(actualEntry);
+        this.lifecycleMeters = Objects.requireNonNull(lifecycleMeters);
         if (callTimeoutMillis <= 0) throw new IllegalArgumentException("ROUTING_TIMEOUT_INVALID");
         this.callTimeoutMillis = callTimeoutMillis;
         this.models = Objects.requireNonNull(models);
@@ -81,21 +90,37 @@ final class BankLayeredIntentRouter {
         this.intentRules = loadRules("prompts/l1-intention-rules.st");
     }
 
+    private WorkflowLifecycleMeters meters() {
+        WorkflowLifecycleMeters resolved = lifecycleMeters.get();
+        return resolved == null ? WorkflowLifecycleMeters.NOOP : resolved;
+    }
+
     private static String loadRules(String path) {
         try (var source = BankLayeredIntentRouter.class.getClassLoader().getResourceAsStream(path)) {
-            if (source == null) throw new IllegalStateException("SHARED_ROUTING_TEMPLATE_MISSING");
+            if (source == null) {
+                WorkflowLifecycleMeters.activeOrNoop().recordSkillLoadFailed(path, "missing_resource");
+                throw new IllegalStateException("SHARED_ROUTING_TEMPLATE_MISSING");
+            }
             return new String(source.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-        } catch (java.io.IOException failure) { throw new IllegalStateException("SHARED_ROUTING_TEMPLATE_UNREADABLE", failure); }
+        } catch (java.io.IOException failure) {
+            WorkflowLifecycleMeters.activeOrNoop().recordSkillLoadFailed(path, "unreadable_resource");
+            throw new IllegalStateException("SHARED_ROUTING_TEMPLATE_UNREADABLE", failure);
+        }
     }
 
     Decision route(String input, Context context) {
         Objects.requireNonNull(context);
         String domain = domain(input, context);
-        if ("UNKNOWN".equals(domain)) return new Decision(domain, ContextDecision.SWITCH, new Intent("UNKNOWN", input));
+        if ("UNKNOWN".equals(domain)) {
+            meters().recordIntentRouting("low", false);
+            return new Decision(domain, ContextDecision.SWITCH, new Intent("UNKNOWN", input));
+        }
         Context sameDomain = domain.equals(context.lastDomain()) ? context
                 : new Context(null, context.lastDomain(), null, context.history());
         ContextDecision decision = context(input, sameDomain);
         if (decision != ContextDecision.SWITCH) {
+            boolean low = "UNKNOWN".equals(sameDomain.activeIntent()) || "UNSUPPORTED".equals(sameDomain.activeIntent());
+            meters().recordIntentRouting(low ? "low" : "normal", false);
             return new Decision(domain, decision, new Intent(sameDomain.activeIntent(), input));
         }
         return new Decision(domain, decision, intent(domain, input, sameDomain));
@@ -238,6 +263,11 @@ final class BankLayeredIntentRouter {
             span.setAttribute("routing.intent", name);
             span.setAttribute("intent", name);
             WorkflowModelIo.write(span, "ai.io.response", name);
+            double confidence = result.has("confidence") && result.get("confidence").isNumber()
+                    ? result.get("confidence").asDouble() : 1.0d;
+            boolean lowConfidence = ambiguous || !belongs || "UNKNOWN".equals(name)
+                    || "UNSUPPORTED".equals(name) || confidence < 0.7d;
+            meters().recordIntentRouting(lowConfidence ? "low" : "normal", ambiguous);
             return new Intent(name, rewrite, belongs, ambiguous, candidates);
         } catch (EmptyOrdinaryResponse empty) {
             span.setAttribute("routing.mode", "empty_response_exhausted");
