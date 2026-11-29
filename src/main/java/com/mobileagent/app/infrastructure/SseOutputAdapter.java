@@ -219,7 +219,7 @@ public class SseOutputAdapter {
                         streamedContent,
                         terminal.getSummary(),
                         terminal.getBusinessType(),
-                        terminal.getBusinessResultCode());
+                        terminal.getBusinessResultCode()).withCards(terminal.getCards());
             }
         }
         return terminal.toWorkflowOutput();

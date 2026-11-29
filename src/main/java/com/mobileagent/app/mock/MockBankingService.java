@@ -302,11 +302,12 @@ public class MockBankingService implements BankingPort {
         }
         String unit = "CNY".equals(facts.currency()) ? "元" : " " + facts.currency();
         String amount = facts.availableBalance().toPlainString();
-        String label = facts.label();
-        String message = (label == null || label.isBlank() ? "当前账户" : label)
-                + "可用余额：" + amount + unit + "。总资产、冻结金额、持仓及流水暂无数据。";
+        String label = facts.label() == null || facts.label().isBlank() ? "当前账户" : facts.label();
+        String message = label + "可用余额：" + amount + unit + "。总资产、冻结金额、持仓及流水暂无数据。";
+        Map<String, Object> card = Map.of("kind", "account", "account", Map.of(
+                "accountLabel", label, "currency", facts.currency(), "available", amount));
         return new AccountBalanceResult(true, null, facts.availableBalance(), null, null, null, null, null,
-                null, null, message, "ACCOUNT_BALANCE: available=" + amount + " " + facts.currency());
+                null, null, message, "ACCOUNT_BALANCE: available=" + amount + " " + facts.currency(), List.of(card));
     }
 
     /**
@@ -467,7 +468,16 @@ public class MockBankingService implements BankingPort {
                                         BigDecimal stockValue, BigDecimal wealthProductValue,
                                         BigDecimal fundValue, BigDecimal insuranceValue,
                                         BigDecimal threeMonthIncome, BigDecimal threeMonthExpense,
-                                        String message, String summary) {
+                                        String message, String summary, List<Map<String, Object>> cards) {
+        public AccountBalanceResult(boolean success, BigDecimal totalBalance, BigDecimal availableBalance,
+                                    BigDecimal frozenAmount, BigDecimal stockValue, BigDecimal wealthProductValue,
+                                    BigDecimal fundValue, BigDecimal insuranceValue,
+                                    BigDecimal threeMonthIncome, BigDecimal threeMonthExpense,
+                                    String message, String summary) {
+            this(success, totalBalance, availableBalance, frozenAmount, stockValue, wealthProductValue,
+                    fundValue, insuranceValue, threeMonthIncome, threeMonthExpense, message, summary, List.of());
+        }
+
         public AccountBalanceResult(boolean success, BigDecimal totalBalance, BigDecimal availableBalance,
                                     BigDecimal frozenAmount, String message) {
             this(success, totalBalance, availableBalance, frozenAmount,
