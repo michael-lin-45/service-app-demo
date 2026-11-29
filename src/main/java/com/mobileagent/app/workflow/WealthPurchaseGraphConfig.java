@@ -810,6 +810,9 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 updates.put("fundPurchase.rejectCode", "AMOUNT_RULE_VIOLATION");
                 updates.put("_question", Messages.get("purchase.askAmountInvalid", locale, shownReason));
             } else {
+                if (accountId != null && !accountId.isBlank()) {
+                    updates.put("fundPurchase.accountId", accountId);
+                }
                 String mode = result.getString("mode");
                 if (mode != null && !"transaction_enabled".equals(mode)) {
                     updates.put("_outputContent", Messages.get("purchase.previewOnly", turnLocale(state)));
@@ -970,7 +973,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 "--account-id", debitAccount, "--idempotency-key", previewRef);
         String orderId = submitResult.getString("orderId");
         if (!submitResult.isSuccess() || orderId == null || orderId.isBlank()
-                || !"ACCEPTED".equals(submitResult.getString("orderStatus"))) {
+                || !"ACCEPTED".equals(submitResult.getString("orderStatus"))
+                || !debitAccount.equals(submitResult.getString("accountId"))) {
             String code = submitResult.getErrorCode();
             if ("SUBMIT_BINDING_INVALID".equals(code) || "SUBMIT_ACCOUNT_UNAVAILABLE".equals(code)) {
                 submittedPreviewRefs.remove(previewRef);

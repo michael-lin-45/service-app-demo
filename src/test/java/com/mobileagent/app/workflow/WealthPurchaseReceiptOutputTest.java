@@ -48,7 +48,7 @@ class WealthPurchaseReceiptOutputTest {
                 "--confirmation-id", "PRV-1", "--auth-id", "AUTH-1", "--account-id", "demo-1",
                 "--idempotency-key", "PRV-1"))
                 .thenReturn(ScriptExecutor.ScriptResult.success(
-                        Map.of("orderId", "ORD-1", "orderStatus", "ACCEPTED"),
+                        Map.of("orderId", "ORD-1", "orderStatus", "ACCEPTED", "accountId", "demo-1"),
                         Map.of("fundPurchase.orderStatus", "ACCEPTED")));
 
         Map<String, Object> rejected = ReflectionTestUtils.invokeMethod(graph, "submitNode", purchaseState("demo-2"));
@@ -62,6 +62,29 @@ class WealthPurchaseReceiptOutputTest {
         verify(executor).execute(script, "--action", "submit", "--customer-id", "fixture-customer",
                 "--confirmation-id", "PRV-1", "--auth-id", "AUTH-1", "--account-id", "demo-1",
                 "--idempotency-key", "PRV-1");
+    }
+
+    @Test
+    void preservesTheAutomaticallySelectedAccountInThePreview() {
+        var graph = new WealthPurchaseGraphConfig(null, null, null, null, null, null, null);
+        ScriptExecutor executor = mock(ScriptExecutor.class);
+        ReflectionTestUtils.setField(graph, "scriptExecutor", executor);
+        when(executor.execute("scripts/wealth/FUND_PURCHASE/fund_purchase.py", "--action", "assembly_build",
+                "--customer-id", "fixture-customer", "--fund-code", "FUND-1", "--amount", "10000",
+                "--account-id", "demo-1"))
+                .thenReturn(ScriptExecutor.ScriptResult.success(
+                        Map.of("passed", true, "mode", "transaction_enabled"),
+                        Map.of("fundPurchase.debitAccount", "demo-1", "fundPurchase.previewRef", "PRV-1")));
+        var state = OverAllStateBuilder.builder().withData(Map.of(
+                "fundPurchase.customerId", "fixture-customer", "fundPurchase.fundCode", "FUND-1",
+                "fundPurchase.amount", "10000", "fundPurchase.availableAccounts",
+                "[{\"accountId\":\"demo-1\",\"label\":\"account\"}]")).build();
+
+        Map<String, Object> preview = ReflectionTestUtils.invokeMethod(graph, "batchAssemblyNode", state);
+
+        assertThat(preview).containsEntry("fundPurchase.accountId", "demo-1")
+                .containsEntry("fundPurchase.debitAccount", "demo-1")
+                .containsEntry("fundPurchase.previewRef", "PRV-1");
     }
 
     private static OverAllState purchaseState(String debitAccount) {

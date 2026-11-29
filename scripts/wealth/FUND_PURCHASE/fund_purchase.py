@@ -380,7 +380,8 @@ def submit(args):
     """模拟提交购买"""
     account_id = args.account_id or ""
     idempotency_key = args.idempotency_key or ""
-    if not account_id or not idempotency_key or idempotency_key != args.confirmation_id or not args.auth_id:
+    if not all(value.strip() for value in (args.customer_id, account_id, idempotency_key, args.auth_id)) \
+            or idempotency_key != args.confirmation_id:
         output_error("SUBMIT_BINDING_INVALID", "模拟提交的账户、预览或授权绑定缺失或不一致")
         return
     with get_db() as conn:
