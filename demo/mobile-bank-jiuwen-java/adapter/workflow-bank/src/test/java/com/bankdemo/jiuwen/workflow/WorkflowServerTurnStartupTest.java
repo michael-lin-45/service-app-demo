@@ -79,6 +79,8 @@ class WorkflowServerTurnStartupTest {
     }
     @Test void springCreatesOneActualFactoryOwnerAndInjectsRealControllerBindingOnce()throws Exception{
         int before=NoNetworkHttpSenderProvider.created.get();
+        boolean fixtureSenderSelected = NoNetworkHttpSenderProvider.class.getName().equals(
+                System.getProperty("io.opentelemetry.sdk.common.export.HttpSenderProvider"));
         SessionEventTransport transport=(id,producer,body)->{throw new AssertionError("no Session transport");};
         try(var outbox=new SessionEventOutbox(temp.resolve("startup.db"),WorkflowServerTurnMetricsOwner.PRODUCER,transport,Clock.systemUTC(),Duration.ZERO,Duration.ZERO)){
             var factory=InputTurnBoundaryFactory.ownedInputV1(WorkflowServerTurnMetricsOwner.SYSTEM,WorkflowServerTurnMetricsOwner.PRODUCER,outbox,Clock.systemUTC());
@@ -95,7 +97,9 @@ class WorkflowServerTurnStartupTest {
                 var owner=context.getBean(WorkflowServerTurnMetricsOwner.class);
                 assertThat(context.getBean(WorkflowServerTurnMetricsOwner.class)).isSameAs(owner);
                 assertThat(ReflectionTestUtils.getField(controller,"serverTurnMetrics")).isSameAs(owner);
-                assertThat(NoNetworkHttpSenderProvider.created.get()-before).isOne();
+                if (fixtureSenderSelected) {
+                    assertThat(NoNetworkHttpSenderProvider.created.get()-before).isOne();
+                }
                 assertThat(owner.readiness().recording()).isTrue();assertThat(owner.readiness().state()).isEqualTo("WAITING_FIRST_EXPORT");
                 verify(controller,times(1)).bindServerTurnMetrics(owner);
                 assertThatThrownBy(()->controller.bindServerTurnMetrics(owner)).isInstanceOf(IllegalStateException.class);

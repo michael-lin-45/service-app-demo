@@ -13,14 +13,14 @@
 
     <groupId>com.bankdemo.jiuwen</groupId>
     <artifactId>workflow-bank</artifactId>
-    <version>0.1.2-jiuwen-upgrade-1119-1120-01</version>
+    <version>0.1.2-jiuwen-upgrade-1130-01</version>
     <name>workflow-bank</name>
     <description>Isolated read-only Workflow bank mode (79 native-graph design; Task 1 module/gateway contract)</description>
 
     <properties>
         <java.version>17</java.version>
         <opentelemetry.version>1.64.0</opentelemetry.version>
-        <jiuwen.runtime.version>0.1.4-bank-compat-1120-01</jiuwen.runtime.version>
+        <jiuwen.runtime.version>0.1.5-bank-compat-20261130-01</jiuwen.runtime.version>
     </properties>
 
     <dependencyManagement>
@@ -71,7 +71,7 @@
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-core-java</artifactId>
-            <version>0.1.17-bank-http-exchange-1120-04</version>
+            <version>0.1.18-bank-compat-20261130-01</version>
         </dependency>
         <dependency>
             <groupId>com.openjiuwen.example</groupId>
@@ -104,7 +104,7 @@
         <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-service-adapters-agentcore-ext</artifactId>
-            <version>0.1.3-bank-session-recommendation-20261127-01</version>
+            <version>0.1.3-bank-session-recommendation-20261130-01</version>
         </dependency>
         <dependency>
             <groupId>io.opentelemetry</groupId>

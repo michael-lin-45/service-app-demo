@@ -88,11 +88,29 @@ class WorkflowBankRuntimeInfoTest {
         return ((WebServerApplicationContext) app).getWebServer().getPort();
     }
 
-    @Test void serverConfiguredAgentModeUsesActualModelHttpAndTwoWorkflowTools() throws Exception {
+    @Test void agentBootStartsWithExplicitLayeredRouting() throws Exception {
+        int port = boot(true, "--workflow.bank.execution-mode=agent",
+                "--routing.domains.BILL.keywords[0]=余额",
+                "--routing.domains.WEALTH.keywords[0]=理财",
+                "--routing.intents[0].name=BILL_ACCOUNT_QUERY",
+                "--routing.intents[0].domain=BILL",
+                "--routing.intents[0].graph-bean=accountBalanceGraph",
+                "--routing.intents[0].intent-type=QUERY",
+                "--routing.intents[1].name=WEALTH_RECOMMEND",
+                "--routing.intents[1].domain=WEALTH",
+                "--routing.intents[1].graph-bean=wealthRecommendGraph",
+                "--routing.intents[1].intent-type=QUERY");
+        assertThat(get(port, "/api/jiuwen/workflow-bank/runtime-info").body())
+                .contains("\"execution_mode\":\"agent\"");
+        assertThat(modelCalls.get()).isZero();
+    }
+
+    @Test void directAgentModeUsesActualModelHttpAndTwoWorkflowTools() throws Exception {
         var db = AccountTestDatabase.seed(data, "20500.00");
         AccountTestDatabase.install(db);
         String expected = AccountTestDatabase.balance(db);
-        int port = boot(true, "--workflow.bank.execution-mode=agent");
+        int port = boot(true, "--workflow.bank.execution-mode=agent",
+                "--workflow.bank.layered-routing.enabled=false");
         assertThat(get(port, "/api/jiuwen/workflow-bank/runtime-info").body()).contains("\"execution_mode\":\"agent\"");
         var response = post(port, "/api/jiuwen/workflow-bank/chat?sessionId=agent-http-session",
                 "{\"message\":\"查余额和低风险理财\",\"mode\":\"deterministic\"}");

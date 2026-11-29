@@ -126,7 +126,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         route = self._route_path()
         if route == "/api/bank/runtime-info":
             self._proxy("GET", self.path.replace("/api/bank/runtime-info", f"{BASE}/runtime-info", 1))
-        elif route in (f"{BASE}/runtime-info", "/api/bank/accounts"): 
+        elif route in (f"{BASE}/runtime-info", "/api/bank/accounts"):
             self._proxy("GET", self.path)
         else:
             self.send_error(404)

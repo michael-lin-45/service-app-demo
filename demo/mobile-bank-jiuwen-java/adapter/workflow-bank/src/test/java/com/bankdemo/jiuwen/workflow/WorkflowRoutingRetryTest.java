@@ -36,8 +36,8 @@ class WorkflowRoutingRetryTest {
         exerciseHttp(List.of("", ""), "ROUTING_EMPTY_RESPONSE", 2);
     }
 
-    @Test void aNonblankInvalidResponseIsNotRetried() throws Exception {
-        exerciseHttp(List.of("{broken"), null, 1);
+    @Test void twiceMalformedJsonUsesOnlyOneRetryAndFails() throws Exception {
+        exerciseHttp(List.of("{broken", "{still-broken"), null, 2);
     }
 
     private void exerciseHttp(List<String> contents, String expected, int calls) throws Exception {

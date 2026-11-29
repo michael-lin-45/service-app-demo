@@ -192,7 +192,8 @@ class WorkflowGenAiFactoryTest {
             assertEquals("factory body", defaultResponse.getContentAsString());
             assertNull(defaultResponse.getReasoningContent());
             var defaultRequest = new ObjectMapper().readTree(Files.readAllBytes(f.evidence.resolve("provider-1.json")));
-            assertFalse(defaultRequest.has("enable_thinking"));
+            assertTrue(defaultRequest.path("enable_thinking").isBoolean());
+            assertFalse(defaultRequest.path("enable_thinking").booleanValue());
 
             Supplier<Model> enabled = WorkflowModelFactory.configured(f.base, "unused-fixture-key",
                     "workflow-fixture-model", true, model -> model);

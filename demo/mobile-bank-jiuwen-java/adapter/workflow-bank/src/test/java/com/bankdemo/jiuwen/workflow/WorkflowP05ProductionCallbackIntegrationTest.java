@@ -195,23 +195,23 @@ class WorkflowP05ProductionCallbackIntegrationTest {
                     "com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputExecutionIdentity");
             Path extJar = Path.of(identityClass.getProtectionDomain().getCodeSource().getLocation().toURI());
             assertThat(extJar.getFileName().toString()).isEqualTo(
-                    "agent-service-adapters-agentcore-ext-0.1.3-bank-session-recommendation-20261127-01.jar");
-            assertThat(sha256(extJar)).isEqualTo("3E1985D842503CF14EB454174E30671C80EFEA294292EC5F3F9ED16906591356");
+                    "agent-service-adapters-agentcore-ext-0.1.3-bank-session-recommendation-20261130-01.jar");
+            assertThat(sha256(extJar)).isEqualTo("14BA25371ADB8F1857E38E1CA901D6BA225D9946815807C2109DB1DC834C5178");
             assertArtifactFingerprint(extJar);
             Class<?> coreClient = Class.forName("com.openjiuwen.core.foundation.llm.modelclients.OpenAIModelClient");
             Path coreJar = Path.of(coreClient.getProtectionDomain().getCodeSource().getLocation().toURI());
             assertThat(coreJar.getFileName().toString()).isEqualTo(
-                    "agent-core-java-0.1.17-bank-http-exchange-1120-04.jar");
+                    "agent-core-java-0.1.18-bank-compat-20261130-01.jar");
             assertArtifactFingerprint(coreJar);
             Class<?> meterClass = Class.forName("com.bankdemo.jiuwen.result.meter.GenAiModelMeter");
             Path genAiJar = Path.of(meterClass.getProtectionDomain().getCodeSource().getLocation().toURI());
             assertThat(genAiJar.getFileName().toString()).isEqualTo(
-                    "genai-metrics-0.1.2-bank-http-exchange-1120-04.jar");
+                    "genai-metrics-0.1.2-bank-workflow-server-turn-20261127-01.jar");
             assertArtifactFingerprint(genAiJar);
             Class<?> requestDto = Class.forName("com.openjiuwen.service.spec.dto.ServeRequest");
             Path specJar = Path.of(requestDto.getProtectionDomain().getCodeSource().getLocation().toURI());
             assertThat(specJar.getFileName().toString()).isEqualTo(
-                    "agent-service-spec-0.1.4-bank-compat-1120-01.jar");
+                    "agent-service-spec-0.1.5-bank-compat-20261130-01.jar");
             assertArtifactFingerprint(specJar);
 
             bank.shutdownTracer();
