@@ -1,0 +1,202 @@
+package com.bankdemo.jiuwen.workflow;
+
+import io.opentelemetry.context.Context;
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+final class SharedProductKnowledgeClient {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    private final URI endpoint;
+    private final String token;
+    private final io.opentelemetry.api.trace.Tracer tracer;
+    private final Supplier<WorkflowLifecycleMeters> lifecycleMeters;
+    private final LongSupplier nanoTime;
+
+    static SharedProductKnowledgeClient configured(String endpoint, String token) {
+        return configured(endpoint, token, io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-shared-rag"));
+    }
+
+    static SharedProductKnowledgeClient configured(String endpoint, String token, io.opentelemetry.api.trace.Tracer tracer) {
+        return configured(endpoint, token, tracer, WorkflowLifecycleMeters::activeOrNoop, System::nanoTime);
+    }
+
+    static SharedProductKnowledgeClient configured(
+            String endpoint,
+            String token,
+            io.opentelemetry.api.trace.Tracer tracer,
+            Supplier<WorkflowLifecycleMeters> lifecycleMeters,
+            LongSupplier nanoTime) {
+        if (endpoint.isBlank() && token.isBlank()) {
+            return null;
+        }
+        URI uri = URI.create(endpoint);
+        if (!"http".equals(uri.getScheme()) || !"127.0.0.1".equals(uri.getHost()) || uri.getPort() < 1
+                || !"/internal/bank/product-knowledge".equals(uri.getPath()) || uri.getUserInfo() != null
+                || uri.getQuery() != null || uri.getFragment() != null || !token.matches("[A-Za-z0-9_-]{24,}")) {
+            throw new IllegalArgumentException("Invalid shared product RAG binding");
+        }
+        return new SharedProductKnowledgeClient(uri, token, tracer, lifecycleMeters, nanoTime);
+    }
+
+    private SharedProductKnowledgeClient(
+            URI endpoint,
+            String token,
+            io.opentelemetry.api.trace.Tracer tracer,
+            Supplier<WorkflowLifecycleMeters> lifecycleMeters,
+            LongSupplier nanoTime) {
+        this.endpoint = endpoint;
+        this.token = token;
+        this.tracer = java.util.Objects.requireNonNull(tracer);
+        this.lifecycleMeters = java.util.Objects.requireNonNull(lifecycleMeters, "lifecycleMeters");
+        this.nanoTime = java.util.Objects.requireNonNull(nanoTime, "nanoTime");
+    }
+
+    record Reference(String documentId, String productCode, String sourceVersion) { }
+
+    record Knowledge(String productName, String retrievalOutcome, String businessOutcome, String knowledgeVersion,
+                     String evidenceSource, List<Reference> references, String evidenceText,
+                     String retrievalErrorType) {
+        private static final Set<String> RETRIEVAL_OUTCOMES = Set.of("HIT", "EMPTY", "ERROR");
+        private static final Set<String> BUSINESS_OUTCOMES = Set.of("HIT", "FALLBACK_HIT", "EMPTY", "ERROR");
+        private static final Set<String> ERROR_TYPES = Set.of(
+                "RAG_RETRIEVAL_ERROR", "TRANSPORT_ERROR", "INTERRUPTED", "INVALID_RESPONSE");
+
+        private static boolean validErrorType(String value) {
+            return value != null && (ERROR_TYPES.contains(value) || value.matches("HTTP_STATUS_[1-5][0-9]{2}"));
+        }
+
+        boolean valid() {
+            boolean outcomeMatchesSource = ("HIT".equals(businessOutcome)
+                    && "HIT".equals(retrievalOutcome) && "RAG_KNOWLEDGE_BASE".equals(evidenceSource)
+                    || "EMPTY".equals(businessOutcome)
+                    && "EMPTY".equals(retrievalOutcome) && "NONE".equals(evidenceSource)
+                    || "EMPTY".equals(businessOutcome)
+                    && "ERROR".equals(retrievalOutcome) && "NONE".equals(evidenceSource)
+                    || "FALLBACK_HIT".equals(businessOutcome)
+                    && !"HIT".equals(retrievalOutcome) && "PRODUCT_CATALOG".equals(evidenceSource)
+                    || "ERROR".equals(businessOutcome) && "ERROR".equals(retrievalOutcome)
+                    && "UNAVAILABLE".equals(evidenceSource) && validErrorType(retrievalErrorType));
+            boolean error = "ERROR".equals(businessOutcome);
+            return retrievalOutcome != null && RETRIEVAL_OUTCOMES.contains(retrievalOutcome)
+                    && businessOutcome != null && BUSINESS_OUTCOMES.contains(businessOutcome)
+                    && outcomeMatchesSource
+                    && productName != null && !productName.isBlank()
+                    && (error || knowledgeVersion != null && !knowledgeVersion.isBlank())
+                    && evidenceSource != null
+                    && (retrievalErrorType == null || "ERROR".equals(retrievalOutcome)
+                        && validErrorType(retrievalErrorType))
+                    && references != null && evidenceText != null
+                    && references.stream().allMatch(ref -> ref != null && ref.documentId() != null
+                        && ref.productCode() != null && ref.sourceVersion() != null)
+                    && (("EMPTY".equals(businessOutcome) || error) ? evidenceText.isBlank() && references.isEmpty()
+                        : !evidenceText.isBlank() && !references.isEmpty());
+        }
+
+        boolean hasEvidence() {
+            return !evidenceText.isBlank();
+        }
+
+        Map<String, Object> receipt(String expectedProductCode) {
+            Map<String, Object> value = new java.util.LinkedHashMap<>();
+            boolean retrievalError = "ERROR".equals(businessOutcome)
+                    || "ERROR".equals(retrievalOutcome) && "NONE".equals(evidenceSource);
+            value.put("retrievalOutcome", retrievalOutcome);
+            value.put("businessOutcome", retrievalError ? "ERROR" : businessOutcome);
+            value.put("knowledgeVersion", knowledgeVersion); value.put("evidenceSource", evidenceSource);
+            value.put("references", references == null ? List.of() : references.stream().map(ref -> {
+                Map<String, Object> row = new java.util.LinkedHashMap<>();
+                row.put("documentId", ref.documentId()); row.put("productCode", ref.productCode()); row.put("sourceVersion", ref.sourceVersion()); return row;
+            }).toList());
+            if (retrievalError) {
+                value.put("evidenceSource", "UNAVAILABLE");
+                String errorType = retrievalErrorType == null ? "RAG_RETRIEVAL_ERROR" : retrievalErrorType;
+                value.put("retrievalErrorType", errorType);
+            }
+            return com.mobilebank.contract.KnowledgeEvidence.project(value, expectedProductCode);
+        }
+    }
+
+    private static Knowledge error(String productName, String errorType) {
+        return new Knowledge(productName, "ERROR", "ERROR", null, "UNAVAILABLE", List.of(), "", errorType);
+    }
+
+    Knowledge lookup(String productName, String question) {
+        var span = tracer.spanBuilder("RAG:shared_product_knowledge")
+                .setSpanKind(io.opentelemetry.api.trace.SpanKind.CLIENT).setAttribute("ai.span.kind", "RAG")
+                .setAttribute("agent.layer", "L2").setAttribute("rag.retriever", "shared_product_knowledge")
+                .setAttribute("server.address", endpoint.getHost()).setAttribute("server.port", endpoint.getPort()).startSpan();
+        long startedNanos = nanoTime.getAsLong();
+        try (var scope = span.makeCurrent()) {
+            var result = lookupActual(productName, question);
+            long elapsedNanos = Math.max(0L, nanoTime.getAsLong() - startedNanos);
+            if (result != null) {
+                int refCount = result.references() == null ? 0 : result.references().size();
+                span.setAttribute("rag.retrieval.outcome", result.retrievalOutcome());
+                span.setAttribute("rag.business.outcome", result.businessOutcome());
+                span.setAttribute("rag.reference.count", refCount);
+                if (result.knowledgeVersion() != null) span.setAttribute("rag.knowledge.version", result.knowledgeVersion());
+                if ("ERROR".equals(result.retrievalOutcome())) span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
+                WorkflowLifecycleMeters meters = lifecycleMeters.get();
+                if (meters != null) {
+                    meters.recordRagLookup(elapsedNanos, result.retrievalOutcome(), refCount);
+                }
+            }
+            return result;
+        } finally { span.end(); }
+    }
+
+    private Knowledge lookupActual(String productName, String question) {
+        String requestedName = productName == null ? "" : productName.strip();
+        String requestedQuestion = question == null ? "" : question;
+        if (requestedName.isBlank() || requestedName.length() > 200 || requestedQuestion.length() > 4096) {
+            return null;
+        }
+        var expectedProduct = BankProductCatalog.find(requestedName);
+        String lookupName = expectedProduct.map(product -> product.name()).orElse(requestedName);
+        String expectedProductCode = expectedProduct.map(product -> product.code()).orElse(null);
+        final String requestBody;
+        try {
+            requestBody = JSON.writeValueAsString(Map.of("productName", lookupName, "question", requestedQuestion));
+        } catch (IOException | RuntimeException invalidRequest) {
+            return error(lookupName, "INVALID_RESPONSE");
+        }
+        var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(15))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody));
+        W3CTraceContextPropagator.getInstance().inject(Context.current(), request, HttpRequest.Builder::header);
+        final HttpResponse<String> response;
+        try {
+            response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return error(lookupName, "INTERRUPTED");
+        } catch (IOException | RuntimeException unavailable) {
+            return error(lookupName, "TRANSPORT_ERROR");
+        }
+        if (response.statusCode() != 200) {
+            return error(lookupName, "HTTP_STATUS_" + response.statusCode());
+        }
+        try {
+            var knowledge = JSON.readValue(response.body(), Knowledge.class);
+            if (knowledge != null && knowledge.valid() && lookupName.equals(knowledge.productName())
+                    && knowledge.receipt(expectedProductCode) != null) {
+                return knowledge;
+            }
+        } catch (IOException | RuntimeException invalidResponse) {
+            // Invalid shared responses stay diagnosable failures; they never become no-hit evidence.
+        }
+        return error(lookupName, "INVALID_RESPONSE");
+    }
+}

@@ -61,6 +61,9 @@ public final class WorkflowPlanCompiler {
     }
 
     private final ToolResolver toolResolver;
+    private final P10FixtureSeam fixture;
+    private final SharedProductKnowledgeClient sharedKnowledge;
+    private final ProductInterpretationModel productInterpretation;
     private final java.util.function.Function<String, WorkflowPlan> childPlanResolver;
 
     public WorkflowPlanCompiler(ToolResolver toolResolver) {
@@ -69,8 +72,33 @@ public final class WorkflowPlanCompiler {
 
     public WorkflowPlanCompiler(ToolResolver toolResolver,
             java.util.function.Function<String, WorkflowPlan> childPlanResolver) {
+        this(toolResolver, childPlanResolver, null);
+    }
+
+    WorkflowPlanCompiler(ToolResolver toolResolver, java.util.function.Function<String, WorkflowPlan> childPlanResolver,
+                         P10FixtureSeam fixture) {
+        this(toolResolver, childPlanResolver, fixture, null);
+    }
+
+    WorkflowPlanCompiler(ToolResolver toolResolver, java.util.function.Function<String, WorkflowPlan> childPlanResolver,
+                         P10FixtureSeam fixture, SharedProductKnowledgeClient sharedKnowledge) {
+        this(toolResolver, childPlanResolver, fixture, sharedKnowledge, null);
+    }
+
+    WorkflowPlanCompiler(ToolResolver toolResolver, java.util.function.Function<String, WorkflowPlan> childPlanResolver,
+                         P10FixtureSeam fixture, SharedProductKnowledgeClient sharedKnowledge,
+                         ProductInterpretationModel productInterpretation) {
+        this.fixture = fixture;
+        this.sharedKnowledge = sharedKnowledge;
+        this.productInterpretation = productInterpretation;
         this.toolResolver = Objects.requireNonNull(toolResolver, "toolResolver");
         this.childPlanResolver = Objects.requireNonNull(childPlanResolver, "childPlanResolver");
+    }
+
+    /** Retains every compiler binding; decorates only actual supported LocalFunction bodies. */
+    WorkflowPlanCompiler withObservedTools(WorkflowToolBodyObservation observation) {
+        return new WorkflowPlanCompiler(name -> observation.wrap(toolResolver.apply(name)),
+                childPlanResolver, fixture, sharedKnowledge, productInterpretation);
     }
 
     /** @return a fresh Core Workflow compiled from the plan for this run */
@@ -109,7 +137,7 @@ public final class WorkflowPlanCompiler {
                                     : new java.util.LinkedHashMap<>(node.inputsTemplate()),
                             null);
                 }
-                case TRANSFORM, ROUTER -> workflow.addWorkflowComp(node.id(), new BankWorkflowComponents(node.action()),
+                case TRANSFORM, ROUTER -> workflow.addWorkflowComp(node.id(), new BankWorkflowComponents(node.action(), fixture, sharedKnowledge, productInterpretation),
                         node.inputsTemplate() == null ? Map.of() : node.inputsTemplate(), null);
                 case SUB_WORKFLOW -> {
                     WorkflowPlan child = childPlanResolver.apply(node.childGraphId());
@@ -156,7 +184,21 @@ public final class WorkflowPlanCompiler {
             EdgeTransferRegistry registry, List<ObservedWorkflowNode.NodeEvidence> evidenceSink,
             List<EdgeTransferRegistry.Claim> claimSink, Object session, Map<String, RunDefinition> runs,
             WorkflowExecutionObserver observer) {
-        Workflow workflow = compileObservedCore(plan, scope, registry, evidenceSink, claimSink, 0, runs, null, observer);
+        return compileObserved(plan, scope, registry, evidenceSink, claimSink, session, runs, observer, null);
+    }
+
+    CompiledBankWorkflow compileObserved(WorkflowPlan plan, WorkflowRunScope scope,
+            EdgeTransferRegistry registry, List<ObservedWorkflowNode.NodeEvidence> evidenceSink,
+            List<EdgeTransferRegistry.Claim> claimSink, Object session, Map<String, RunDefinition> runs,
+            WorkflowExecutionObserver observer, WorkflowBusinessResultCapture businessResultCapture) {
+        // Product stages are bounded at 35s extraction + 15s RAG + 30s supplement;
+        // this one graph needs a finite budget above their sum, rather than Core's 60s default.
+        if (BankWorkflowPlans.PRODUCT.equals(plan.graphId()) && "2.0.0".equals(plan.version())
+                && session instanceof com.openjiuwen.core.session.BaseSession base && base.config() != null) {
+            base.config().setEnvs(Map.of(com.openjiuwen.core.session.constants.SessionConstants.WORKFLOW_EXECUTE_TIMEOUT, 90.0));
+        }
+        Workflow workflow = compileObservedCore(plan, scope, registry, evidenceSink, claimSink, 0, runs, null,
+                observer, businessResultCapture);
         return new CompiledBankWorkflow(workflow, WorkflowDefinitionExporter.planHash(plan),
                 new WorkflowRunContext(scope.runId(), scope.parentRunId(), session));
     }
@@ -164,7 +206,8 @@ public final class WorkflowPlanCompiler {
     private Workflow compileObservedCore(WorkflowPlan plan, WorkflowRunScope scope,
             EdgeTransferRegistry registry, List<ObservedWorkflowNode.NodeEvidence> evidenceSink,
             List<EdgeTransferRegistry.Claim> claimSink, int depth, Map<String, RunDefinition> runs,
-            String parentNodeId, WorkflowExecutionObserver observer) {
+            String parentNodeId, WorkflowExecutionObserver observer,
+            WorkflowBusinessResultCapture businessResultCapture) {
         if (depth > 4) {
             throw new IllegalArgumentException("SUB_WORKFLOW_DEPTH_EXCEEDED");
         }
@@ -194,7 +237,8 @@ public final class WorkflowPlanCompiler {
                 // inbound tokens (the key was injected above like any other node).
                 workflow.setEndComp(node.id(),
                         new ObservedWorkflowNode(scope, registry, node.id(), node.kind(),
-                                new PassThroughComponent(), targets, evidenceSink, claimSink, observer, route),
+                                new PassThroughComponent(), targets, evidenceSink, claimSink, observer, route,
+                                businessResultCapture, node.toolName()),
                         template, null);
                 continue;
             }
@@ -207,7 +251,7 @@ public final class WorkflowPlanCompiler {
                             toolResolver.apply(node.toolName()),
                             "tool not registered: " + node.toolName()));
                 }
-                case TRANSFORM, ROUTER -> new BankWorkflowComponents(node.action());
+                case TRANSFORM, ROUTER -> new BankWorkflowComponents(node.action(), fixture, sharedKnowledge, productInterpretation);
                 case SUB_WORKFLOW -> {
                     WorkflowPlan child = childPlanResolver.apply(node.childGraphId());
                     if (child == null) {
@@ -219,18 +263,21 @@ public final class WorkflowPlanCompiler {
                     yield new com.openjiuwen.core.workflow.component.SubWorkflowComponentImpl(
                             compileObservedCore(child, scope.child("wfrun-child-" + node.id()
                                     + "-" + java.util.UUID.randomUUID()),
-                                    registry, evidenceSink, claimSink, depth + 1, runs, node.id(), observer));
+                                    registry, evidenceSink, claimSink, depth + 1, runs, node.id(), observer,
+                                    businessResultCapture));
                 }
                 default -> throw new IllegalArgumentException("unknown kind: " + node.kind());
             };
             if (node.kind() == WorkflowPlan.Kind.START) {
                 workflow.setStartComp(node.id(),
                         new ObservedWorkflowNode(scope, registry, node.id(), node.kind(),
-                                delegate, targets, evidenceSink, claimSink, observer, route), template);
+                                delegate, targets, evidenceSink, claimSink, observer, route,
+                                businessResultCapture, node.toolName()), template);
             } else {
                 workflow.addWorkflowComp(node.id(),
                         new ObservedWorkflowNode(scope, registry, node.id(), node.kind(),
-                                delegate, targets, evidenceSink, claimSink, observer, route), template, null);
+                                delegate, targets, evidenceSink, claimSink, observer, route,
+                                businessResultCapture, node.toolName()), template, null);
             }
         }
         connect(workflow, plan);
