@@ -7,16 +7,28 @@ import os
 import json
 import sys
 from contextlib import contextmanager
+from pathlib import Path
 
-DB_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "db", "customer_risk.db"
-)
+DB_ENV = "WORKFLOW_BANK_ACCOUNT_DB"
+
+
+def _resolve_db_path():
+    raw = os.environ.get(DB_ENV, "").strip()
+    if not raw:
+        return Path(__file__).resolve().parent / "db" / "customer_risk.db"
+    path = Path(raw)
+    if not path.is_absolute():
+        raise ValueError(f"{DB_ENV} requires an absolute path")
+    return path
+
+
+DB_PATH = _resolve_db_path()
 
 
 @contextmanager
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    # Keep existing write-capable demo operations, but never create a missing selected database.
+    conn = sqlite3.connect(DB_PATH.as_uri() + "?mode=rw", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         yield conn
