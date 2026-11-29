@@ -52,7 +52,8 @@ final class WorkflowModelIo {
         return node;
     }
 
-    private static String maskText(String text) {
+    static String maskText(String text) {
+        if (text == null) return null;
         String safe = KEY.matcher(text).replaceAll("[REDACTED_KEY]");
         safe = ID.matcher(safe).replaceAll("$1***********$2");
         safe = PHONE.matcher(safe).replaceAll("$1****$2");

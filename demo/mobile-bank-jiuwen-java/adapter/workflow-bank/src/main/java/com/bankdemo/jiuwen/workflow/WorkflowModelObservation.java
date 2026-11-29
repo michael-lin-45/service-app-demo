@@ -9,6 +9,7 @@ import io.opentelemetry.api.trace.Span;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -77,9 +78,7 @@ final class WorkflowModelObservation {
             if (finish != null) span.setAttribute("gen_ai.response.finish_reason",
                     java.util.Set.of("stop", "length", "tool_calls", "content_filter", "error").contains(finish) ? finish : "OTHER");
             WorkflowModelIo.write(span, "ai.io.response", WorkflowModelIo.ordinaryPayload(response));
-            if (WorkflowAgentTelemetry.PERSIST_RAW) {
-                emitReasoningEvent(span, response.getReasoningContent());
-            }
+            emitReasoningEvent(span, extractReasoning(response));
             var metadata = response.getUsageMetadata();
             var usage = metadata == null ? null : metadata.getProviderTokenUsage();
             if (usage == null) return;
@@ -111,6 +110,22 @@ final class WorkflowModelObservation {
     private static WorkflowLifecycleMeters resolveMeters(Supplier<WorkflowLifecycleMeters> supplier) {
         WorkflowLifecycleMeters meters = supplier == null ? null : supplier.get();
         return meters == null ? WorkflowLifecycleMeters.NOOP : meters;
+    }
+
+    /** Extracts reasoning text from reasoningContent or fallback metadata fields without touching ordinary content. */
+    private static String extractReasoning(AssistantMessage response) {
+        if (response == null) return null;
+        String direct = response.getReasoningContent();
+        if (direct != null && !direct.isBlank()) return direct;
+        var metadata = response.getMetadata();
+        if (metadata != null) {
+            for (String key : List.of("reasoning_content", "reasoningContent", "reasoning")) {
+                if (metadata.get(key) instanceof String text && !text.isBlank()) {
+                    return text;
+                }
+            }
+        }
+        return null;
     }
 
     /** Unified L0/L1/L2 reasoning capture: emits governed obs.process.record.v1 when thinking returns reasoningContent. */
@@ -158,12 +173,15 @@ final class WorkflowModelObservation {
     private static String sanitizeReasoning(String raw) {
         String s = raw.replace("\r\n", "\n").replace("\r", "\n");
         if (s.startsWith("\uFEFF")) s = s.substring(1);
+        s = WorkflowModelIo.maskText(s);
         StringBuilder sb = new StringBuilder(s.length());
         int bytes = 0;
         for (int i = 0; i < s.length(); ) {
             int cp = s.codePointAt(i);
             int charCount = Character.charCount(cp);
-            if ((cp >= 0x20 && cp != 0x7F) || cp == '\n' || cp == '\t') {
+            boolean validChar = ((cp >= 0x20 && cp != 0x7F) || cp == '\n' || cp == '\t')
+                    && !(cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE);
+            if (validChar) {
                 String ch = new String(Character.toChars(cp));
                 int len = ch.getBytes(StandardCharsets.UTF_8).length;
                 if (bytes + len > MAX_REASONING_UTF8_BYTES) break;
@@ -172,7 +190,9 @@ final class WorkflowModelObservation {
             }
             i += charCount;
         }
-        return sb.toString().strip();
+        String result = sb.toString().strip();
+        while (result.startsWith("\uFEFF")) result = result.substring(1).strip();
+        return result;
     }
 
     private static String sha256(String text) {

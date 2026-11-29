@@ -49,8 +49,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
     }
 
     static ObservedGraphTracer forProvider(SdkTracerProvider provider) {
-        return new ObservedGraphTracer(provider,
-                WorkflowAgentTelemetry.PERSIST_RAW ? provider.get("bank-workflow", "1.0.0") : provider.get("bank-workflow"));
+        return new ObservedGraphTracer(provider, provider.get("bank-workflow", "1.0.0"));
     }
 
     Tracer modelTracer() { return tracer; }
@@ -110,8 +109,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
 
     synchronized WorkflowAgentTelemetry agentTelemetry() {
         if (agentTelemetry == null) {
-            Tracer agentTracer = WorkflowAgentTelemetry.PERSIST_RAW ? provider.get("bank-workflow", "1.0.0") : tracer;
-            agentTelemetry = new WorkflowAgentTelemetry(agentTracer);
+            agentTelemetry = new WorkflowAgentTelemetry(tracer);
         }
         return agentTelemetry;
     }
@@ -378,7 +376,7 @@ public final class ObservedGraphTracer implements AutoCloseable {
                         .setMaxExportBatchSize(64)
                         .build())
                 .build();
-        return new ObservedGraphTracer(provider, provider.get("bank-workflow"));
+        return new ObservedGraphTracer(provider, provider.get("bank-workflow", "1.0.0"));
     }
 
     private static void requireSampleRate(double value) {
