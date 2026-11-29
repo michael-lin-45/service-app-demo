@@ -14,6 +14,7 @@ import os
 import json
 import sys
 from contextlib import contextmanager
+from pathlib import Path
 
 DB_ENV = "WORKFLOW_BANK_ACCOUNT_DB"
 
@@ -30,8 +31,7 @@ def _resolve_db_path():
     if not raw:
         return os.path.normpath(os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "db", "customer_risk.db"))
-    drive, _ = os.path.splitdrive(raw)
-    if not os.path.isabs(raw) or not drive:
+    if not Path(raw).is_absolute():
         raise RuntimeError(
             f"{DB_ENV} 必须是完整绝对路径（当前值：{raw!r}）；"
             "拒绝按当前工作目录解析，也不回落到脚本相邻库，避免两栈读到不同副本"

@@ -1,5 +1,7 @@
 package com.mobileagent.app.tools;
 
+import com.mobileagent.app.mock.AccountTruthProvider;
+
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
@@ -295,7 +297,29 @@ public final class ScriptProcessSupport {
         return resolved;
     }
 
+    private static boolean runsWealthScript(ProcessBuilder pb) {
+        if (pb.directory() == null || pb.command().size() < 2) {
+            return false;
+        }
+        Path script = Path.of(pb.command().get(1));
+        Path wealth = pb.directory().toPath().toAbsolutePath().normalize().resolve("scripts/wealth");
+        if (script.startsWith(wealth)) {
+            return true;
+        }
+        try {
+            return script.startsWith(wealth.toRealPath());
+        } catch (IOException unavailable) {
+            return false;
+        }
+    }
+
     public static Execution execute(ProcessBuilder pb, long timeoutSeconds) {
+        if (runsWealthScript(pb)) {
+            Path accountDb = AccountTruthProvider.explicitPathForWealthScript();
+            if (accountDb != null) {
+                pb.environment().put(AccountTruthProvider.DB_ENV, accountDb.toString());
+            }
+        }
         pb.redirectErrorStream(true);
         Process process;
         try {

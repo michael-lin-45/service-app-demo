@@ -70,14 +70,7 @@ public final class AccountTruthProvider {
     private static final AtomicBoolean AUTO_DISCOVERY_WARNED = new AtomicBoolean(false);
 
     /** 由 {@link AccountTruthEnvironmentBinder} 写入的 Spring 侧配置（命令行/环境变量/系统属性均已解析完毕）。 */
-    private static volatile String configuredPath;
-    private static volatile String configuredOrigin = ORIGIN_NONE;
-    /**
-     * 显式配置存在、但原始值不是合法绝对路径时为 {@code true}。
-     * 此时账户真源按 {@link PathSource#NONE} 处理，<b>绝不回落到自动发现</b>：
-     * 否则换一个工作目录就可能静默读到另一份同构库（跨 worktree 串源）。
-     */
-    private static volatile boolean configuredRejected;
+    private static volatile ExplicitPath configuredLocation;
 
     /** 库路径来源。 */
     public enum PathSource {
@@ -203,10 +196,7 @@ public final class AccountTruthProvider {
      * @param origin  来源标签，取 {@link #ORIGIN_COMMAND_LINE} 等常量
      */
     public static void configure(String rawPath, String origin) {
-        ExplicitPath resolved = explicit(rawPath, origin);
-        configuredRejected = resolved.rejected();
-        configuredPath = resolved.path() == null ? null : resolved.path().toString();
-        configuredOrigin = resolved.origin();
+        configuredLocation = explicit(rawPath, origin);
     }
 
     /** 显式配置解析结果：{@code rejected=true} 表示配了但值非法，必须判 NONE 且不自动发现。 */
@@ -235,21 +225,30 @@ public final class AccountTruthProvider {
         return new ExplicitPath(candidate.normalize(), label, false);
     }
 
+    private static ExplicitPath resolveExplicit() {
+        ExplicitPath configured = configuredLocation;
+        if (configured != null && (configured.path() != null || configured.rejected())) {
+            return configured;
+        }
+        // Non-Spring entry points retain environment-variable then JVM-property precedence.
+        String environmentVariable = System.getenv(DB_ENV);
+        return environmentVariable != null && !environmentVariable.isBlank()
+                ? explicit(environmentVariable, ORIGIN_ENVIRONMENT_VARIABLE)
+                : explicit(System.getProperty(DB_PROPERTY), ORIGIN_SYSTEM_PROPERTY);
+    }
+
+    /** Explicit selection inherited by wealth scripts, including a valid path to a missing file. */
+    public static Path explicitPathForWealthScript() {
+        ExplicitPath selected = resolveExplicit();
+        if (selected.rejected()) {
+            throw new IllegalStateException("Invalid explicit account database path");
+        }
+        return selected.path();
+    }
+
     /** 解析库文件绝对路径与 sha256；每次调用都会按当前配置重新解析。 */
     public static ResolvedLocation resolveLocation() {
-        ExplicitPath explicit;
-        if (configuredPath != null || configuredRejected) {
-            // Spring 绑定器已给出结论（含「显式配置被拒绝」），不再二次读取系统环境。
-            explicit = new ExplicitPath(
-                    configuredPath == null ? null : Path.of(configuredPath), configuredOrigin, configuredRejected);
-        } else {
-            // Spring 绑定器未参与时的静态兜底（单元测试/非 Spring 入口）：环境变量优先于系统属性。
-            String environmentVariable = System.getenv(DB_ENV);
-            String systemProperty = System.getProperty(DB_PROPERTY);
-            explicit = environmentVariable != null && !environmentVariable.isBlank()
-                    ? explicit(environmentVariable, ORIGIN_ENVIRONMENT_VARIABLE)
-                    : explicit(systemProperty, ORIGIN_SYSTEM_PROPERTY);
-        }
+        ExplicitPath explicit = resolveExplicit();
         if (explicit.rejected()) {
             return new ResolvedLocation(null, "-", PathSource.NONE, explicit.origin());
         }

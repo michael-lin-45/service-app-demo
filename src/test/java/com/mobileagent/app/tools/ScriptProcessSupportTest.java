@@ -1,5 +1,8 @@
 package com.mobileagent.app.tools;
 
+import com.mobileagent.app.mock.AccountTruthProvider;
+
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -61,6 +64,33 @@ class ScriptProcessSupportTest {
         assertThatThrownBy(() -> ScriptProcessSupport.pythonArgv(
                 "scripts/ok.py", new String[]{"--file", "../secret.txt"}, projectRoot))
                 .isInstanceOf(ScriptProcessSupport.RejectedException.class);
+    }
+
+    @Test
+    void wealthChildInheritsExplicitSpringDatabaseAndRejectsInvalidLocation() throws Exception {
+        Path script = projectRoot.resolve("scripts/wealth/read_db_env.py");
+        Files.createDirectories(script.getParent());
+        Files.writeString(script, "import os\nprint(os.environ['WORKFLOW_BANK_ACCOUNT_DB'])\n");
+        Path selected = projectRoot.resolve("demo accounts.db");
+        List<String> argv = ScriptProcessSupport.pythonArgv(
+                "scripts/wealth/read_db_env.py", new String[0], projectRoot);
+        try {
+            AccountTruthProvider.configure(selected.toString(), AccountTruthProvider.ORIGIN_COMMAND_LINE);
+            ProcessBuilder wealth = new ProcessBuilder(argv).directory(projectRoot.toFile());
+            wealth.environment().put(AccountTruthProvider.DB_ENV, projectRoot.resolve("other.db").toString());
+            ScriptProcessSupport.Execution result = ScriptProcessSupport.execute(wealth, 10);
+            assertThat(result.exitCode()).as(result.output()).isZero();
+            assertThat(Path.of(result.output().strip())).isEqualTo(selected);
+            assertThat(selected).doesNotExist();
+
+            AccountTruthProvider.configure("relative.db", AccountTruthProvider.ORIGIN_COMMAND_LINE);
+            ProcessBuilder rejected = new ProcessBuilder(argv).directory(projectRoot.toFile());
+            assertThatThrownBy(() -> ScriptProcessSupport.execute(rejected, 10))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Invalid explicit account database path");
+        } finally {
+            AccountTruthProvider.configure(null, null);
+        }
     }
 
     @Test
