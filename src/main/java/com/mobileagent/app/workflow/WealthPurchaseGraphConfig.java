@@ -159,6 +159,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         strategies.put("risk.lossTolerance", new ReplaceStrategy());
         strategies.put("fundPurchase.accountId", new ReplaceStrategy());
         strategies.put("fundPurchase.accountLabel", new ReplaceStrategy());
+        strategies.put("fundPurchase.debitAccount", new ReplaceStrategy());
         strategies.put("fundPurchase.accountBalance", new ReplaceStrategy());
         strategies.put("fundPurchase.availableAccounts", new ReplaceStrategy());
         strategies.put("fundPurchase.validated", new ReplaceStrategy());
@@ -948,19 +949,39 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 return result;
             }
         }
+        String debitAccount = getStringValue(state, "fundPurchase.debitAccount");
+        if (debitAccount == null || debitAccount.isBlank()
+                || !debitAccount.equals(getStringValue(state, "fundPurchase.accountId"))
+                || previewRef == null || previewRef.isBlank() || authId == null || authId.isBlank()) {
+            result.put("_outputContent", Messages.get("purchase.orderSubmitFailed", turnLocale(state)));
+            result.put("fundPurchase.rejectCode", "ORDER_SUBMIT_FAILED");
+            result.put("_isFinal", true);
+            return result;
+        }
+        if (!submittedPreviewRefs.add(previewRef)) {
+            result.put("_outputContent", Messages.get("purchase.duplicatePreview", turnLocale(state)));
+            result.put("fundPurchase.rejectCode", "DUPLICATE_PREVIEW");
+            result.put("_isFinal", true);
+            return result;
+        }
         ScriptExecutor.ScriptResult submitResult = scriptExecutor.execute(SCRIPT,
                 "--action", "submit", "--customer-id", customerId,
-                "--confirmation-id", previewRef != null ? previewRef : "",
-                "--auth-id", authId != null ? authId : "");
-        if (!submitResult.isSuccess()) {
+                "--confirmation-id", previewRef, "--auth-id", authId,
+                "--account-id", debitAccount, "--idempotency-key", previewRef);
+        String orderId = submitResult.getString("orderId");
+        if (!submitResult.isSuccess() || orderId == null || orderId.isBlank()
+                || !"ACCEPTED".equals(submitResult.getString("orderStatus"))) {
+            String code = submitResult.getErrorCode();
+            if ("SUBMIT_BINDING_INVALID".equals(code) || "SUBMIT_ACCOUNT_UNAVAILABLE".equals(code)) {
+                submittedPreviewRefs.remove(previewRef);
+            }
             result.put("_outputContent", Messages.get("purchase.orderSubmitFailed", turnLocale(state)));
             result.put("fundPurchase.rejectCode", "ORDER_SUBMIT_FAILED");
             result.put("_isFinal", true);
             log.warn("[Timing] submitNode took {}ms (FAILED)", System.currentTimeMillis() - start);
             return result;
         }
-        if (previewRef != null) submittedPreviewRefs.add(previewRef);
-        result.put("fundPurchase.orderId", submitResult.getString("orderId"));
+        result.put("fundPurchase.orderId", orderId);
         result.putAll(submitResult.getStateUpdates());
         log.info("[Timing] submitNode took {}ms (OK)", System.currentTimeMillis() - start);
         return result;
@@ -1056,7 +1077,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         String shownFee = customerAmount(fee, locale);
         StringBuilder sb = new StringBuilder();
         if (english) {
-            if ("ACCEPTED".equals(orderStatus)) sb.append("Your fund purchase request has been accepted.\n\n");
+            if ("ACCEPTED".equals(orderStatus)) sb.append("Your fund purchase request has been accepted in simulation.\n\n");
             else if ("PROCESSING".equals(orderStatus)) sb.append("Your fund purchase is being processed.\n\n");
             else if ("FAILED".equals(orderStatus)) sb.append("Your fund purchase was not completed.\n\n");
             else sb.append("The purchase flow has finished.\n\n");
@@ -1067,11 +1088,11 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             if (shownFee != null) sb.append("Subscription fee: ").append(shownFee).append('\n');
             sb.append("Order ID: ").append(orderId != null ? orderId : "—").append('\n');
             sb.append("Status: ").append(orderStatus != null ? orderStatus : "—").append("\n\n");
-            if ("ACCEPTED".equals(orderStatus)) sb.append("Units are confirmed on T+1. You can view this fund in your holdings.");
+            if ("ACCEPTED".equals(orderStatus)) sb.append("This simulation receipt is for demonstration only.");
             else if ("FAILED".equals(orderStatus)) sb.append("Contact customer service if you need help.");
             else sb.append("Do not submit again. Check the latest status in the mobile banking app.");
         } else {
-            if ("ACCEPTED".equals(orderStatus)) sb.append("您的基金购买申请已受理。\n\n");
+            if ("ACCEPTED".equals(orderStatus)) sb.append("您的基金购买申请已受理（模拟）。\n\n");
             else if ("PROCESSING".equals(orderStatus)) sb.append("您的基金购买正在处理中。\n\n");
             else if ("FAILED".equals(orderStatus)) sb.append("您的基金购买未成功。\n\n");
             else sb.append("购买流程已完成。\n\n");
@@ -1082,7 +1103,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             if (fee != null) sb.append("申购费：").append(fee).append(" 元\n");
             sb.append("订单编号：").append(orderId != null ? orderId : "—").append("\n");
             sb.append("订单状态：").append(orderStatus != null ? orderStatus : "—").append("\n\n");
-            if ("ACCEPTED".equals(orderStatus)) sb.append("份额将在 T+1 确认，您可以在持仓中查看该基金。");
+            if ("ACCEPTED".equals(orderStatus)) sb.append("此回执仅供演示。");
             else if ("FAILED".equals(orderStatus)) sb.append("如有疑问，请联系客服。");
             else sb.append("请勿重复提交，请通过手机银行 APP 查看最新状态。");
         }

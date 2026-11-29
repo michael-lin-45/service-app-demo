@@ -378,17 +378,30 @@ def perform_auth(args):
 
 def submit(args):
     """模拟提交购买"""
-    confirmation_id = args.confirmation_id or ""
-    auth_id = args.auth_id or ""
+    account_id = args.account_id or ""
+    idempotency_key = args.idempotency_key or ""
+    if not account_id or not idempotency_key or idempotency_key != args.confirmation_id or not args.auth_id:
+        output_error("SUBMIT_BINDING_INVALID", "模拟提交的账户、预览或授权绑定缺失或不一致")
+        return
+    with get_db() as conn:
+        account = conn.execute(
+            "SELECT account_label FROM customer_account "
+            "WHERE account_id = ? AND customer_id = ? AND status = 'ACTIVE'",
+            (account_id, args.customer_id)).fetchone()
+    if not account:
+        output_error("SUBMIT_ACCOUNT_UNAVAILABLE", "模拟提交账户不可用")
+        return
     order_id = f"ORD-{uuid.uuid4().hex[:8]}"
-    output({"orderId": order_id, "orderStatus": "ACCEPTED", "submittedAt": datetime.now().isoformat()},
-           {"fundPurchase.orderId": order_id, "fundPurchase.orderStatus": "ACCEPTED"})
+    output({"orderId": order_id, "orderStatus": "ACCEPTED", "submittedAt": datetime.now().isoformat(),
+            "accountId": account_id, "accountLabel": account["account_label"]},
+           {"fundPurchase.orderId": order_id, "fundPurchase.orderStatus": "ACCEPTED",
+            "fundPurchase.accountLabel": account["account_label"]})
 
 
 def get_order_status(args):
-    """查询订单状态"""
+    """返回模拟订单状态"""
     order_id = args.order_id or ""
-    output({"orderId": order_id, "status": "ACCEPTED", "message": "购买申请已受理，份额将在T+1确认"})
+    output({"orderId": order_id, "status": "ACCEPTED", "message": "模拟受理回执，仅供演示。"})
 
 
 def eligibility_batch(args):
@@ -537,6 +550,7 @@ def main():
     parser.add_argument("--confirmed", default="")
     parser.add_argument("--confirmation-id", default="")
     parser.add_argument("--auth-id", default="")
+    parser.add_argument("--idempotency-key", default="")
     parser.add_argument("--order-id", default="")
     args = parser.parse_args()
 

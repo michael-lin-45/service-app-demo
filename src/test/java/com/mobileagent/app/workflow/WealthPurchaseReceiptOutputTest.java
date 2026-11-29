@@ -1,10 +1,20 @@
 package com.mobileagent.app.workflow;
 
+import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.OverAllStateBuilder;
+import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.HashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class WealthPurchaseReceiptOutputTest {
 
@@ -27,4 +37,41 @@ class WealthPurchaseReceiptOutputTest {
         assertThat(text).contains("Your fund purchase request has been accepted", "Steady Gain Balanced", "Debit card ****1234");
         assertThat(text).doesNotContain("稳利宝", "储蓄卡", "您的基金");
     }
+
+    @Test
+    void rejectsMismatchedDebitAccountAndSubmitsABoundPreviewOnlyOnce() {
+        var graph = new WealthPurchaseGraphConfig(null, null, null, null, null, null, null);
+        ScriptExecutor executor = mock(ScriptExecutor.class);
+        ReflectionTestUtils.setField(graph, "scriptExecutor", executor);
+        String script = "scripts/wealth/FUND_PURCHASE/fund_purchase.py";
+        when(executor.execute(script, "--action", "submit", "--customer-id", "fixture-customer",
+                "--confirmation-id", "PRV-1", "--auth-id", "AUTH-1", "--account-id", "demo-1",
+                "--idempotency-key", "PRV-1"))
+                .thenReturn(ScriptExecutor.ScriptResult.success(
+                        Map.of("orderId", "ORD-1", "orderStatus", "ACCEPTED"),
+                        Map.of("fundPurchase.orderStatus", "ACCEPTED")));
+
+        Map<String, Object> rejected = ReflectionTestUtils.invokeMethod(graph, "submitNode", purchaseState("demo-2"));
+        assertThat(rejected).containsEntry("fundPurchase.rejectCode", "ORDER_SUBMIT_FAILED");
+        verifyNoInteractions(executor);
+
+        Map<String, Object> accepted = ReflectionTestUtils.invokeMethod(graph, "submitNode", purchaseState("demo-1"));
+        Map<String, Object> replayed = ReflectionTestUtils.invokeMethod(graph, "submitNode", purchaseState("demo-1"));
+        assertThat(accepted).containsEntry("fundPurchase.orderId", "ORD-1");
+        assertThat(replayed).containsEntry("fundPurchase.rejectCode", "DUPLICATE_PREVIEW");
+        verify(executor).execute(script, "--action", "submit", "--customer-id", "fixture-customer",
+                "--confirmation-id", "PRV-1", "--auth-id", "AUTH-1", "--account-id", "demo-1",
+                "--idempotency-key", "PRV-1");
+    }
+
+    private static OverAllState purchaseState(String debitAccount) {
+        Map<String, Object> data = Map.of(
+                "fundPurchase.customerId", "fixture-customer", "fundPurchase.accountId", "demo-1",
+                "fundPurchase.debitAccount", debitAccount, "fundPurchase.previewRef", "PRV-1",
+                "fundPurchase.authId", "AUTH-1");
+        Map<String, KeyStrategy> strategies = new HashMap<>();
+        data.keySet().forEach(key -> strategies.put(key, new ReplaceStrategy()));
+        return OverAllStateBuilder.builder().withKeyStrategies(strategies).withData(data).build();
+    }
+
 }
