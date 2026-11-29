@@ -72,6 +72,7 @@ class ScriptProcessSupportTest {
         Files.createDirectories(script.getParent());
         Files.writeString(script, "import os\nprint(os.environ['WORKFLOW_BANK_ACCOUNT_DB'])\n");
         Path selected = projectRoot.resolve("demo accounts.db");
+        Files.writeString(selected, "fixture");
         List<String> argv = ScriptProcessSupport.pythonArgv(
                 "scripts/wealth/read_db_env.py", new String[0], projectRoot);
         try {
@@ -80,15 +81,54 @@ class ScriptProcessSupportTest {
             wealth.environment().put(AccountTruthProvider.DB_ENV, projectRoot.resolve("other.db").toString());
             ScriptProcessSupport.Execution result = ScriptProcessSupport.execute(wealth, 10);
             assertThat(result.exitCode()).as(result.output()).isZero();
-            assertThat(Path.of(result.output().strip())).isEqualTo(selected);
-            assertThat(selected).doesNotExist();
+            assertThat(Files.isSameFile(Path.of(result.output().strip()), selected)).isTrue();
+
+            Path missing = projectRoot.resolve("missing account database.db");
+            AccountTruthProvider.configure(missing.toString(), AccountTruthProvider.ORIGIN_COMMAND_LINE);
+            ProcessBuilder absent = new ProcessBuilder(argv).directory(projectRoot.toFile());
+            assertThatThrownBy(() -> ScriptProcessSupport.execute(absent, 10))
+                    .isInstanceOf(ScriptProcessSupport.RejectedException.class);
+            assertThat(missing).doesNotExist();
 
             AccountTruthProvider.configure("relative.db", AccountTruthProvider.ORIGIN_COMMAND_LINE);
             ProcessBuilder rejected = new ProcessBuilder(argv).directory(projectRoot.toFile());
             assertThatThrownBy(() -> ScriptProcessSupport.execute(rejected, 10))
-                    .isInstanceOf(IllegalStateException.class)
-                    .hasMessage("Invalid explicit account database path");
+                    .isInstanceOf(ScriptProcessSupport.RejectedException.class)
+                    .hasMessage("账户数据源不可用");
         } finally {
+            AccountTruthProvider.configure(null, null);
+        }
+    }
+
+    @Test
+    void wealthChildInheritsJavaAutoDiscoveredPathWhenItsWorkingDirectoryDiffers() throws Exception {
+        String configuredEnv = System.getenv(AccountTruthProvider.DB_ENV);
+        org.junit.jupiter.api.Assumptions.assumeTrue(configuredEnv == null || configuredEnv.isBlank());
+        Path javaRoot = projectRoot.resolve("java-root");
+        Path selected = javaRoot.resolve("scripts/wealth/db/customer_risk.db");
+        Files.createDirectories(selected.getParent());
+        Files.writeString(selected, "java fixture");
+
+        Path script = projectRoot.resolve("scripts/wealth/read_db_env.py");
+        Files.createDirectories(script.getParent());
+        Files.writeString(script, "import os\nprint(os.environ['WORKFLOW_BANK_ACCOUNT_DB'])\n");
+        String previousDir = System.getProperty("user.dir");
+        String previousProperty = System.getProperty(AccountTruthProvider.DB_PROPERTY);
+        try {
+            AccountTruthProvider.configure(null, null);
+            System.clearProperty(AccountTruthProvider.DB_PROPERTY);
+            System.setProperty("user.dir", javaRoot.toString());
+            List<String> argv = ScriptProcessSupport.pythonArgv(
+                    "scripts/wealth/read_db_env.py", new String[0], projectRoot);
+            ProcessBuilder child = new ProcessBuilder(argv).directory(projectRoot.toFile());
+            var result = ScriptProcessSupport.execute(child, 10);
+            assertThat(result.exitCode()).as(result.output()).isZero();
+            assertThat(Files.isSameFile(Path.of(result.output().strip()), selected)).isTrue();
+        } finally {
+            System.setProperty("user.dir", previousDir);
+            if (previousProperty != null) {
+                System.setProperty(AccountTruthProvider.DB_PROPERTY, previousProperty);
+            }
             AccountTruthProvider.configure(null, null);
         }
     }

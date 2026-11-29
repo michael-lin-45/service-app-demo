@@ -9,6 +9,7 @@ import java.io.InputStreamReader;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -301,7 +302,15 @@ public final class ScriptProcessSupport {
         if (pb.directory() == null || pb.command().size() < 2) {
             return false;
         }
-        Path script = Path.of(pb.command().get(1));
+        final Path script;
+        try {
+            script = Path.of(pb.command().get(1));
+        } catch (InvalidPathException invalid) {
+            return false;
+        }
+        if (!script.isAbsolute()) {
+            return false;
+        }
         Path wealth = pb.directory().toPath().toAbsolutePath().normalize().resolve("scripts/wealth");
         if (script.startsWith(wealth)) {
             return true;
@@ -315,10 +324,11 @@ public final class ScriptProcessSupport {
 
     public static Execution execute(ProcessBuilder pb, long timeoutSeconds) {
         if (runsWealthScript(pb)) {
-            Path accountDb = AccountTruthProvider.explicitPathForWealthScript();
-            if (accountDb != null) {
-                pb.environment().put(AccountTruthProvider.DB_ENV, accountDb.toString());
+            var location = AccountTruthProvider.resolveLocation();
+            if (!location.available()) {
+                throw new RejectedException("账户数据源不可用");
             }
+            pb.environment().put(AccountTruthProvider.DB_ENV, location.path().toString());
         }
         pb.redirectErrorStream(true);
         Process process;

@@ -46,7 +46,8 @@ DB_PATH = _resolve_db_path()
 def get_db():
     if not os.path.isfile(DB_PATH):
         raise FileNotFoundError(f"账户库不存在: {DB_PATH}（检查 {DB_ENV} 或脚本相邻 db/customer_risk.db）")
-    conn = sqlite3.connect(DB_PATH)
+    # Retain writes for an existing demo database while refusing to create a missing file.
+    conn = sqlite3.connect(Path(DB_PATH).as_uri() + "?mode=rw", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         yield conn

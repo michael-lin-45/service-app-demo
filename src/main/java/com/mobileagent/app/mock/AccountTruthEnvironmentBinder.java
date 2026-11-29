@@ -46,8 +46,7 @@ public class AccountTruthEnvironmentBinder {
             }
         }
         AccountTruthProvider.configure(value, origin);
-        log.info("[AccountTruth] Spring Environment binding: origin={} value={}",
-                origin, value == null ? "-" : value);
+        log.info("[AccountTruth] Spring Environment binding: origin={}", origin);
     }
 
     /** 只在指定 property source 内取原始值，避免 Environment 的隐式优先级把来源混在一起。 */

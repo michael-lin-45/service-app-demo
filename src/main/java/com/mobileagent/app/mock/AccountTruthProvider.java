@@ -3,6 +3,7 @@ package com.mobileagent.app.mock;
 import com.mobileagent.app.banking.AccountSourceUnavailableException;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.file.Files;
@@ -253,13 +254,13 @@ public final class AccountTruthProvider {
             return new ResolvedLocation(null, "-", PathSource.NONE, explicit.origin());
         }
         if (explicit.path() != null) {
-            Path path = explicit.path();
-            if (!Files.isRegularFile(path)) {
+            Path path = readableFile(explicit.path());
+            if (path == null) {
                 return new ResolvedLocation(null, "-", PathSource.NONE, explicit.origin());
             }
             return new ResolvedLocation(path, sha256(path), PathSource.CONFIGURED, explicit.origin());
         }
-        Path discovered = autoDiscover();
+        Path discovered = readableFile(autoDiscover());
         if (discovered == null) {
             return new ResolvedLocation(null, "-", PathSource.NONE, ORIGIN_NONE);
         }
@@ -269,6 +270,18 @@ public final class AccountTruthProvider {
         }
         return new ResolvedLocation(discovered, sha256(discovered),
                 PathSource.AUTO_DISCOVERED, ORIGIN_AUTO_DISCOVERY);
+    }
+
+    private static Path readableFile(Path candidate) {
+        if (candidate == null) {
+            return null;
+        }
+        try {
+            Path real = candidate.toRealPath();
+            return Files.isRegularFile(real) && Files.isReadable(real) ? real : null;
+        } catch (IOException unavailable) {
+            return null;
+        }
     }
 
     /** 以文件级只读方式打开库，并叠加 {@code PRAGMA query_only=ON}；写入会以 SQLITE_READONLY 失败。 */
