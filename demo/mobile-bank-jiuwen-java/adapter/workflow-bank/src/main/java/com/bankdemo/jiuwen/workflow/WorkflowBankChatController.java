@@ -184,6 +184,9 @@ public class WorkflowBankChatController {
         String token = ingestToken == null ? "" : ingestToken;
         this.businessEventsUrl = this.localDemoBusinessEnabled ? "" : baseUrl.replaceAll("/+$", "") + "/api/v1/business-events";
         this.businessEventsToken = token;
+        this.purchaseFunnel = this.localDemoBusinessEnabled ? null
+                : com.mobilebank.contract.PurchaseFunnelPublisher.fromEnvironment(baseUrl,
+                        WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER);
         var data = java.nio.file.Path.of(dataDirectory == null || dataDirectory.isBlank()
                 ? System.getProperty("workflow.bank.data.dir", "data") : dataDirectory);
         ObservedGraphTracer createdTracer = null;
@@ -319,6 +322,7 @@ public class WorkflowBankChatController {
     }
 
     private final ObservedGraphTracer graphTracer;
+    private final com.mobilebank.contract.PurchaseFunnelPublisher purchaseFunnel;
     private final String businessEventsUrl;
     private final String businessEventsToken;
     private final java.net.http.HttpClient businessEventHttp = java.net.http.HttpClient.newBuilder()
@@ -953,6 +957,8 @@ public class WorkflowBankChatController {
             this.productCode = productCode;
         }
 
+        String trustedFlowId;
+
         PurchaseSession withIdempotencyKey(String key) {
             this.idempotencyKey = key;
             return this;
@@ -1527,6 +1533,17 @@ public class WorkflowBankChatController {
         }
         Object value = result.output().getResult();
         String question = questionOf(value);
+        if (purchaseFunnel != null && ownerRegistered) {
+            if ("ASK_ACCOUNT".equals(stage) && question != null) {
+                session.trustedFlowId = purchaseFunnel.started(request.sessionId(), request.inputTurnId(), session.productCode);
+            } else if ("SUBMIT".equals(stage) && value instanceof Map<?, ?> output
+                    && output.get("result") instanceof Map<?, ?> envelope
+                    && envelope.get("data") instanceof Map<?, ?> receipt && "COMPLETED".equals(receipt.get("status"))
+                    && receipt.get("purchaseId") instanceof String orderId && !orderId.isBlank()) {
+                purchaseFunnel.accepted(request.sessionId(), request.inputTurnId(), session.productCode,
+                        session.trustedFlowId, orderId);
+            }
+        }
         if (question != null) {
             return new Execution("wealth_purchase", question, "wealth_purchase", List.of(), question);
         }
