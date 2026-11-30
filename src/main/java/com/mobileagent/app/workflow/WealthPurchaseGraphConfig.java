@@ -79,6 +79,14 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     private final BankingCustomerProperties customerProps;
     private final ChatModel purchaseChatModel;
 
+    private com.mobileagent.app.observability.PurchaseFunnelPublisher purchaseFunnel;
+
+    @org.springframework.beans.factory.annotation.Value("${observability.session.backend-url:}")
+    void configurePurchaseFunnel(String platformUrl) {
+        purchaseFunnel = com.mobileagent.app.observability.PurchaseFunnelPublisher.fromEnvironment(
+                platformUrl, "mbank-demo", "mobile-ai-bank-agent");
+    }
+
     private final Set<String> submittedPreviewRefs = ConcurrentHashMap.newKeySet();
 
     public WealthPurchaseGraphConfig(
@@ -133,6 +141,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         strategies.put("fundPurchase.customerId", new ReplaceStrategy());
         strategies.put("fundPurchase.fundName", new ReplaceStrategy());
         strategies.put("fundPurchase.fundCode", new ReplaceStrategy());
+        strategies.put("fundPurchase.trustedFlowId", new ReplaceStrategy());
         strategies.put("fundPurchase.fundType", new ReplaceStrategy());
         strategies.put("fundPurchase.productRiskLevel", new ReplaceStrategy());
         strategies.put("fundPurchase.isOnSale", new ReplaceStrategy());
@@ -660,6 +669,12 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                         ? Messages.get("purchase.suitabilityMismatch", locale, displayName,
                                 fundLevel != null ? fundLevel : "—")
                         : Messages.get("purchase.suitabilityUnavailable", locale));
+            } else if (purchaseFunnel != null) {
+                String flowId = purchaseFunnel.started(getStringValue(state, "_sessionId"),
+                        getStringValue(state, "turn.id"), fundCode);
+                if (flowId != null) {
+                    updates.put("fundPurchase.trustedFlowId", flowId);
+                }
             }
         } else {
             updates.put("_outputContent", Messages.get("purchase.eligibilityFailed", turnLocale(state)));
@@ -984,6 +999,10 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             result.put("_isFinal", true);
             log.warn("[Timing] submitNode took {}ms (FAILED)", System.currentTimeMillis() - start);
             return result;
+        }
+        if (purchaseFunnel != null) {
+            purchaseFunnel.accepted(getStringValue(state, "_sessionId"), getStringValue(state, "turn.id"),
+                    fundCode, getStringValue(state, "fundPurchase.trustedFlowId"), orderId);
         }
         result.put("fundPurchase.orderId", orderId);
         result.putAll(submitResult.getStateUpdates());

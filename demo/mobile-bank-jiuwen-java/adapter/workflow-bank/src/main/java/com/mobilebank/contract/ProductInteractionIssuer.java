@@ -55,7 +55,7 @@ public final class ProductInteractionIssuer {
                     if (eligible && valid(code, 128)) {
                         String cacheKey = session + "\0" + turn + "\0" + cardIndex + "\0" + position + "\0" + code;
                         final int p = position;
-                        row.put("interaction", issued.computeIfAbsent(cacheKey, unused -> issue(session, turn, p)));
+                        row.put("interaction", issued.computeIfAbsent(cacheKey, unused -> issue(session, turn, code, p)));
                     }
                     rows.add(row); position++;
                 }
@@ -65,7 +65,7 @@ public final class ProductInteractionIssuer {
         } catch (RuntimeException failed) { return cards; }
     }
 
-    private String issue(String session, String turn, int position) {
+    private String issue(String session, String turn, String code, int position) {
         String nonce = UUID.randomUUID().toString();
         long now = System.currentTimeMillis();
         Map<String, Object> payload = new LinkedHashMap<>();
@@ -75,13 +75,30 @@ public final class ProductInteractionIssuer {
         payload.put("actions", List.of("shown", "clicked")); payload.put("nonce", nonce);
         payload.put("issuedAt", now); payload.put("expiresAt", now + 300_000L);
         payload.put("searchId", searchId); payload.put("exposureId", "exposure-" + nonce);
+        payload.put("productCode", code);
         payload.put("cardType", "WEALTH_PRODUCT"); payload.put("position", position);
+        return sign("OBS_INTERACTION_BINDING_V2.", payload, false);
+    }
+
+    String signPurchase(Map<String, Object> stage) {
+        var payload = new LinkedHashMap<>(stage);
+        payload.put("keyId", keyId);
+        payload.put("systemKey", system);
+        payload.put("producer", producer);
+        return sign("OBS_PURCHASE_FLOW_V1.", payload, true);
+    }
+
+    private String sign(String prefix, Map<String, Object> payload, boolean scoped) {
         try {
             var encoder = Base64.getUrlEncoder().withoutPadding();
             String encoded = encoder.encodeToString(JSON.writeValueAsBytes(payload));
-            Mac mac = Mac.getInstance("HmacSHA256"); mac.init(new SecretKeySpec(key, "HmacSHA256"));
-            return "OBS_INTERACTION_BINDING_V2." + encoded + "." + encoder.encodeToString(mac.doFinal(encoded.getBytes(StandardCharsets.US_ASCII)));
-        } catch (Exception failure) { throw new IllegalStateException(failure); }
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            String signed = scoped ? prefix + encoded : encoded;
+            return prefix + encoded + "." + encoder.encodeToString(mac.doFinal(signed.getBytes(StandardCharsets.US_ASCII)));
+        } catch (Exception failure) {
+            throw new IllegalStateException(failure);
+        }
     }
 
     private static boolean valid(String value, int max) {
