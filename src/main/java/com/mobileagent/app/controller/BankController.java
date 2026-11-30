@@ -215,6 +215,8 @@ public class BankController {
             String attemptId, String requestTraceId) {
         String attemptTraceId = requestTraceId.isBlank() ? getCurrentTraceId() : requestTraceId;
         final var wireIdentity = sessionBridge.freezeAcceptedTurn(sessionId, turnId, attemptTraceId, getCurrentTraceId());
+        final var productIssuer = com.mobileagent.app.observability.ProductInteractionIssuer.fromEnvironment(
+                "mbank-demo", "mobile-ai-bank-agent");
         long pipelineStartMs = System.currentTimeMillis();
         Set<String> excludedDomains = new HashSet<>();
         AtomicInteger rerouteCount = new AtomicInteger(0);
@@ -256,7 +258,12 @@ public class BankController {
                     return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.chat.unavailable", locale))
                             .withOutcome("error", "UPSTREAM_ERROR"));
                 })
-                .map(chunk -> chunk.withBankTurnIdentity(wireIdentity))
+                .map(chunk -> {
+                    var bound = chunk.withBankTurnIdentity(wireIdentity);
+                    return productIssuer == null || bound.getCards() == null ? bound
+                            : bound.toBuilder().cards(productIssuer.attach(bound.getCards(),
+                                    wireIdentity.sessionId(), wireIdentity.turnId())).build();
+                })
                 .doOnNext(accumulator::onChunk)
                 .doOnNext(chunk -> {
                     if (chunk.isTerminal() && chunk.getOutcome() != null) {

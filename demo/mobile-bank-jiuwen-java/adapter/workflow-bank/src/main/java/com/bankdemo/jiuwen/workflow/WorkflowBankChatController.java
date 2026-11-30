@@ -637,6 +637,8 @@ public class WorkflowBankChatController {
                         sid, identity.turnId(), requestId, result.intent(), result.businessType(),
                         traceId, traceSampled);
                 P05WireIdentity wire = identity;
+                var productIssuer = com.mobilebank.contract.ProductInteractionIssuer.fromEnvironment(
+                        WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER);
                 boolean waitingInput = result.question() != null;
                 // 顺序：持久结算拿回执 → 采裁定时间 → 写出终态 → 采写出时间。
                 var delivery = P05RootDelivery.deliver(input::settleDurably,
@@ -654,14 +656,16 @@ public class WorkflowBankChatController {
                                     // 需要用户选择/复述时发 INTERRUPTED + question，前端据此渲染选项卡或确认卡。
                                     Map<String, Object> ask = event("INTERRUPTED", result.intent(),
                                             result.question(), result.question(), null);
-                                    if (!result.cards().isEmpty()) ask.put("cards", result.cards());
+                                    if (!result.cards().isEmpty()) ask.put("cards", productIssuer == null ? result.cards()
+                                            : productIssuer.attach(result.cards(), sid, wire.turnId()));
                                     emitObserved(emitter, wire.attach(ask, eventSeq.incrementAndGet()), serverTurn.get());
                                     finishObserved(emitter, serverTurn.get());
                                     return;
                                 }
                                 Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
                                 if (!result.cards().isEmpty()) {
-                                    chunk.put("cards", result.cards());
+                                    chunk.put("cards", productIssuer == null ? result.cards()
+                                            : productIssuer.attach(result.cards(), sid, wire.turnId()));
                                     if (fixture != null && fixture.account() != null
                                             && result.cards().stream().map(card -> card.get("kind"))
                                                     .anyMatch(kind -> "account".equals(kind) || "products".equals(kind))) {
