@@ -184,9 +184,6 @@ public class WorkflowBankChatController {
         String token = ingestToken == null ? "" : ingestToken;
         this.businessEventsUrl = this.localDemoBusinessEnabled ? "" : baseUrl.replaceAll("/+$", "") + "/api/v1/business-events";
         this.businessEventsToken = token;
-        this.purchaseFunnel = this.localDemoBusinessEnabled ? null
-                : com.mobilebank.contract.PurchaseFunnelPublisher.fromEnvironment(baseUrl,
-                        WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER);
         var data = java.nio.file.Path.of(dataDirectory == null || dataDirectory.isBlank()
                 ? System.getProperty("workflow.bank.data.dir", "data") : dataDirectory);
         ObservedGraphTracer createdTracer = null;
@@ -240,6 +237,11 @@ public class WorkflowBankChatController {
         this.p05Journal = this.localDemoBusinessEnabled || p05EvidenceDirectory == null || p05EvidenceDirectory.isBlank()
                 ? P05EvidenceJournal.disabled()
                 : P05EvidenceJournal.of(java.nio.file.Path.of(p05EvidenceDirectory));
+        this.purchaseFunnel = this.ownerRegistered
+                ? com.mobilebank.contract.PurchaseFunnelPublisher.fromEnvironment(baseUrl,
+                        WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER,
+                        data.resolve("purchase-funnel-outbox"))
+                : null;
     }
 
     private static SessionEventTransport localDemoNoEgressSessionTransport() {
@@ -390,6 +392,7 @@ public class WorkflowBankChatController {
             return null;
         }
         resourcesClosed = true;
+        if (purchaseFunnel != null) purchaseFunnel.close();
         pipeline.close();
         try { serverTurnMetrics.close(); }
         catch (RuntimeException unavailableMetrics) { LOG.debug("Workflow server-turn metric close unavailable"); }
