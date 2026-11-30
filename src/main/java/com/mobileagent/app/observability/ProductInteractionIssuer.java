@@ -30,8 +30,11 @@ public final class ProductInteractionIssuer {
         } catch (IllegalArgumentException invalid) { return null; }
     }
 
-    public synchronized List<Map<String, Object>> attach(List<Map<String, Object>> cards, String session, String turn) {
-        if (cards == null || !valid(session, 64) || !valid(turn, 128)) return cards;
+    public synchronized List<Map<String, Object>> attach(List<Map<String, Object>> cards, String session, String turn,
+                                                         String intent) {
+        if (cards == null) return null;
+        boolean eligible = ("WEALTH_FILTER".equals(intent) || "WEALTH_RECOMMEND".equals(intent))
+                && valid(session, 64) && valid(turn, 128);
         try {
             List<Map<String, Object>> output = new ArrayList<>();
             int cardIndex = 0;
@@ -49,7 +52,7 @@ public final class ProductInteractionIssuer {
                     // Never carry an upstream or client supplied capability through this boundary.
                     row.remove("interaction");
                     String code = row.get("code") instanceof String s ? s : null;
-                    if (valid(code, 128)) {
+                    if (eligible && valid(code, 128)) {
                         String cacheKey = session + "\0" + turn + "\0" + cardIndex + "\0" + position + "\0" + code;
                         final int p = position;
                         row.put("interaction", issued.computeIfAbsent(cacheKey, unused -> issue(session, turn, p)));

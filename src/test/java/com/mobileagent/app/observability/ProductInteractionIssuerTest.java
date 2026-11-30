@@ -13,10 +13,10 @@ class ProductInteractionIssuerTest {
         byte[] key = new byte[32]; Arrays.fill(key, (byte) 7);
         var issuer = ProductInteractionIssuer.fromConfiguration("mbank-demo", "mobile-ai-bank-agent", "spring", Base64.getEncoder().encodeToString(key));
         var cards = List.<Map<String,Object>>of(Map.of("kind", "products", "products", List.of(Map.of("name", "one", "code", "A"), Map.of("name", "two", "code", "B"))));
-        var out = issuer.attach(cards, "session", "turn");
+        var out = issuer.attach(cards, "session", "turn", "WEALTH_FILTER");
         var rows = (List<?>) out.get(0).get("products");
         String token = (String) ((Map<?,?>) rows.get(0)).get("interaction");
-        assertEquals(token, ((Map<?,?>)((List<?>)issuer.attach(cards, "session", "turn").get(0).get("products")).get(0)).get("interaction"));
+        assertEquals(token, ((Map<?,?>)((List<?>)issuer.attach(cards, "session", "turn", "WEALTH_FILTER").get(0).get("products")).get(0)).get("interaction"));
         assertNotEquals(token, ((Map<?,?>) rows.get(1)).get("interaction"));
         String[] parts = token.substring("OBS_INTERACTION_BINDING_V2.".length()).split("\\.");
         Mac mac = Mac.getInstance("HmacSHA256"); mac.init(new SecretKeySpec(key, "HmacSHA256"));
@@ -39,7 +39,16 @@ class ProductInteractionIssuerTest {
         assertNull(ProductInteractionIssuer.fromConfiguration("s", "p", "k", "bad"));
         var issuer = ProductInteractionIssuer.fromConfiguration("s", "p", "k", Base64.getEncoder().encodeToString(new byte[32]));
         var cards = List.<Map<String,Object>>of(Map.of("kind", "account", "products", List.of(Map.of("code", "A"))));
-        assertEquals(cards, issuer.attach(cards, "session", "turn"));
-        assertEquals(cards, issuer.attach(cards, "session", null));
+        assertEquals(cards, issuer.attach(cards, "session", "turn", "WEALTH_FILTER"));
+        assertEquals(cards, issuer.attach(cards, "session", null, "WEALTH_FILTER"));
+    }
+    @Test void interpretationStripsUpstreamBinding() {
+        var issuer = ProductInteractionIssuer.fromConfiguration(
+                "system", "producer", "key", Base64.getEncoder().encodeToString(new byte[32]));
+        var card = Map.<String, Object>of("kind", "products",
+                "products", List.of(Map.of("code", "A", "interaction", "upstream")));
+        var result = issuer.attach(List.of(card), "session", "turn", "WEALTH_INTERPRET");
+        var row = (Map<?, ?>) ((List<?>) result.get(0).get("products")).get(0);
+        assertEquals(Map.of("code", "A"), row);
     }
 }

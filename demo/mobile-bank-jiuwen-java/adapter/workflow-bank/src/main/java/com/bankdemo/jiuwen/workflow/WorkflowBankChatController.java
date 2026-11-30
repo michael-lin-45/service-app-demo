@@ -657,7 +657,7 @@ public class WorkflowBankChatController {
                                     Map<String, Object> ask = event("INTERRUPTED", result.intent(),
                                             result.question(), result.question(), null);
                                     if (!result.cards().isEmpty()) ask.put("cards", productIssuer == null ? result.cards()
-                                            : productIssuer.attach(result.cards(), sid, wire.turnId()));
+                                            : productIssuer.attach(result.cards(), sid, wire.turnId(), result.intent()));
                                     emitObserved(emitter, wire.attach(ask, eventSeq.incrementAndGet()), serverTurn.get());
                                     finishObserved(emitter, serverTurn.get());
                                     return;
@@ -665,7 +665,7 @@ public class WorkflowBankChatController {
                                 Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
                                 if (!result.cards().isEmpty()) {
                                     chunk.put("cards", productIssuer == null ? result.cards()
-                                            : productIssuer.attach(result.cards(), sid, wire.turnId()));
+                                            : productIssuer.attach(result.cards(), sid, wire.turnId(), result.intent()));
                                     if (fixture != null && fixture.account() != null
                                             && result.cards().stream().map(card -> card.get("kind"))
                                                     .anyMatch(kind -> "account".equals(kind) || "products".equals(kind))) {
