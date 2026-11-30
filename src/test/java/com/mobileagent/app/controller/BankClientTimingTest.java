@@ -22,7 +22,8 @@ class BankClientTimingTest {
     private final ClientTimingIssuer issuer = ClientTimingIssuer.fromConfiguration(
             "mbank-demo", "mobile-ai-bank-agent", "spring", Base64.getEncoder().encodeToString(key), clock);
     private final BankTurnIdentity turn = new BankTurnIdentity(
-            "session", "accepted-turn", "1234567890abcdef1234567890abcdef", null);
+            "session", "accepted-turn", "1234567890abcdef1234567890abcdef",
+            "1234567890abcdef1234567890abcdef");
 
     @Test
     void completedResponseSerializesAnAuthenticatedBindingForItsAcceptedIdentity() throws Exception {
