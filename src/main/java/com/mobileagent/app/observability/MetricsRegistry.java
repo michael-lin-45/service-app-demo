@@ -152,6 +152,14 @@ public class MetricsRegistry {
         metricRecorder.increment(metricId, amount, MetricTags.of(tags));
     }
 
+    /** One mutually exclusive terminal outcome for an accepted server turn. */
+    public void recordRequestOutcome(String outcome) {
+        Counter.builder("ai.request.outcome.total")
+                .tag("outcome", outcome)
+                .register(meterRegistry)
+                .increment();
+    }
+
     /** Record a governed catalog Timer by stable metric ID. */
     public void recordCatalogDuration(String metricId, long durationMs, String... tags) {
         metricRecorder.recordDuration(metricId, Duration.ofMillis(durationMs), MetricTags.of(tags));

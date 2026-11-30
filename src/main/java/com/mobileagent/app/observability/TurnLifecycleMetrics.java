@@ -101,8 +101,13 @@ public class TurnLifecycleMetrics {
             metricsRegistry.recordCatalogDuration("RUN-003", elapsed);
             AgentSpanContext.recordE2eFirstVisible(startedAt + elapsed);
         }
-        metricsRegistry.recordCatalogDuration(
-                "RUN-002", elapsed, "result", result(logicalErrorObserved, signal));
+        String result = result(logicalErrorObserved, signal);
+        metricsRegistry.recordCatalogDuration("RUN-002", elapsed, "result", result);
+        try {
+            metricsRegistry.recordRequestOutcome("completed".equals(result) ? "success" : result);
+        } catch (RuntimeException unavailableMetric) {
+            // Telemetry must not change the outcome of the business stream.
+        }
     }
 
     private long elapsedSince(long startedAt) {
