@@ -19,6 +19,26 @@ import static org.mockito.Mockito.when;
 class WealthPurchaseReceiptOutputTest {
 
     @Test
+    void confirmationDurationUsesTheActualStartFromTheSameAgentLifetime() {
+        var clock = new io.micrometer.core.instrument.MockClock();
+        try (var meter = new io.micrometer.core.instrument.simple.SimpleMeterRegistry(
+                io.micrometer.core.instrument.simple.SimpleConfig.DEFAULT, clock)) {
+            var hook = new WealthPurchaseGraphConfig.ConfirmationSkillMetrics(meter);
+            var nextLifetime = new WealthPurchaseGraphConfig.ConfirmationSkillMetrics(meter);
+            var event = hook.beforeAgent(new OverAllState(), null).join();
+            clock.add(java.time.Duration.ofMillis(410));
+            var state = new OverAllState(event);
+            nextLifetime.afterAgent(state, null).join();
+            assertThat(meter.find("ai.skill.execution.duration").timer()).isNull();
+            var cleared = hook.afterAgent(state, null).join();
+            hook.afterAgent(new OverAllState(cleared), null).join();
+            var timer = meter.get("ai.skill.execution.duration").tag("skill_name", "fund_purchase_confirmation").timer();
+            assertThat(timer.count()).isEqualTo(1);
+            assertThat(timer.totalTime(java.util.concurrent.TimeUnit.MILLISECONDS)).isEqualTo(410.0);
+        }
+    }
+
+    @Test
     void acceptedReceiptGoesThroughStreamingOutputAndBusinessResult() {
         Map<String, Object> result = WealthPurchaseGraphConfig.purchaseReceipt(
                 "ACCEPTED", "稳利宝稳健版", "10000", "ORD-1", "尾号1234", "12.00", "0.0012");

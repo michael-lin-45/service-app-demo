@@ -1312,30 +1312,49 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
     @HookPositions({HookPosition.BEFORE_AGENT, HookPosition.AFTER_AGENT})
     static final class ConfirmationSkillMetrics extends AgentHook {
+        private static final String TIMING = "_bankConfirmationTiming";
+        private static final String SKILL = "fund_purchase_confirmation";
+
         private final io.micrometer.core.instrument.MeterRegistry metrics;
+        private final String timerOwner = java.util.UUID.randomUUID().toString();
 
         ConfirmationSkillMetrics(io.micrometer.core.instrument.MeterRegistry metrics) {
             this.metrics = metrics;
         }
 
         @Override public String getName() { return "FundPurchaseConfirmationMetrics"; }
-        @Override public Map<String, KeyStrategy> getKeyStrategys() { return Map.of(); }
+        @Override public Map<String, KeyStrategy> getKeyStrategys() {
+            return Map.of(TIMING, new ReplaceStrategy());
+        }
 
         @Override public java.util.concurrent.CompletableFuture<Map<String, Object>> beforeAgent(
                 OverAllState state, com.alibaba.cloud.ai.graph.RunnableConfig config) {
-            if (metrics != null) {
-                metrics.counter("ai.skill.execution.started.total", "skill_name", "fund_purchase_confirmation").increment();
+            if (metrics == null) {
+                return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
             }
-            return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
+            metrics.counter("ai.skill.execution.started.total", "skill_name", SKILL).increment();
+            return java.util.concurrent.CompletableFuture.completedFuture(Map.of(TIMING,
+                    Map.of("owner", timerOwner, "monotonicStart", metrics.config().clock().monotonicTime())));
         }
 
         @Override public java.util.concurrent.CompletableFuture<Map<String, Object>> afterAgent(
                 OverAllState state, com.alibaba.cloud.ai.graph.RunnableConfig config) {
             if (metrics != null) {
-                metrics.counter("ai.skill.execution.total", "skill_name",
-                        "fund_purchase_confirmation", "outcome", "success").increment();
+                metrics.counter("ai.skill.execution.total", "skill_name", SKILL, "outcome", "success").increment();
+                Object timing = state.value(TIMING).orElse(null);
+                if (timing instanceof Map<?, ?> start && timerOwner.equals(start.get("owner"))
+                        && start.get("monotonicStart") instanceof Number nanos) {
+                    long elapsed = metrics.config().clock().monotonicTime() - nanos.longValue();
+                    if (elapsed >= 0) {
+                        io.micrometer.core.instrument.Timer.builder("ai.skill.execution.duration")
+                                .tag("skill_name", SKILL)
+                                .publishPercentileHistogram()
+                                .register(metrics)
+                                .record(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS);
+                    }
+                }
             }
-            return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
+            return java.util.concurrent.CompletableFuture.completedFuture(Map.of(TIMING, Map.of()));
         }
     }
 
