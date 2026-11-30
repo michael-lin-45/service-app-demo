@@ -789,12 +789,13 @@ final class BankWorkflowComponents extends WorkflowComponent {
             }
             var copy = new LinkedHashMap<String,Object>();
             for (String key : List.of("code", "name", "riskLevel", "riskLabel", "yieldText", "term",
-                    "minInvest", "fee", "assets")) {
+                    "minInvest", "fee", "assets", "purchaseCapability")) {
                 Object value = row.get(key);
                 if (value == null) continue;
                 if (!(value instanceof String text) || text.isBlank()) return sharedProductUnavailable("INVALID_RESPONSE");
                 copy.put(key, text);
             }
+            if (row.get("buyEnabled") instanceof Boolean enabled) copy.put("buyEnabled", enabled);
             copy.put("product", name);
             if (row.get("riskLevel") instanceof String risk) copy.put("risk", risk);
             if (row.get("yieldText") instanceof String yieldText) copy.put("annualRate", yieldText);

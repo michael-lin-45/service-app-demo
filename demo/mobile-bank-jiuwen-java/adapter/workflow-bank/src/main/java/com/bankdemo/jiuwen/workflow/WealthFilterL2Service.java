@@ -43,7 +43,8 @@ final class WealthFilterL2Service {
         if (result.output()==null || result.output().getState()!=WorkflowExecutionState.COMPLETED)
             throw new IllegalStateException("WEALTH_WORKFLOW_NOT_COMPLETED");
         pendingQueries.remove(sid);
-        return new Reply(Status.COMPLETED,WorkflowBankChatController.render(result));
+        return new Reply(Status.COMPLETED,WorkflowBankChatController.render(result),
+                WorkflowReadonlyCards.filterCards(result.output().getResult()));
     }
     private static String directType(String input) {
         String value=input==null ? "" : input.strip();
