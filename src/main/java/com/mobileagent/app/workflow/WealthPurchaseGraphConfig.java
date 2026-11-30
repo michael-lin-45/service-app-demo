@@ -81,10 +81,17 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
     private com.mobileagent.app.observability.PurchaseFunnelPublisher purchaseFunnel;
 
-    @org.springframework.beans.factory.annotation.Value("${observability.session.backend-url:}")
-    void configurePurchaseFunnel(String platformUrl) {
+    @org.springframework.beans.factory.annotation.Autowired
+    void configurePurchaseFunnel(
+            @org.springframework.beans.factory.annotation.Value("${bank.purchase-funnel.platform-url:${observability.session.backend-url:}}") String platformUrl,
+            @org.springframework.beans.factory.annotation.Value("${bank.purchase-funnel.outbox-dir:data/purchase-funnel-outbox}") String directory) {
         purchaseFunnel = com.mobileagent.app.observability.PurchaseFunnelPublisher.fromEnvironment(
-                platformUrl, "mbank-demo", "mobile-ai-bank-agent");
+                platformUrl, "mbank-demo", "mobile-ai-bank-agent", java.nio.file.Path.of(directory));
+    }
+
+    @jakarta.annotation.PreDestroy
+    void closePurchaseFunnel() {
+        if (purchaseFunnel != null) purchaseFunnel.close();
     }
 
     private final Set<String> submittedPreviewRefs = ConcurrentHashMap.newKeySet();
