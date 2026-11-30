@@ -47,7 +47,7 @@ class ReadonlyRecommendationFixtureGuardTest {
                     "kind", "products", "products", List.of(eligible.readOnlyCard())));
             var issuer = com.mobileagent.app.observability.ProductInteractionIssuer.fromConfiguration(
                     "mbank-demo", "mobile-ai-bank-agent", "test", java.util.Base64.getEncoder().encodeToString(new byte[32]));
-            var emitted = issuer.attach(RecommendationSourceGuard.cards(verified), "accepted-session", "accepted-turn");
+            var emitted = issuer.attach(RecommendationSourceGuard.cards(verified), "accepted-session", "accepted-turn", "WEALTH_RECOMMEND");
             var product = (Map<?, ?>) ((List<?>) emitted.get(0).get("products")).get(0);
             assertThat(product.get("code")).isEqualTo("P-001");
             assertThat((String) product.get("interaction")).startsWith("OBS_INTERACTION_BINDING_V2.");

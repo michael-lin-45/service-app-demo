@@ -21,7 +21,7 @@ class RecommendationCardsSourceTest {
         assertTrue(String.valueOf(output.get("_outputContent")).contains("汇添富稳健债券"));
         assertEquals(com.mobileagent.app.mock.ProductCatalog.capabilityOf("HTF-WJ") == com.mobileagent.app.mock.ProductCatalog.PurchaseCapability.PURCHASABLE, row.get("buyEnabled"));
         var issuer = com.mobileagent.app.observability.ProductInteractionIssuer.fromConfiguration("mbank-demo", "mobile-ai-bank-agent", "key", Base64.getEncoder().encodeToString(new byte[32]));
-        @SuppressWarnings("unchecked") var bound = issuer.attach((List<Map<String,Object>>) cards, "session", "turn");
+        @SuppressWarnings("unchecked") var bound = issuer.attach((List<Map<String,Object>>) cards, "session", "turn", "WEALTH_FILTER");
         assertTrue(String.valueOf(((Map<?,?>)((List<?>)bound.get(0).get("products")).get(0)).get("interaction")).startsWith("OBS_INTERACTION_BINDING_V2."));
     }
     @Test void unknownOrMissingSelectedIdentityIsNoData() {

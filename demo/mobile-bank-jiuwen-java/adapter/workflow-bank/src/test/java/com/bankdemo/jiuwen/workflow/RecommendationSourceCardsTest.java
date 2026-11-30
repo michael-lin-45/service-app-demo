@@ -18,7 +18,7 @@ class RecommendationSourceCardsTest {
         var product = (Map<?,?>) ((List<?>) cards.get(0).get("products")).get(0);
         assertEquals("HTF-WJ", product.get("code")); assertEquals(true, product.get("buyEnabled"));
         var issuer = com.mobilebank.contract.ProductInteractionIssuer.fromConfiguration("mobile-bank-jiuwen-java", "workflow", "key", Base64.getEncoder().encodeToString(new byte[32]));
-        var bound = issuer.attach(cards, "session", "turn");
+        var bound = issuer.attach(cards, "session", "turn", "WEALTH_FILTER");
         assertTrue(String.valueOf(((Map<?,?>)((List<?>)bound.get(0).get("products")).get(0)).get("interaction")).startsWith("OBS_INTERACTION_BINDING_V2."));
     }
     @Test void missingForeignOrInconsistentAuthorityProducesNoCard() {
