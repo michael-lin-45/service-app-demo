@@ -21,8 +21,9 @@ class WealthPurchaseReceiptOutputTest {
     @Test
     void confirmationDurationUsesTheActualStartFromTheSameAgentLifetime() {
         var clock = new io.micrometer.core.instrument.MockClock();
-        try (var meter = new io.micrometer.core.instrument.simple.SimpleMeterRegistry(
-                io.micrometer.core.instrument.simple.SimpleConfig.DEFAULT, clock)) {
+        var meter = new io.micrometer.core.instrument.simple.SimpleMeterRegistry(
+                io.micrometer.core.instrument.simple.SimpleConfig.DEFAULT, clock);
+        try {
             var hook = new WealthPurchaseGraphConfig.ConfirmationSkillMetrics(meter);
             var nextLifetime = new WealthPurchaseGraphConfig.ConfirmationSkillMetrics(meter);
             var event = hook.beforeAgent(new OverAllState(), null).join();
@@ -35,6 +36,8 @@ class WealthPurchaseReceiptOutputTest {
             var timer = meter.get("ai.skill.execution.duration").tag("skill_name", "fund_purchase_confirmation").timer();
             assertThat(timer.count()).isEqualTo(1);
             assertThat(timer.totalTime(java.util.concurrent.TimeUnit.MILLISECONDS)).isEqualTo(410.0);
+        } finally {
+            meter.close();
         }
     }
 
