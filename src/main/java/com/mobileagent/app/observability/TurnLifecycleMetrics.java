@@ -9,6 +9,7 @@ import reactor.core.publisher.SignalType;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
 /**
@@ -51,6 +52,7 @@ public class TurnLifecycleMetrics {
             long startedAt = currentTimeMillis.getAsLong();
             AtomicBoolean firstVisibleRecorded = new AtomicBoolean();
             AtomicBoolean logicalErrorObserved = new AtomicBoolean();
+            AtomicReference<String> explicitOutcome = new AtomicReference<>();
             AtomicBoolean closed = new AtomicBoolean();
 
             long active = activeTurns.incrementAndGet();
@@ -60,13 +62,16 @@ public class TurnLifecycleMetrics {
                     .doOnNext(chunk -> {
                         if (chunk != null && chunk.getType() == com.mobileagent.app.data.ChunkType.ERROR) {
                             logicalErrorObserved.set(true);
+                            explicitOutcome.set("TIMEOUT".equals(chunk.getOutcomeReason()) ? "timeout" : "error");
+                        } else if (chunk != null && "fallback".equals(chunk.getOutcome())) {
+                            explicitOutcome.compareAndSet(null, "fallback");
                         }
                         if (mode == Transport.SSE) {
                             recordFirstVisible(startedAt, firstVisibleRecorded, chunk);
                         }
                     })
                     .doFinally(signal -> closeTurn(
-                            startedAt, closed, firstVisibleRecorded, logicalErrorObserved.get(), signal, mode));
+                            startedAt, closed, firstVisibleRecorded, logicalErrorObserved.get(), explicitOutcome.get(), signal, mode));
         });
     }
 
@@ -85,6 +90,7 @@ public class TurnLifecycleMetrics {
                            AtomicBoolean closed,
                            AtomicBoolean firstVisibleRecorded,
                            boolean logicalErrorObserved,
+                           String explicitOutcome,
                            SignalType signal,
                            Transport mode) {
         if (!closed.compareAndSet(false, true)) {
@@ -104,7 +110,11 @@ public class TurnLifecycleMetrics {
         String result = result(logicalErrorObserved, signal);
         metricsRegistry.recordCatalogDuration("RUN-002", elapsed, "result", result);
         try {
-            metricsRegistry.recordRequestOutcome("completed".equals(result) ? "success" : result);
+            String outcome = signal == SignalType.CANCEL ? "cancelled"
+                    : logicalErrorObserved ? explicitOutcome
+                    : signal != SignalType.ON_COMPLETE ? "error"
+                    : explicitOutcome != null ? explicitOutcome : "success";
+            metricsRegistry.recordRequestOutcome(outcome);
         } catch (RuntimeException unavailableMetric) {
             // Telemetry must not change the outcome of the business stream.
         }

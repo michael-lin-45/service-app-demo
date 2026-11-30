@@ -185,6 +185,20 @@ class TurnLifecycleMetricsTest {
                 .counter()).isNull();
     }
 
+    @Test
+    void classifiesFallbackAndTimeoutWithoutCountingSuccess() {
+        TurnLifecycleMetrics lifecycle = new TurnLifecycleMetrics(metricsRegistry, clock(1, 2, 3));
+        StepVerifier.create(lifecycle.instrument("fallback", Flux.just(
+                StreamChunk.complete("CHAT", "fallback").withOutcome("fallback", "DEPENDENCY_UNAVAILABLE"))))
+                .expectNextCount(1).verifyComplete();
+        StepVerifier.create(lifecycle.instrument("timeout", Flux.just(
+                StreamChunk.error("timeout").withOutcome("error", "TIMEOUT"))))
+                .expectNextCount(1).verifyComplete();
+        verify(metricsRegistry).recordRequestOutcome("fallback");
+        verify(metricsRegistry).recordRequestOutcome("timeout");
+        verify(metricsRegistry, never()).recordRequestOutcome("success");
+    }
+
     @Configuration(proxyBeanMethods = false)
     @Import(TurnLifecycleMetrics.class)
     static class TurnLifecycleConfiguration {
