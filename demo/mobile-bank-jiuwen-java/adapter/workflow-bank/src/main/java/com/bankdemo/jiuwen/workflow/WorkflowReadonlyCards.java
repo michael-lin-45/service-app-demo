@@ -87,6 +87,7 @@ final class WorkflowReadonlyCards {
         var cards = products(source);
         if (cards.isEmpty()) return cards;
         var mapped = (List<?>) cards.get(0).get("products");
+        if (mapped.size() != source.size()) return List.of();
         var rows = new ArrayList<Map<String,Object>>();
         for (int i = 0; i < source.size(); i++) {
             if (!(source.get(i) instanceof Map<?,?> original)

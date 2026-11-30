@@ -29,4 +29,13 @@ class RecommendationSourceCardsTest {
         assertTrue(WorkflowReadonlyCards.filterCards(Map.of("result", envelope(row,"WAITING_SOURCE",source))).isEmpty());
         assertTrue(WorkflowReadonlyCards.filterCards(Map.of("result", envelope(Map.of("product","x", "code","P"),"COMPLETED",source))).isEmpty());
     }
+
+    @Test void aMalformedRowCannotShiftTheCapabilityOntoAnotherProduct() {
+        var good = Map.of("code", "P-1", "name", "Product", "purchaseCapability", "PURCHASABLE", "buyEnabled", true);
+        var bad = Map.of("name", "No code", "purchaseCapability", "PURCHASABLE", "buyEnabled", true);
+        var output = Map.of("result", Map.of("errCode", 0, "data", Map.of(
+                "status", "COMPLETED", "source", "MockBankingService.wealthFilter+SharedProductCatalogReader",
+                "recommendations", List.of(good, bad))));
+        assertTrue(WorkflowReadonlyCards.filterCards(output).isEmpty());
+    }
 }
