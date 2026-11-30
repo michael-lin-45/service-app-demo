@@ -2002,11 +2002,11 @@ metrics:
     legacy_canonical_names: []
     evidence_type: "PROMETHEUS_RULE"
     producer_ref: "demo/mobile-bank-jiuwen-java/adapter/workflow-bank/src/main/java/com/bankdemo/jiuwen/workflow/WorkflowLifecycleMeters.java;observability/prometheus/recording-rules.yml"
-    source_signal: "目标分母：独立的已开始 Skill 次数；现有 AGT-016 终态样本可核成功和结束次数，不能证明真实开始分母。"
+    source_signal: "AGT-016{result=success} / ai.skill.execution.started.total；分母仅使用实际开始事件。"
     query_ref: "observability/backend/src/main/java/com/observability/service/MetricsQueryService.java;observability/backend/src/main/java/com/observability/metrics/PrometheusMetricQueryAdapter.java;observability/backend/src/main/java/com/observability/metrics/RecordingRuleDerivedQuery.java"
     test_ref: "observability/prometheus/rule-tests.yml;observability/backend/src/test/java/com/observability/metrics/RecordingRuleDerivedQueryTest.java;observability/backend/src/test/java/com/observability/metrics/Wave5P0MetricsPlatformContractTest.java"
     dependency_owner: "N/A"
-    missing_contract: "需要实际已开始分母与同一执行身份的成功终态。终态计数仅能证明已结束样本。"
+    missing_contract: "缺真实开始事件或终态证据的系统/窗口保持缺值。"
     semantic_mapping_version: "workbuddy-otel-genai-v2-2026-08-30"
   - id: "AGT-019"
     canonical_metric_id: "AGT-019"

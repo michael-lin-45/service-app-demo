@@ -2,6 +2,9 @@ package com.mobileagent.app.workflow;
 
 import com.alibaba.cloud.ai.graph.*;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.alibaba.cloud.ai.graph.agent.hook.AgentHook;
+import com.alibaba.cloud.ai.graph.agent.hook.HookPosition;
+import com.alibaba.cloud.ai.graph.agent.hook.HookPositions;
 import com.mobileagent.app.execution.AgentCancellationInterceptors;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.skills.registry.SkillRegistry;
@@ -78,6 +81,11 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     private final ScriptExecutor scriptExecutor;
     private final BankingCustomerProperties customerProps;
     private final ChatModel purchaseChatModel;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.micrometer.core.instrument.MeterRegistry skillMetrics;
+    @org.springframework.beans.factory.annotation.Value("${bank.wealth.confirmation.skills-directory:skills/wealth/FUND_PURCHASE}")
+    private String confirmationSkillsDirectory = SKILLS_DIRECTORY;
 
     private final Set<String> submittedPreviewRefs = ConcurrentHashMap.newKeySet();
 
@@ -189,7 +197,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         L2AskUserTool l2AskUser = new L2AskUserTool();
 
         SkillRegistry skillRegistry = FileSystemSkillRegistry.builder()
-                .projectSkillsDirectory(SKILLS_DIRECTORY)
+                .projectSkillsDirectory(confirmationSkillsDirectory)
                 .build();
         String customerId = getCustomerId();
         String confirmationInstruction = loadSkillContent(skillRegistry, "confirmation", customerId, false);
@@ -204,7 +212,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 .instruction(confirmationInstruction)
                 .templateRenderer(new NoOpTemplateRenderer())
                 .tools(executeScriptTool, l2AskUser)
-                .hooks(List.of(new L2QuestionHook("fundPurchase.confirmed")))
+                .hooks(List.of(new L2QuestionHook("fundPurchase.confirmed"), new ConfirmationSkillMetrics(skillMetrics)))
                 .outputKey("confirmation_result").build();
 
         // --- paramRouter 边 ---
@@ -1264,12 +1272,51 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             String content = metadata.isPresent()
                     ? com.mobileagent.app.skill.SkillContentLoader.load(metadata.get(), english)
                     : registry.readSkillContent(skillName);
-            if (content == null || content.isEmpty()) {
+            if (content == null || content.isBlank()) {
+                recordLoadAttempt("not_found");
                 return fallbackConfirmationPrompt(customerId, english);
             }
+            recordLoadAttempt("loaded");
             return content.replace("{customerId}", customerId);
         } catch (Exception e) {
+            recordLoadAttempt("error");
             return fallbackConfirmationPrompt(customerId, english);
+        }
+    }
+
+    @HookPositions({HookPosition.BEFORE_AGENT, HookPosition.AFTER_AGENT})
+    static final class ConfirmationSkillMetrics extends AgentHook {
+        private final io.micrometer.core.instrument.MeterRegistry metrics;
+
+        ConfirmationSkillMetrics(io.micrometer.core.instrument.MeterRegistry metrics) {
+            this.metrics = metrics;
+        }
+
+        @Override public String getName() { return "FundPurchaseConfirmationMetrics"; }
+        @Override public Map<String, KeyStrategy> getKeyStrategys() { return Map.of(); }
+
+        @Override public java.util.concurrent.CompletableFuture<Map<String, Object>> beforeAgent(
+                OverAllState state, com.alibaba.cloud.ai.graph.RunnableConfig config) {
+            if (metrics != null) {
+                metrics.counter("ai.skill.execution.started.total", "skill_name", "fund_purchase_confirmation").increment();
+            }
+            return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
+        }
+
+        @Override public java.util.concurrent.CompletableFuture<Map<String, Object>> afterAgent(
+                OverAllState state, com.alibaba.cloud.ai.graph.RunnableConfig config) {
+            if (metrics != null) {
+                metrics.counter("ai.skill.execution.total", "skill_name",
+                        "fund_purchase_confirmation", "outcome", "success").increment();
+            }
+            return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
+        }
+    }
+
+    private void recordLoadAttempt(String result) {
+        if (skillMetrics != null) {
+            skillMetrics.counter("ai.skill.load.attempt.total", "skill_name",
+                    "fund_purchase_confirmation", "result", result).increment();
         }
     }
 

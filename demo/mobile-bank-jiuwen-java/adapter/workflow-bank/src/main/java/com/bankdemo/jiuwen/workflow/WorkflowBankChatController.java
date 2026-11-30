@@ -1373,7 +1373,9 @@ public class WorkflowBankChatController {
             boolean proceedSubmit = false;
             String idempotencyKey = null;
             Execution confirmationOutcome;
+            var skillMeters = WorkflowLifecycleMeters.activeOrNoop();
             long skillStartedNanos = System.nanoTime();
+            skillMeters.recordSkillStarted("fund_purchase_confirmation");
             boolean skillSucceeded = false;
             try (var skillScope = skillSpan.makeCurrent()) {
                 String deterministic = deterministicConfirmation(message, pending);
@@ -1437,7 +1439,7 @@ public class WorkflowBankChatController {
                 throw failure;
             } finally {
                 long skillElapsedNanos = Math.max(0L, System.nanoTime() - skillStartedNanos);
-                WorkflowLifecycleMeters.activeOrNoop().recordSkillExecution(
+                skillMeters.recordSkillExecution(
                         "fund_purchase_confirmation", skillSucceeded ? "success" : "error", skillElapsedNanos);
                 skillSpan.end();
             }

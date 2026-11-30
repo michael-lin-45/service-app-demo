@@ -29,6 +29,7 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
     static final String LLM_CALL_FAILED_METRIC = "llm.call.failed";
     static final String RUN_008_METRIC = "ai.agent.rag.retrieval.total.duration";
     static final String RAG_HIT_RATE_METRIC = "deepflux.rag.retrieval.hit_rate";
+    static final String SKILL_STARTED_TOTAL_METRIC = "ai.skill.execution.started.total";
     static final String SKILL_EXECUTION_TOTAL_METRIC = "ai.skill.execution.total";
     static final String SKILL_EXECUTION_DURATION_METRIC = "ai.skill.execution.duration";
     static final String SKILL_LOAD_FAILED_TOTAL_METRIC = "ai.skill.load.failed.total";
@@ -109,6 +110,7 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
     private final LongCounter llmCallFailed;
     private final DoubleHistogram ragRetrievalDuration;
     private final DoubleHistogram ragRetrievalHitRate;
+    private final LongCounter skillStartedTotal;
     private final LongCounter skillExecutionTotal;
     private final DoubleHistogram skillExecutionDuration;
     private final LongCounter skillLoadFailedTotal;
@@ -137,6 +139,7 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
             this.llmCallFailed = null;
             this.ragRetrievalDuration = null;
             this.ragRetrievalHitRate = null;
+            this.skillStartedTotal = null;
             this.skillExecutionTotal = null;
             this.skillExecutionDuration = null;
             this.skillLoadFailedTotal = null;
@@ -180,6 +183,8 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
                 .setDescription("Binary shared RAG retrieval hit indicator")
                 .setExplicitBucketBoundariesAdvice(RATIO_BUCKETS)
                 .build();
+        this.skillStartedTotal = meter.counterBuilder(SKILL_STARTED_TOTAL_METRIC)
+                .setUnit("1").setDescription("Admitted skill invocations").build();
         this.skillExecutionTotal = meter.counterBuilder(SKILL_EXECUTION_TOTAL_METRIC)
                 .setUnit("1")
                 .setDescription("Workflow-bank skill execution terminal count")
@@ -284,6 +289,14 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
         ragRetrievalHitRate.record(hit, RAG_HIT_RATE_ATTRS);
         String depOutcome = "ERROR".equals(retrievalOutcome) ? "error" : "success";
         recordExternalDependency("rag_vector", depOutcome, elapsedNanos);
+    }
+
+    void recordSkillStarted(String skillName) {
+        if (isActive()) {
+            skillStartedTotal.add(1L, Attributes.of(
+                    SKILL_NAME, normalizeText(skillName, "unknown"),
+                    SYSTEM_KEY, WorkflowBankApplication.SYSTEM_KEY));
+        }
     }
 
     void recordSkillExecution(String skillName, String outcome, long elapsedNanos) {
