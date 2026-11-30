@@ -8,6 +8,8 @@ import com.mobileagent.app.infrastructure.SseOutputAdapter;
 import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.AgentSpanScope;
 import com.mobileagent.app.observability.AnswerPresentedPublisher;
+import com.mobileagent.app.observability.BankTurnIdentity;
+import com.mobileagent.app.observability.ClientTimingIssuer;
 import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.observability.MetricsRegistry;
@@ -77,6 +79,8 @@ public class BankController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AnswerPresentedPublisher answerPresentedPublisher;
     private final Set<String> seenSessions = ConcurrentHashMap.newKeySet();
+    private final ClientTimingIssuer clientTimingIssuer =
+            ClientTimingIssuer.fromEnvironment("mbank-demo", "mobile-ai-bank-agent");
 
     public BankController(DomainRouter domainRouter,
                           DomainServiceRegistry domainServiceRegistry,
@@ -246,7 +250,8 @@ public class BankController {
                             .withOutcome("error", "UPSTREAM_ERROR"));
                 })
                 .map(chunk -> {
-                    var bound = chunk.withBankTurnIdentity(wireIdentity);
+                    var bound = attachClientTiming(chunk.withBankTurnIdentity(wireIdentity),
+                            clientTimingIssuer, wireIdentity);
                     return productIssuer == null || bound.getCards() == null ? bound
                             : bound.toBuilder().cards(productIssuer.attach(bound.getCards(),
                                     wireIdentity.sessionId(), wireIdentity.turnId(), bound.getIntent())).build();
@@ -442,6 +447,16 @@ public class BankController {
         return "CHAT".equalsIgnoreCase(domain)
                 ? chunk.withOutcome("chitchat")
                 : chunk.withOutcome("completed");
+    }
+
+    static StreamChunk attachClientTiming(StreamChunk chunk, ClientTimingIssuer issuer, BankTurnIdentity turn) {
+        String outcome = chunk.getOutcome();
+        if (chunk.getType() != ChunkType.COMPLETE || !turn.hasAcceptedKeys()
+                || !("completed".equals(outcome) || "chitchat".equals(outcome))) {
+            return chunk;
+        }
+        String binding = issuer.issue(turn.sessionId(), turn.turnId(), turn.wireTraceId());
+        return binding == null ? chunk : chunk.toBuilder().clientTimingBinding(binding).build();
     }
 
     private void bindSpanIdentity(String sessionId, String userId) {
