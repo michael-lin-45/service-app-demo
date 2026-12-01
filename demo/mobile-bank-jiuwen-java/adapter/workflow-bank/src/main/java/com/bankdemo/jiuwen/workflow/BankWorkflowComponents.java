@@ -249,6 +249,9 @@ final class BankWorkflowComponents extends WorkflowComponent {
         if (knowledge.hasEvidence() && knowledge.references().size() == 1) {
             data.put("catalogFields", ProductInterpretationPresentation.fields(knowledge.evidenceText(),
                     knowledge.references().get(0).productCode()));
+            if (knowledge.purchaseCapability() != null) {
+                data.put("purchaseCapability", knowledge.purchaseCapability().name());
+            }
         }
         data.put("message", message);
         return Map.of("errCode", 0, "data", data);

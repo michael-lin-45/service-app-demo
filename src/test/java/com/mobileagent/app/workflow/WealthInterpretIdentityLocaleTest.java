@@ -39,11 +39,32 @@ class WealthInterpretIdentityLocaleTest {
                 .containsEntry("_cancelSignal",true).doesNotContainKey("wealthInterpret.productName");
         verifyNoInteractions(model);
     }
-    @Test void unknownOrNameDisguisedAsCodeCannotFallThroughToAnotherProduct() {
-        var model=mock(ChatModel.class);var graph=new WealthInterpretGraphConfig(model,null,null,null,new ObjectMapper(),null,null,null,false);
-        for(String code:List.of("FAKE-CODE",ProductCatalog.find("WL-XNY-JJ").orElseThrow().name())) {
-            assertThatThrownBy(()->invoke(graph,"extractParamsNode",new OverAllState(Map.of("turn.productCode",code))))
-                    .hasCauseInstanceOf(IllegalArgumentException.class);
+    @Test void unknownOrNameDisguisedAsCodeCannotFallThroughToAnotherProduct() throws Exception {
+        var model = mock(ChatModel.class);
+        var graph = new WealthInterpretGraphConfig(model, null, null, null, new ObjectMapper(), null, null, null, false);
+        for (String code : List.of("FAKE-CODE", ProductCatalog.find("WL-XNY-JJ").orElseThrow().name())) {
+            var state = new OverAllState(Map.of("turn.productCode", code, "wealthInterpret.productName", "旧会话产品"));
+            assertThat(invoke(graph, "executeWealthInterpretNode", state)).containsEntry(
+                    "_outputContent", WealthInterpretGraphConfig.buildNoEvidenceAnswer(code));
+        }
+        verifyNoInteractions(model);
+    }
+
+    @Test void typedFundCodeOverridesOldCheckpointAndRetainsKnownCodeResolution() throws Exception {
+        var model = mock(ChatModel.class);
+        var graph = new WealthInterpretGraphConfig(model, null, null, null, new ObjectMapper(), null, null, null, false);
+        for (String code : List.of("519066", "123456")) {
+            var state = new OverAllState(Map.of("_latestUserInput", "基金" + code + "的最新收益",
+                    "wealthInterpret.productName", "稳利宝", "wealthInterpret.productCode", "WLB"));
+            var extracted = invoke(graph, "extractParamsNode", state);
+            assertThat(extracted).containsEntry("wealthInterpret.productCode", code);
+            if (code.equals("519066")) {
+                assertThat(extracted).containsEntry("wealthInterpret.productName", "汇添富蓝筹稳健混合");
+            } else {
+                assertThat(invoke(graph, "executeWealthInterpretNode", new OverAllState(extracted)))
+                        .containsEntry("_outputContent", WealthInterpretGraphConfig.buildNoEvidenceAnswer("123456"))
+                        .containsEntry("_knowledgeEvidence", Map.of());
+            }
         }
         verifyNoInteractions(model);
     }
@@ -68,7 +89,9 @@ class WealthInterpretIdentityLocaleTest {
         assertThat(chunks).isNotEmpty();
         String card = chunks.get(0).getResult().getOutput().getText().lines().findFirst().orElseThrow();
         assertThat(card).startsWith("- ").contains(codeLabel, capabilityLabel);
-        assertThat(chunks.get(chunks.size() - 1).getResult().getOutput().getText()).isEqualTo("controlled answer");
+        assertThat(chunks).hasSize(3);
+        assertThat(chunks.get(1).getResult().getOutput().getText()).isEqualTo("controlled answer");
+        assertThat(chunks.get(2).getResult().getOutput().getText()).contains("product:WL-XNY-JJ");
         verify(service).retrieve(eq(name),any());
         assertThat(prompts).hasSize(1);
         String system=prompts.get(0).getSystemMessage().getText();

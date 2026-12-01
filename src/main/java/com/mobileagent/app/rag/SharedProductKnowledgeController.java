@@ -1,6 +1,7 @@
 package com.mobileagent.app.rag;
 
 import com.mobileagent.app.mock.MockBankingService;
+import com.mobileagent.app.mock.ProductCatalog;
 import com.mobileagent.app.observability.rag.RagStageTimingHandoff;
 import com.mobileagent.app.rag.adapter.SharedProductCatalogReader;
 import jakarta.servlet.http.HttpServletRequest;
@@ -10,6 +11,7 @@ import java.security.MessageDigest;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -59,10 +61,12 @@ public class SharedProductKnowledgeController {
             var handoff = new RagStageTimingHandoff();
             try (var scope = handoff.bind()) {
                 var evidence = lookupProduct(input);
-                return ResponseEntity.ok().headers(handoff.responseHeaders()).body(evidence);
+                return ResponseEntity.ok().headers(handoff.responseHeaders())
+                        .headers(productPurchaseHeaders(evidence)).body(evidence);
             }
         }
-        return ResponseEntity.ok(lookupProduct(input));
+        var evidence = lookupProduct(input);
+        return ResponseEntity.ok().headers(productPurchaseHeaders(evidence)).body(evidence);
     }
 
     private ProductKnowledgeEvidence lookupProduct(Lookup input) {
@@ -70,6 +74,35 @@ public class SharedProductKnowledgeController {
                 knowledge.retrieve(input.productName(), input.question()));
         evidence.record("workflow");
         return evidence;
+    }
+
+    private HttpHeaders productPurchaseHeaders(ProductKnowledgeEvidence evidence) {
+        var headers = new HttpHeaders();
+        if (evidence.references().size() != 1) {
+            return headers;
+        }
+        var reference = evidence.references().get(0);
+        String code = reference.productCode();
+        if (!code.matches("[A-Za-z0-9_-]{1,64}")) {
+            return headers;
+        }
+        try {
+            var snapshot = productCatalog.snapshot();
+            if (!snapshot.version().equals(reference.sourceVersion())) {
+                return headers;
+            }
+            snapshot.products().stream()
+                    .filter(product -> code.equals(product.code()) && product.name().equals(evidence.productName()))
+                    .findFirst()
+                    .map(ProductCatalog::capabilityOf)
+                    .ifPresent(capability -> {
+                        headers.set("X-Bank-Product-Code", code);
+                        headers.set("X-Bank-Purchase-Capability", capability.code());
+                    });
+        } catch (IllegalStateException unavailable) {
+            // The knowledge response can still carry the cited facts while purchase capability is unavailable.
+        }
+        return headers;
     }
 
     @PostMapping("/internal/bank/wealth-recommendations")

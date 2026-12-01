@@ -9,6 +9,7 @@ import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
+import com.mobileagent.app.mock.ProductCatalog;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.rag.RagEvidenceFormat;
@@ -21,6 +22,7 @@ import com.mobileagent.app.rag.adapter.SharedProductCatalogReader;
 import com.mobileagent.app.util.ChatPromptComposer;
 import com.mobileagent.app.i18n.AppLocale;
 import com.mobileagent.app.i18n.ProductView;
+import com.mobileagent.app.i18n.TurnContext;
 import com.mobileagent.app.i18n.Messages;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
@@ -44,6 +46,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
@@ -70,6 +73,11 @@ import static com.mobileagent.app.execution.CancellableNode.node_async;
 public class WealthInterpretGraphConfig extends AbstractGraphConfig {
 
     private static final Duration SUPPLEMENT_BUDGET = Duration.ofSeconds(30);
+    private static final String FUND_CODE = "(?:[0-9]{6}|P[0-9]{5})";
+    private static final Pattern BARE_FUND_CODE = Pattern.compile(FUND_CODE, Pattern.CASE_INSENSITIVE);
+    private static final Pattern LABELED_FUND_CODE = Pattern.compile(
+            "(?:(?:基金|产品)(?:\\s*(?:代码|编码))?|\\b(?:fund|product)(?:\\s+(?:code|number))?)"
+                    + "[\\s:：#]*(" + FUND_CODE + ")(?![A-Za-z0-9_-]|元|万)", Pattern.CASE_INSENSITIVE);
 
     private final BankingPort mockBankingService;
     private final ChatClient wealthInterpretChatClient;
@@ -170,6 +178,7 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
     @Override
     protected void registerCustomKeys(Map<String, KeyStrategy> strategies) {
         strategies.put("wealthInterpret.productName", new ReplaceStrategy());
+        strategies.put("wealthInterpret.productCode", new ReplaceStrategy());
         strategies.put("_knowledgeEvidence", new ReplaceStrategy());
     }
 
@@ -211,15 +220,14 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
         Map<String, Object> cancelResult = cancelAwareExtractParams(state);
         if (cancelResult != null) return cancelResult;
 
-        var selected = requestedProductByCode(state);
-        if (selected != null) return Map.of("wealthInterpret.productName", selected.name());
+        var selected = exactProductParameters(state);
+        if (!selected.isEmpty()) return selected;
 
         String userInput = getLatestInput(state);
-        var coded = productCodedIn(userInput);
-        if (coded != null) return Map.of("wealthInterpret.productName", coded.name());
         log.info("[WealthInterpretGraph.extractParams] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
+        result.put("wealthInterpret.productCode", "");
         try {
             Map<String, Object> extracted = callExtractModel(userInput);
             mergeExtractedWithoutOverwrite(result, extracted, state);
@@ -234,8 +242,7 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
         Map<String, Object> cancelResult = cancelAwareParamRouter(state);
         if (cancelResult != null) return cancelResult;
 
-        var selected = requestedProductByCode(state);
-        String productName = selected == null ? getStringValue(state, "wealthInterpret.productName") : selected.name();
+        String productName = getStringValue(state, "wealthInterpret.productName");
 
         Map<String, Object> result = new HashMap<>();
         if (productName == null || productName.isEmpty()) {
@@ -251,12 +258,17 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
     }
 
     private Map<String, Object> askProductNameLogic(OverAllState state) {
-        var selected = requestedProductByCode(state);
-        if (selected != null) return Map.of("wealthInterpret.productName", selected.name(), "_latestUserInput", "");
+        var selected = exactProductParameters(state);
+        if (!selected.isEmpty()) {
+            var result = new HashMap<>(selected);
+            result.put("_latestUserInput", "");
+            return result;
+        }
         String userInput = getLatestInput(state);
         log.info("[WealthInterpretGraph.askProductName] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
+        result.put("wealthInterpret.productCode", "");
         if (userInput == null || userInput.isEmpty()) {
             log.info("[WealthInterpretGraph.askProductName] No user input, will route to END");
             return result;
@@ -297,9 +309,17 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
      * </ol>
      */
     private Map<String, Object> executeWealthInterpretNode(OverAllState state) {
-        var selected = requestedProductByCode(state);
-        String productName = selected == null ? getStringValue(state, "wealthInterpret.productName") : selected.name();
+        String code = structuredProductCode(state);
+        if (code == null) code = getStringValue(state, "wealthInterpret.productCode");
         String locale = AppLocale.orDefault(getStringValue(state, "turn.locale"));
+        var selected = code == null || code.isBlank() ? null : exactProduct(code);
+        if (code != null && !code.isBlank() && selected == null) {
+            var result = noEvidenceNodeOutput(code, locale);
+            result.put("_knowledgeEvidence", Map.of());
+            return result;
+        }
+
+        String productName = selected == null ? getStringValue(state, "wealthInterpret.productName") : selected.name();
         RagKnowledgeResult knowledge = resolveKnowledge(state, productName);
         ProductKnowledgeEvidence publicKnowledge = ProductKnowledgeEvidence.from(productName, knowledge);
         publicKnowledge.record("spring");
@@ -382,9 +402,9 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
     }
 
     /** A catalog code written in the user text, such as 519066. Short fragments inside other words do not count. */
-    com.mobileagent.app.mock.ProductCatalog.Product productCodedIn(String text) {
+    ProductCatalog.Product productCodedIn(String text) {
         if (text == null || text.isBlank()) return null;
-        com.mobileagent.app.mock.ProductCatalog.Product best = null;
+        ProductCatalog.Product best = null;
         for (var product : catalogDocumentSource.allProducts()) {
             String code = product.code();
             if (code == null || code.length() < 5 || !containsCodeToken(text, code)) continue;
@@ -398,14 +418,38 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
                 .matcher(text).find();
     }
 
-    /** Explicit request identity wins over extraction and old checkpoint names. Never treat an alias as a code. */
-    private com.mobileagent.app.mock.ProductCatalog.Product requestedProductByCode(OverAllState state) {
-        String code = getStringValue(state, "turn.productCode");
-        if (code == null || code.isBlank()) code = com.mobileagent.app.i18n.TurnContext.productCode();
-        if (code == null || code.isBlank()) return null;
-        String exact = code.trim();
-        return catalogDocumentSource.findProduct(exact).filter(p -> p.code().equals(exact))
-                .orElseThrow(() -> new IllegalArgumentException("Unknown product code"));
+    private Map<String, Object> exactProductParameters(OverAllState state) {
+        String userInput = getLatestInput(state);
+        String code = structuredProductCode(state);
+        if (code == null) code = fundCodeIn(userInput);
+        if (code != null) {
+            var product = exactProduct(code);
+            return Map.of("wealthInterpret.productCode", code,
+                    "wealthInterpret.productName", product == null ? code : product.name());
+        }
+        var product = productCodedIn(userInput);
+        return product == null ? Map.of() : Map.of(
+                "wealthInterpret.productCode", product.code(), "wealthInterpret.productName", product.name());
+    }
+
+    private static String fundCodeIn(String input) {
+        if (input == null || input.isBlank()) return null;
+        String text = input.strip();
+        if (BARE_FUND_CODE.matcher(text).matches()) return text;
+        var labeled = LABELED_FUND_CODE.matcher(text);
+        return labeled.find() ? labeled.group(1) : null;
+    }
+
+    private String structuredProductCode(OverAllState state) {
+        String turnId = getStringValue(state, "turn.id");
+        var frozen = turnId == null ? TurnContext.current() : TurnContext.get(turnId);
+        String code = frozen == null ? getStringValue(state, "turn.productCode") : frozen.productCode();
+        return code == null || code.isBlank() ? null : code.strip();
+    }
+
+    private ProductCatalog.Product exactProduct(String code) {
+        return catalogDocumentSource.findProduct(code)
+                .filter(product -> product.code().equalsIgnoreCase(code)).orElse(null);
     }
 
     private static String catalogProductCard(com.mobileagent.app.mock.ProductCatalog.Product product, String locale) {

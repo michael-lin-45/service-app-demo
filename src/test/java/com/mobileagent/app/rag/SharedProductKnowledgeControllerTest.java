@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.mock.ProductCatalog;
 import com.mobileagent.app.rag.adapter.SharedProductCatalogReader;
+import com.mobileagent.app.rag.adapter.ProductCatalogRagKnowledgeService;
 import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,21 @@ class SharedProductKnowledgeControllerTest {
     void setUp() {
         controller = new SharedProductKnowledgeController(
                 mock(RagKnowledgeService.class), new MockBankingService(), new SharedProductCatalogReader(), TOKEN);
+    }
+
+    @Test
+    void interpretationPublishesCurrentPurchaseCapabilityForItsReviewedProduct() {
+        var knowledge = mock(RagKnowledgeService.class);
+        String name = ProductCatalog.find("519066").orElseThrow().name();
+        when(knowledge.retrieve(name, "请解读")).thenReturn(ProductCatalogRagKnowledgeService.catalogFallbackOnly(name));
+        controller = new SharedProductKnowledgeController(
+                knowledge, new MockBankingService(), new SharedProductCatalogReader(), TOKEN);
+
+        var response = controller.lookup(new SharedProductKnowledgeController.Lookup(name, "请解读"), authorizedLoopback());
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals("519066", response.getHeaders().getFirst("X-Bank-Product-Code"));
+        assertEquals("PURCHASABLE", response.getHeaders().getFirst("X-Bank-Purchase-Capability"));
     }
 
     @Test

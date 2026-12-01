@@ -68,7 +68,13 @@ final class SharedProductKnowledgeClient {
 
     record Knowledge(String productName, String retrievalOutcome, String businessOutcome, String knowledgeVersion,
                      String evidenceSource, List<Reference> references, String evidenceText,
-                     String retrievalErrorType) {
+                     String retrievalErrorType,
+                     @com.fasterxml.jackson.annotation.JsonIgnore BankProductCatalog.PurchaseStatus purchaseCapability) {
+        Knowledge(String productName, String retrievalOutcome, String businessOutcome, String knowledgeVersion,
+                  String evidenceSource, List<Reference> references, String evidenceText, String retrievalErrorType) {
+            this(productName, retrievalOutcome, businessOutcome, knowledgeVersion,
+                    evidenceSource, references, evidenceText, retrievalErrorType, null);
+        }
         private static final Set<String> RETRIEVAL_OUTCOMES = Set.of("HIT", "EMPTY", "ERROR");
         private static final Set<String> BUSINESS_OUTCOMES = Set.of("HIT", "FALLBACK_HIT", "EMPTY", "ERROR");
         private static final Set<String> ERROR_TYPES = Set.of(
@@ -133,7 +139,7 @@ final class SharedProductKnowledgeClient {
 
     private static LookupResult error(String productName, String errorType) {
         return new LookupResult(
-                new Knowledge(productName, "ERROR", "ERROR", null, "UNAVAILABLE", List.of(), "", errorType), null);
+                new Knowledge(productName, "ERROR", "ERROR", null, "UNAVAILABLE", List.of(), "", errorType, null), null);
     }
 
     Knowledge lookup(String productName, String question) {
@@ -211,11 +217,26 @@ final class SharedProductKnowledgeClient {
             if (knowledge != null && knowledge.valid() && lookupName.equals(knowledge.productName())
                     && knowledge.receipt(expectedProductCode) != null) {
                 var stages = transferStages ? SharedRagStageTimings.from(response.headers()) : null;
-                return new LookupResult(knowledge, stages);
+                var capability = purchaseCapability(response, knowledge, expectedProductCode);
+                return new LookupResult(new Knowledge(knowledge.productName(), knowledge.retrievalOutcome(),
+                        knowledge.businessOutcome(), knowledge.knowledgeVersion(), knowledge.evidenceSource(),
+                        knowledge.references(), knowledge.evidenceText(), knowledge.retrievalErrorType(), capability), stages);
             }
         } catch (IOException | RuntimeException invalidResponse) {
             // Invalid shared responses stay diagnosable failures; they never become no-hit evidence.
         }
         return error(lookupName, "INVALID_RESPONSE");
+    }
+
+    private static BankProductCatalog.PurchaseStatus purchaseCapability(HttpResponse<?> response, Knowledge knowledge,
+                                                                        String expectedCode) {
+        var codeHeaders = response.headers().allValues("X-Bank-Product-Code");
+        var capabilityHeaders = response.headers().allValues("X-Bank-Purchase-Capability");
+        if (expectedCode == null || !knowledge.hasEvidence() || knowledge.references().size() != 1
+                || !expectedCode.equals(knowledge.references().get(0).productCode())
+                || !List.of(expectedCode).equals(codeHeaders) || capabilityHeaders.size() != 1) {
+            return null;
+        }
+        return ProductInterpretationPresentation.purchaseCapability(capabilityHeaders.get(0));
     }
 }
