@@ -78,6 +78,60 @@ public class AnswerPresentedPublisher {
 
     public record PageView(String eventId, String userId, String sessionId, String page) { }
 
+    public CompletableFuture<Boolean> publishSuggestionImpression(SuggestionImpression impression) {
+        if (!session.isEnabled() || token.isBlank() || session.getBackendUrl() == null
+                || session.getBackendUrl().isBlank() || impression == null) return CompletableFuture.completedFuture(false);
+        var body = new LinkedHashMap<String, Object>(Map.of("eventId", "impression",
+                "eventType", "mbank_suggestion_impression", "systemKey", SYSTEM_KEY,
+                "producer", "mobile-ai-bank-agent", "channel", "app", "page", "chat"));
+        body.put("sessionId", impression.sessionId());
+        body.put("userId", impression.userId());
+        body.put("suggestionId", impression.suggestionId());
+        body.put("exposureId", impression.exposureId());
+        return send(body);
+    }
+
+    public record SuggestionImpression(String sessionId, String userId, String suggestionId, String exposureId) { }
+
+    public record SessionInterruption(String sessionId, String userId) { }
+
+    public CompletableFuture<Boolean> publishSessionInterruption(SessionInterruption interruption) {
+        if (!session.isEnabled() || token.isBlank() || session.getBackendUrl() == null
+                || session.getBackendUrl().isBlank() || interruption == null
+                || interruption.sessionId() == null || interruption.userId() == null) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return send(Map.of("eventId", "interruption", "eventType", "mbank_session_interrupted",
+                "systemKey", SYSTEM_KEY, "producer", "mobile-ai-bank-agent", "channel", "app",
+                "sessionId", interruption.sessionId(), "userId", interruption.userId()));
+    }
+
+    public CompletableFuture<Boolean> publishAcceptedQuestion(BankTurnIdentity turn, String userId,
+            String suggestionId, String exposureId) {
+        if (!session.isEnabled() || token.isBlank() || session.getBackendUrl() == null
+                || session.getBackendUrl().isBlank() || userId == null
+                || turn.sessionId() == null || turn.turnId() == null) {
+            return CompletableFuture.completedFuture(false);
+        }
+        var event = new LinkedHashMap<String, Object>(Map.of("eventId", "question", "eventType", "mbank_question_submit", "systemKey", SYSTEM_KEY,
+                "producer", "mobile-ai-bank-agent", "sessionId", turn.sessionId(), "turnId", turn.turnId(),
+                "userId", userId, "channel", "app"));
+        if (suggestionId != null && exposureId != null) {
+            event.put("suggestionId", suggestionId);
+            event.put("exposureId", exposureId);
+        }
+        return send(event);
+    }
+
+    public void publishTerminalOutcome(BankTurnIdentity turn, String userId, String result, String reason) {
+        var event = new LinkedHashMap<String, Object>(Map.of(
+                "eventId", "outcome", "eventType", "mbank_turn_outcome", "systemKey", SYSTEM_KEY,
+                "producer", "mobile-ai-bank-agent", "sessionId", turn.sessionId(), "turnId", turn.turnId(),
+                "userId", userId, "channel", "app", "result", result));
+        if (reason != null) event.put("outcomeReason", reason);
+        send(event);
+    }
+
     private CompletableFuture<Boolean> send(Map<String, Object> event) {
         try {
             var request = HttpRequest.newBuilder(URI.create(session.getBackendUrl().replaceAll("/+$", "")

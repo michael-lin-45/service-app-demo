@@ -395,6 +395,68 @@ public class WorkflowBankChatController {
 
     public record PageView(String eventId, String userId, String sessionId, String page) { }
 
+    @PostMapping(value = "/api/jiuwen/workflow-bank/suggestion-impressions", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public java.util.concurrent.CompletableFuture<ResponseEntity<Void>> suggestionImpression(
+            @RequestBody SuggestionImpression impression) {
+        if (!ownerRegistered || impression == null || businessEventsUrl == null || businessEventsUrl.isBlank()) {
+            return java.util.concurrent.CompletableFuture.completedFuture(ResponseEntity.status(503).build());
+        }
+        var body = new LinkedHashMap<String, Object>(Map.of("eventId", "impression",
+                "eventType", "mbank_suggestion_impression", "systemKey", WorkflowBankApplication.SYSTEM_KEY,
+                "producer", WorkflowBankApplication.PRODUCER, "channel", "app", "page", "chat"));
+        body.put("sessionId", impression.sessionId());
+        body.put("userId", impression.userId());
+        body.put("suggestionId", impression.suggestionId());
+        body.put("exposureId", impression.exposureId());
+        return sendBusinessEvent(body).thenApply(accepted -> accepted
+                ? ResponseEntity.noContent().build() : ResponseEntity.status(503).build());
+    }
+
+    public record SuggestionImpression(String sessionId, String userId, String suggestionId, String exposureId) { }
+
+    @PostMapping(value = "/api/jiuwen/workflow-bank/session-interruptions", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public java.util.concurrent.CompletableFuture<ResponseEntity<Void>> sessionInterruption(
+            @RequestBody SessionInterruption interruption) {
+        if (!ownerRegistered || businessEventsUrl == null || businessEventsUrl.isBlank()
+                || interruption == null || interruption.sessionId() == null || interruption.userId() == null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(ResponseEntity.status(503).build());
+        }
+        return sendBusinessEvent(Map.of("eventId", "interruption", "eventType", "mbank_session_interrupted",
+                "systemKey", WorkflowBankApplication.SYSTEM_KEY, "producer", WorkflowBankApplication.PRODUCER,
+                "sessionId", interruption.sessionId(), "userId", interruption.userId(), "channel", "app"))
+                .thenApply(accepted -> accepted ? ResponseEntity.noContent().build() : ResponseEntity.status(503).build());
+    }
+
+    public record SessionInterruption(String sessionId, String userId) { }
+
+    private java.util.concurrent.CompletableFuture<Boolean> publishAcceptedQuestion(String sessionId, String turnId,
+            String userId, String suggestionId, String exposureId) {
+        if (!ownerRegistered || businessEventsUrl == null || businessEventsUrl.isBlank()
+                || userId == null || sessionId == null || turnId == null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(false);
+        }
+        var event = new LinkedHashMap<String, Object>(Map.of("eventId", "question", "eventType", "mbank_question_submit",
+                "systemKey", WorkflowBankApplication.SYSTEM_KEY, "producer", WorkflowBankApplication.PRODUCER,
+                "sessionId", sessionId, "turnId", turnId, "userId", userId, "channel", "app"));
+        if (suggestionId != null && exposureId != null) {
+            event.put("suggestionId", suggestionId);
+            event.put("exposureId", exposureId);
+        }
+        return sendBusinessEvent(event);
+    }
+
+    private void publishDemoOutcome(java.util.concurrent.CompletableFuture<Boolean> accepted,
+            String sessionId, String turnId, String userId, String result, String reason) {
+        accepted.thenAccept(admitted -> {
+            if (!admitted) return;
+            var body = new LinkedHashMap<String, Object>(Map.of("eventId", "outcome", "eventType", "mbank_turn_outcome",
+                    "systemKey", WorkflowBankApplication.SYSTEM_KEY, "producer", WorkflowBankApplication.PRODUCER,
+                    "sessionId", sessionId, "turnId", turnId, "userId", userId, "result", result, "channel", "app"));
+            if (reason != null) body.put("outcomeReason", reason);
+            sendBusinessEvent(body);
+        });
+    }
+
     private java.util.concurrent.CompletableFuture<Boolean> sendBusinessEvent(Map<String, Object> body) {
         try {
             String json = businessEventJson.writeValueAsString(body);
@@ -559,6 +621,8 @@ public class WorkflowBankChatController {
         String message = payload != null && payload.get("message") instanceof String text ? text : "";
         String clientTurnId = payload != null && payload.get("turnId") instanceof String t && !t.isBlank() && t.length() <= 128 ? t.trim() : null;
         String clientUserId = payload != null && payload.get("userId") instanceof String u && !u.isBlank() && u.length() <= 128 ? u.trim() : null;
+        String suggestionId = payload != null && payload.get("suggestionId") instanceof String id ? id : null;
+        String exposureId = payload != null && payload.get("exposureId") instanceof String id ? id : null;
         List<String> productCodes = productCodesOf(payload);
         String sid = sessionId == null || sessionId.isBlank()
                 ? "wfsession-" + java.util.UUID.randomUUID() : sessionId;
@@ -598,6 +662,8 @@ public class WorkflowBankChatController {
         SseEmitter emitter = new SseEmitter(executionMode.equals("agent") ? 180_000L : 60_000L);
         Runnable worker = () -> {
             WorkflowInputBoundary input = null;
+            var admittedQuestion = new java.util.concurrent.atomic.AtomicReference<>(
+                    java.util.concurrent.CompletableFuture.completedFuture(false));
             var serverTurnOwner = serverTurnMetrics;
             var serverTurn = new java.util.concurrent.atomic.AtomicReference<WorkflowServerTurnMetricsOwner.Turn>();
             List<P05EvidenceJournal.ModelAttempt> providerAttempts = List.of();
@@ -622,6 +688,7 @@ public class WorkflowBankChatController {
                 if (graphTracer != null) graphTracer.bindInputExecution(root, input.request());
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
                         traceId, null, traceSampled);
+                admittedQuestion.set(publishAcceptedQuestion(sid, identity.turnId(), clientUserId, suggestionId, exposureId));
                 if (root != null) root.setAttribute("input.turn.id", input.request().inputTurnId());
                 var requestContext = new TrustedExecution.P05RequestContext(sid,
                         input.request().inputTurnId(), requestId, traceId);
@@ -669,6 +736,12 @@ public class WorkflowBankChatController {
                                     finishObserved(emitter, serverTurn.get());
                                     return;
                                 }
+                                String reason = "UNSUPPORTED".equals(result.intent()) ? "OUT_OF_SCOPE"
+                                        : GUIDANCE_REPLY.equals(result.summary()) || CHAT_FALLBACK_REPLY.equals(result.summary())
+                                                ? "UNABLE_TO_ANSWER" : null;
+                                String outcome = reason != null ? "fallback"
+                                        : "CHAT".equals(result.intent()) ? "chitchat" : "completed";
+                                publishDemoOutcome(admittedQuestion.get(), sid, wire.turnId(), clientUserId, outcome, reason);
                                 Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
                                 if (!result.cards().isEmpty()) {
                                     chunk.put("cards", productIssuer == null ? result.cards()
@@ -748,6 +821,10 @@ public class WorkflowBankChatController {
                             new P05RootDelivery.Transport() {
                                 @Override
                                 public void confirmed() throws Exception {
+                                    if (!"cancelled".equals(requestOutcome)) {
+                                        String reason = "OUT_OF_SCOPE".equals(code) ? "OUT_OF_SCOPE" : "UPSTREAM_ERROR";
+                                        publishDemoOutcome(admittedQuestion.get(), sid, wire.turnId(), clientUserId, "error", reason);
+                                    }
                                     emitFailureObserved(emitter, wire, failureEvent, eventSeq, serverTurn.get());
                                 }
 

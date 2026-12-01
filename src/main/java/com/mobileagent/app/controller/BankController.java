@@ -124,6 +124,8 @@ public class BankController {
         String userInput = field(req, "message");
         String userId = firstNonBlank(field(req, "userId"), field(req, "user_id"));
         String clientTurnId = firstNonBlank(field(req, "turnId"), field(req, "turn_id"));
+        String suggestionId = field(req, "suggestionId");
+        String exposureId = field(req, "exposureId");
         String turnLocale = com.mobileagent.app.i18n.LocaleResolver.resolve(
                 field(req, "locale"),
                 globalSessionStore.getPreferredLocale(sessionId),
@@ -175,7 +177,7 @@ public class BankController {
                     () -> turnLifecycleMetrics.instrument(
                     sessionId,
                     Flux.defer(() -> buildChatPipeline(sessionId, userInput, userId, turnId,
-                            attemptId, requestTraceId)),
+                            attemptId, requestTraceId, suggestionId, exposureId)),
                             transport))
                     .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
         }
@@ -208,13 +210,38 @@ public class BankController {
                 "BUS-001", 1, "handoff_reason", "keyword", "channel", "app");
     }
 
+    @PostMapping(value = "/suggestion-impressions", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public java.util.concurrent.CompletableFuture<org.springframework.http.ResponseEntity<Void>> suggestionImpression(
+            @RequestBody AnswerPresentedPublisher.SuggestionImpression impression) {
+        if (answerPresentedPublisher == null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(org.springframework.http.ResponseEntity.status(503).build());
+        }
+        return answerPresentedPublisher.publishSuggestionImpression(impression).thenApply(accepted -> accepted
+                ? org.springframework.http.ResponseEntity.noContent().build()
+                : org.springframework.http.ResponseEntity.status(503).build());
+    }
+
+    @PostMapping(value = "/session-interruptions", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public java.util.concurrent.CompletableFuture<org.springframework.http.ResponseEntity<Void>> sessionInterruption(
+            @RequestBody AnswerPresentedPublisher.SessionInterruption interruption) {
+        if (answerPresentedPublisher == null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(org.springframework.http.ResponseEntity.status(503).build());
+        }
+        return answerPresentedPublisher.publishSessionInterruption(interruption).thenApply(accepted -> accepted
+                ? org.springframework.http.ResponseEntity.noContent().build()
+                : org.springframework.http.ResponseEntity.status(503).build());
+    }
+
     // ==================== 管道构建 ====================
 
     private Flux<StreamChunk> buildChatPipeline(
             String sessionId, String userInput, String userId, String turnId,
-            String attemptId, String requestTraceId) {
+            String attemptId, String requestTraceId, String suggestionId, String exposureId) {
         String attemptTraceId = requestTraceId.isBlank() ? getCurrentTraceId() : requestTraceId;
         final var wireIdentity = sessionBridge.freezeAcceptedTurn(sessionId, turnId, attemptTraceId, getCurrentTraceId());
+        var admittedQuestion = answerPresentedPublisher == null
+                ? java.util.concurrent.CompletableFuture.completedFuture(false)
+                : answerPresentedPublisher.publishAcceptedQuestion(wireIdentity, userId, suggestionId, exposureId);
         final var productIssuer = com.mobileagent.app.observability.ProductInteractionIssuer.fromEnvironment(
                 "mbank-demo", "mobile-ai-bank-agent");
         long pipelineStartMs = System.currentTimeMillis();
@@ -230,6 +257,7 @@ public class BankController {
         // 创建Accumulator用于积累Chunk的回复
         AtomicReference<String> currentDomainRef = new AtomicReference<>();
         AtomicReference<String> terminalOutcomeRef = new AtomicReference<>();
+        AtomicReference<String> terminalReasonRef = new AtomicReference<>();
         AssistantAccumulator accumulator = new AssistantAccumulator(sessionId, globalSessionStore, currentDomainRef, advisorMode);
 
         if (!advisorMode) {
@@ -268,6 +296,7 @@ public class BankController {
                 .doOnNext(chunk -> {
                     if (chunk.isTerminal() && chunk.getOutcome() != null) {
                         terminalOutcomeRef.set(chunk.getOutcome());
+                        terminalReasonRef.set(chunk.getOutcomeReason());
                     }
                 })
                 .doFinally(signal -> {
@@ -293,6 +322,15 @@ public class BankController {
                         terminalOutcome = signal == reactor.core.publisher.SignalType.CANCEL
                                 ? "cancelled"
                                 : (businessSuccess ? "completed" : "error");
+                    }
+                    if (!pending && signal != reactor.core.publisher.SignalType.CANCEL) {
+                        String result = unsupported ? "fallback"
+                                : businessSuccess && "CHAT".equalsIgnoreCase(intent) && "completed".equals(terminalOutcome)
+                                        ? "chitchat" : terminalOutcome;
+                        String reason = unsupported ? "OUT_OF_SCOPE" : terminalReasonRef.get();
+                        admittedQuestion.thenAccept(admitted -> {
+                            if (admitted) answerPresentedPublisher.publishTerminalOutcome(wireIdentity, userId, result, reason);
+                        });
                     }
                     // INTERRUPTED / DISAMBIGUATION 的提问只存在于终结 chunk，累积器仅拿到正文；
                     // 上报会话时把提问补回（仅影响会话上报内容，不改变 SSE 输出）。
