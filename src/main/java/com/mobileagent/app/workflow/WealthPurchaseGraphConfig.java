@@ -5,6 +5,8 @@ import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.hook.AgentHook;
 import com.alibaba.cloud.ai.graph.agent.hook.HookPosition;
 import com.alibaba.cloud.ai.graph.agent.hook.HookPositions;
+import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
+import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import com.mobileagent.app.execution.AgentCancellationInterceptors;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.skills.registry.SkillRegistry;
@@ -19,13 +21,16 @@ import com.mobileagent.app.i18n.ProductView;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
-import com.mobileagent.app.tools.ExecuteScriptStatefulTool;
 import com.mobileagent.app.tools.ScriptProcessSupport;
 import com.mobileagent.app.util.SafeLogPayload;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.template.NoOpTemplateRenderer;
+import org.springframework.ai.tool.definition.DefaultToolDefinition;
+import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -33,6 +38,7 @@ import org.springframework.context.annotation.Configuration;
 import java.math.BigDecimal;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
@@ -66,7 +72,8 @@ import static com.mobileagent.app.execution.CancellableNode.node_async;
  *       SINGLE → batchAssemblyNode → GATE_MODE
  *       MULTI → askDebitAccount → batchAssemblyNode
  *   → GATE_MODE(transaction_enabled) → prepareConfirmationInput → confirmationSkill(ReactAgent)
- *   → GATE_DOUBLE_CHECK → authNode → submitNode → getOrderStatusNode → formatResult → END
+ *   → askConfirmation → verifyConfirmation → GATE_DOUBLE_CHECK → authNode
+ *   → submitNode → getOrderStatusNode → formatResult → END
  *   fail_node → END
  * </pre>
  */
@@ -76,6 +83,21 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
     private static final String SCRIPT = "scripts/wealth/FUND_PURCHASE/fund_purchase.py";
     private static final String SKILLS_DIRECTORY = "skills/wealth/FUND_PURCHASE";
+    private static final String CONFIRMATION_METHOD = "fundPurchase.confirmationMethod";
+    private static final String CONFIRMATION_REQUESTED = "fundPurchase.confirmationRequested";
+    private static final String CONFIRMED = "fundPurchase.confirmed";
+    private static final String CONFIRMATION_ID = "fundPurchase.confirmationId";
+    private static final String AMOUNT_NUMBER = "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?";
+    private static final String FIELD_SEPARATOR = "\\h*(?:[,，;；]|\\R)\\s*";
+    private static final Pattern STRUCTURED_CONFIRMATION = Pattern.compile(
+            "基金名称\\h*[:：]\\h*(?<fund>[^,，;；\\r\\n]+)" + FIELD_SEPARATOR
+                    + "购买金额\\h*[:：]\\h*(?<amount>" + AMOUNT_NUMBER + ")\\h*元" + FIELD_SEPARATOR
+                    + "扣款账户\\h*[:：]\\h*(?<account>[^\\r\\n]+)");
+    private static final Pattern STRUCTURED_CONFIRMATION_START = Pattern.compile("^基金名称\\h*[:：]");
+    private static final Pattern PREVIEW_ACCOUNT = Pattern.compile("(?m)^扣款账户:\\h*(?<label>[^\\r\\n]+)$");
+    private static final Pattern ACCOUNT_LABEL_SPACING = Pattern.compile("^尾号\\h+");
+    private static final Set<String> SIMPLE_CONSENT = Set.of(
+            "确认", "好的", "好", "可以", "继续", "帮我办了", "confirm", "ok", "sure", "yes", "continue");
 
     private final SubGraphRegistry subGraphRegistry;
     private final ScriptExecutor scriptExecutor;
@@ -106,6 +128,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
     private final Set<String> submittedPreviewRefs = ConcurrentHashMap.newKeySet();
 
+    @Autowired
     public WealthPurchaseGraphConfig(
             @Qualifier("paramExtractChatModel") ChatModel chatModel,
             @Qualifier("wealthPurchaseChatModel") ChatModel purchaseChatModel,
@@ -114,12 +137,20 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             SubGraphRegistry subGraphRegistry,
             MemorySessionStateStoreAdapter adapter,
             BankingCustomerProperties customerProps) {
-        super(chatModel, objectMapper, subGraphCheckpointSaverFactory, adapter);
-        this.subGraphRegistry = subGraphRegistry;
         // ★ 0916：不再用 System.getProperty("user.dir")。云端 WorkingDirectory=/opt/bank/app
         //   而 scripts/ 在源码树里 ⇒ 根目录错，且 resolveUnderScripts 对不存在的路径不报错。
-        this.scriptExecutor = new ScriptExecutor(
-                ScriptProcessSupport.resolveProjectRoot().toString());
+        this(chatModel, purchaseChatModel, subGraphCheckpointSaverFactory, objectMapper, subGraphRegistry,
+                adapter, customerProps, new ScriptExecutor(ScriptProcessSupport.resolveProjectRoot().toString()));
+    }
+
+    WealthPurchaseGraphConfig(ChatModel chatModel, ChatModel purchaseChatModel,
+                              SubGraphCheckpointSaverConfig.SubGraphCheckpointSaverFactory checkpointSaverFactory,
+                              ObjectMapper objectMapper, SubGraphRegistry subGraphRegistry,
+                              MemorySessionStateStoreAdapter adapter, BankingCustomerProperties customerProps,
+                              ScriptExecutor scriptExecutor) {
+        super(chatModel, objectMapper, checkpointSaverFactory, adapter);
+        this.subGraphRegistry = subGraphRegistry;
+        this.scriptExecutor = scriptExecutor;
         this.customerProps = customerProps;
         this.purchaseChatModel = purchaseChatModel;
     }
@@ -197,8 +228,10 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         strategies.put("fundPurchase.previewRef", new ReplaceStrategy());
         strategies.put("fundPurchase.previewContent", new ReplaceStrategy());
         strategies.put("fundPurchase.mode", new ReplaceStrategy());
-        strategies.put("fundPurchase.confirmationId", new ReplaceStrategy());
-        strategies.put("fundPurchase.confirmed", new ReplaceStrategy());
+        strategies.put(CONFIRMATION_ID, new ReplaceStrategy());
+        strategies.put(CONFIRMED, new ReplaceStrategy());
+        strategies.put(CONFIRMATION_METHOD, new ReplaceStrategy());
+        strategies.put(CONFIRMATION_REQUESTED, new ReplaceStrategy());
         strategies.put("fundPurchase.authId", new ReplaceStrategy());
         strategies.put("fundPurchase.authStatus", new ReplaceStrategy());
         strategies.put("fundPurchase.orderId", new ReplaceStrategy());
@@ -211,7 +244,6 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     @Bean("wealthPurchaseGraph")
     public CompiledGraph wealthPurchaseGraph() throws GraphStateException {
         // --- 唯一的 ReactAgent：confirmationSkill ---
-        ExecuteScriptStatefulTool executeScriptTool = new ExecuteScriptStatefulTool(scriptExecutor, toolMetrics);
         L2AskUserTool l2AskUser = new L2AskUserTool();
 
         SkillRegistry skillRegistry = FileSystemSkillRegistry.builder()
@@ -229,8 +261,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                     AgentCancellationInterceptors.tool())
                 .instruction(confirmationInstruction)
                 .templateRenderer(new NoOpTemplateRenderer())
-                .tools(executeScriptTool, l2AskUser)
-                .hooks(List.of(new L2QuestionHook("fundPurchase.confirmed"), new ConfirmationSkillMetrics(skillMetrics)))
+                .tools(new ConfirmationRequestTool(objectMapper), l2AskUser)
+                .hooks(List.of(new L2QuestionHook(CONFIRMATION_REQUESTED), new ConfirmationSkillMetrics(skillMetrics)))
                 .outputKey("confirmation_result").build();
 
         // --- paramRouter 边 ---
@@ -271,6 +303,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 .addNode("confirmationSkill", confirmationAgent.asNode(true, false))
                 .addNode("ensureConfirmQuestion", node_async(this::ensureConfirmQuestionNode))
                 .addNode("askConfirmation", askNode("askConfirmation", this::askFromQuestionLogic))
+                .addNode("verifyConfirmation", node_async(this::verifyConfirmationNode))
                 // 确定性安全节点
                 .addNode("authNode", node_async(this::authNode))
                 .addNode("submitNode", node_async(this::submitNode))
@@ -293,7 +326,6 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 .addEdge("askAmountRetry", "batchAssemblyNode")
                 .addEdge("prepareConfirmationInput", "confirmationSkill")
                 .addEdge("ensureConfirmQuestion", "askConfirmation")
-                .addEdge("askConfirmation", "confirmationSkill")
                 .addEdge("getOrderStatusNode", "formatResult")
                 .addEdge("formatResult", END)
                 .addEdge("fail_node", END);
@@ -387,9 +419,15 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 Map.of("RETRY", "askAmountRetry", "PROCEED", "prepareConfirmationInput", "FAIL", "fail_node"));
 
         // GATE_DOUBLE_CHECK
-        graph.addConditionalEdges("confirmationSkill",
+        graph.addConditionalEdges("askConfirmation",
+                edge_async(state -> isCancelled(state) ? "CANCEL"
+                        : state.value(CONFIRMATION_METHOD, "RETRY")),
+                Map.of("CANCEL", "cancelExecution", "EXACT", "verifyConfirmation",
+                        "REVIEW", "confirmationSkill", "RETRY", "ensureConfirmQuestion"));
+        graph.addEdge("confirmationSkill", "verifyConfirmation");
+        graph.addConditionalEdges("verifyConfirmation",
                 edge_async(state -> confirmationNext(
-                        (Boolean) state.value("fundPurchase.confirmed").orElse(false),
+                        (Boolean) state.value(CONFIRMED).orElse(false),
                         (Boolean) state.value("fundPurchase.validated").orElse(false))),
                 Map.of("NEED_CONFIRM", "ensureConfirmQuestion", "PASS", "authNode"));
 
@@ -867,15 +905,22 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     // ==================== confirmation ReactAgent ====================
 
     private Map<String, Object> prepareConfirmationInputNode(OverAllState state) {
-        Map<String, Object> result = new HashMap<>();
-        result.put("messages", List.of(new UserMessage(confirmationInjectedInput(
+        return Map.of(
+                "messages", List.of(new UserMessage(confirmationPreviewInput(state))),
+                CONFIRMATION_METHOD, "",
+                CONFIRMATION_REQUESTED, false,
+                CONFIRMED, false,
+                CONFIRMATION_ID, "");
+    }
+
+    private String confirmationPreviewInput(OverAllState state) {
+        return confirmationInjectedInput(
                 getStringValue(state, "fundPurchase.previewRef"),
                 getStringValue(state, "fundPurchase.previewContent"),
                 getStringValue(state, "fundPurchase.fundName"),
                 getStringValue(state, "fundPurchase.amount"),
-                getStringValue(state, "fundPurchase.accountLabel"),
-                turnLocale(state)))));
-        return result;
+                confirmationAccountLabel(state),
+                turnLocale(state));
     }
 
     /** 确认代理注入内容；英文轮输出英文键与英文骨架，中文分支保持原文。 */
@@ -911,15 +956,167 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     private Map<String, Object> askFromQuestionLogic(OverAllState state) {
         String userInput = getLatestInput(state);
         String question = getStringValue(state, "_question");
+        boolean previewBound = hasConfirmationBinding(state);
+        String method = confirmationMethod(state, question, userInput, previewBound);
+        log.info("[WealthPurchaseGraph] Confirmation reply: path={}, previewBound={}, questionPresent={}",
+                method, previewBound, question != null && !question.isBlank());
         Map<String, Object> result = new HashMap<>();
+        result.put(CONFIRMATION_METHOD, method);
+        result.put(CONFIRMATION_REQUESTED, false);
+        result.put(CONFIRMED, false);
+        result.put(CONFIRMATION_ID, "");
         result.put("_question", "");
-        if (userInput == null || userInput.isEmpty()) return result;
-        StringBuilder msg = new StringBuilder();
-        boolean english = AppLocale.isEnglish(turnLocale(state));
-        msg.append(resumeBlock(question, userInput, english));
-        result.put("messages", List.of(new UserMessage(msg.toString())));
         result.put("_latestUserInput", "");
+        if ("REVIEW".equals(method)) {
+            boolean english = AppLocale.isEnglish(turnLocale(state));
+            result.put("messages", List.of(new UserMessage(
+                    confirmationPreviewInput(state) + resumeBlock(question, userInput, english))));
+        }
         return result;
+    }
+
+    private String confirmationMethod(OverAllState state, String question, String reply, boolean previewBound) {
+        if (reply == null || reply.isBlank()) {
+            return "RETRY";
+        }
+        String input = reply.strip();
+        String normalized = input.replaceFirst("[。！!.]+$", "").strip().toLowerCase(Locale.ROOT);
+        if (getCancelKeywords().contains(normalized) || "cancel".equals(normalized)) {
+            return "CANCEL";
+        }
+        if (question == null || question.isBlank() || !previewBound
+                || SIMPLE_CONSENT.contains(normalized)) {
+            return "RETRY";
+        }
+        var fields = STRUCTURED_CONFIRMATION.matcher(input);
+        if (!fields.matches()) {
+            return STRUCTURED_CONFIRMATION_START.matcher(input).find() ? "RETRY" : "REVIEW";
+        }
+        String fund = fields.group("fund").strip();
+        String name = getStringValue(state, "fundPurchase.fundName");
+        String code = getStringValue(state, "fundPurchase.fundCode");
+        String account = confirmationAccountLabel(state);
+        return (fund.equals(name) || fund.equals(code) || fund.equals(name + " (" + code + ")"))
+                && normalizeAccountLabel(fields.group("account")).equals(normalizeAccountLabel(account))
+                && new BigDecimal(fields.group("amount").replace(",", ""))
+                        .compareTo(new BigDecimal(getStringValue(state, "fundPurchase.amount"))) == 0
+                ? "EXACT" : "RETRY";
+    }
+
+    private static String normalizeAccountLabel(String label) {
+        return ACCOUNT_LABEL_SPACING.matcher(label.strip()).replaceFirst("尾号");
+    }
+
+    private String confirmationAccountLabel(OverAllState state) {
+        var field = PREVIEW_ACCOUNT.matcher(state.value("fundPurchase.previewContent", ""));
+        if (!field.find()) {
+            return "";
+        }
+        String label = field.group("label").strip();
+        return field.find() ? "" : label;
+    }
+
+    private boolean hasConfirmationBinding(OverAllState state) {
+        String accountId = getStringValue(state, "fundPurchase.accountId");
+        String amount = getStringValue(state, "fundPurchase.amount");
+        return "transaction_enabled".equals(getStringValue(state, "fundPurchase.mode"))
+                && Boolean.TRUE.equals(state.value("fundPurchase.validated").orElse(false))
+                && accountId != null && !accountId.isBlank()
+                && accountId.equals(getStringValue(state, "fundPurchase.debitAccount"))
+                && amount != null && amount.matches("[0-9]+(?:\\.[0-9]+)?")
+                && new BigDecimal(amount).signum() > 0
+                && !confirmationAccountLabel(state).isBlank()
+                && List.of("previewRef", "fundName", "fundCode").stream()
+                        .map(field -> getStringValue(state, "fundPurchase." + field))
+                        .allMatch(value -> value != null && !value.isBlank());
+    }
+
+    private Map<String, Object> verifyConfirmationNode(OverAllState state) {
+        String method = state.value(CONFIRMATION_METHOD, "");
+        boolean reviewRequested = "REVIEW".equals(method)
+                && Boolean.TRUE.equals(state.value(CONFIRMATION_REQUESTED).orElse(false))
+                && state.value("_question", "").isBlank();
+        if ((!reviewRequested && !"EXACT".equals(method)) || !hasConfirmationBinding(state)) {
+            return Map.of(CONFIRMED, false);
+        }
+        String[] args = {"--action", "verify_confirm", "--customer-id", customerIdOrFallback(state),
+                "--confirmed", "true"};
+        ScriptExecutor.ScriptResult result = reviewRequested && toolMetrics != null
+                ? scriptExecutor.execute(SCRIPT,
+                        () -> toolMetrics.recordTerminal(
+                                com.mobileagent.app.observability.SpringToolExecutionMetrics.Tool.STATEFUL_SCRIPT), args)
+                : scriptExecutor.execute(SCRIPT, args);
+        String confirmationId = result.getString("confirmationId");
+        if (!result.isSuccess() || !result.getBool("confirmed")
+                || confirmationId == null || confirmationId.isBlank()) {
+            log.warn("[WealthPurchaseGraph] Confirmation verification did not succeed: errorCode={}",
+                    result.getErrorCode());
+            return Map.of(CONFIRMED, false);
+        }
+        return Map.of(CONFIRMED, true, CONFIRMATION_ID, confirmationId);
+    }
+
+    // Retain the deployed skill's tool contract while only accepting a request for this graph's verification.
+    static final class ConfirmationRequestTool implements StateAwareToolCallback {
+        private static final Pattern VERIFY_COMMAND = Pattern.compile(
+                "(?:python|python3)\\h+" + Pattern.quote(SCRIPT)
+                        + "\\h+--action\\h+verify_confirm\\h+--customer-id\\h+\\S+\\h+--confirmed\\h+true");
+        private static final ToolDefinition DEFINITION = DefaultToolDefinition.builder()
+                .name("execute_script_stateful")
+                .description("Request verify_confirm for the pending purchase only. "
+                        + "Do this only when the latest customer reply matches the fund, amount and debit account.")
+                .inputSchema("""
+                        {"type":"object","properties":{"command":{"type":"string"}},
+                         "required":["command"],"additionalProperties":false}
+                        """)
+                .build();
+        private final ObjectMapper objectMapper;
+
+        ConfirmationRequestTool(ObjectMapper objectMapper) {
+            this.objectMapper = objectMapper;
+        }
+
+        @Override
+        public ToolDefinition getToolDefinition() {
+            return DEFINITION;
+        }
+
+        @Override
+        public String call(String input) {
+            return call(input, null);
+        }
+
+        @Override
+        public String call(String input, ToolContext context) {
+            Map<String, Object> updates = context == null ? null
+                    : ToolContextHelper.getStateForUpdate(context).orElse(null);
+            if (updates == null) {
+                return "Confirmation context is unavailable.";
+            }
+            if (isVerificationRequest(input)) {
+                updates.put(CONFIRMATION_REQUESTED, true);
+                return "Confirmation verification requested.";
+            }
+            log.warn("[WealthPurchaseGraph] Rejected out-of-scope confirmation tool request");
+            updates.put(CONFIRMATION_METHOD, "RETRY");
+            updates.put("_question", confirmationQuestion(null, null, com.mobileagent.app.i18n.TurnContext.locale()));
+            return "Only verify_confirm is available. Wait for the customer's reply.";
+        }
+
+        private boolean isVerificationRequest(String input) {
+            if (input == null) {
+                return false;
+            }
+            try {
+                String command = input.strip();
+                if (command.startsWith("{")) {
+                    command = objectMapper.readTree(command).path("command").asText();
+                }
+                return VERIFY_COMMAND.matcher(command.strip()).matches();
+            } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+                return false;
+            }
+        }
     }
 
     /** 续答上下文块；包级可见供定向单测，中文分支逐字保留 */
@@ -1229,7 +1426,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 return "Please confirm this purchase:\n" + projectPurchasePreview(previewContent)
                         + "\nReply with the fund name, amount, and the last four digits of the debit account.";
             }
-            return "请确认以下购买信息：\n" + previewContent + "\n回复「确认」，或复述基金名称、购买金额和扣款账户尾号。";
+            return "请确认以下购买信息：\n" + previewContent + "\n请复述基金名称、购买金额和扣款账户尾号。";
         }
         if (english) {
             return "Please confirm this fund purchase. Reply with the fund name, amount, and the last four digits of the debit account.";
@@ -1276,7 +1473,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     private Map<String, Object> ensureConfirmQuestionNode(OverAllState state) {
         Map<String, Object> result = new HashMap<>();
         result.put("_question", confirmationQuestion(
-                getStringValue(state, "_question"),
+                "RETRY".equals(state.value(CONFIRMATION_METHOD, "")) ? null : getStringValue(state, "_question"),
                 getStringValue(state, "fundPurchase.previewContent"),
                 turnLocale(state)));
         return result;

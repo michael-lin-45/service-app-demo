@@ -1,0 +1,294 @@
+package com.mobileagent.app.workflow;
+
+import com.alibaba.cloud.ai.graph.CompiledGraph;
+import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mobileagent.app.config.BankingCustomerProperties;
+import com.mobileagent.app.data.ChunkType;
+import com.mobileagent.app.data.StreamChunk;
+import com.mobileagent.app.data.SubGraphProperties;
+import com.mobileagent.app.execution.GraphExecutionEngine;
+import com.mobileagent.app.execution.MissingCheckpointException;
+import com.mobileagent.app.i18n.TurnContext;
+import com.mobileagent.app.observability.AgentSpanContext;
+import com.mobileagent.app.observability.MetricsRegistry;
+import com.mobileagent.app.observability.ObservabilityMetrics;
+import com.mobileagent.app.router.registry.SubGraphRegistry;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+import reactor.core.publisher.Flux;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.*;
+
+class WealthPurchaseConfirmationResumeTest {
+    private static final String INTENT = "WEALTH_PURCHASE";
+    private static final String SESSION = "confirmation-resume-session";
+    private static final String THREAD = SESSION + "-purchase";
+    private static final String CUSTOMER = "fixture-customer";
+    private static final String FUND = "汇添富稳健债券";
+    private static final String ACCOUNT = "尾号****1234 储蓄卡";
+    private static final String PREVIEW = "PV-component";
+    private static final String R22_REPLY = "基金名称：" + FUND + "，购买金额：10000元，扣款账户：" + ACCOUNT;
+
+    private final List<List<String>> scriptCalls = new ArrayList<>();
+    private final List<Prompt> confirmationPrompts = new ArrayList<>();
+    private final ObjectMapper mapper = new ObjectMapper();
+    private GraphExecutionEngine engine;
+    private CompiledGraph graph;
+    private String fallbackCommand;
+    private String faultAt;
+    private int turnNumber;
+    private TurnContext.Frozen turn;
+
+    @BeforeEach
+    void configure() throws Exception {
+        var extract = mock(ChatModel.class);
+        when(extract.call(any(Prompt.class))).thenReturn(text(
+                "{\"fundName\":\"" + FUND + "\",\"amount\":10000}"));
+        var confirmation = mock(ChatModel.class);
+        when(confirmation.stream(any(Prompt.class)))
+                .thenAnswer(invocation -> Flux.just(confirmationResponse(invocation.getArgument(0))));
+        var scripts = mock(ScriptExecutor.class);
+        when(scripts.execute(anyString(), any(String[].class))).thenAnswer(invocation -> {
+            String[] args = (String[]) invocation.getRawArguments()[1];
+            scriptCalls.add(List.of(args));
+            assertThat(args[2]).isEqualTo("--customer-id");
+            assertThat(args[3]).isEqualTo(CUSTOMER);
+            return scriptResponse(args[1]);
+        });
+        var registry = new SubGraphRegistry(new SubGraphProperties());
+        registry.register(INTENT, "purchase", "{}", true, "OPERATION", null);
+        var customer = mock(BankingCustomerProperties.class);
+        when(customer.getCustomerId()).thenReturn(CUSTOMER);
+        graph = new WealthPurchaseGraphConfig(extract, confirmation, MemorySaver::new,
+                mapper, registry, null, customer, scripts).wealthPurchaseGraph();
+        engine = new GraphExecutionEngine(registry, mock(ObservabilityMetrics.class), mock(MetricsRegistry.class));
+    }
+
+    @AfterEach
+    void closeTurn() {
+        if (turn != null) {
+            TurnContext.close(SESSION, turn.turnId());
+        }
+        TurnContext.bindCurrent(null);
+        AgentSpanContext.clear();
+    }
+
+    @Test
+    void exactR22ReplyResumesTheOriginalPreviewWithoutAnotherModelCall() {
+        openPreview();
+
+        var result = resume(R22_REPLY);
+
+        assertThat(confirmationPrompts).hasSize(1);
+        assertThat(actions()).containsExactly("verify_confirm", "perform_auth",
+                "get_sale_facts", "submit", "get_order_status");
+        assertThat(scriptCalls.get(3)).containsSubsequence("--confirmation-id", PREVIEW, "--auth-id",
+                "AUTH-component", "--account-id", "account-1234", "--idempotency-key", PREVIEW);
+        assertThat(result.getType()).isEqualTo(ChunkType.COMPLETE);
+        assertThat(result.getBusinessResultCode()).isEqualTo("ACCEPTED");
+        assertThat(result.getContent()).contains("ORD-component");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"购买金额：1000元", "扣款账户：尾号****5678 储蓄卡", "基金名称：其他产品",
+            "基金名称：汇添富稳健债券，购买金额：10000元", "确认", "好的",
+            "基金名称：汇添富稳健债券，购买金额：10000元，扣款账户：尾号****1234 储蓄卡，再帮我查账单"})
+    void weakOrMismatchedStructuredReplyKeepsTheGraphAtConfirmation(String mismatch) {
+        openPreview();
+        String reply = switch (mismatch) {
+            case "购买金额：1000元" -> R22_REPLY.replace("购买金额：10000元", mismatch);
+            case "扣款账户：尾号****5678 储蓄卡" -> R22_REPLY.replace("扣款账户：" + ACCOUNT, mismatch);
+            case "基金名称：其他产品" -> R22_REPLY.replace("基金名称：" + FUND, mismatch);
+            default -> mismatch;
+        };
+
+        assertThat(resume(reply).getType()).isEqualTo(ChunkType.INTERRUPTED);
+        assertThat(actions()).isEmpty();
+        assertThat(confirmationPrompts).hasSize(1);
+        assertThat(checkpointValue("fundPurchase.previewRef")).isEqualTo(PREVIEW);
+    }
+
+    @Test
+    void explicitRefusalTerminatesWithoutVerifyingOrSubmitting() {
+        openPreview();
+
+        var result = resume("不买了");
+
+        assertThat(result.getContent()).contains("取消");
+        assertThat(actions()).isEmpty();
+        assertThat(confirmationPrompts).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"execute", "submit", "resolve_fund", "create_preview"})
+    void confirmationAgentCannotRunOtherPurchaseActions(String action) {
+        fallbackCommand = command(action);
+        openPreview();
+
+        assertThat(resume("用储蓄卡1234买一万元汇添富稳健债券").getType()).isEqualTo(ChunkType.INTERRUPTED);
+        assertThat(actions()).isEmpty();
+        assertThat(confirmationPrompts).hasSize(2);
+        assertThat(checkpointValue("fundPurchase.previewRef")).isEqualTo(PREVIEW);
+    }
+
+    @Test
+    void naturalLanguageConfirmationStillUsesTheOriginalBoundCustomer() {
+        fallbackCommand = command("verify_confirm");
+        openPreview();
+
+        var result = resume("用储蓄卡1234买一万元汇添富稳健债券");
+
+        assertThat(confirmationPrompts).hasSize(2);
+        String context = confirmationPrompts.get(1).getContents();
+        assertThat(context).contains(PREVIEW, FUND, ACCOUNT, "一万元");
+        assertThat(actions()).containsExactly("verify_confirm", "perform_auth",
+                "get_sale_facts", "submit", "get_order_status");
+        assertThat(result.getBusinessResultCode()).isEqualTo("ACCEPTED");
+    }
+
+    @Test
+    void verificationTimeoutReasksWithoutStartingAuthorization() {
+        openPreview();
+        faultAt = "verify_confirm";
+
+        assertThat(resume(R22_REPLY).getType()).isEqualTo(ChunkType.INTERRUPTED);
+        assertThat(actions()).containsExactly("verify_confirm");
+        assertThat(checkpointValue("fundPurchase.previewRef")).isEqualTo(PREVIEW);
+    }
+
+    @Test
+    void unknownSubmitOutcomeDoesNotCreateAReceiptOrTriggerAnotherSubmit() {
+        openPreview();
+        faultAt = "submit";
+
+        var result = resume(R22_REPLY);
+
+        assertThat(actions()).containsExactly("verify_confirm", "perform_auth", "get_sale_facts", "submit");
+        assertThat(result.getBusinessResultCode()).isNull();
+        assertThat(result.getContent()).contains("确认订单状态").doesNotContain("ORD-component");
+        assertThatThrownBy(() -> resume(R22_REPLY)).isInstanceOf(MissingCheckpointException.class);
+        assertThat(actions()).containsExactly("verify_confirm", "perform_auth", "get_sale_facts", "submit");
+    }
+
+    private void openPreview() {
+        nextTurn();
+        var output = last(engine.executeGraph(graph, INTENT,
+                new HashMap<>(Map.of("messages", "购买汇添富稳健债券1万元")), THREAD));
+        assertThat(output.getType()).isEqualTo(ChunkType.INTERRUPTED);
+        assertThat(output.getQuestion()).contains(FUND, ACCOUNT);
+        assertThat(checkpointValue("fundPurchase.previewRef")).isEqualTo(PREVIEW);
+        assertThat(checkpointValue("fundPurchase.validated")).isEqualTo(true);
+        assertThat(checkpointValue("fundPurchase.mode")).isEqualTo("transaction_enabled");
+        assertThat(checkpointValue("fundPurchase.amount").toString()).isEqualTo("10000.0");
+        assertThat(checkpointValue("fundPurchase.accountId")).isEqualTo("account-1234");
+        assertThat(checkpointValue("fundPurchase.debitAccount")).isEqualTo("account-1234");
+        assertThat(checkpointValue("fundPurchase.previewContent").toString()).contains(ACCOUNT);
+        assertThat(checkpointValue("fundPurchase.fundName")).isEqualTo(FUND);
+        assertThat(checkpointValue("fundPurchase.fundCode")).isEqualTo("HTF-WJ");
+        assertThat(actions()).containsExactly("get_prerequisites", "resolve_fund", "eligibility_batch",
+                "list_accounts", "assembly_build");
+        scriptCalls.clear();
+    }
+
+    private StreamChunk resume(String reply) {
+        nextTurn();
+        return last(engine.resumeGraph(graph, INTENT, reply, THREAD));
+    }
+
+    private void nextTurn() {
+        closeTurn();
+        turn = new TurnContext.Frozen(SESSION + ++turnNumber, "zh-CN", null);
+        TurnContext.open(SESSION, turn);
+        TurnContext.bindCurrent(turn);
+    }
+
+    private Object checkpointValue(String key) {
+        return graph.getState(RunnableConfig.builder().threadId(THREAD).build())
+                .state().value(key).orElseThrow();
+    }
+
+    private static StreamChunk last(reactor.core.publisher.Flux<StreamChunk> stream) {
+        return stream.blockLast(Duration.ofSeconds(10));
+    }
+
+    private List<String> actions() {
+        return scriptCalls.stream().map(args -> args.get(1)).toList();
+    }
+
+    private static String command(String action) {
+        return "python scripts/wealth/FUND_PURCHASE/fund_purchase.py --action " + action
+                + " --customer-id model-supplied-id --confirmed true";
+    }
+
+    private static ChatResponse text(String value) {
+        return new ChatResponse(List.of(new Generation(new AssistantMessage(value))));
+    }
+
+    private ChatResponse confirmationResponse(Prompt prompt) throws Exception {
+        confirmationPrompts.add(prompt);
+        if (confirmationPrompts.size() == 1) {
+            return text("展示购买预览");
+        }
+        assertThat(confirmationPrompts).hasSize(2);
+        String args = mapper.writeValueAsString(Map.of("command", fallbackCommand));
+        var call = new AssistantMessage.ToolCall("component-tool", "function", "execute_script_stateful", args);
+        return new ChatResponse(List.of(new Generation(AssistantMessage.builder()
+                .content("").toolCalls(List.of(call)).build())));
+    }
+
+    private ScriptExecutor.ScriptResult scriptResponse(String action) {
+        if (action.equals(faultAt)) {
+            return ScriptExecutor.ScriptResult.error("TIMEOUT", "injected upstream timeout");
+        }
+        return switch (action) {
+            case "get_prerequisites" -> ScriptExecutor.ScriptResult.success(Map.of(
+                    "riskAssessmentStatus", "valid", "customerRiskLevel", "R3", "customerCategory", "NORMAL",
+                    "kycPassed", true, "amlPassed", true, "agreementsSigned", true), Map.of());
+            case "resolve_fund" -> ScriptExecutor.ScriptResult.success(
+                    Map.of("matches", 1, "fundType", "PUBLIC"), Map.of(
+                            "fundPurchase.resolveMatches", 1, "fundPurchase.fundType", "PUBLIC",
+                            "fundPurchase.fundCode", "HTF-WJ", "fundPurchase.fundName", FUND));
+            case "eligibility_batch" -> ScriptExecutor.ScriptResult.success(
+                    Map.of("isOnSale", true, "suitabilityResult", "matched"),
+                    Map.of("fundPurchase.suitabilityResult", "matched"));
+            case "list_accounts" -> ScriptExecutor.ScriptResult.success(Map.of("count", 1), Map.of(
+                    "fundPurchase.availableAccounts", "[{\"accountId\":\"account-1234\",\"label\":\""
+                            + ACCOUNT + "\",\"last4\":\"1234\"}]"));
+            case "assembly_build" -> ScriptExecutor.ScriptResult.success(
+                    Map.of("passed", true, "mode", "transaction_enabled"), Map.of(
+                            "fundPurchase.amount", 10000.0, "fundPurchase.validated", true,
+                            "fundPurchase.previewRef", PREVIEW,
+                            "fundPurchase.previewContent", "基金名称: " + FUND + "\n购买金额: 10000.0 元\n扣款账户: " + ACCOUNT,
+                            "fundPurchase.mode", "transaction_enabled", "fundPurchase.debitAccount", "account-1234",
+                            "fundPurchase.debitAccountLabel", ACCOUNT));
+            case "verify_confirm" -> ScriptExecutor.ScriptResult.success(
+                    Map.of("confirmed", true, "confirmationId", "CFM-component"), Map.of());
+            case "perform_auth" -> ScriptExecutor.ScriptResult.success(
+                    Map.of("authId", "AUTH-component", "authStatus", "SUCCESS"), Map.of());
+            case "get_sale_facts" -> ScriptExecutor.ScriptResult.success(Map.of("isOnSale", true), Map.of());
+            case "submit" -> ScriptExecutor.ScriptResult.success(
+                    Map.of("orderId", "ORD-component", "orderStatus", "ACCEPTED", "accountId", "account-1234"),
+                    Map.of("fundPurchase.orderStatus", "ACCEPTED"));
+            case "get_order_status" -> ScriptExecutor.ScriptResult.success(Map.of("status", "ACCEPTED"), Map.of());
+            default -> throw new AssertionError("Unexpected script action " + action);
+        };
+    }
+}
