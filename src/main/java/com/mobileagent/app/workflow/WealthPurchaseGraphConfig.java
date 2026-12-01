@@ -1358,13 +1358,14 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             String feeRate,
             String locale) {
         boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
+        boolean accepted = "ACCEPTED".equals(orderStatus);
         String shownName = ProductView.customerName(fundName, locale);
         String shownAccount = customerAccount(accountLabel, locale);
         String shownAmount = customerAmount(amount, locale);
         String shownFee = customerAmount(fee, locale);
         StringBuilder sb = new StringBuilder();
         if (english) {
-            if ("ACCEPTED".equals(orderStatus)) sb.append("Your fund purchase request has been accepted in simulation.\n\n");
+            if (accepted) sb.append("Your fund purchase request has been accepted.\n\n");
             else if ("PROCESSING".equals(orderStatus)) sb.append("Your fund purchase is being processed.\n\n");
             else if ("FAILED".equals(orderStatus)) sb.append("Your fund purchase was not completed.\n\n");
             else sb.append("The purchase flow has finished.\n\n");
@@ -1374,12 +1375,14 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             if (feeRate != null) sb.append("Subscription fee rate: ").append(formatPercent(feeRate)).append('\n');
             if (shownFee != null) sb.append("Subscription fee: ").append(shownFee).append('\n');
             sb.append("Order ID: ").append(orderId != null ? orderId : "—").append('\n');
-            sb.append("Status: ").append(orderStatus != null ? orderStatus : "—").append("\n\n");
-            if ("ACCEPTED".equals(orderStatus)) sb.append("This simulation receipt is for demonstration only.");
-            else if ("FAILED".equals(orderStatus)) sb.append("Contact customer service if you need help.");
-            else sb.append("Do not submit again. Check the latest status in the mobile banking app.");
+            sb.append("Status: ").append(orderStatus != null ? orderStatus : "—");
+            if (!accepted) {
+                sb.append("\n\n").append("FAILED".equals(orderStatus)
+                        ? "Contact customer service if you need help."
+                        : "Do not submit again. Check the latest status in the mobile banking app.");
+            }
         } else {
-            if ("ACCEPTED".equals(orderStatus)) sb.append("您的基金购买申请已受理（模拟）。\n\n");
+            if (accepted) sb.append("您的基金购买申请已受理。\n\n");
             else if ("PROCESSING".equals(orderStatus)) sb.append("您的基金购买正在处理中。\n\n");
             else if ("FAILED".equals(orderStatus)) sb.append("您的基金购买未成功。\n\n");
             else sb.append("购买流程已完成。\n\n");
@@ -1389,10 +1392,12 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             if (feeRate != null) sb.append("申购费率：").append(formatPercent(feeRate)).append("\n");
             if (fee != null) sb.append("申购费：").append(fee).append(" 元\n");
             sb.append("订单编号：").append(orderId != null ? orderId : "—").append("\n");
-            sb.append("订单状态：").append(orderStatus != null ? orderStatus : "—").append("\n\n");
-            if ("ACCEPTED".equals(orderStatus)) sb.append("此回执仅供演示。");
-            else if ("FAILED".equals(orderStatus)) sb.append("如有疑问，请联系客服。");
-            else sb.append("请勿重复提交，请通过手机银行 APP 查看最新状态。");
+            sb.append("订单状态：").append(orderStatus != null ? orderStatus : "—");
+            if (!accepted) {
+                sb.append("\n\n").append("FAILED".equals(orderStatus)
+                        ? "如有疑问，请联系客服。"
+                        : "请勿重复提交，请通过手机银行 APP 查看最新状态。");
+            }
         }
         String receipt = sb.toString();
         Map<String, Object> result = new HashMap<>();
@@ -1403,7 +1408,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         result.put("_summaryContent", String.format("WEALTH_PURCHASE: %s %s元 orderId=%s status=%s",
                 fundName != null ? fundName : "?", amount != null ? amount : "?",
                 orderId != null ? orderId : "?", orderStatus != null ? orderStatus : "?"));
-        if ("ACCEPTED".equals(orderStatus)) {
+        if (accepted) {
             result.put("_businessType", "WEALTH_PURCHASE");
             result.put("_businessResultCode", "ACCEPTED");
         }
