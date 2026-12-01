@@ -1,6 +1,7 @@
 package com.bankdemo.jiuwen.workflow;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.session.NodeSessionApi;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.util.List;
@@ -75,7 +76,8 @@ class ProductInterpretationPresentationTest {
             String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/internal/bank/product-knowledge";
             var client = SharedProductKnowledgeClient.configured(endpoint, token);
             var select = new BankWorkflowComponents("select_product", null, client);
-            var result = (Map<?, ?>) select.invoke(Map.of("product", code, "query", "请解读"), null, null);
+            var result = (Map<?, ?>) select.invoke(Map.of("product", code, "query", "请解读"),
+                    (NodeSessionApi) null, null);
             var cards = WorkflowReadonlyCards.from(BankWorkflowPlans.PRODUCT, Map.of("result", result.get("sharedResult")));
             assertEquals(2, cards.size(), code);
             var product = (Map<?, ?>) ((List<?>) cards.get(0).get("products")).get(0);
