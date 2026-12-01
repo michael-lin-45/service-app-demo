@@ -3,12 +3,13 @@ package com.mobileagent.app.router.subgraph;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.RoutingResult;
 import com.mobileagent.app.observability.AgentSpanContext;
+import com.mobileagent.app.observability.MetricsRegistry;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import com.mobileagent.app.util.JsonParseUtils;
-import com.mobileagent.app.util.TemplateUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
@@ -33,13 +34,19 @@ public class SubGraphRouter {
     private final ChatClient chatClient;
     private final SubGraphRegistry subGraphRegistry;
     private final ObjectMapper objectMapper;
+    private final MetricsRegistry metrics;
 
+    public SubGraphRouter(ChatClient chatClient, SubGraphRegistry subGraphRegistry, ObjectMapper objectMapper) {
+        this(chatClient, subGraphRegistry, objectMapper, null);
+    }
+
+    @Autowired
     public SubGraphRouter(@Qualifier("intentChatClient") ChatClient chatClient,
-                           SubGraphRegistry subGraphRegistry,
-                           ObjectMapper objectMapper) {
+                          SubGraphRegistry subGraphRegistry, ObjectMapper objectMapper, MetricsRegistry metrics) {
         this.chatClient = chatClient;
         this.subGraphRegistry = subGraphRegistry;
         this.objectMapper = objectMapper;
+        this.metrics = metrics;
     }
 
     private static final String DEFAULT_TEMPLATE_PATH = "prompts/l1-intention.st";
@@ -162,7 +169,7 @@ public class SubGraphRouter {
                 }
             }
 
-            return RoutingResult.builder()
+            RoutingResult result = RoutingResult.builder()
                     .routeType(phase1Result.getRouteType())
                     .intentName(intentName)
                     .rewrittenInput(rewrittenInput)
@@ -171,6 +178,11 @@ public class SubGraphRouter {
                     .candidateIntents(candidateIntents)
                     .belongsToDomain(!node.has("belongs_to_domain") || node.get("belongs_to_domain").asBoolean(true))
                     .build();
+            if (node.path("is_ambiguous").isBoolean() && node.path("intent_name").isTextual()
+                    && !intentName.isBlank()) {
+                recordRoutingAmbiguity(ambiguous);
+            }
+            return result;
         } catch (Exception e) {
             com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             log.warn("[SubGraphRouter] Failed to parse rewrite response: responseChars={}, errorType={}",
@@ -181,6 +193,17 @@ public class SubGraphRouter {
                     .rewrittenInput(userInput)
                     .reasoning("解析失败")
                     .build();
+        }
+    }
+
+    private void recordRoutingAmbiguity(boolean ambiguous) {
+        if (metrics == null) {
+            return;
+        }
+        try {
+            metrics.recordIntentRouting(ambiguous);
+        } catch (RuntimeException unavailableMetric) {
+            // A telemetry failure must not turn a parsed routing decision into a fallback.
         }
     }
 

@@ -84,6 +84,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.micrometer.core.instrument.MeterRegistry skillMetrics;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.mobileagent.app.observability.SpringToolExecutionMetrics toolMetrics;
     @org.springframework.beans.factory.annotation.Value("${bank.wealth.confirmation.skills-directory:skills/wealth/FUND_PURCHASE}")
     private String confirmationSkillsDirectory = SKILLS_DIRECTORY;
 
@@ -209,7 +211,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     @Bean("wealthPurchaseGraph")
     public CompiledGraph wealthPurchaseGraph() throws GraphStateException {
         // --- 唯一的 ReactAgent：confirmationSkill ---
-        ExecuteScriptStatefulTool executeScriptTool = new ExecuteScriptStatefulTool(scriptExecutor);
+        ExecuteScriptStatefulTool executeScriptTool = new ExecuteScriptStatefulTool(scriptExecutor, toolMetrics);
         L2AskUserTool l2AskUser = new L2AskUserTool();
 
         SkillRegistry skillRegistry = FileSystemSkillRegistry.builder()

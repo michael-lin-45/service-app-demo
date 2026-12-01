@@ -1,8 +1,12 @@
 package com.mobileagent.app.rag;
 
 import com.sun.net.httpserver.HttpServer;
+import com.mobileagent.app.observability.MetricsRegistry;
+import com.mobileagent.app.observability.metrics.MetricCatalogLoader;
+import com.mobileagent.app.observability.metrics.MicrometerMetricRecorder;
 import com.mobileagent.app.rag.config.RagBusinessConfiguration;
 import com.mobileagent.app.rag.config.RagProperties;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -18,9 +22,11 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
+import org.springframework.core.io.ClassPathResource;
 
 import java.util.List;
 import java.net.InetSocketAddress;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -108,6 +114,67 @@ class EmbeddingProviderContractTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void onlyActualEmbeddingExchangesRecordGovernedMilliseconds() throws Exception {
+        var meters = new SimpleMeterRegistry();
+        var catalog = new MetricCatalogLoader().load(new ClassPathResource("observability/metric-catalog-v1.yaml"));
+        var registry = new MetricsRegistry(meters, new MicrometerMetricRecorder(meters, catalog, true));
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var calls = new AtomicInteger();
+        server.createContext(EMBEDDING_FIXTURE_PATH, exchange -> {
+            try (exchange) {
+                int call = calls.incrementAndGet();
+                if (call == 2) {
+                    exchange.sendResponseHeaders(503, -1);
+                } else {
+                    byte[] response = """
+                            {"object":"list","data":[{"index":0,"object":"embedding","embedding":[0.1,0.2]}],
+                             "model":"fixture-embedding","usage":{"prompt_tokens":2,"total_tokens":2}}
+                            """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, response.length);
+                    exchange.getResponseBody().write(response);
+                }
+            }
+        });
+        server.start();
+        try {
+            new ApplicationContextRunner()
+                    .withUserConfiguration(RagBusinessConfiguration.class, StrictPlaceholders.class)
+                    .withBean(MetricsRegistry.class, () -> registry)
+                    .withPropertyValues(
+                            "models.rag-embedding.base-url=http://127.0.0.1:" + server.getAddress().getPort(),
+                            "models.rag-embedding.api-key=" + PLACEHOLDER_KEY,
+                            "models.rag-embedding.model=" + DEFAULT_MODEL,
+                            "models.rag-embedding.embeddings-path=" + EMBEDDING_FIXTURE_PATH)
+                    .run(context -> {
+                        var model = context.getBean("ragEmbeddingModel", EmbeddingModel.class);
+                        assertThat(meters.find("ai.agent.dependency.duration").timers()).isEmpty();
+                        assertThatThrownBy(() -> model.embed(List.of())).isInstanceOf(IllegalArgumentException.class);
+                        assertThat(calls).hasValue(0);
+                        assertThat(meters.find("ai.agent.dependency.duration").timers()).isEmpty();
+
+                        assertThat(model.embed("positive")).hasSize(2);
+                        assertThatThrownBy(() -> model.embed("service failure")).isInstanceOf(RuntimeException.class);
+                        assertThat(calls).hasValue(2);
+
+                        assertThat(meters.find("ai.agent.dependency.duration").timers()).hasSize(2);
+                        for (String result : List.of("success", "error")) {
+                            var timer = meters.get("ai.agent.dependency.duration")
+                                    .tags("ai.metric.id", "REL-015", "ai.metric.kind", "timer",
+                                            "dependency", "http", "operation", "rag_embedding", "result", result).timer();
+                            assertThat(timer.count()).isEqualTo(1);
+                            assertThat(timer.totalTime(TimeUnit.MILLISECONDS)).isPositive();
+                        }
+                    });
+        } finally {
+            server.stop(0);
+            meters.close();
+        }
+    }
+
+    private static final String EMBEDDING_FIXTURE_PATH = "/fixture/embeddings";
 
     // ==================== CFG-*：配置与装配（离线） ====================
 

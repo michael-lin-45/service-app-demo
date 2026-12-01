@@ -160,6 +160,15 @@ public class MetricsRegistry {
                 .increment();
     }
 
+    /** A classified L1 routing decision supplies one private QLT-024 operand. */
+    public void recordIntentRouting(boolean ambiguous) {
+        Counter.builder("ai.intent.routing.total")
+                .baseUnit("1")
+                .tag("ambiguous", Boolean.toString(ambiguous))
+                .register(meterRegistry)
+                .increment();
+    }
+
     /** Record a governed catalog Timer by stable metric ID. */
     public void recordCatalogDuration(String metricId, long durationMs, String... tags) {
         metricRecorder.recordDuration(metricId, Duration.ofMillis(durationMs), MetricTags.of(tags));
