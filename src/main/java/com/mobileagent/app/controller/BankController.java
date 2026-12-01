@@ -262,7 +262,7 @@ public class BankController {
                     var bound = chunk.withBankTurnIdentity(wireIdentity);
                     return productIssuer == null || bound.getCards() == null ? bound
                             : bound.toBuilder().cards(productIssuer.attach(bound.getCards(),
-                                    wireIdentity.sessionId(), wireIdentity.turnId(), bound.getIntent())).build();
+                                    wireIdentity.sessionId(), wireIdentity.turnId(), bound.getIntent(), userId)).build();
                 })
                 .doOnNext(accumulator::onChunk)
                 .doOnNext(chunk -> {

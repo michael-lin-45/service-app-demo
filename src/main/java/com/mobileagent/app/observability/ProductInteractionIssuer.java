@@ -32,7 +32,13 @@ public final class ProductInteractionIssuer {
 
     public synchronized List<Map<String, Object>> attach(List<Map<String, Object>> cards, String session, String turn,
                                                          String intent) {
+        return attach(cards, session, turn, intent, null);
+    }
+
+    public synchronized List<Map<String, Object>> attach(List<Map<String, Object>> cards, String session, String turn,
+                                                         String intent, String demoUserId) {
         if (cards == null) return null;
+        String visitUser = demoUserId != null && demoUserId.matches("[A-Za-z0-9_-]{1,64}") ? demoUserId : null;
         boolean eligible = ("WEALTH_FILTER".equals(intent) || "WEALTH_RECOMMEND".equals(intent))
                 && valid(session, 64) && valid(turn, 128);
         try {
@@ -53,9 +59,11 @@ public final class ProductInteractionIssuer {
                     row.remove("interaction");
                     String code = row.get("code") instanceof String s ? s : null;
                     if (eligible && valid(code, 128)) {
-                        String cacheKey = session + "\0" + turn + "\0" + cardIndex + "\0" + position + "\0" + code;
+                        String cacheKey = session + "\0" + turn + "\0" + cardIndex + "\0" + position + "\0" + code
+                                + "\0" + (visitUser == null ? "" : visitUser);
                         final int p = position;
-                        row.put("interaction", issued.computeIfAbsent(cacheKey, unused -> issue(session, turn, code, p)));
+                        row.put("interaction", issued.computeIfAbsent(cacheKey,
+                                unused -> issue(session, turn, code, p, visitUser)));
                     }
                     rows.add(row); position++;
                 }
@@ -65,7 +73,7 @@ public final class ProductInteractionIssuer {
         } catch (RuntimeException failed) { return cards; }
     }
 
-    private String issue(String session, String turn, String code, int position) {
+    private String issue(String session, String turn, String code, int position, String demoUserId) {
         String nonce = UUID.randomUUID().toString();
         long now = System.currentTimeMillis();
         Map<String, Object> payload = new LinkedHashMap<>();
@@ -76,6 +84,7 @@ public final class ProductInteractionIssuer {
         payload.put("issuedAt", now); payload.put("expiresAt", now + 300_000L);
         payload.put("searchId", searchId); payload.put("exposureId", "exposure-" + nonce);
         payload.put("productCode", code);
+        if (demoUserId != null) payload.put("demoUserId", demoUserId);
         payload.put("cardType", "WEALTH_PRODUCT"); payload.put("position", position);
         return sign("OBS_INTERACTION_BINDING_V2.", payload, false);
     }
