@@ -203,6 +203,7 @@ public class WorkflowBankChatController {
             this.compiler = new WorkflowPlanCompiler(
                     toolName -> BankWorkflowPlans.BALANCE_TOOL.equals(toolName) && accountDbBound
                             ? BankWorkflowBalanceTool.dbBacked(fixture == null ? null : fixture.account())
+                            : BankWorkflowPlans.PURCHASE_TOOL.equals(toolName) ? BankWorkflowPurchaseTool.explicitOnly()
                             : BankWorkflowTools.resolve(toolName, sharedRecommendations),
                     BankWorkflowPlans::require, fixture, SharedProductKnowledgeClient.configured(sharedRagUrl, sharedRagToken, modelTracer), productModel);
             createdPipeline = WorkflowBankPipeline.openManaged(baseUrl, token,
@@ -948,7 +949,10 @@ public class WorkflowBankChatController {
         final String productCode;
         String accountLabel;
         String idempotencyKey;
-        PurchaseStage stage = PurchaseStage.ASK_ACCOUNT;
+        FundPurchaseSkill skill;
+        FundPurchaseSkill.Offer offer;
+        FundPurchaseSkill.Preview preview;
+        volatile PurchaseStage stage = PurchaseStage.ASK_ACCOUNT;
 
         PurchaseSession(String product, String amount) {
             this(product, amount, null);
@@ -1346,14 +1350,18 @@ public class WorkflowBankChatController {
                     purchaseSessions.remove(sid, pending);
                     return null;
                 }
-                Map<String, String> account = BankWorkflowComponents.matchAccount(message);
-                if (account == null) {
-                    // 未命中任何候选：保持同一追问并重发候选，不猜测账户。
-                    return purchaseTurn("ASK_ACCOUNT", pending, request);
+                var account = pending.offer.select(message);
+                if (account == null) return purchaseTurn("ASK_ACCOUNT", pending, request);
+                try {
+                    pending.preview = pending.skill.preview(pending.offer, account);
+                } catch (FundPurchaseSkill.Rejected rejected) {
+                    purchaseSessions.remove(sid, pending);
+                    return purchaseSkillRejection(rejected);
                 }
-                pending.accountLabel = account.get("label");
+                pending.accountLabel = account.label();
                 pending.stage = PurchaseStage.ASK_CONFIRM;
-                return purchaseTurn("CONFIRM", pending, request);
+                return purchaseSessions.get(sid) == pending ? purchaseTurn("CONFIRM", pending, request)
+                        : notSubmitted("购买会话已失效，本次未提交。");
             }
             // 复述确认：在标准 SKILL Span（fund_purchase_confirmation）内完成确定性兜底与模型否决校验。
             var tracer = effectiveTracer();
@@ -1421,8 +1429,7 @@ public class WorkflowBankChatController {
                         } else {
                             // 订单身份：幂等键由会话 + 产品 + 金额 + 账户决定；同一键第二次确认不再提交。
                             idempotencyKey = purchaseIdempotencyKey(sid, pending);
-                            if (!submittedPurchaseKeys.add(idempotencyKey)) {
-                                purchaseSessions.remove(sid);
+                            if (!purchaseSessions.remove(sid, pending) || !submittedPurchaseKeys.add(idempotencyKey)) {
                                 skillOutcome = "DUPLICATE";
                                 skillResponse = "该笔购买已经提交，本次未重复扣款。如需再买一笔，请修改金额或重新选择产品。";
                                 confirmationOutcome = new Execution("wealth_purchase", skillResponse,
@@ -1453,8 +1460,7 @@ public class WorkflowBankChatController {
             if (!proceedSubmit) {
                 return confirmationOutcome;
             }
-            // 提交前先摘除会话：即使工具异常，重复“确认”也不会产生第二笔演示订单。
-            purchaseSessions.remove(sid);
+            // 原始复述确认胜出后已摘除会话。失败或结果未定时不再次调用提交。
             return purchaseTurn("SUBMIT", pending.withIdempotencyKey(idempotencyKey), request);
         }
         if (!isPurchaseIntent(message)) {
@@ -1472,9 +1478,17 @@ public class WorkflowBankChatController {
         if (!checked.purchasable()) {
             return new Execution("wealth_purchase", checked.message(), "wealth_purchase", List.of(), null);
         }
-        PurchaseSession created = new PurchaseSession(checked.product(), parsed[1], checked.code());
-        purchaseSessions.put(sid, created);
-        return purchaseTurn("ASK_ACCOUNT", created, request);
+        try {
+            var skill = FundPurchaseSkill.configured();
+            var offer = skill.prepare(sid, checked.code(), checked.product(), parsed[1]);
+            var created = new PurchaseSession(offer.product(), offer.amount().toPlainString(), offer.code());
+            created.skill = skill;
+            created.offer = offer;
+            purchaseSessions.put(sid, created);
+            return purchaseTurn("ASK_ACCOUNT", created, request);
+        } catch (FundPurchaseSkill.Rejected rejected) {
+            return purchaseSkillRejection(rejected);
+        }
     }
 
     /**
@@ -1527,7 +1541,22 @@ public class WorkflowBankChatController {
         inputs.put("amount", session.amount);
         inputs.put("accountLabel", session.accountLabel == null ? "" : session.accountLabel);
         inputs.put("idempotencyKey", session.idempotencyKey == null ? "" : session.idempotencyKey);
-        var result = pipeline.handle(compiler, BankWorkflowPlans.require(BankWorkflowPlans.PURCHASE), inputs, request);
+        if ("ASK_ACCOUNT".equals(stage)) {
+            var accounts = new StringBuilder("请选择扣款账户：").append('\n');
+            for (int index = 0; index < session.offer.accounts().size(); index++) {
+                accounts.append(index + 1).append(". ").append(session.offer.accounts().get(index).label()).append('\n');
+            }
+            inputs.put("accountQuestion", accounts.toString().stripTrailing());
+        } else {
+            inputs.put("accountQuestion", "");
+        }
+        var purchaseCompiler = compiler;
+        if ("SUBMIT".equals(stage)) {
+            purchaseCompiler = new WorkflowPlanCompiler(toolName -> BankWorkflowPlans.PURCHASE_TOOL.equals(toolName)
+                    ? BankWorkflowPurchaseTool.shared(session.skill, session.preview, request.sessionId(), session.idempotencyKey)
+                    : null);
+        }
+        var result = pipeline.handle(purchaseCompiler, BankWorkflowPlans.require(BankWorkflowPlans.PURCHASE), inputs, request);
         if (result.output() == null
                 || result.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
             throw new WorkflowAgentHost.Failure("WORKFLOW_NOT_COMPLETED");
@@ -1549,6 +1578,20 @@ public class WorkflowBankChatController {
             return new Execution("wealth_purchase", question, "wealth_purchase", List.of(), question);
         }
         return new Execution("wealth_purchase", render(result), "wealth_purchase", cardsFrom(value), null);
+    }
+
+    private Execution purchaseSkillRejection(FundPurchaseSkill.Rejected rejected) {
+        return notSubmitted(switch (rejected.getMessage()) {
+            case "PURCHASE_CUSTOMER_INELIGIBLE" -> "客户资格或购买协议校验未通过，本次未提交。";
+            case "PURCHASE_RISK_ASSESSMENT_UNAVAILABLE" -> "风险评估缺失或已过期，本次未提交。";
+            case "PURCHASE_SUITABILITY_REJECTED" -> "产品风险与当前风险评估不匹配，本次未提交。";
+            case "PURCHASE_FUND_NOT_ON_SALE" -> "产品当前不可购买，本次未提交。";
+            case "PURCHASE_FUND_UNRESOLVED" -> "未在当前基金购买目录找到唯一产品，本次未提交。";
+            case "PURCHASE_AMOUNT_INVALID" -> "金额不符合基金购买规则，本次未提交。";
+            case "PURCHASE_AMOUNT_OR_BALANCE_INVALID" -> "金额或账户余额不满足购买条件，本次未提交。";
+            case "PURCHASE_ACCOUNT_UNAVAILABLE", "PURCHASE_NO_ACCOUNT" -> "扣款账户不可用，本次未提交。";
+            default -> "基金购买服务暂不可用，本次未提交。";
+        });
     }
 
     /** 从任意分支的 end 结果里取出 question；账户追问与复述确认共用同一出口。 */
@@ -1887,11 +1930,13 @@ public class WorkflowBankChatController {
      * MISMATCH_ACCOUNT / ACCOUNT_UNOWNED。词表外输入一律 UNCLEAR，不得当作确认。
      */
     static String deterministicConfirmation(String message, PurchaseSession session) {
-        if (!BankWorkflowComponents.knownAccountLabel(session.accountLabel)) {
+        if (session.offer == null ? !BankWorkflowComponents.knownAccountLabel(session.accountLabel)
+                : session.preview == null || !session.preview.account.label().equals(session.accountLabel)) {
             return "ACCOUNT_UNOWNED";
         }
         var confirmation = parsePurchaseRestatement(message == null ? "" : message.strip(), session);
-        if (confirmation == null) {
+        if (confirmation == null || session.offer != null
+                && (!confirmation.productPresent() || confirmation.amount() == null || confirmation.last4() == null)) {
             return "UNCLEAR";
         }
         String restatedAmount = confirmation.amount();
@@ -1905,20 +1950,21 @@ public class WorkflowBankChatController {
             }
         }
         String restatedLast4 = confirmation.last4();
-        String expectedLast4 = BankWorkflowComponents.accountLast4(session.accountLabel);
+        String expectedLast4 = session.preview == null ? BankWorkflowComponents.accountLast4(session.accountLabel)
+                : session.preview.account.last4();
         if (restatedLast4 != null && expectedLast4 != null && !restatedLast4.equals(expectedLast4)) {
             return "MISMATCH_ACCOUNT";
         }
         return "CONFIRM";
     }
 
-    private record PurchaseRestatement(String amount, boolean tenThousand, String last4) { }
+    private record PurchaseRestatement(String amount, boolean tenThousand, String last4, boolean productPresent) { }
 
     private static PurchaseRestatement parsePurchaseRestatement(String text, PurchaseSession session) {
         var explicit = purchaseConfirmationPattern(session).matcher(text);
         if (explicit.matches()) {
             return new PurchaseRestatement(explicit.group("amount"), explicit.group("tenThousand") != null,
-                    explicit.group("last4"));
+                    explicit.group("last4"), explicit.group("reviewedProduct") != null);
         }
 
         // The shared mobile card restates all three fields without the free-text confirmation prefix.
@@ -1929,7 +1975,7 @@ public class WorkflowBankChatController {
         var chineseCard = Pattern.compile(Pattern.quote(name.replace(" ", ""))
                 + "\\h*[,，]\\h*购买\\h*(" + CONFIRMATION_AMOUNT + ")\\h*元\\h*[,，]\\h*(?:扣款账户)?尾号\\h*\\**([0-9]{4})").matcher(text);
         if (chineseCard.matches()) {
-            return new PurchaseRestatement(chineseCard.group(1), false, chineseCard.group(2));
+            return new PurchaseRestatement(chineseCard.group(1), false, chineseCard.group(2), true);
         }
         String englishProduct = Pattern.quote(name);
         if (session.productCode != null && !session.productCode.isBlank()) {
@@ -1937,7 +1983,7 @@ public class WorkflowBankChatController {
         }
         var englishCard = Pattern.compile("Buy " + englishProduct + " for CNY (" + CONFIRMATION_AMOUNT
                 + "), debit account ending ([0-9]{4})").matcher(text);
-        return englishCard.matches() ? new PurchaseRestatement(englishCard.group(1), false, englishCard.group(2)) : null;
+        return englishCard.matches() ? new PurchaseRestatement(englishCard.group(1), false, englishCard.group(2), true) : null;
     }
 
     /** 只接受完整肯定指令及所选订单的可选复述，避免截取否定或条件句中的确认词。 */
@@ -1947,7 +1993,7 @@ public class WorkflowBankChatController {
             product = "(?:" + product + "|" + Pattern.quote(session.productCode) + ")";
         }
         return Pattern.compile("(?:我\\h*)?(?:确认|确定|同意|提交)(?:\\h*(?:购买|买入|提交(?:购买)?))?"
-                + "(?:" + CONFIRMATION_SEPARATOR + "(?:(?:产品名称|产品|基金)\\h*[:：]?\\h*)?" + product + ")?"
+                + "(?:" + CONFIRMATION_SEPARATOR + "(?:(?:产品名称|产品|基金)\\h*[:：]?\\h*)?(?<reviewedProduct>" + product + "))?"
                 + "(?:" + CONFIRMATION_SEPARATOR + "(?:(?:购买金额|金额)\\h*[:：]?\\h*)?"
                 + "(?<amount>" + CONFIRMATION_AMOUNT + ")\\h*(?<tenThousand>万)?\\h*(?:元|块))?"
                 + "(?:" + CONFIRMATION_SEPARATOR + "(?:扣款账户\\h*)?尾号\\h*[:：]?\\h*\\**(?<last4>[0-9]{4}))?"
@@ -2025,7 +2071,8 @@ public class WorkflowBankChatController {
             return false;
         }
         if (pending.stage == PurchaseStage.ASK_ACCOUNT) {
-            return BankWorkflowComponents.matchAccount(message) != null
+            return (pending.offer == null ? BankWorkflowComponents.matchAccount(message) != null
+                    : pending.offer.select(message) != null)
                     || message.contains("尾号") || message.contains("卡号")
                     || message.contains("扣款账户") || message.contains("储蓄卡")
                     || message.contains("理财户") || message.contains("信用卡");

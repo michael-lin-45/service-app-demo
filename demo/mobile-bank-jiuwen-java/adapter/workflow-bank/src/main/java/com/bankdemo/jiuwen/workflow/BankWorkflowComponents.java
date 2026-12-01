@@ -174,7 +174,7 @@ final class BankWorkflowComponents extends WorkflowComponent {
                 yield Map.of("classification", Set.of("ASK_ACCOUNT", "CONFIRM", "SUBMIT").contains(stage)
                         ? stage : "UNSUPPORTED");
             }
-            case "ask_account_question" -> Map.of("question", accountQuestion());
+            case "ask_account_question" -> Map.of("question", text(values.get("accountQuestion"), accountQuestion()));
             case "purchase_confirm_question" -> Map.of("question",
                     purchaseConfirmPrompt(values.get("product"), values.get("amount"), values.get("accountLabel")));
             case "validate_purchase" -> {
