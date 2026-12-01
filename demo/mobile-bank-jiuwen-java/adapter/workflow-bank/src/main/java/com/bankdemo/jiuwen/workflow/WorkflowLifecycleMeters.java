@@ -17,7 +17,7 @@ import java.util.function.BooleanSupplier;
 /**
  * Shared OTLP metric instruments for workflow-bank runtime lifecycle events that feed
  * Prometheus recording rules and catalog metrics (REL-016/001/003/005/006/015, AGT-001/002/016-020,
- * USG-003, RUN-017, BUS-001, REL-018, RUN-008, QLT-011/024).
+ * USG-003, RUN-017, BUS-001, REL-018, RUN-006/007/008, QLT-011/024).
  */
 final class WorkflowLifecycleMeters implements AutoCloseable {
     static final String REL_016_METRIC = "ai.agent.http.request.count";
@@ -27,6 +27,8 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
     static final String BUS_001_METRIC = "ai.agent.handoff.user.initiated.count";
     static final String LLM_CALL_STARTED_METRIC = "llm.call.started";
     static final String LLM_CALL_FAILED_METRIC = "llm.call.failed";
+    static final String RUN_006_METRIC = "db.vector.client.operation";
+    static final String RUN_007_METRIC = "ai.agent.rag.rerank.duration";
     static final String RUN_008_METRIC = "ai.agent.rag.retrieval.total.duration";
     static final String RAG_HIT_RATE_METRIC = "deepflux.rag.retrieval.hit_rate";
     static final String SKILL_STARTED_TOTAL_METRIC = "ai.skill.execution.started.total";
@@ -59,6 +61,10 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
     private static final AttributeKey<String> HANDOFF_REASON = AttributeKey.stringKey("handoff_reason");
     private static final AttributeKey<String> MODEL = AttributeKey.stringKey("model");
     private static final AttributeKey<String> ERROR_TYPE = AttributeKey.stringKey("error_type");
+    private static final AttributeKey<String> VECTOR_STORE = AttributeKey.stringKey("vector_store");
+    private static final AttributeKey<String> INDEX = AttributeKey.stringKey("index");
+    private static final AttributeKey<String> QUERY_TYPE = AttributeKey.stringKey("query_type");
+    private static final AttributeKey<String> RERANK_MODEL = AttributeKey.stringKey("rerank_model");
     private static final AttributeKey<String> TOP_K = AttributeKey.stringKey("top_k");
     private static final AttributeKey<String> CANDIDATE_COUNT = AttributeKey.stringKey("candidate_count");
     private static final AttributeKey<String> COLLECTION = AttributeKey.stringKey("collection");
@@ -108,6 +114,8 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
     private final LongCounter bus001HandoffCount;
     private final LongCounter llmCallStarted;
     private final LongCounter llmCallFailed;
+    private final DoubleHistogram ragVectorStage;
+    private final DoubleHistogram ragRerankStage;
     private final DoubleHistogram ragRetrievalDuration;
     private final DoubleHistogram ragRetrievalHitRate;
     private final LongCounter skillStartedTotal;
@@ -137,6 +145,8 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
             this.bus001HandoffCount = null;
             this.llmCallStarted = null;
             this.llmCallFailed = null;
+            this.ragVectorStage = null;
+            this.ragRerankStage = null;
             this.ragRetrievalDuration = null;
             this.ragRetrievalHitRate = null;
             this.skillStartedTotal = null;
@@ -172,6 +182,16 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
         this.llmCallFailed = meter.counterBuilder(LLM_CALL_FAILED_METRIC)
                 .setUnit("1")
                 .setDescription("Raw LLM call failed count")
+                .build();
+        this.ragVectorStage = meter.histogramBuilder(RUN_006_METRIC)
+                .setUnit("ms")
+                .setDescription("Shared RAG vector retrieval duration")
+                .setExplicitBucketBoundariesAdvice(TIMER_BUCKETS_MS)
+                .build();
+        this.ragRerankStage = meter.histogramBuilder(RUN_007_METRIC)
+                .setUnit("ms")
+                .setDescription("Shared RAG rerank duration")
+                .setExplicitBucketBoundariesAdvice(TIMER_BUCKETS_MS)
                 .build();
         this.ragRetrievalDuration = meter.histogramBuilder(RUN_008_METRIC)
                 .setUnit("ms")
@@ -271,6 +291,27 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
         String normalizedModel = normalizeText(modelName, "unknown");
         String normalizedErrorType = normalizeText(errorType, "error");
         llmCallFailed.add(1L, Attributes.of(MODEL, normalizedModel, ERROR_TYPE, normalizedErrorType));
+    }
+
+    void recordRagStages(SharedRagStageTimings stages) {
+        if (!isActive()) {
+            return;
+        }
+        var retrieval = stages.retrieval();
+        if (retrieval != null) {
+            ragVectorStage.record(retrieval.nanos() / 1_000_000d, Attributes.builder()
+                    .put(AI_METRIC_ID, "RUN-006").put(AI_METRIC_KIND, "timer")
+                    .put(VECTOR_STORE, retrieval.store()).put(INDEX, retrieval.index())
+                    .put(TOP_K, Integer.toString(retrieval.topK())).put(QUERY_TYPE, "text")
+                    .build());
+        }
+        var rerank = stages.rerank();
+        if (rerank != null) {
+            ragRerankStage.record(rerank.nanos() / 1_000_000d, Attributes.of(
+                    AI_METRIC_ID, "RUN-007", AI_METRIC_KIND, "timer",
+                    RERANK_MODEL, rerank.model(), TOP_K, Integer.toString(rerank.topK()),
+                    CANDIDATE_COUNT, Integer.toString(rerank.candidateCount())));
+        }
     }
 
     void recordRagLookup(long elapsedNanos, String retrievalOutcome, int candidateCount) {

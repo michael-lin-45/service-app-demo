@@ -74,12 +74,14 @@ public class RagMetrics {
         // 此前的实现把 collection 的值当成 vector_store，等于让一个维度虚设。
         String index = tagValue(tags, RagConstants.TAG_COLLECTION);
         String store = blankToUnknown(vectorStore);
-        safeRecord(() -> metricsRegistry.recordCatalogDuration(
-                "RUN-006", latency,
-                RagConstants.TAG_VECTOR_STORE, store,
-                RagConstants.TAG_INDEX, index,
-                RagConstants.TAG_TOP_K, String.valueOf(candidateK),
-                RagConstants.TAG_QUERY_TYPE, RagConstants.QUERY_TYPE_TEXT));
+        if (!RagStageTimingHandoff.transferRetrieval(latency, store, index, candidateK)) {
+            safeRecord(() -> metricsRegistry.recordCatalogDuration(
+                    "RUN-006", latency,
+                    RagConstants.TAG_VECTOR_STORE, store,
+                    RagConstants.TAG_INDEX, index,
+                    RagConstants.TAG_TOP_K, String.valueOf(candidateK),
+                    RagConstants.TAG_QUERY_TYPE, RagConstants.QUERY_TYPE_TEXT));
+        }
     }
 
     /**
@@ -112,11 +114,13 @@ public class RagMetrics {
             metricsRegistry.recordSummary(RagConstants.METRIC_TOPK_RELEVANCE, topKRelevance, tags);
         });
         String rerankModel = tagValue(tags, RagConstants.TAG_RERANKER);
-        safeRecord(() -> metricsRegistry.recordCatalogDuration(
-                "RUN-007", latency,
-                RagConstants.TAG_RERANK_MODEL, rerankModel,
-                RagConstants.TAG_TOP_K, String.valueOf(topK),
-                RagConstants.TAG_CANDIDATE_COUNT, String.valueOf(candidateCount)));
+        if (!RagStageTimingHandoff.transferRerank(latency, rerankModel, topK, candidateCount)) {
+            safeRecord(() -> metricsRegistry.recordCatalogDuration(
+                    "RUN-007", latency,
+                    RagConstants.TAG_RERANK_MODEL, rerankModel,
+                    RagConstants.TAG_TOP_K, String.valueOf(topK),
+                    RagConstants.TAG_CANDIDATE_COUNT, String.valueOf(candidateCount)));
+        }
     }
 
     /**

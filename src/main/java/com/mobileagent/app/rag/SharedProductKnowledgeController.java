@@ -1,6 +1,7 @@
 package com.mobileagent.app.rag;
 
 import com.mobileagent.app.mock.MockBankingService;
+import com.mobileagent.app.observability.rag.RagStageTimingHandoff;
 import com.mobileagent.app.rag.adapter.SharedProductCatalogReader;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.InetAddress;
@@ -54,10 +55,21 @@ public class SharedProductKnowledgeController {
                 || input.question() == null || input.question().length() > 4096) {
             return ResponseEntity.badRequest().build();
         }
+        if (RagStageTimingHandoff.VERSION.equals(request.getHeader(RagStageTimingHandoff.VERSION_HEADER))) {
+            var handoff = new RagStageTimingHandoff();
+            try (var scope = handoff.bind()) {
+                var evidence = lookupProduct(input);
+                return ResponseEntity.ok().headers(handoff.responseHeaders()).body(evidence);
+            }
+        }
+        return ResponseEntity.ok(lookupProduct(input));
+    }
+
+    private ProductKnowledgeEvidence lookupProduct(Lookup input) {
         var evidence = ProductKnowledgeEvidence.from(input.productName(),
                 knowledge.retrieve(input.productName(), input.question()));
         evidence.record("workflow");
-        return ResponseEntity.ok(evidence);
+        return evidence;
     }
 
     @PostMapping("/internal/bank/wealth-recommendations")
