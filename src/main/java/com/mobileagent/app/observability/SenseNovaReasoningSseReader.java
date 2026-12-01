@@ -21,6 +21,16 @@ public final class SenseNovaReasoningSseReader extends ServerSentEventHttpMessag
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
+    private final boolean adaptWithoutCapture;
+
+    public SenseNovaReasoningSseReader() {
+        this(false);
+    }
+
+    public SenseNovaReasoningSseReader(boolean adaptWithoutCapture) {
+        this.adaptWithoutCapture = adaptWithoutCapture;
+    }
+
     @Override
     public boolean canRead(ResolvableType type, MediaType mediaType) {
         return type.resolve() == String.class && mediaType != null && MediaType.TEXT_EVENT_STREAM.includes(mediaType);
@@ -29,8 +39,17 @@ public final class SenseNovaReasoningSseReader extends ServerSentEventHttpMessag
     @Override
     public Flux<Object> read(ResolvableType type, ReactiveHttpInputMessage message, Map<String, Object> hints) {
         return super.read(type, message, hints)
-                .transformDeferredContextual((data, context) -> context.hasKey(ReasoningCapture.CONTEXT_KEY)
-                        ? data.map(event -> {String value=(String)event;if("[DONE]".equals(value.trim()))ReasoningCapture.sdkTerminalConsumed(context);return alias(value);}) : data);
+                .transformDeferredContextual((data, context) -> {
+                    boolean capturing = context.hasKey(ReasoningCapture.CONTEXT_KEY);
+                    if (!adaptWithoutCapture && !capturing) return data;
+                    return data.map(event -> {
+                        String value = (String) event;
+                        if (capturing && "[DONE]".equals(value.trim())) {
+                            ReasoningCapture.sdkTerminalConsumed(context);
+                        }
+                        return alias(value);
+                    });
+                });
     }
 
     private static String alias(String event) {

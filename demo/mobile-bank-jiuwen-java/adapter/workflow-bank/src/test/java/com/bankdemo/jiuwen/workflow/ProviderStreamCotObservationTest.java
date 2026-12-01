@@ -18,8 +18,6 @@ import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -31,14 +29,15 @@ class ProviderStreamCotObservationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
-    void streamingReasoningAndContentPreservesBodyOnlyAndEmitsGovernedProcessEvent() throws Exception {
+    void streamingBodyToolAndTerminalStayIntactInEitherCaptureMode() throws Exception {
         List<String> sseChunks = List.of(
                 "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"第一步分析风险，\"}}]}\n\n",
                 "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"用户电话13812345678，\"}}]}\n\n",
                 "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"密钥sk-abcdefgh1234。\"}}]}\n\n",
                 "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"intent\\\":\\\"WEALTH_FILTER\\\",\"}}]}\n\n",
                 "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\\\"rewritten_input\\\":\\\"稳健理财\\\"}\"}}]}\n\n",
-                "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":15,\"completion_tokens\":25,\"total_tokens\":40}}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"query_products\",\"arguments\":\"{}\"}}]}}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":15,\"completion_tokens\":25,\"total_tokens\":40}}\n\n",
                 "data: [DONE]\n\n"
         );
         try (var fixture = new SseFixture(sseChunks);
@@ -67,6 +66,12 @@ class ProviderStreamCotObservationTest {
 
             assertEquals("{\"intent\":\"WEALTH_FILTER\",\"rewritten_input\":\"稳健理财\"}", response.getContentAsString());
             assertFalse(response.getContentAsString().contains("第一步分析风险"));
+            assertEquals(1, response.getToolCalls().size());
+            var tool = response.getToolCalls().get(0);
+            assertEquals("call-1", tool.getId());
+            assertEquals("query_products", tool.getName());
+            assertEquals("{}", tool.getArguments());
+            assertEquals("tool_calls", response.getFinishReason());
             assertEquals("第一步分析风险，用户电话13812345678，密钥sk-abcdefgh1234。", response.getReasoningContent());
 
             SpanData spanData = exporter.getFinishedSpanItems().get(0);
@@ -82,21 +87,19 @@ class ProviderStreamCotObservationTest {
             List<EventData> processEvents = spanData.getEvents().stream()
                     .filter(event -> "obs.process.record.v1".equals(event.getName()))
                     .toList();
-            assertEquals(1, processEvents.size());
-            JsonNode payload = JSON.readTree(processEvents.get(0).getAttributes()
-                    .get(AttributeKey.stringKey("obs.process.payload")));
+            assertEquals(WorkflowModelObservationTest.captureEnabled() ? 1 : 0, processEvents.size());
+            if (!WorkflowModelObservationTest.captureEnabled()) return;
+
+            String wire = processEvents.get(0).getAttributes().get(AttributeKey.stringKey("obs.process.payload"));
+            JsonNode payload = JSON.readTree(wire);
             assertEquals("JIUWEN_MODEL", payload.path("source_channel").asText());
             assertEquals("MODEL_STAGE", payload.path("source_kind").asText());
             assertEquals("REASONING_OBSERVED", payload.path("record_kind").asText());
-            assertEquals("READABLE_SUMMARY", payload.path("data").path("content_state").path("value").asText());
-            assertEquals("VENDOR_SUMMARY", payload.path("data").path("content_source").path("value").asText());
-            String summary = payload.path("data").path("content_text").path("value").asText();
-            assertTrue(summary.contains("第一步分析风险"));
-            assertTrue(summary.contains("138****5678"));
-            assertTrue(summary.contains("[REDACTED_KEY]"));
-            assertFalse(summary.contains("13812345678"));
-            assertFalse(summary.contains("sk-abcdefgh1234"));
-            assertEquals(sha256(summary), payload.path("data").path("content_sha256").path("value").asText());
+            var data = payload.path("data");
+            assertEquals("METADATA_ONLY", data.path("content_state").path("value").asText());
+            assertEquals(1, data.path("observed_fragments").path("value").asInt());
+            assertEquals(2, data.size());
+            assertFalse(wire.contains("第一步分析风险"));
         }
     }
 
@@ -143,7 +146,7 @@ class ProviderStreamCotObservationTest {
     }
 
     @Test
-    void streamingOversizedAndSensitiveReasoningIsMaskedAndTruncatedWithinBudget() throws Exception {
+    void streamingOversizedAndSensitiveReasoningNeverBecomesReadableText() throws Exception {
         String prefix = "核对卡号6222021234567890、身份证110101199001011234、电话13900001234与密钥ak-testkey9988：";
         String filler = "推理过程分析产品风险与流动性。".repeat(220);
         List<String> sseChunks = List.of(
@@ -177,30 +180,19 @@ class ProviderStreamCotObservationTest {
             assertEquals("安全正文", response.getContentAsString());
 
             SpanData spanData = exporter.getFinishedSpanItems().get(0);
-            EventData event = spanData.getEvents().stream()
-                    .filter(e -> "obs.process.record.v1".equals(e.getName()))
-                    .findFirst().orElseThrow();
-            String rawPayload = event.getAttributes().get(AttributeKey.stringKey("obs.process.payload"));
-            assertTrue(rawPayload.getBytes(StandardCharsets.UTF_8).length <= 8 * 1024);
-
-            JsonNode payload = JSON.readTree(rawPayload);
-            String summary = payload.path("data").path("content_text").path("value").asText();
-            assertTrue(summary.getBytes(StandardCharsets.UTF_8).length <= 3800);
-            assertTrue(summary.contains("6222 **** **** 7890"));
-            assertTrue(summary.contains("110***********1234"));
-            assertTrue(summary.contains("139****1234"));
-            assertTrue(summary.contains("[REDACTED_KEY]"));
-            assertFalse(summary.contains("6222021234567890"));
-            assertFalse(summary.contains("110101199001011234"));
-            assertFalse(summary.contains("13900001234"));
-            assertFalse(summary.contains("ak-testkey9988"));
-            assertEquals(sha256(summary), payload.path("data").path("content_sha256").path("value").asText());
+            var events = spanData.getEvents().stream()
+                    .filter(e -> "obs.process.record.v1".equals(e.getName())).toList();
+            assertEquals(WorkflowModelObservationTest.captureEnabled() ? 1 : 0, events.size());
+            if (WorkflowModelObservationTest.captureEnabled()) {
+                String wire = events.get(0).getAttributes().get(AttributeKey.stringKey("obs.process.payload"));
+                assertTrue(wire.getBytes(StandardCharsets.UTF_8).length <= 8 * 1024);
+                var data = JSON.readTree(wire).path("data");
+                assertEquals("METADATA_ONLY", data.path("content_state").path("value").asText());
+                assertEquals(2, data.size());
+                assertFalse(wire.contains(prefix));
+                assertFalse(wire.contains("推理过程分析产品风险与流动性"));
+            }
         }
-    }
-
-    private static String sha256(String text) throws Exception {
-        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                .digest(text.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static final class SseFixture implements AutoCloseable {

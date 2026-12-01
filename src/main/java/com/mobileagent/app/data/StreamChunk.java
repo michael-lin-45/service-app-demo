@@ -91,6 +91,9 @@ public class StreamChunk {
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private String serverTraceId;
 
+    @com.fasterxml.jackson.annotation.JsonProperty("client_timing_binding")
+    private String clientTimingBinding;
+
     public StreamChunk withWireIdentity(String session, String turn, String trace) {
         return toBuilder().serverSessionId(session).serverTurnId(turn).serverTraceId(trace).build();
     }

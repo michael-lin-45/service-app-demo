@@ -76,6 +76,33 @@ final class WorkflowReadonlyCards {
         return List.of(Map.of("kind", "products", "products", List.copyOf(products)));
     }
 
+    /** L2 may expose purchase only when the authenticated shared catalog supplied it. */
+    static List<Map<String, Object>> filterCards(Object output) {
+        if (!(output instanceof Map<?, ?> end) || !(end.get("result") instanceof Map<?, ?> envelope)
+                || !"0".equals(String.valueOf(envelope.get("errCode")))
+                || !(envelope.get("data") instanceof Map<?, ?> data)
+                || !"COMPLETED".equals(data.get("status"))
+                || !"MockBankingService.wealthFilter+SharedProductCatalogReader".equals(data.get("source"))
+                || !(data.get("recommendations") instanceof List<?> source)) return List.of();
+        var cards = products(source);
+        if (cards.isEmpty()) return cards;
+        var mapped = (List<?>) cards.get(0).get("products");
+        if (mapped.size() != source.size()) return List.of();
+        var rows = new ArrayList<Map<String,Object>>();
+        for (int i = 0; i < source.size(); i++) {
+            if (!(source.get(i) instanceof Map<?,?> original)
+                    || !(original.get("purchaseCapability") instanceof String capability)
+                    || !java.util.Set.of("PURCHASABLE", "DISPLAY_ONLY", "OFF_SALE", "NEED_CHOICE", "NOT_SUPPORTED_ONLINE").contains(capability)
+                    || !(original.get("buyEnabled") instanceof Boolean enabled)
+                    || (enabled && !"PURCHASABLE".equals(capability))) return List.of();
+            Map<String,Object> row = new LinkedHashMap<>();
+            ((Map<?,?>) mapped.get(i)).forEach((key, value) -> row.put(String.valueOf(key), value));
+            row.put("purchaseCapability", capability); row.put("buyEnabled", enabled);
+            rows.add(Map.copyOf(row));
+        }
+        return List.of(Map.of("kind", "products", "products", List.copyOf(rows)));
+    }
+
     private static String text(Map<?, ?> source, String key) {
         return source.get(key) instanceof String s && !s.isBlank() ? s : null;
     }

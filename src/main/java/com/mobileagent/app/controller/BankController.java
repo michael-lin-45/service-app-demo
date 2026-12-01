@@ -8,6 +8,9 @@ import com.mobileagent.app.infrastructure.SseOutputAdapter;
 import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.AgentSpanScope;
 import com.mobileagent.app.observability.AnswerPresentedPublisher;
+import com.mobileagent.app.observability.BankTurnIdentity;
+import com.mobileagent.app.observability.BankTurnLog;
+import com.mobileagent.app.observability.ClientTimingIssuer;
 import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.observability.MetricsRegistry;
@@ -77,6 +80,8 @@ public class BankController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AnswerPresentedPublisher answerPresentedPublisher;
     private final Set<String> seenSessions = ConcurrentHashMap.newKeySet();
+    private final ClientTimingIssuer clientTimingIssuer =
+            ClientTimingIssuer.fromEnvironment("mbank-demo", "mobile-ai-bank-agent");
 
     public BankController(DomainRouter domainRouter,
                           DomainServiceRegistry domainServiceRegistry,
@@ -135,7 +140,7 @@ public class BankController {
         java.util.List<String> productCodes = productCodesOf(req);
         String attemptId = java.util.UUID.randomUUID().toString();
         String turnId = clientTurnId != null ? clientTurnId : attemptId;
-        String requestTraceId = getCurrentTraceId();
+        Span requestSpan = Span.current();
         com.mobileagent.app.i18n.TurnContext.Frozen frozen =
                 new com.mobileagent.app.i18n.TurnContext.Frozen(attemptId, turnLocale, productCode, productCodes);
         bindSpanIdentity(sessionId, userId);
@@ -175,7 +180,7 @@ public class BankController {
                     () -> turnLifecycleMetrics.instrument(
                     sessionId,
                     Flux.defer(() -> buildChatPipeline(sessionId, userInput, userId, turnId,
-                            attemptId, requestTraceId)),
+                            attemptId, requestSpan)),
                             transport))
                     .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
         }
@@ -212,9 +217,15 @@ public class BankController {
 
     private Flux<StreamChunk> buildChatPipeline(
             String sessionId, String userInput, String userId, String turnId,
-            String attemptId, String requestTraceId) {
-        String attemptTraceId = requestTraceId.isBlank() ? getCurrentTraceId() : requestTraceId;
-        final var wireIdentity = sessionBridge.freezeAcceptedTurn(sessionId, turnId, attemptTraceId, getCurrentTraceId());
+            String attemptId, Span requestSpan) {
+        Span activeSpan = Span.current();
+        String requestTraceId = traceIdOf(requestSpan);
+        String activeTraceId = traceIdOf(activeSpan);
+        String attemptTraceId = requestTraceId.isBlank() ? activeTraceId : requestTraceId;
+        Span turnSpan = requestTraceId.isBlank() ? activeSpan : requestSpan;
+        final var wireIdentity = sessionBridge.freezeAcceptedTurn(sessionId, turnId, attemptTraceId, activeTraceId);
+        final var productIssuer = com.mobileagent.app.observability.ProductInteractionIssuer.fromEnvironment(
+                "mbank-demo", "mobile-ai-bank-agent");
         long pipelineStartMs = System.currentTimeMillis();
         Set<String> excludedDomains = new HashSet<>();
         AtomicInteger rerouteCount = new AtomicInteger(0);
@@ -256,7 +267,13 @@ public class BankController {
                     return Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.chat.unavailable", locale))
                             .withOutcome("error", "UPSTREAM_ERROR"));
                 })
-                .map(chunk -> chunk.withBankTurnIdentity(wireIdentity))
+                .map(chunk -> {
+                    var bound = attachClientTiming(chunk.withBankTurnIdentity(wireIdentity),
+                            clientTimingIssuer, wireIdentity);
+                    return productIssuer == null || bound.getCards() == null ? bound
+                            : bound.toBuilder().cards(productIssuer.attach(bound.getCards(),
+                                    wireIdentity.sessionId(), wireIdentity.turnId(), bound.getIntent())).build();
+                })
                 .doOnNext(accumulator::onChunk)
                 .doOnNext(chunk -> {
                     if (chunk.isTerminal() && chunk.getOutcome() != null) {
@@ -264,6 +281,7 @@ public class BankController {
                     }
                 })
                 .doFinally(signal -> {
+                    BankTurnLog.observed(turnSpan, wireIdentity);
                     String reply = accumulator.getFullReply();
                     String intent = currentDomainRef.get() == null ? "CHAT" : currentDomainRef.get();
                     ChunkType terminal = accumulator.getLastTerminalType();
@@ -450,6 +468,16 @@ public class BankController {
                 : chunk.withOutcome("completed");
     }
 
+    static StreamChunk attachClientTiming(StreamChunk chunk, ClientTimingIssuer issuer, BankTurnIdentity turn) {
+        String outcome = chunk.getOutcome();
+        if (chunk.getType() != ChunkType.COMPLETE || !turn.hasAcceptedKeys()
+                || !("completed".equals(outcome) || "chitchat".equals(outcome))) {
+            return chunk;
+        }
+        String binding = issuer.issue(turn.sessionId(), turn.turnId(), turn.wireTraceId());
+        return binding == null ? chunk : chunk.toBuilder().clientTimingBinding(binding).build();
+    }
+
     private void bindSpanIdentity(String sessionId, String userId) {
         Span span = Span.current();
         if (sessionId != null && !sessionId.isBlank()) {
@@ -503,9 +531,7 @@ public class BankController {
         return codes;
     }
 
-    /** Get the current trace id without exposing prompt/response content. */
-    private String getCurrentTraceId() {
-        Span span = Span.current();
+    private static String traceIdOf(Span span) {
         return span.getSpanContext().isValid() ? span.getSpanContext().getTraceId() : "";
     }
 

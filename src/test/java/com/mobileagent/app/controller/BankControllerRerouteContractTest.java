@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -57,6 +58,8 @@ class BankControllerRerouteContractTest {
         when(lifecycle.instrument(
                 anyString(), ArgumentMatchers.<Flux<StreamChunk>>any(), ArgumentMatchers.any()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
+        SessionBridge sessionBridge = mock(SessionBridge.class);
+        when(sessionBridge.freezeAcceptedTurn(any(), any(), any(), any())).thenCallRealMethod();
 
         BankController controller = new BankController(
                 router,
@@ -64,7 +67,7 @@ class BankControllerRerouteContractTest {
                 mock(MemorySessionStateStoreAdapter.class),
                 new SseOutputAdapter(new ObjectMapper()),
                 mock(ObservabilityMetrics.class),
-                mock(SessionBridge.class),
+                sessionBridge,
                 mock(MetricsRegistry.class),
                 lifecycle);
         ReflectionTestUtils.setField(controller, "maxRerouteAttempts", 3);

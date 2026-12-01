@@ -2,100 +2,216 @@ package com.bankdemo.jiuwen.workflow;
 
 import io.opentelemetry.context.Context;
 import java.nio.file.Path;
-import java.util.*;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import com.bankdemo.jiuwen.workflow.TransferL2Service.Decision;
+import com.bankdemo.jiuwen.workflow.TransferL2Service.Status;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class TransferConfirmationSubmissionTest {
+    private static final String AMOUNT = "转账金额：向李小白转账 CNY 1000 元";
+    private static final String LEGACY_AMOUNT = "确认向李小白转账 CNY 1000 元";
+    private static final String CONFIRM = "确认转账：向李小白转账 CNY 1000 元";
+    private static final String CANCEL = "取消转账：向李小白转账 CNY 1000 元";
+
     @TempDir Path temp;
-    private final String original="确认向李小白转账 CNY 500 元";
+
     final class Fixture implements AutoCloseable {
-        final WorkflowAgentHost host=mock(WorkflowAgentHost.class);
-        final AtomicInteger calls=new AtomicInteger();
-        final WorkflowRequestContext request=new WorkflowRequestContext("bank","owner","session-"+UUID.randomUUID(),"turn-"+UUID.randomUUID(),Context.root());
+        final WorkflowAgentHost host = mock(WorkflowAgentHost.class);
+        final AtomicInteger calls = new AtomicInteger();
+        final WorkflowRequestContext request = newRequest("session-" + UUID.randomUUID());
         final WorkflowBankPipeline pipeline;
         final TransferL2Service service;
+
         Fixture(boolean fail) throws Exception {
-            pipeline=new WorkflowBankPipeline(temp.resolve(UUID.randomUUID()+".db"),new GraphPublisher((p,b)->GraphReplies.reply(p,b,200),"bank","owner"),WorkflowBankSessions::newSession);
-            when(host.observeL2Tools(any())).thenAnswer(call->call.getArgument(0));
-            var card=com.openjiuwen.example.bankintent.agent.BankTools.transfer().getCard();
-            var compiler=new WorkflowPlanCompiler(name->new com.openjiuwen.core.foundation.tool.function.LocalFunction(card,args->{
-                calls.incrementAndGet();if(fail)throw new IllegalStateException("fixture-only failure");
-                return Map.of("status","COMPLETED","recipient",args.get("recipient"),"amount",args.get("amount"),"currency","CNY","transferId","fixture-only");
-            }));
-            service=new TransferL2Service(host,pipeline,compiler);
-            when(host.understandTransfer("我想转账","NONE",request)).thenReturn(new TransferModelUnderstanding.Result("TRANSFER",null,null,false,"请问您要转给谁？"));
-            when(host.understandTransfer("李小白","ASK_RECIPIENT",request)).thenReturn(new TransferModelUnderstanding.Result("TRANSFER","李小白",null,false,"转账金额是多少？"));
-            when(host.understandTransfer(original,"ASK_AMOUNT",request)).thenReturn(new TransferModelUnderstanding.Result("TRANSFER","李小白","500",true,null));
+            pipeline = new WorkflowBankPipeline(temp.resolve(UUID.randomUUID() + ".db"),
+                    new GraphPublisher((p, b) -> GraphReplies.reply(p, b, 200), "bank", "owner"),
+                    WorkflowBankSessions::newSession);
+            when(host.observeL2Tools(any())).thenAnswer(call -> call.getArgument(0));
+            var card = com.openjiuwen.example.bankintent.agent.BankTools.transfer().getCard();
+            var compiler = new WorkflowPlanCompiler(name ->
+                    new com.openjiuwen.core.foundation.tool.function.LocalFunction(card, args -> {
+                        calls.incrementAndGet();
+                        if (fail) throw new IllegalStateException("fixture-only failure");
+                        return Map.of("status", "COMPLETED", "recipient", args.get("recipient"),
+                                "amount", args.get("amount"), "currency", "CNY", "transferId", "fixture-only");
+                    }));
+            service = new TransferL2Service(host, pipeline, compiler);
+
+            when(host.understandTransfer("我想转账", "NONE", request))
+                    .thenReturn(new TransferModelUnderstanding.Result("TRANSFER", null, null,
+                            false, "请问您要转给谁？"));
+            when(host.understandTransfer("李小白", "ASK_RECIPIENT", request))
+                    .thenReturn(new TransferModelUnderstanding.Result("TRANSFER", "李小白", null,
+                            false, "转账金额是多少？"));
+            for (String amount : List.of(AMOUNT, LEGACY_AMOUNT)) {
+                when(host.understandTransfer(amount, "ASK_AMOUNT", request))
+                        .thenReturn(new TransferModelUnderstanding.Result("TRANSFER", "李小白", "1000", true, null));
+            }
         }
+
         TransferL2Service.Reply toAmount() throws Exception {
-            assertEquals(TransferL2Service.Status.ASK_RECIPIENT,service.handle("我想转账",TransferL2Service.Decision.INPUT,request).status());
-            return service.handle("李小白",TransferL2Service.Decision.INPUT,request);
+            assertEquals(Status.ASK_RECIPIENT, send("我想转账").status());
+            return send("李小白");
         }
+
+        TransferL2Service.Reply send(String input) throws Exception {
+            return service.handle(input, classify(input), request);
+        }
+
         public void close() throws Exception { pipeline.close(); }
     }
-    @Test void actualServerFormSubmitsRecipientCurrencyAmountAndOneExplicitConfirmation() throws Exception {
-        try(var f=new Fixture(false)) {
-            var amount=f.toAmount();assertEquals(TransferL2Service.Status.ASK_AMOUNT,amount.status());assertEquals(0,f.calls.get());
-            var card=amount.cards().get(0);assertEquals("server",card.get("source"));
-            assertTrue(card.get("subtitle").toString().contains("李小白"));
-            String submitted=card.get("submitTemplate").toString().replace("{amount}","500");assertEquals(original,submitted);
-            assertTrue(TransferL2Service.isConfirmedAmountSubmission(submitted));
-            assertEquals(TransferL2Service.Status.COMPLETED,f.service.handle(submitted,TransferL2Service.Decision.CONFIRM_INPUT,f.request).status());
-            assertEquals(1,f.calls.get());
-            assertEquals(TransferL2Service.Status.ALREADY_COMPLETED,f.service.handle(submitted,TransferL2Service.Decision.CONFIRM_INPUT,f.request).status());
-            assertEquals(TransferL2Service.Status.ALREADY_COMPLETED,f.service.handle("确认",TransferL2Service.Decision.CONFIRM,f.request).status());
-            assertEquals(1,f.calls.get());verify(f.host,times(3)).understandTransfer(anyString(),anyString(),eq(f.request));
+
+    @Test void actualServerAmountCardOnlyPreviewsAndPreviewActionExecutesExactlyOnce() throws Exception {
+        try (var f = new Fixture(false)) {
+            var amount = f.toAmount();
+            assertEquals(Status.ASK_AMOUNT, amount.status());
+            assertEquals(0, f.calls.get());
+            var amountCard = amount.cards().get(0);
+            assertEquals("server", amountCard.get("source"));
+            assertEquals("下一步", amountCard.get("submitLabel"));
+            assertTrue(amountCard.get("subtitle").toString().contains("李小白"));
+
+            String submitted = amountCard.get("submitTemplate").toString().replace("{amount}", "1000");
+            assertEquals(AMOUNT, submitted);
+            var preview = f.send(submitted);
+            assertEquals(Status.ASK_CONFIRM, preview.status());
+            assertEquals(Status.ASK_CONFIRM, f.send(submitted).status());
+            assertEquals(0, f.calls.get());
+            var card = preview.cards().get(0);
+            assertEquals("server", card.get("source"));
+            assertEquals("spec", card.get("kind"));
+            assertEquals(List.of(Map.of("label", "收款人", "value", "李小白"),
+                    Map.of("label", "转账金额", "value", "CNY 1000")), card.get("fields"));
+
+            String confirm = action(card, 0);
+            assertEquals(CONFIRM, confirm);
+            assertEquals(CANCEL, action(card, 1));
+            var confirmTurn = newRequest(f.request.sessionId());
+            assertNotEquals(f.request.inputTurnId(), confirmTurn.inputTurnId());
+            var result = f.service.handle(confirm, classify(confirm), confirmTurn);
+            assertEquals(Status.COMPLETED, result.status());
+            assertTrue(result.text().contains("fixture-only"));
+            assertEquals(1, f.calls.get());
+
+            assertEquals(Status.ALREADY_COMPLETED, f.send(confirm).status());
+            assertEquals(Status.ALREADY_COMPLETED, f.send(submitted).status());
+            assertEquals(1, f.calls.get());
+            verify(f.host, times(3)).understandTransfer(anyString(), anyString(), eq(f.request));
         }
     }
-    @Test void ordinaryAmountSupplementStillRequiresSeparateExplicitConfirmation() throws Exception {
-        try(var f=new Fixture(false)) {
-            f.toAmount();when(f.host.understandTransfer("转账500元","ASK_AMOUNT",f.request)).thenReturn(new TransferModelUnderstanding.Result("TRANSFER",null,"500",true,null));
-            assertFalse(TransferL2Service.isConfirmedAmountSubmission("转账500元"));
-            assertEquals(TransferL2Service.Status.ASK_CONFIRM,f.service.handle("转账500元",TransferL2Service.Decision.INPUT,f.request).status());assertEquals(0,f.calls.get());
-            assertEquals(TransferL2Service.Status.COMPLETED,f.service.handle("确认",TransferL2Service.Decision.CONFIRM,f.request).status());assertEquals(1,f.calls.get());
+
+    @Test void typedAndLegacyAmountsStillRequireSeparateExplicitConfirmation() throws Exception {
+        for (String amount : List.of("转账1000元", LEGACY_AMOUNT)) {
+            try (var f = new Fixture(false)) {
+                f.toAmount();
+                if (amount.equals("转账1000元")) {
+                    when(f.host.understandTransfer(amount, "ASK_AMOUNT", f.request))
+                            .thenReturn(new TransferModelUnderstanding.Result("TRANSFER", null, "1000", true, null));
+                }
+
+                assertEquals(Status.ASK_CONFIRM, f.send(amount).status());
+                assertEquals(0, f.calls.get());
+                assertEquals(Status.COMPLETED, f.send("确认").status());
+                assertEquals(1, f.calls.get());
+            }
         }
     }
-    @Test void cancelAndStaleCardNeverExecuteOrRestorePending() throws Exception {
-        try(var f=new Fixture(false)) {
-            f.toAmount();assertEquals(TransferL2Service.Status.CANCELLED,f.service.handle("取消",TransferL2Service.Decision.CANCEL,f.request).status());
-            assertEquals(TransferL2Service.Status.NO_PENDING,f.service.handle(original,TransferL2Service.Decision.CONFIRM_INPUT,f.request).status());
-            assertEquals(0,f.calls.get());verify(f.host,times(2)).understandTransfer(anyString(),anyString(),eq(f.request));
-        }
-    }
-    @Test void wrongRecipientAndNonCnyOrInvalidAmountAreRejectedBeforeModelOrTool() throws Exception {
-        try(var f=new Fixture(false)) {
+
+    @Test void cancelledOrCrossSessionPreviewCannotBeConfirmed() throws Exception {
+        try (var f = new Fixture(false)) {
             f.toAmount();
-            assertThrows(IllegalStateException.class,()->f.service.handle("确认向张三转账 CNY 500 元",TransferL2Service.Decision.CONFIRM_INPUT,f.request));
-            for(String bad:List.of("确认向李小白转账 USD 500 元","确认向李小白转账 CNY 0 元","确认向李小白转账 CNY -1 元")) {
-                assertFalse(TransferL2Service.isConfirmedAmountSubmission(bad));
-                assertThrows(IllegalStateException.class,()->f.service.handle(bad,TransferL2Service.Decision.CONFIRM_INPUT,f.request));
-            }
-            assertEquals(0,f.calls.get());verify(f.host,times(2)).understandTransfer(anyString(),anyString(),eq(f.request));
+            assertEquals(Status.ASK_CONFIRM, f.send(AMOUNT).status());
+            var otherSession = newRequest("session-other");
+            assertEquals(Status.NO_PENDING, f.service.handle(CONFIRM, classify(CONFIRM), otherSession).status());
+            assertEquals(Status.CANCELLED, f.send(CANCEL).status());
+            assertEquals(Status.NO_PENDING, f.send(CONFIRM).status());
+            assertEquals(Status.NO_PENDING, f.send(LEGACY_AMOUNT).status());
+            assertEquals(0, f.calls.get());
         }
     }
+
+    @Test void stalePreviewActionsCannotConfirmOrCancelChangedAmount() throws Exception {
+        try (var f = new Fixture(false)) {
+            f.toAmount();
+            assertEquals(Status.ASK_CONFIRM, f.send(AMOUNT).status());
+            when(f.host.understandTransfer("改成2000元", "ASK_CONFIRM", f.request))
+                    .thenReturn(new TransferModelUnderstanding.Result("TRANSFER", null, "2000", true, null));
+            var changed = f.send("改成2000元");
+            assertThrows(IllegalStateException.class, () -> f.send(CONFIRM));
+            assertThrows(IllegalStateException.class, () -> f.send(CANCEL));
+            assertThrows(IllegalStateException.class, () -> f.send(LEGACY_AMOUNT));
+            assertEquals(0, f.calls.get());
+            assertEquals(Status.COMPLETED, f.send(action(changed.cards().get(0), 0)).status());
+            assertEquals(1, f.calls.get());
+        }
+    }
+
+    @Test void wrongRecipientAndNonCnyOrInvalidAmountAreRejectedBeforeModelOrTool() throws Exception {
+        try (var f = new Fixture(false)) {
+            f.toAmount();
+            for (String input : List.of("确认向张三转账 CNY 1000 元", "确认向李小白转账 USD 1000 元",
+                    "确认向李小白转账 CNY 0 元", "确认向李小白转账 CNY -1 元")) {
+                assertEquals(Decision.AMOUNT_SUBMISSION, classify(input));
+                assertThrows(IllegalStateException.class, () -> f.send(input));
+            }
+            assertEquals(0, f.calls.get());
+            verify(f.host, times(2)).understandTransfer(anyString(), anyString(), eq(f.request));
+        }
+    }
+
     @Test void realModelExtractionMustAgreeWithOriginalRecipientAndAmount() throws Exception {
-        for(var mismatch:List.of(new TransferModelUnderstanding.Result("TRANSFER","张三","500",true,null),new TransferModelUnderstanding.Result("TRANSFER","李小白","501",true,null))) {
-            try(var f=new Fixture(false)) {
-                f.toAmount();when(f.host.understandTransfer(original,"ASK_AMOUNT",f.request)).thenReturn(mismatch);
-                assertThrows(IllegalStateException.class,()->f.service.handle(original,TransferL2Service.Decision.CONFIRM_INPUT,f.request));assertEquals(0,f.calls.get());
+        var wrongRecipient = new TransferModelUnderstanding.Result("TRANSFER", "张三", "1000", true, null);
+        var wrongAmount = new TransferModelUnderstanding.Result("TRANSFER", "李小白", "1001", true, null);
+        for (var mismatch : List.of(wrongRecipient, wrongAmount)) {
+            try (var f = new Fixture(false)) {
+                f.toAmount();
+                when(f.host.understandTransfer(AMOUNT, "ASK_AMOUNT", f.request)).thenReturn(mismatch);
+                assertThrows(IllegalStateException.class, () -> f.send(AMOUNT));
+                assertEquals(0, f.calls.get());
             }
         }
     }
-    @Test void explicitSubmissionNeedsThisSessionsRecipientStage() throws Exception {
-        try(var f=new Fixture(false)) {
-            assertEquals(TransferL2Service.Status.NO_PENDING,f.service.handle(original,TransferL2Service.Decision.CONFIRM_INPUT,f.request).status());
-            f.service.handle("我想转账",TransferL2Service.Decision.INPUT,f.request);
-            assertThrows(IllegalStateException.class,()->f.service.handle(original,TransferL2Service.Decision.CONFIRM_INPUT,f.request));assertEquals(0,f.calls.get());
+
+    @Test void amountAndConfirmActionsRequireTheAppropriatePendingStageInThisSession() throws Exception {
+        try (var f = new Fixture(false)) {
+            assertEquals(Status.NO_PENDING, f.send(AMOUNT).status());
+            f.send("我想转账");
+            assertThrows(IllegalStateException.class, () -> f.send(AMOUNT));
+            f.send("李小白");
+            assertThrows(IllegalStateException.class, () -> f.send(CONFIRM));
+            assertThrows(IllegalStateException.class, () -> f.send("确认"));
+            assertEquals(0, f.calls.get());
         }
     }
-    @Test void unknownToolOutcomeDoesNotAllowRepeatedExplicitSubmission() throws Exception {
-        try(var f=new Fixture(true)) {
-            f.toAmount();assertThrows(Exception.class,()->f.service.handle(original,TransferL2Service.Decision.CONFIRM_INPUT,f.request));
-            assertEquals(TransferL2Service.Status.OUTCOME_UNKNOWN,f.service.handle(original,TransferL2Service.Decision.CONFIRM_INPUT,f.request).status());assertEquals(1,f.calls.get());
+
+    @Test void unknownToolOutcomeDoesNotAllowRepeatedExecution() throws Exception {
+        try (var f = new Fixture(true)) {
+            f.toAmount();
+            assertEquals(Status.ASK_CONFIRM, f.send(AMOUNT).status());
+            assertThrows(Exception.class, () -> f.send(CONFIRM));
+            assertEquals(Status.OUTCOME_UNKNOWN, f.send(CONFIRM).status());
+            assertEquals(Status.OUTCOME_UNKNOWN, f.send(LEGACY_AMOUNT).status());
+            assertEquals(1, f.calls.get());
         }
+    }
+
+    private static WorkflowRequestContext newRequest(String session) {
+        return new WorkflowRequestContext("bank", "owner", session, "turn-" + UUID.randomUUID(), Context.root());
+    }
+
+    private static Decision classify(String input) {
+        return TransferL2Service.decision(input, "确认".equals(input), "取消".equals(input));
+    }
+
+    private static String action(Map<String, Object> card, int index) {
+        var actions = (List<?>) card.get("actions");
+        return (String) ((Map<?, ?>) actions.get(index)).get("send");
     }
 }

@@ -106,6 +106,52 @@ class SharedProductRecommendationClientTest {
         }
     }
 
+    @Test
+    void forwardsOnlyCompleteConsistentCatalogCapability() throws Exception {
+        var variants = List.of(
+                Map.of("purchaseCapability", "PURCHASABLE", "buyEnabled", true),
+                Map.of("purchaseCapability", "PURCHASABLE", "buyEnabled", false),
+                Map.of("purchaseCapability", "DISPLAY_ONLY", "buyEnabled", false),
+                Map.of("purchaseCapability", "DISPLAY_ONLY", "buyEnabled", true),
+                Map.of("purchaseCapability", "UNKNOWN", "buyEnabled", false),
+                Map.of("purchaseCapability", "PURCHASABLE", "buyEnabled", "true"),
+                Map.of("purchaseCapability", "PURCHASABLE"),
+                Map.of("buyEnabled", true));
+        for (int i = 0; i < variants.size(); i++) {
+            Map<String, Object> product = new java.util.LinkedHashMap<>(variants.get(i));
+            product.put("code", "HTF-WJ"); product.put("name", "product");
+            String body = new ObjectMapper().writeValueAsString(Map.of("status", "COMPLETED",
+                    "source", "MockBankingService.wealthFilter+SharedProductCatalogReader", "catalogVersion", "v1", "recommendations", List.of(product)));
+            var server = server(200, body, new AtomicReference<>(), new AtomicReference<>());
+            try {
+                var result = client(server).recommend(Map.of("query", "fund"));
+                var data = asStringMap(result.get("data"));
+                assertThat(data).containsEntry("status", "COMPLETED");
+                var row = asStringMap(((List<?>) data.get("recommendations")).get(0));
+                assertThat(row).containsEntry("code", "HTF-WJ").containsEntry("product", "product");
+                if (i < 3) {
+                    assertThat(row).containsEntry("purchaseCapability", variants.get(i).get("purchaseCapability"))
+                            .containsEntry("buyEnabled", variants.get(i).get("buyEnabled"));
+                } else {
+                    assertThat(row).doesNotContainKeys("purchaseCapability", "buyEnabled");
+                }
+                Object normalized = new BankWorkflowComponents("normalize_products").invoke(
+                        Map.of("raw", result), (com.openjiuwen.core.session.NodeSessionApi) null, null);
+                Object filtered = new BankWorkflowComponents("filter_risk").invoke(
+                        Map.of("catalog", normalized, "risk", "R2"), (com.openjiuwen.core.session.NodeSessionApi) null, null);
+                Object formatted = new BankWorkflowComponents("format_products").invoke(
+                        Map.of("filtered", filtered), (com.openjiuwen.core.session.NodeSessionApi) null, null);
+                var cards = WorkflowReadonlyCards.filterCards(Map.of("result", formatted));
+                if (i < 3) {
+                    assertThat(cards).hasSize(1);
+                    var projected = asStringMap(((List<?>) cards.get(0).get("products")).get(0));
+                    assertThat(projected).containsEntry("code", "HTF-WJ")
+                            .containsEntry("buyEnabled", variants.get(i).get("buyEnabled"));
+                } else assertThat(cards).isEmpty();
+            } finally { server.stop(0); }
+        }
+    }
+
     private static Map<String, Object> asStringMap(Object value) {
         if (!(value instanceof Map<?, ?> map)) {
             throw new AssertionError("Expected object map");

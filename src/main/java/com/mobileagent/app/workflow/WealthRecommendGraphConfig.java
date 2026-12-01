@@ -14,7 +14,7 @@ import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
-import com.mobileagent.app.tools.WealthProductQueryTool;
+import com.mobileagent.app.observability.SpringToolExecutionMetrics;
 import com.mobileagent.app.skill.SkillParamDef;
 import com.mobileagent.app.skill.SkillParamParser;
 import com.mobileagent.app.util.ChatPromptComposer;
@@ -87,6 +87,9 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
         this.recommendChatClient = recommendChatClient;
         this.subGraphRegistry = subGraphRegistry;
     }
+
+    @Autowired
+    private SpringToolExecutionMetrics toolMetrics;
 
     @Autowired(required = false)
     private P10FixtureDataset p10Fixture;
@@ -171,7 +174,7 @@ public class WealthRecommendGraphConfig extends AbstractGraphConfig {
                         RecommendationSourceGuard.instructions(), AgentCancellationInterceptors.tool())
                 .hooks(new RecommendationSourceGuard.SourceHook(p10Fixture))
                 .systemPrompt(skillContent)
-                .tools(new RecommendationSourceGuard.QueryTool(mockBankingService, observeRecommendProcess))
+                .tools(new RecommendationSourceGuard.QueryTool(mockBankingService, observeRecommendProcess, toolMetrics))
                 .outputKey("recommend_result")
                 .build();
 

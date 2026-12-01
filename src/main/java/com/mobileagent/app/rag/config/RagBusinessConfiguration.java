@@ -1,6 +1,10 @@
 package com.mobileagent.app.rag.config;
 
 import com.mobileagent.app.config.ModelConfig;
+import com.mobileagent.app.observability.MetricsRegistry;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationHandler;
+import io.micrometer.observation.ObservationRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.MetadataMode;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -9,13 +13,19 @@ import org.springframework.ai.openai.OpenAiEmbeddingOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Scope;
+import org.springframework.http.client.observation.ClientRequestObservationContext;
 import org.springframework.retry.support.RetryTemplate;
+import org.springframework.web.client.RestClient;
+
+import java.io.IOException;
+import java.time.Duration;
 
 /**
  * 业务 RAG 装配（设计 v1.1 §4、§8）。
@@ -38,6 +48,9 @@ import org.springframework.retry.support.RetryTemplate;
 @EnableConfigurationProperties(RagProperties.class)
 @ConditionalOnProperty(prefix = "rag", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class RagBusinessConfiguration {
+
+    @Autowired(required = false)
+    private MetricsRegistry metrics;
 
     /**
      * Embedding 兼容端点的默认相对路径；显式指定而非依赖框架默认值（设计 §4.1）。
@@ -71,6 +84,7 @@ public class RagBusinessConfiguration {
                 baseUrl, model, embeddingsPath);
 
         OpenAiApi api = OpenAiApi.builder()
+                .restClientBuilder(RestClient.builder().observationRegistry(embeddingObservations()))
                 .baseUrl(baseUrl)
                 .apiKey(ModelConfig.requireCredential("models.rag-embedding.api-key", apiKey))
                 .embeddingsPath(embeddingsPath)
@@ -81,6 +95,46 @@ public class RagBusinessConfiguration {
                 MetadataMode.NONE,
                 OpenAiEmbeddingOptions.builder().model(model).build(),
                 RetryTemplate.builder().maxAttempts(1).build());
+    }
+
+    private ObservationRegistry embeddingObservations() {
+        if (metrics == null) {
+            return ObservationRegistry.NOOP;
+        }
+        ObservationRegistry observations = ObservationRegistry.create();
+        observations.observationConfig().observationHandler(new ObservationHandler<ClientRequestObservationContext>() {
+            @Override
+            public boolean supportsContext(Observation.Context context) {
+                return context instanceof ClientRequestObservationContext;
+            }
+
+            @Override
+            public void onStart(ClientRequestObservationContext context) {
+                context.put(this, System.nanoTime());
+            }
+
+            @Override
+            public void onStop(ClientRequestObservationContext context) {
+                long started = context.get(this);
+                try {
+                    metrics.recordCatalogDuration("REL-015", Duration.ofNanos(System.nanoTime() - started),
+                            "dependency", "http", "operation", "rag_embedding",
+                            "result", responseSucceeded(context) ? "success" : "error");
+                } catch (RuntimeException unavailableMetric) {
+                    // Telemetry must not change the transport outcome.
+                }
+            }
+        });
+        return observations;
+    }
+
+    private static boolean responseSucceeded(ClientRequestObservationContext context) {
+        try {
+            return context.getError() == null && context.getResponse() != null
+                    && context.getResponse().getStatusCode().is2xxSuccessful();
+        } catch (IOException unreadableStatus) {
+            return false;
+        }
     }
 
     /**

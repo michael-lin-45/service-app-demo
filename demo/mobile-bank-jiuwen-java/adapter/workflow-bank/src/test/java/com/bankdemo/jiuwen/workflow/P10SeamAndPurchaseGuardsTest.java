@@ -105,6 +105,21 @@ class P10SeamAndPurchaseGuardsTest {
         assertEquals(BankWorkflowPurchaseTool.purchaseId(key), body.get("purchaseId"), body.toString());
         assertFalse("WP-DEMO-0001".equals(body.get("purchaseId")), body.toString());
 
+        var formatted = (Map<?, ?>) new BankWorkflowComponents("format_purchase").invoke(
+                Map.of("result", Map.of("errCode", 0, "data", body), "accountLabel", "未选账户"),
+                (com.openjiuwen.core.session.NodeSessionApi) null, null);
+        var receipt = (Map<?, ?>) formatted.get("data");
+        assertEquals(Boolean.TRUE, receipt.get("simulated"));
+        assertEquals(body.get("purchaseId"), receipt.get("purchaseId"));
+        assertEquals("""
+                您的理财购买申请已受理。
+
+                产品名称：稳利宝稳健版
+                购买金额：10000 元
+                扣款账户：尾号****1234 储蓄卡
+                订单编号：%s
+                订单状态：ACCEPTED""".formatted(body.get("purchaseId")), receipt.get("message"));
+
         Object legacy = tool.invoke(Map.of("product", "稳利宝稳健版", "amount", 10000));
         assertEquals("WP-DEMO-0001", ((Map<?, ?>) legacy).get("purchaseId"), "旧调用方行为必须不变");
     }

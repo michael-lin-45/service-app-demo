@@ -11,6 +11,7 @@ import com.mobileagent.app.execution.CancellationGuard;
 import com.mobileagent.app.fixture.P10FixtureDataset;
 import com.mobileagent.app.i18n.*;
 import com.mobileagent.app.mock.ProductCatalog;
+import com.mobileagent.app.observability.SpringToolExecutionMetrics;
 import com.mobileagent.app.tools.WealthProductQueryTool;
 import org.springframework.ai.chat.messages.*;
 import java.util.*;
@@ -34,12 +35,12 @@ final class RecommendationSourceGuard {
 
     /** Tool-only wrapper: keeps the native query, adds identities without another query. */
     static final class QueryTool extends WealthProductQueryTool {
-        QueryTool(BankingPort banking, boolean observeProcess) {
-            super(banking, observeProcess);
+        QueryTool(BankingPort banking, boolean observeProcess, SpringToolExecutionMetrics toolMetrics) {
+            super(banking, observeProcess, toolMetrics);
         }
 
         QueryTool(BankingPort banking) {
-            this(banking, false);
+            this(banking, false, null);
         }
         @Override public String call(String input) {
             try {

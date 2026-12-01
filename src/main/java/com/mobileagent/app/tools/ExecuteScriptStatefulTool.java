@@ -2,6 +2,7 @@ package com.mobileagent.app.tools;
 
 import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
+import com.mobileagent.app.observability.SpringToolExecutionMetrics;
 import com.mobileagent.app.workflow.ScriptExecutor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
@@ -59,9 +60,16 @@ public class ExecuteScriptStatefulTool implements StateAwareToolCallback {
 
     private final ToolDefinition toolDefinition;
     private final ScriptExecutor scriptExecutor;
+    private final Runnable onTerminal;
 
     public ExecuteScriptStatefulTool(ScriptExecutor scriptExecutor) {
+        this(scriptExecutor, null);
+    }
+
+    public ExecuteScriptStatefulTool(ScriptExecutor scriptExecutor, SpringToolExecutionMetrics toolMetrics) {
         this.scriptExecutor = scriptExecutor;
+        this.onTerminal = toolMetrics == null ? null
+                : () -> toolMetrics.recordTerminal(SpringToolExecutionMetrics.Tool.STATEFUL_SCRIPT);
         this.toolDefinition = DefaultToolDefinition.builder()
             .name(TOOL_NAME)
             .description(TOOL_DESCRIPTION)
@@ -110,7 +118,9 @@ public class ExecuteScriptStatefulTool implements StateAwareToolCallback {
             : new String[0];
 
         // 执行脚本
-        ScriptExecutor.ScriptResult result = scriptExecutor.execute(scriptPath, args);
+        ScriptExecutor.ScriptResult result = onTerminal == null
+                ? scriptExecutor.execute(scriptPath, args)
+                : scriptExecutor.execute(scriptPath, onTerminal, args);
 
         // 应用 stateUpdates 到 L2 OverAllState（过滤 null key/value，ConcurrentHashMap 不允许 null）
         if (toolContext != null) {

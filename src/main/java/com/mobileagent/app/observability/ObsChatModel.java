@@ -93,6 +93,7 @@ public class ObsChatModel implements ChatModel {
     /** R 轨：该模型实例是否向供应商请求 thinking；开启时才旁路读取独立推理字段。 */
     private final boolean thinkingEnabled;
     private final ReasoningCapture reasoningCapture;
+    private final boolean reasoningTransportConfigured;
     private final WealthPosthocExplanation posthocExplanation;
     private final ChatModel posthocModel;
     private final String summaryImplementationRef;
@@ -175,6 +176,17 @@ public class ObsChatModel implements ChatModel {
                         boolean includePromptContent, boolean includeCompletionContent,
                         MetricsRegistry metricsRegistry, boolean thinkingEnabled, ReasoningCapture reasoningCapture,
                         String summaryImplementationRef, WealthPosthocExplanation posthocExplanation, ChatModel posthocModel) {
+        this(delegate, meterRegistry, modelName, defaultAgentLayer, defaultAgentName, includePromptContent,
+                includeCompletionContent, metricsRegistry, thinkingEnabled, reasoningCapture, summaryImplementationRef,
+                posthocExplanation, posthocModel, thinkingEnabled && reasoningCapture != null);
+    }
+
+    public ObsChatModel(ChatModel delegate, MeterRegistry meterRegistry, String modelName,
+                        String defaultAgentLayer, String defaultAgentName,
+                        boolean includePromptContent, boolean includeCompletionContent,
+                        MetricsRegistry metricsRegistry, boolean thinkingEnabled, ReasoningCapture reasoningCapture,
+                        String summaryImplementationRef, WealthPosthocExplanation posthocExplanation, ChatModel posthocModel,
+                        boolean reasoningTransportConfigured) {
         this.delegate = delegate;
         this.meterRegistry = meterRegistry;
         this.modelName = modelName != null ? modelName : "unknown";
@@ -185,6 +197,7 @@ public class ObsChatModel implements ChatModel {
         this.metricsRegistry = metricsRegistry;
         this.thinkingEnabled = thinkingEnabled;
         this.reasoningCapture = reasoningCapture;
+        this.reasoningTransportConfigured = reasoningTransportConfigured;
         this.posthocExplanation = posthocExplanation;
         this.posthocModel = posthocModel;
         this.summaryImplementationRef = summaryImplementationRef != null && summaryImplementationRef.matches("[a-f0-9]{64}")
@@ -397,7 +410,8 @@ public class ObsChatModel implements ChatModel {
             return Flux.empty();
         }
 
-        return (sink == null ? responseFlux : responseFlux.map(ObsChatModel::withoutSdkReasoning))
+        // Provider fields stay private even when the observation sink is disabled.
+        return (reasoningTransportConfigured ? responseFlux.map(ObsChatModel::withoutSdkReasoning) : responseFlux)
             .doOnNext(response -> {
                 if (sink != null && response.getMetadata() != null) {
                     sink.bindSdkCallId(response.getMetadata().getId());
@@ -853,7 +867,8 @@ public class ObsChatModel implements ChatModel {
 
     private io.opentelemetry.api.trace.Span startBusinessSpan(ResolvedCtx rc, io.opentelemetry.context.Context parent) {
         try {
-            io.opentelemetry.api.trace.Tracer otelTracer = reasoningCapture != null && reasoningTracer != null
+            io.opentelemetry.api.trace.Tracer otelTracer = reasoningTracer != null
+                    && (reasoningCapture != null || reasoningTransportConfigured)
                     ? reasoningTracer : tracer();
             String caller = rc.name != null && !rc.name.isBlank() ? rc.name.trim() : "LLM";
             String spanName = caller + "-LLM:" + modelName;

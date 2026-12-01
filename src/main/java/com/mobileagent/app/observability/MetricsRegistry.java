@@ -152,6 +152,23 @@ public class MetricsRegistry {
         metricRecorder.increment(metricId, amount, MetricTags.of(tags));
     }
 
+    /** One mutually exclusive terminal outcome for an accepted server turn. */
+    public void recordRequestOutcome(String outcome) {
+        Counter.builder("ai.request.outcome.total")
+                .tag("outcome", outcome)
+                .register(meterRegistry)
+                .increment();
+    }
+
+    /** A classified L1 routing decision supplies one private QLT-024 operand. */
+    public void recordIntentRouting(boolean ambiguous) {
+        Counter.builder("ai.intent.routing.total")
+                .baseUnit("1")
+                .tag("ambiguous", Boolean.toString(ambiguous))
+                .register(meterRegistry)
+                .increment();
+    }
+
     /** Record a governed catalog Timer by stable metric ID. */
     public void recordCatalogDuration(String metricId, long durationMs, String... tags) {
         metricRecorder.recordDuration(metricId, Duration.ofMillis(durationMs), MetricTags.of(tags));

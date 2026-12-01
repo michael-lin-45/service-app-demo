@@ -19,19 +19,17 @@ class WealthPurchaseConfirmationRouteTest {
     }
 
     @Test
-    void fillsPreviewWhenAgentLeftNoQuestion() {
-        assertThat(WealthPurchaseGraphConfig.confirmationQuestion(null, "基金名称: 稳利宝\n购买金额: 10000 元"))
+    void formatsTheBoundPreviewForTheSharedClient() {
+        assertThat(WealthPurchaseGraphConfig.confirmationQuestion("基金名称: 稳利宝\n购买金额: 10000 元", "zh-CN"))
                 .contains("请确认以下购买信息")
                 .contains("稳利宝");
-        assertThat(WealthPurchaseGraphConfig.confirmationQuestion("请复述三要素", "preview"))
-                .isEqualTo("请复述三要素");
     }
 
     @Test
-    void reprojectsChineseAgentQuestionToEnglishPreview() {
+    void projectsTheBoundPreviewToEnglish() {
         String preview = "基金名称: 汇添富蓝筹稳健混合\n基金代码: 519066\n购买金额: 10000.0 元\n"
                 + "扣款账户: 尾号****1234 储蓄卡\n预计份额: 4263.3";
-        String question = WealthPurchaseGraphConfig.confirmationQuestion(preview, preview, "en-US");
+        String question = WealthPurchaseGraphConfig.confirmationQuestion(preview, "en-US");
         assertThat(question)
                 .contains("Please confirm this purchase")
                 .contains("Fund: China Universal Blue-chip Steady Blend")
@@ -43,9 +41,8 @@ class WealthPurchaseConfirmationRouteTest {
     }
 
     @Test
-    void keepsEnglishAgentQuestionWhenItHasNoChinese() {
-        assertThat(WealthPurchaseGraphConfig.confirmationQuestion(
-                "Please confirm this fund purchase.", "preview", "en-US"))
-                .isEqualTo("Please confirm this fund purchase.");
+    void missingPreviewDoesNotInviteConfirmation() {
+        assertThat(WealthPurchaseGraphConfig.confirmationQuestion(null, "en-US"))
+                .isEqualTo("Trade assembly failed. Please try again later.");
     }
 }

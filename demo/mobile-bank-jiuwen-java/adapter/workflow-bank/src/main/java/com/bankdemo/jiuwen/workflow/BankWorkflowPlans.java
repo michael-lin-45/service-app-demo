@@ -124,10 +124,12 @@ public final class BankWorkflowPlans {
             .graphId(PURCHASE)
             .node(WorkflowPlan.node("start", WorkflowPlan.Kind.START)
                     .withInputs(Map.of("stage", "${stage}", "product", "${product}", "amount", "${amount}",
-                            "accountLabel", "${accountLabel}", "idempotencyKey", "${idempotencyKey}")))
+                            "accountLabel", "${accountLabel}", "idempotencyKey", "${idempotencyKey}",
+                            "accountQuestion", "${accountQuestion}")))
             .node(WorkflowPlan.actionNode("classify_purchase", WorkflowPlan.Kind.ROUTER, "classify_purchase",
                     Map.of("stage", "${start.stage}")))
-            .node(WorkflowPlan.actionNode("ask_account", WorkflowPlan.Kind.TRANSFORM, "ask_account_question", Map.of()))
+            .node(WorkflowPlan.actionNode("ask_account", WorkflowPlan.Kind.TRANSFORM, "ask_account_question",
+                    Map.of("accountQuestion", "${start.accountQuestion}")))
             .node(WorkflowPlan.actionNode("ask_confirm", WorkflowPlan.Kind.TRANSFORM, "purchase_confirm_question",
                     Map.of("product", "${start.product}", "amount", "${start.amount}",
                             "accountLabel", "${start.accountLabel}")))

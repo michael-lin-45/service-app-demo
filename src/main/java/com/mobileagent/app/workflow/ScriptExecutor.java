@@ -32,8 +32,12 @@ public class ScriptExecutor {
      * @param args 命令行参数（如 ["--action", "resolve_fund", "--customer-id", "沈砚"]）
      * @return ScriptResult 包含 success/data/stateUpdates/error
      */
-    @SuppressWarnings("unchecked")
     public ScriptResult execute(String scriptPath, String... args) {
+        return execute(scriptPath, null, args);
+    }
+
+    @SuppressWarnings("unchecked")
+    public ScriptResult execute(String scriptPath, Runnable onTerminal, String... args) {
         long startTime = System.currentTimeMillis();
         String action = extractAction(args);
         List<String> argv;
@@ -54,7 +58,7 @@ public class ScriptExecutor {
             } else {
                 log.info("[ScriptExecutor] Running action={} argvCount={}", action, argv.size());
             }
-            ScriptProcessSupport.Execution execution = ScriptProcessSupport.execute(pb, TIMEOUT_SECONDS);
+            ScriptProcessSupport.Execution execution = ScriptProcessSupport.execute(pb, TIMEOUT_SECONDS, onTerminal);
             if (execution.timedOut()) {
                 log.error("[ScriptExecutor] Timeout after {}s: {}", TIMEOUT_SECONDS, scriptPath);
                 return ScriptResult.error("TIMEOUT", "脚本执行超时");

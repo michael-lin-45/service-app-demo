@@ -18,9 +18,8 @@ final class WorkflowModelObservation {
     private static final String SOURCE_INSTANCE = UUID.randomUUID().toString();
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final ThreadLocal<PendingObservation> CURRENT = new ThreadLocal<>();
-    static final String REASONING_REDACTION_VERSION = "jiuwen-reasoning-v1";
-    static final String REASONING_IMPL_REF = sha256("jiuwen-model-reasoning-v1");
-    private static final int MAX_REASONING_UTF8_BYTES = 3800;
+    private static final boolean REASONING_CAPTURE_ENABLED = Boolean.parseBoolean(
+            System.getenv().getOrDefault("OBS_REASONING_CAPTURE_ENABLED", "true"));
 
     private record PendingObservation(String modelName, boolean observedByOwner, boolean streamingActive) { }
 
@@ -78,7 +77,7 @@ final class WorkflowModelObservation {
             if (finish != null) span.setAttribute("gen_ai.response.finish_reason",
                     java.util.Set.of("stop", "length", "tool_calls", "content_filter", "error").contains(finish) ? finish : "OTHER");
             WorkflowModelIo.write(span, "ai.io.response", WorkflowModelIo.ordinaryPayload(response));
-            emitReasoningEvent(span, extractReasoning(response));
+            observeReasoning(span, response, WorkflowBankApplication.PRODUCER, null);
             var metadata = response.getUsageMetadata();
             var usage = metadata == null ? null : metadata.getProviderTokenUsage();
             if (usage == null) return;
@@ -112,33 +111,28 @@ final class WorkflowModelObservation {
         return meters == null ? WorkflowLifecycleMeters.NOOP : meters;
     }
 
-    /** Extracts reasoning text from reasoningContent or fallback metadata fields without touching ordinary content. */
-    private static String extractReasoning(AssistantMessage response) {
-        if (response == null) return null;
+    private static boolean hasReasoning(AssistantMessage response) {
         String direct = response.getReasoningContent();
-        if (direct != null && !direct.isBlank()) return direct;
+        if (direct != null && !direct.isBlank()) return true;
         var metadata = response.getMetadata();
         if (metadata != null) {
             for (String key : List.of("reasoning_content", "reasoningContent", "reasoning")) {
-                if (metadata.get(key) instanceof String text && !text.isBlank()) {
-                    return text;
-                }
+                if (metadata.get(key) instanceof String text && !text.isBlank()) return true;
             }
         }
-        return null;
+        return false;
     }
 
-    /** Unified L0/L1/L2 reasoning capture: emits governed obs.process.record.v1 when thinking returns reasoningContent. */
-    private static void emitReasoningEvent(Span span, String rawReasoning) {
-        if (span == null || !span.isRecording() || rawReasoning == null || rawReasoning.isBlank()) return;
-        String cleaned = sanitizeReasoning(rawReasoning);
-        if (cleaned.isBlank()) return;
+    /** Records presence at the model boundary. The SDK reasoning fields contain no approved public summary. */
+    static void observeReasoning(Span span, AssistantMessage response, String producer, String role) {
+        if (!REASONING_CAPTURE_ENABLED || span == null || !span.isRecording() || response == null) return;
         try {
+            if (!hasReasoning(response)) return;
             var ctx = span.getSpanContext();
             if (ctx == null || !ctx.isValid()) return;
             String invocation = ctx.getTraceId() + ctx.getSpanId();
             String id = sha256(MAPPER.createArrayNode()
-                    .add(WorkflowBankApplication.PRODUCER)
+                    .add(producer)
                     .add(SOURCE_INSTANCE)
                     .add(invocation)
                     .add("JIUWEN_MODEL")
@@ -153,46 +147,14 @@ final class WorkflowModelObservation {
                     .put("record_kind", "REASONING_OBSERVED")
                     .put("invocation_id", invocation)
                     .put("source_sequence", "1")
-                    .put("summary_code", "INDEPENDENT_REASONING_OBSERVED")
-                    .put("implementation_ref", REASONING_IMPL_REF);
+                    .put("summary_code", "INDEPENDENT_REASONING_OBSERVED");
+            if (role != null) record.put("model_role", role);
             var data = record.putObject("data");
             data.putObject("observed_fragments").put("type", "INTEGER").put("value", "1");
-            data.putObject("content_state").put("type", "TEXT").put("value", "READABLE_SUMMARY");
-            data.putObject("content_source").put("type", "TEXT").put("value", "VENDOR_SUMMARY");
-            data.putObject("content_text").put("type", "TEXT").put("value", cleaned);
-            data.putObject("content_sha256").put("type", "TEXT").put("value", sha256(cleaned));
-            data.putObject("content_redaction_version").put("type", "TEXT").put("value", REASONING_REDACTION_VERSION);
-            String payload = record.toString();
-            if (payload.getBytes(StandardCharsets.UTF_8).length <= 8 * 1024) {
-                span.addEvent("obs.process.record.v1", Attributes.builder()
-                        .put("obs.process.payload", payload).build());
-            }
+            data.putObject("content_state").put("type", "TEXT").put("value", "METADATA_ONLY");
+            span.addEvent("obs.process.record.v1", Attributes.builder()
+                    .put("obs.process.payload", record.toString()).build());
         } catch (RuntimeException ignored) { }
-    }
-
-    private static String sanitizeReasoning(String raw) {
-        String s = raw.replace("\r\n", "\n").replace("\r", "\n");
-        if (s.startsWith("\uFEFF")) s = s.substring(1);
-        s = WorkflowModelIo.maskText(s);
-        StringBuilder sb = new StringBuilder(s.length());
-        int bytes = 0;
-        for (int i = 0; i < s.length(); ) {
-            int cp = s.codePointAt(i);
-            int charCount = Character.charCount(cp);
-            boolean validChar = ((cp >= 0x20 && cp != 0x7F) || cp == '\n' || cp == '\t')
-                    && !(cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE);
-            if (validChar) {
-                String ch = new String(Character.toChars(cp));
-                int len = ch.getBytes(StandardCharsets.UTF_8).length;
-                if (bytes + len > MAX_REASONING_UTF8_BYTES) break;
-                sb.append(ch);
-                bytes += len;
-            }
-            i += charCount;
-        }
-        String result = sb.toString().strip();
-        while (result.startsWith("\uFEFF")) result = result.substring(1).strip();
-        return result;
     }
 
     private static String sha256(String text) {

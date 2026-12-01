@@ -148,6 +148,15 @@ final class SharedProductRecommendationClient {
         if (!row.containsKey("code") || !row.containsKey("name")) {
             return null;
         }
+        // Old sources omit these fields. Incomplete or invalid capability is never
+        // promoted to a purchase decision; retain the original text-only row.
+        if (raw.get("purchaseCapability") instanceof String capability
+                && Set.of("PURCHASABLE", "DISPLAY_ONLY", "OFF_SALE", "NEED_CHOICE", "NOT_SUPPORTED_ONLINE").contains(capability)
+                && raw.get("buyEnabled") instanceof Boolean enabled
+                && (!enabled || "PURCHASABLE".equals(capability))) {
+            row.put("purchaseCapability", capability);
+            row.put("buyEnabled", enabled);
+        }
         // Keep Spring fields intact and add aliases consumed by the existing Jiuwen card pipeline.
         row.put("product", row.get("name"));
         if (row.containsKey("riskLevel")) {

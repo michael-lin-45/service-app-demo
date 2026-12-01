@@ -11,6 +11,8 @@ import com.mobileagent.app.data.WorkflowOutput;
 import com.mobileagent.app.data.WorkflowStatus;
 import com.mobileagent.app.execution.GraphExecutionEngine;
 import com.mobileagent.app.execution.MissingCheckpointException;
+import com.mobileagent.app.execution.CancellationGuard;
+import com.mobileagent.app.i18n.TurnContext;
 import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.OrchestrationBusinessResultBridge;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
@@ -32,6 +34,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -47,6 +50,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @Slf4j
 public class L2GraphTool implements StateAwareToolCallback {
+
+    private static final String PURCHASE_INTENT = "WEALTH_PURCHASE";
 
     private static final String DEFAULT_INPUT_SCHEMA = """
         {
@@ -148,13 +153,31 @@ public class L2GraphTool implements StateAwareToolCallback {
                 }
             }
 
-            // 4. Resume or new?
-            L2ExecutionPlan plan = determineResumeOrNew(toolContext, currentStepId, actualInput, traceId);
-
-            // 5. Bridge Flux to sink + block for terminal result
+            PendingResume pending = resolvePendingResume(toolContext, currentStepId);
+            requireResumeOwner(pending, currentStepId);
             Sinks.Many<StreamChunk> sink = (sinkRegistry != null && traceId != null) ? sinkRegistry.getSink(traceId) : null;
             int timeoutSeconds = orchestrationProperties.getGlobal().getTimeoutSeconds();
+            var execution = TurnContext.boundExecution();
+            var purchase = scopedPurchaseResume(toolContext, traceId, currentStepId, pending, execution,
+                    () -> {
+                        L2ExecutionPlan plan = determineResumeOrNew(toolContext, currentStepId, actualInput, traceId, pending);
+                        return bridgeFluxToSinkAndBlock(plan.resultFlux, sink, traceId, timeoutSeconds);
+                    });
+            if (purchase != null) {
+                if (pending.threadId() != null && !pending.threadId().equals(purchase.threadId())) {
+                    throw new PurchaseResumeBindingException(currentStepId);
+                }
+                WorkflowOutput output = purchase.await();
+                CancellationGuard.check(execution);
+                if (output == null) {
+                    throw new IllegalStateException("Purchase resume produced no terminal output");
+                }
+                // Each tool call has its own state updates. Reuse the original outcome without
+                // resuming the graph or streaming its body to clients again.
+                return processOutput(output, toolContext, purchase.threadId(), currentStepId);
+            }
 
+            L2ExecutionPlan plan = determineResumeOrNew(toolContext, currentStepId, actualInput, traceId, pending);
             WorkflowOutput output = bridgeFluxToSinkAndBlock(plan.resultFlux, sink, traceId, timeoutSeconds);
 
             // 6. Process result (writes to orchestration state)
@@ -166,7 +189,7 @@ public class L2GraphTool implements StateAwareToolCallback {
         } catch (Exception e) {
             Throwable cause = reactor.core.Exceptions.unwrap(e);
             boolean resumeIdentityFailure = cause instanceof MissingCheckpointException
-                    || cause instanceof L2ResumeOwnershipException;
+                    || cause instanceof L2ResumeOwnershipException || cause instanceof PurchaseResumeBindingException;
             try {
                 com.mobileagent.app.execution.CancellationGuard.rethrowIfCancelled(e);
             } catch (com.mobileagent.app.execution.TurnAbortException aborted) {
@@ -186,6 +209,19 @@ public class L2GraphTool implements StateAwareToolCallback {
             throw com.mobileagent.app.execution.TurnAbortException.abort(
                     com.mobileagent.app.i18n.TurnContext.boundExecution(), com.mobileagent.app.execution.CancellationToken.Reason.FAILURE);
         }
+    }
+
+    private StepResultSinkRegistry.PurchaseResume scopedPurchaseResume(
+            ToolContext context, String traceId, String stepId, PendingResume pending,
+            TurnContext.Frozen execution, Callable<WorkflowOutput> action) {
+        if (!PURCHASE_INTENT.equalsIgnoreCase(toolName) || execution == null || sinkRegistry == null
+                || traceId == null || stepId == null || stepId.isBlank()
+                || !PURCHASE_INTENT.equalsIgnoreCase(accessor.readStepIntent(context, stepId).orElse(null))) {
+            return null;
+        }
+        String sessionId = accessor.readSessionId(context).filter(id -> !id.isBlank()).orElse(null);
+        return sessionId == null ? null
+                : sinkRegistry.purchaseResume(traceId, execution, sessionId, stepId, pending.threadId(), action);
     }
 
     /** One total deadline; mark the turn before cancelling main, then propagate a terminal failure. */
@@ -274,7 +310,7 @@ public class L2GraphTool implements StateAwareToolCallback {
 
     /**
      * Determine whether to resume an existing L2 subgraph or start a new one.
-     * Uses {@link #resolveL2ThreadId} for dual-source threadId resolution.
+     * Uses the pending thread and owner already resolved for this call.
      *
      * <p>Side effects: calls GES.executeGraph or GES.resumeGraph (starts graph execution).
      * Pending state is never cleared here; processOutput removes it only after a known outcome.
@@ -283,11 +319,11 @@ public class L2GraphTool implements StateAwareToolCallback {
      * @param currentStepId current step ID
      * @param actualInput user input for new execution
      * @param traceId trace ID for generating new thread IDs
+     * @param pending validated pending thread binding for this step
      * @return L2ExecutionPlan with l2ThreadId, resultFlux, and isResume flag
      */
     private L2ExecutionPlan determineResumeOrNew(ToolContext toolContext, String currentStepId,
-                                                  String actualInput, String traceId) {
-        PendingResume pending = resolvePendingResume(toolContext, currentStepId);
+                                                  String actualInput, String traceId, PendingResume pending) {
         String pendingL2ThreadId = pending.threadId();
 
         boolean isResume = pendingL2ThreadId != null && !pendingL2ThreadId.isEmpty();
@@ -295,13 +331,6 @@ public class L2GraphTool implements StateAwareToolCallback {
         Flux<StreamChunk> resultFlux;
 
         if (isResume) {
-            if (pending.owner() != null && !pending.owner().equals(toolName)) {
-                // A checkpoint owned by another tool graph must never be resumed through this graph.
-                // Reject before touching pending state or executing anything.
-                log.error("[L2GraphTool] RESUME REJECTED: owner={} caller={} stepId={} threadId={}",
-                        pending.owner(), toolName, currentStepId, pendingL2ThreadId);
-                throw new L2ResumeOwnershipException(currentStepId, pending.owner(), toolName, pendingL2ThreadId);
-            }
             l2ThreadId = pendingL2ThreadId;
             // Resume: use the user's direct answer (step.rewrittenInput) instead of actualInput.
             //
@@ -369,6 +398,20 @@ public class L2GraphTool implements StateAwareToolCallback {
 
     /** threadId plus the recorded owner tool; owner is null when identity is unknown. */
     private record PendingResume(String threadId, String owner) {}
+
+    private void requireResumeOwner(PendingResume pending, String stepId) {
+        if (pending.owner() != null && !pending.owner().equals(toolName)) {
+            log.error("[L2GraphTool] RESUME REJECTED: owner={} caller={} stepId={} threadId={}",
+                    pending.owner(), toolName, stepId, pending.threadId());
+            throw new L2ResumeOwnershipException(stepId, pending.owner(), toolName, pending.threadId());
+        }
+    }
+
+    private static final class PurchaseResumeBindingException extends RuntimeException {
+        private PurchaseResumeBindingException(String stepId) {
+            super("Purchase resume rejected: pending checkpoint changed within step " + stepId);
+        }
+    }
 
     /**
      * Check if current step is a SKILL-type step — SKILL steps must not call L2 tools.

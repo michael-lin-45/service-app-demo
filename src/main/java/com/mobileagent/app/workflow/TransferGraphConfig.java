@@ -21,6 +21,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
@@ -33,13 +34,15 @@ import static com.mobileagent.app.execution.CancellableNode.node_async;
  *
  * 节点流程:
  * START → extractParams → paramRouter → askReceiver/askAmount (interruptBefore)
- *                                         ↘ executeTransfer → END
+ *                                         ↘ askConfirm (interruptBefore) → executeTransfer → END
  *                                         ↘ cancelExecution → END (_cancelSignal)
  * askReceiver/askAmount → paramRouter (循环)
  */
 @Slf4j
 @Configuration
 public class TransferGraphConfig extends AbstractGraphConfig {
+
+    private static final String CONFIRMED = "transfer.confirmed";
 
     private final BankingPort mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
@@ -77,6 +80,7 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         strategies.put("transfer.receiver", new ReplaceStrategy());
         strategies.put("transfer.amount", new ReplaceStrategy());
         strategies.put("transfer.purpose", new ReplaceStrategy());
+        strategies.put(CONFIRMED, new ReplaceStrategy());
     }
 
     @Bean("transferGraph")
@@ -84,7 +88,7 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         Map<String, String> paramEdges = new HashMap<>(Map.of(
                 "ASK_RECEIVER", "askReceiver",
                 "ASK_AMOUNT", "askAmount",
-                "ALL_GOOD", "executeTransfer"
+                "ALL_GOOD", "askConfirm"
         ));
         addCancelEdge(paramEdges);
 
@@ -93,10 +97,15 @@ public class TransferGraphConfig extends AbstractGraphConfig {
                 .addNode("paramRouter", node_async(this::paramRouterNode))
                 .addNode("askReceiver", askNode("askReceiver", this::askReceiverLogic))
                 .addNode("askAmount", askNode("askAmount", this::askAmountLogic))
+                .addNode("askConfirm", askNode("askConfirm", this::askConfirmLogic))
                 .addNode("executeTransfer", node_async(this::executeTransferNode))
                 .addEdge(START, "extractParams")
                 .addEdge("extractParams", "paramRouter")
                 .addConditionalEdges("paramRouter", createCancelAwareRouter(), paramEdges)
+                .addConditionalEdges("askConfirm", edge_async(state -> {
+                    if (isCancelled(state)) return "CANCEL";
+                    return Boolean.TRUE.equals(state.value(CONFIRMED).orElse(false)) ? "CONFIRM" : "REVIEW";
+                }), Map.of("CANCEL", "cancelExecution", "CONFIRM", "executeTransfer", "REVIEW", "paramRouter"))
                 .addEdge("executeTransfer", END);
 
         addCancelNode(graph);
@@ -124,6 +133,7 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         log.info("[TransferGraph.extractParams] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
+        result.put(CONFIRMED, false);
         try {
             Map<String, Object> extracted = callExtractModel(userInput);
             mergeExtractedWithoutOverwrite(result, extracted, state);
@@ -144,22 +154,21 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         if (cancelResult != null) return cancelResult;
 
         String receiver = getStringValue(state, "transfer.receiver");
-        Object amountObj = state.value("transfer.amount").orElse(null);
-        String amount = amountObj != null ? amountObj.toString() : null;
+        BigDecimal amount = transferAmount(state);
 
         Map<String, Object> result = new HashMap<>();
         if (receiver == null || receiver.isEmpty()) {
             result.put("_question", Messages.get("transfer.askReceiver", turnLocale(state)));
             result.put("_paramName", "ASK_RECEIVER");
             log.info("[TransferGraph.paramRouter] Missing receiver → ASK_RECEIVER");
-        } else if (amount == null || amount.isEmpty()) {
+        } else if (amount == null || amount.signum() <= 0) {
             result.put("_question", Messages.get("transfer.askAmount", turnLocale(state)));
             result.put("_paramName", "ASK_AMOUNT");
             log.info("[TransferGraph.paramRouter] Missing amount → ASK_AMOUNT");
         } else {
-            result.put("_question", null);
+            result.put("_question", Messages.get("transfer.askConfirm", turnLocale(state), receiver, amount.toPlainString()));
             result.put("_paramName", "ALL_GOOD");
-            log.info("[TransferGraph.paramRouter] All params present → ALL_GOOD");
+            log.info("[TransferGraph.paramRouter] All params present → askConfirm");
         }
         return result;
     }
@@ -254,11 +263,33 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         return result;
     }
 
+    private Map<String, Object> askConfirmLogic(OverAllState state) {
+        String input = getLatestInput(state);
+        String answer = input == null ? "" : input.strip().toLowerCase(Locale.ROOT);
+        return switch (answer) {
+            case "确认", "确认转账", "confirm", "confirm transfer" -> Map.of(CONFIRMED, true);
+            case "取消", "取消转账", "cancel", "cancel transfer" -> Map.of(CONFIRMED, false, "_cancelSignal", true);
+            default -> Map.of(CONFIRMED, false);
+        };
+    }
+
+    private BigDecimal transferAmount(OverAllState state) {
+        Object raw = state.value("transfer.amount").orElse(null);
+        if (raw == null) return null;
+        try {
+            return raw instanceof BigDecimal decimal ? decimal : new BigDecimal(raw.toString());
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
+    }
+
     private Map<String, Object> executeTransferNode(OverAllState state) {
         String receiver = getStringValue(state, "transfer.receiver");
-        Object amountObj = state.value("transfer.amount").orElse(null);
-        BigDecimal amount = amountObj instanceof BigDecimal ? (BigDecimal) amountObj
-                : amountObj != null ? new BigDecimal(amountObj.toString()) : BigDecimal.ZERO;
+        BigDecimal amount = transferAmount(state);
+        if (!Boolean.TRUE.equals(state.value(CONFIRMED).orElse(false)) || isCancelled(state)
+                || receiver == null || receiver.isBlank() || amount == null || amount.signum() <= 0) {
+            throw new IllegalStateException("Transfer execution requires an explicit confirmation and valid details");
+        }
         String purpose = getStringValue(state, "transfer.purpose");
 
         log.info("[TransferGraph.executeTransfer] receiver={}, amount={}, purpose={}", receiver, amount, purpose);
@@ -270,6 +301,8 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         message += "\n" + Messages.get("transfer.txn", locale, transferResult.txnId());
 
         Map<String, Object> result = new HashMap<>();
+        result.put(CONFIRMED, false);
+        result.put("_question", null);
         result.put("_outputContent", message);
         result.put("_outputType", "CONFIRMATION");
         result.put("_isFinal", true);
