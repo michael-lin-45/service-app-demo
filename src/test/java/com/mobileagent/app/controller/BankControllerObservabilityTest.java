@@ -6,6 +6,8 @@ import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.domain.DomainHandler;
 import com.mobileagent.app.infrastructure.SseOutputAdapter;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.observability.AnswerPresentedPublisher;
+import com.mobileagent.app.observability.BankTurnIdentity;
 import com.mobileagent.app.observability.MetricsRegistry;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.observability.SessionBridge;
@@ -29,6 +31,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.Flux;
 import reactor.core.scheduler.Schedulers;
@@ -97,7 +100,13 @@ class BankControllerObservabilityTest {
     }
 
     @Test
-    void terminalLogUsesAcceptedTurnAndTraceFromPublicChatPath() {
+    void terminalLogAndGovernedOutcomeUseTheSameAcceptedTurnFromPublicChatPath() {
+        var publisher = mock(AnswerPresentedPublisher.class);
+        var acceptedFirst = new CompletableFuture<Boolean>();
+        when(publisher.publishAcceptedQuestion(any(), any(), any(), any()))
+                .thenReturn(acceptedFirst)
+                .thenReturn(CompletableFuture.completedFuture(false));
+        ReflectionTestUtils.setField(controller, "answerPresentedPublisher", publisher);
         String hook = "bank-turn-log-test";
         GlobalOpenTelemetry.resetForTest();
         InMemoryLogRecordExporter exporter = InMemoryLogRecordExporter.create();
@@ -113,7 +122,9 @@ class BankControllerObservabilityTest {
             String traceB = "20200000000000000000000000000002";
             String mobileTurn = "t-1796123482289-osx6tb";
             try (var ignored = sampledSpan(traceA, "1010000000000001").makeCurrent()) {
-                var result = (StreamChunk) controller.chat("session-1", Map.of("message", "hello", "turnId", mobileTurn),
+                var result = (StreamChunk) controller.chat("session-1", Map.of(
+                        "message", "hello", "turnId", mobileTurn, "userId", "visitor-one",
+                        "suggestionId", "suggestion-one", "exposureId", "exposure-one"),
                         MediaType.APPLICATION_JSON_VALUE, new MockHttpServletResponse());
                 assertThat(result.getServerTurnId()).isEqualTo(mobileTurn);
                 assertThat(result.getServerTraceId()).isEqualTo(traceA);
@@ -121,7 +132,8 @@ class BankControllerObservabilityTest {
                         MediaType.APPLICATION_JSON_VALUE, new MockHttpServletResponse());
             }
             try (var ignored = sampledSpan(traceB, "2020000000000002").makeCurrent()) {
-                var result = (StreamChunk) controller.chat("session-1", Map.of("message", "hello", "turn_id", "turn-next"),
+                var result = (StreamChunk) controller.chat("session-1",
+                        Map.of("message", "hello", "turn_id", "turn-next", "user_id", "visitor-two"),
                         MediaType.APPLICATION_JSON_VALUE, new MockHttpServletResponse());
                 assertThat(result.getServerTurnId()).isEqualTo("turn-next");
                 assertThat(result.getServerTraceId()).isEqualTo(traceB);
@@ -130,6 +142,16 @@ class BankControllerObservabilityTest {
             verify(sessionBridge, timeout(2000).times(2)).reportFrozenSession(
                     any(), any(), any(), any(), any(), anyDouble(), anyLong(), any(), any(),
                     org.mockito.ArgumentMatchers.anyBoolean(), any(), any(), any());
+            var firstTurn = new BankTurnIdentity("session-1", mobileTurn, traceA, traceA);
+            var secondTurn = new BankTurnIdentity("session-1", "turn-next", traceB, traceB);
+            verify(publisher, times(2)).publishAcceptedQuestion(any(), any(), any(), any());
+            verify(publisher).publishAcceptedQuestion(firstTurn, "visitor-one", "suggestion-one", "exposure-one");
+            verify(publisher).publishAcceptedQuestion(secondTurn, "visitor-two", null, null);
+            verify(publisher, never()).publishTerminalOutcome(any(), any(), any(), any());
+            acceptedFirst.complete(true);
+            verify(publisher).publishTerminalOutcome(firstTurn, "visitor-one", "chitchat", null);
+            verify(publisher, times(1)).publishTerminalOutcome(any(), any(), any(), any());
+
             assertThat(exporter.getFinishedLogRecordItems()).extracting(record ->
                     List.of(record.getAttributes().get(AttributeKey.stringKey("session.id")),
                             record.getAttributes().get(AttributeKey.stringKey("turn.id")),
