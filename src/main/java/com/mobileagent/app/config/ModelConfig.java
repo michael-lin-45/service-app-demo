@@ -346,6 +346,16 @@ public class ModelConfig {
         boolean senseNovaReasoning = thinking && "wealth-recommend".equals(role) && "sensenova".equals(reasoningProvider);
         ReasoningCapture capture = senseNovaReasoning && reasoningCaptureEnabled ? recommendationCapture() : null;
         var restClient = llmRestClientBuilder(capture);
+        if ("intent".equals(role)) {
+            restClient.requestInterceptor((request, body, execution) -> {
+                var response = execution.execute(request, body);
+                var status = response.getStatusCode();
+                if (!status.is2xxSuccessful()) {
+                    log.warn("[ModelConfig] Upstream response role=intent status={}", status.value());
+                }
+                return response;
+            });
+        }
         var webClient = llmWebClientBuilder(capture);
         if (senseNovaReasoning) {
             SenseNovaReasoningCallCodec.configure(restClient);
