@@ -13,7 +13,8 @@ import java.util.regex.Pattern;
 public final class BankTurnLog {
     private static final String EVENT = "bank.turn.observed";
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
-    private static final Pattern SECRET = Pattern.compile("(?i)(?<![A-Za-z0-9_])(?:sk|ak)-[A-Za-z0-9_-]{8,}");
+    private static final Pattern CREDENTIAL_LIKE_ID =
+            Pattern.compile("(?i)(?<![A-Za-z0-9_])(?:sk|ak)-[A-Za-z0-9_-]{8,}");
     // Mobile-generated turn IDs include an epoch millisecond component, which is an operational ID.
     private static final Pattern MOBILE_TURN_ID = Pattern.compile("t-\\d{13}-[a-z0-9]{1,12}");
     private static final RedactionService REDACTION = new RedactionService(DataClassificationPolicy.bankDefaults());
@@ -46,7 +47,7 @@ public final class BankTurnLog {
 
     private static boolean safeId(String value) {
         return value != null && ID.matcher(value).matches()
-                && !SECRET.matcher(value).find() && value.equals(REDACTION.redactFreeText(value));
+                && !CREDENTIAL_LIKE_ID.matcher(value).find() && value.equals(REDACTION.redactFreeText(value));
     }
 
     private static boolean isMobileTurnId(String value) {
