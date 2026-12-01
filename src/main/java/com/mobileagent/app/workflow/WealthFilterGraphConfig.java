@@ -59,6 +59,8 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
     private static final String KEY_RISK = "wealthFilter_riskLevel";
     private static final String KEY_PRODUCT_TYPE = "wealthFilter_productType";
     private static final String KEY_FOCUS = "wealthFilter_focusArea";
+    private static final String BROWSE_SHORTCUT_ZH = "看看有什么理财产品";
+    private static final String BROWSE_SHORTCUT_EN = "I'd like to explore wealth products.";
 
     private final BankingPort mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
@@ -141,6 +143,10 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
         if (cancelResult != null) return cancelResult;
 
         String userInput = getLatestInput(state);
+        if (BROWSE_SHORTCUT_ZH.equals(userInput) || BROWSE_SHORTCUT_EN.equals(userInput)) {
+            // The shared client's browse shortcut asks for a choice, without supplying any filter.
+            return Map.of();
+        }
         log.info("[WealthFilterGraph.extractParams] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
