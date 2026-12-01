@@ -9,6 +9,7 @@ import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.AgentSpanScope;
 import com.mobileagent.app.observability.AnswerPresentedPublisher;
 import com.mobileagent.app.observability.BankTurnIdentity;
+import com.mobileagent.app.observability.BankTurnLog;
 import com.mobileagent.app.observability.ClientTimingIssuer;
 import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.observability.ObservabilityMetrics;
@@ -127,7 +128,7 @@ public class BankController {
         java.util.List<String> productCodes = productCodesOf(req);
         String attemptId = java.util.UUID.randomUUID().toString();
         String turnId = clientTurnId != null ? clientTurnId : attemptId;
-        String requestTraceId = getCurrentTraceId();
+        Span requestSpan = Span.current();
         com.mobileagent.app.i18n.TurnContext.Frozen frozen =
                 new com.mobileagent.app.i18n.TurnContext.Frozen(attemptId, turnLocale, productCode, productCodes);
         bindSpanIdentity(sessionId, userId);
@@ -166,7 +167,7 @@ public class BankController {
                     () -> turnLifecycleMetrics.instrument(
                     sessionId,
                     Flux.defer(() -> buildChatPipeline(sessionId, userInput, userId, turnId,
-                            attemptId, requestTraceId)),
+                            attemptId, requestSpan)),
                             transport))
                     .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
         }
@@ -203,9 +204,13 @@ public class BankController {
 
     private Flux<StreamChunk> buildChatPipeline(
             String sessionId, String userInput, String userId, String turnId,
-            String attemptId, String requestTraceId) {
-        String attemptTraceId = requestTraceId.isBlank() ? getCurrentTraceId() : requestTraceId;
-        final var wireIdentity = sessionBridge.freezeAcceptedTurn(sessionId, turnId, attemptTraceId, getCurrentTraceId());
+            String attemptId, Span requestSpan) {
+        Span activeSpan = Span.current();
+        String requestTraceId = traceIdOf(requestSpan);
+        String activeTraceId = traceIdOf(activeSpan);
+        String attemptTraceId = requestTraceId.isBlank() ? activeTraceId : requestTraceId;
+        Span turnSpan = requestTraceId.isBlank() ? activeSpan : requestSpan;
+        final var wireIdentity = sessionBridge.freezeAcceptedTurn(sessionId, turnId, attemptTraceId, activeTraceId);
         final var productIssuer = com.mobileagent.app.observability.ProductInteractionIssuer.fromEnvironment(
                 "mbank-demo", "mobile-ai-bank-agent");
         long pipelineStartMs = System.currentTimeMillis();
@@ -263,6 +268,7 @@ public class BankController {
                     }
                 })
                 .doFinally(signal -> {
+                    BankTurnLog.observed(turnSpan, wireIdentity);
                     String reply = accumulator.getFullReply();
                     String intent = currentDomainRef.get() == null ? "CHAT" : currentDomainRef.get();
                     ChunkType terminal = accumulator.getLastTerminalType();
@@ -512,9 +518,7 @@ public class BankController {
         return codes;
     }
 
-    /** Get the current trace id without exposing prompt/response content. */
-    private String getCurrentTraceId() {
-        Span span = Span.current();
+    private static String traceIdOf(Span span) {
         return span.getSpanContext().isValid() ? span.getSpanContext().getTraceId() : "";
     }
 

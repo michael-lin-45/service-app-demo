@@ -12,6 +12,17 @@ import com.mobileagent.app.observability.SessionBridge;
 import com.mobileagent.app.observability.TurnLifecycleMetrics;
 import com.mobileagent.app.router.domain.DomainRouter;
 import com.mobileagent.app.router.registry.DomainServiceRegistry;
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.logs.SdkLoggerProvider;
+import io.opentelemetry.sdk.logs.export.SimpleLogRecordProcessor;
+import io.opentelemetry.sdk.testing.exporter.InMemoryLogRecordExporter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -20,6 +31,7 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.Flux;
+import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.util.Map;
@@ -36,6 +48,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -46,6 +59,7 @@ class BankControllerObservabilityTest {
     private DomainServiceRegistry domainServiceRegistry;
     private MemorySessionStateStoreAdapter sessionStore;
     private SseOutputAdapter sseAdapter;
+    private SessionBridge sessionBridge;
     private MetricsRegistry metricsRegistry;
     private TurnLifecycleMetrics turnLifecycleMetrics;
     private BankController controller;
@@ -56,6 +70,8 @@ class BankControllerObservabilityTest {
         domainServiceRegistry = mock(DomainServiceRegistry.class);
         sessionStore = mock(MemorySessionStateStoreAdapter.class);
         sseAdapter = mock(SseOutputAdapter.class);
+        sessionBridge = mock(SessionBridge.class);
+        when(sessionBridge.freezeAcceptedTurn(any(), any(), any(), any())).thenCallRealMethod();
         metricsRegistry = mock(MetricsRegistry.class);
         turnLifecycleMetrics = mock(TurnLifecycleMetrics.class);
 
@@ -65,7 +81,7 @@ class BankControllerObservabilityTest {
                 sessionStore,
                 sseAdapter,
                 mock(ObservabilityMetrics.class),
-                mock(SessionBridge.class),
+                sessionBridge,
                 metricsRegistry,
                 turnLifecycleMetrics);
 
@@ -78,6 +94,57 @@ class BankControllerObservabilityTest {
                 .thenReturn(Flux.just(StreamChunk.complete("CHAT", "world")));
         when(turnLifecycleMetrics.instrument(any(), any(), any()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
+    }
+
+    @Test
+    void terminalLogUsesAcceptedTurnAndTraceFromPublicChatPath() {
+        String hook = "bank-turn-log-test";
+        GlobalOpenTelemetry.resetForTest();
+        InMemoryLogRecordExporter exporter = InMemoryLogRecordExporter.create();
+        try (SdkLoggerProvider provider = SdkLoggerProvider.builder()
+                .addLogRecordProcessor(SimpleLogRecordProcessor.create(exporter)).build()) {
+            OpenTelemetrySdk.builder().setLoggerProvider(provider).buildAndRegisterGlobal();
+            Schedulers.onScheduleHook(hook, task -> Context.current().wrap(task));
+            when(sseAdapter.toJson(any())).thenAnswer(invocation -> {
+                Flux<StreamChunk> pipeline = invocation.getArgument(0);
+                return pipeline.filter(StreamChunk::isTerminal).last().block(Duration.ofSeconds(5));
+            });
+            String traceA = "10100000000000000000000000000001";
+            String traceB = "20200000000000000000000000000002";
+            String mobileTurn = "t-1796123482289-osx6tb";
+            try (var ignored = sampledSpan(traceA, "1010000000000001").makeCurrent()) {
+                var result = (StreamChunk) controller.chat("session-1", Map.of("message", "hello", "turnId", mobileTurn),
+                        MediaType.APPLICATION_JSON_VALUE, new MockHttpServletResponse());
+                assertThat(result.getServerTurnId()).isEqualTo(mobileTurn);
+                assertThat(result.getServerTraceId()).isEqualTo(traceA);
+                controller.chat("session-1", Map.of("message", "", "turnId", "rejected-turn"),
+                        MediaType.APPLICATION_JSON_VALUE, new MockHttpServletResponse());
+            }
+            try (var ignored = sampledSpan(traceB, "2020000000000002").makeCurrent()) {
+                var result = (StreamChunk) controller.chat("session-1", Map.of("message", "hello", "turn_id", "turn-next"),
+                        MediaType.APPLICATION_JSON_VALUE, new MockHttpServletResponse());
+                assertThat(result.getServerTurnId()).isEqualTo("turn-next");
+                assertThat(result.getServerTraceId()).isEqualTo(traceB);
+            }
+
+            verify(sessionBridge, timeout(2000).times(2)).reportFrozenSession(
+                    any(), any(), any(), any(), any(), anyDouble(), anyLong(), any(), any(),
+                    org.mockito.ArgumentMatchers.anyBoolean(), any(), any(), any());
+            assertThat(exporter.getFinishedLogRecordItems()).extracting(record ->
+                    List.of(record.getAttributes().get(AttributeKey.stringKey("session.id")),
+                            record.getAttributes().get(AttributeKey.stringKey("turn.id")),
+                            record.getSpanContext().getTraceId(),
+                            record.getSpanContext().getSpanId()))
+                    .containsExactlyInAnyOrder(List.of("session-1", mobileTurn, traceA, "1010000000000001"),
+                            List.of("session-1", "turn-next", traceB, "2020000000000002"));
+        } finally {
+            Schedulers.resetOnScheduleHook(hook);
+            GlobalOpenTelemetry.resetForTest();
+        }
+    }
+
+    private static Span sampledSpan(String traceId, String spanId) {
+        return Span.wrap(SpanContext.create(traceId, spanId, TraceFlags.getSampled(), TraceState.getDefault()));
     }
 
     @Test
