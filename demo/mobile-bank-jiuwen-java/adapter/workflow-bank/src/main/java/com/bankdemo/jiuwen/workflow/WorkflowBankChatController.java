@@ -2430,7 +2430,7 @@ public class WorkflowBankChatController {
             text.append(String.valueOf(value));
         }
         if (result.planId().equals(BankWorkflowPlans.WEALTH)) {
-            String wealth = "【DEMO】理财推荐结果：\n" + text;
+            String wealth = "理财推荐结果：\n" + text;
             // 双栈展示一致性（2026-11-10）：legacy 理财回答带账户风险等级表述，jiuwen 对齐输出。
             // 值来自夹具 records.risk.level，seam 关闭（OFF 态）时不追加，行为不变。
             P10BusinessFixture seam = P10BusinessFixture.current();
@@ -2440,18 +2440,18 @@ public class WorkflowBankChatController {
             return wealth;
         }
         if (result.planId().equals(BankWorkflowPlans.PRODUCT)) {
-            return "【DEMO】产品解读结果：\n" + text;
+            return "产品解读结果：\n" + text;
         }
         if (result.planId().equals(BankWorkflowPlans.TRANSFER)) {
-            return "【DEMO】模拟转账结果：\n" + text;
+            return "模拟转账结果：\n" + text;
         }
         if (result.planId().equals(BankWorkflowPlans.PURCHASE)) {
-            return "【DEMO】理财购买结果：\n" + text;
+            return "理财购买结果：\n" + text;
         }
         if (result.planId().equals(BankWorkflowPlans.COMPARE)) {
-            return "【DEMO】产品对比结果：\n" + text;
+            return "产品对比结果：\n" + text;
         }
-        return "【DEMO】余额查询结果：\n" + text;
+        return "余额查询结果：\n" + text;
     }
 
     /**
@@ -2512,28 +2512,41 @@ public class WorkflowBankChatController {
                             out.append(" ").append(item.get("currency"));
                         }
                     }
+                    if (item.get("buyEnabled") instanceof Boolean enabled
+                            && item.get("purchaseCapability") instanceof String capability) {
+                        for (BankProductCatalog.PurchaseStatus status : BankProductCatalog.PurchaseStatus.values()) {
+                            if (status.name().equals(capability)
+                                    && enabled == (status == BankProductCatalog.PurchaseStatus.PURCHASABLE)) {
+                                out.append(", 购买能力：").append(status.label());
+                                break;
+                            }
+                        }
+                    }
                     out.append("\n");
                 }
             }
-            return out.length() > 0 ? out.toString().stripTrailing() : String.valueOf(payload);
+            return out.length() > 0
+                    ? out.toString().stripTrailing() + "\n\n温馨提示：理财有风险，投资需谨慎。过往收益不代表未来表现。"
+                    : "暂无符合条件的产品。请调整筛选条件后再试。";
         }
         if (payload.get("transferId") != null) {
-            return "转账成功：收款人 " + payload.get("recipient") + "，金额 " + payload.get("amount")
-                    + " " + payload.get("currency") + "，演示流水号 " + payload.get("transferId");
+            return "转账成功：已向" + payload.get("recipient") + "转账 "
+                    + payload.get("currency") + " " + payload.get("amount")
+                    + "。\n交易流水号：" + payload.get("transferId");
         }
         if (payload.get("purchaseId") != null) {
             if (payload.get("message") instanceof String rich && !rich.isBlank()) {
                 return rich;
             }
             return "理财购买成功：产品 " + payload.get("product") + "，金额 " + payload.get("amount")
-                    + " " + payload.get("currency") + "，演示订单号 " + payload.get("purchaseId");
+                    + " " + payload.get("currency") + "，订单编号 " + payload.get("purchaseId");
         }
         if (payload.get("product") != null && payload.get("annualRate") != null) {
             if (payload.get("message") instanceof String rich && !rich.isBlank()) {
                 return rich;
             }
             return "产品 " + payload.get("product") + "：风险等级 " + payload.get("risk")
-                    + "，演示年化 " + payload.get("annualRate");
+                    + "，年化收益 " + payload.get("annualRate");
         }
         if (payload.containsKey("balance")) {
             if (payload.get("message") instanceof String rich && !rich.isBlank()) {
