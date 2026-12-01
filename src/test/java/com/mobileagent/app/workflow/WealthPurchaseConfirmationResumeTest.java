@@ -46,6 +46,7 @@ class WealthPurchaseConfirmationResumeTest {
     private static final String ACCOUNT = "尾号****1234 储蓄卡";
     private static final String PREVIEW = "PV-component";
     private static final String R22_REPLY = "基金名称：" + FUND + "，购买金额：10000元，扣款账户：" + ACCOUNT;
+    private static final String R25_CARD_REPLY = FUND + "，购买10000元，扣款账户尾号1234";
 
     private final List<List<String>> scriptCalls = new ArrayList<>();
     private final List<Prompt> confirmationPrompts = new ArrayList<>();
@@ -54,6 +55,7 @@ class WealthPurchaseConfirmationResumeTest {
     private CompiledGraph graph;
     private String fallbackCommand;
     private String faultAt;
+    private boolean duplicateLastFour;
     private int turnNumber;
     private TurnContext.Frozen turn;
 
@@ -91,11 +93,12 @@ class WealthPurchaseConfirmationResumeTest {
         AgentSpanContext.clear();
     }
 
-    @Test
-    void exactR22ReplyResumesTheOriginalPreviewWithoutAnotherModelCall() {
+    @ParameterizedTest
+    @ValueSource(strings = {R22_REPLY, R25_CARD_REPLY, FUND + "，购买10000.00元，扣款账户尾号1234"})
+    void exactTypedOrSharedCardReplyResumesTheOriginalPreviewWithoutAnotherModelCall(String reply) {
         openPreview();
 
-        var result = resume(R22_REPLY);
+        var result = resume(reply);
 
         assertThat(confirmationPrompts).hasSize(1);
         assertThat(actions()).containsExactly("verify_confirm", "perform_auth",
@@ -105,6 +108,45 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(result.getType()).isEqualTo(ChunkType.COMPLETE);
         assertThat(result.getBusinessResultCode()).isEqualTo("ACCEPTED");
         assertThat(result.getContent()).contains("ORD-component");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "其他基金，购买10000元，扣款账户尾号1234",
+            FUND + "，购买1000元，扣款账户尾号1234",
+            FUND + "，购买10000元，扣款账户尾号5678",
+            FUND + "，购买10000元，扣款账户尾号9999",
+            FUND + "，购买10000元，扣款账户尾号123",
+            FUND + "，购买10000元，扣款账户尾号01234",
+            FUND + "，购买10000元，扣款账户尾号1234或5678",
+            FUND + "，购买10000元，扣款账户尾号1234，再帮我查账单",
+            "不买" + R25_CARD_REPLY,
+            FUND + "，购买",
+            FUND + "，购买10000元",
+            FUND + "，扣款账户尾号1234",
+            "购买10000元，扣款账户尾号1234",
+            FUND,
+            "扣款账户",
+            "购买10000元",
+            "扣款账户尾号1234"
+    })
+    void invalidOrPartialSharedCardReplyCannotRequestVerification(String reply) {
+        openPreview();
+
+        assertThat(resume(reply).getType()).isEqualTo(ChunkType.INTERRUPTED);
+        assertThat(actions()).isEmpty();
+        assertThat(confirmationPrompts).hasSize(1);
+        assertThat(checkpointValue("fundPurchase.previewRef")).isEqualTo(PREVIEW);
+    }
+
+    @Test
+    void sharedCardCannotConfirmTwoOwnedAccountsWithTheSameLastFour() {
+        duplicateLastFour = true;
+        openPreview();
+
+        assertThat(resume(R25_CARD_REPLY).getType()).isEqualTo(ChunkType.INTERRUPTED);
+        assertThat(actions()).isEmpty();
+        assertThat(confirmationPrompts).hasSize(1);
     }
 
     @ParameterizedTest
@@ -190,8 +232,11 @@ class WealthPurchaseConfirmationResumeTest {
 
     private void openPreview() {
         nextTurn();
-        var output = last(engine.executeGraph(graph, INTENT,
+        var accountPrompt = last(engine.executeGraph(graph, INTENT,
                 new HashMap<>(Map.of("messages", "购买汇添富稳健债券1万元")), THREAD));
+        assertThat(accountPrompt.getType()).isEqualTo(ChunkType.INTERRUPTED);
+        assertThat(accountPrompt.getQuestion()).contains(ACCOUNT);
+        var output = resume("1");
         assertThat(output.getType()).isEqualTo(ChunkType.INTERRUPTED);
         assertThat(output.getQuestion()).contains(FUND, ACCOUNT);
         assertThat(checkpointValue("fundPurchase.previewRef")).isEqualTo(PREVIEW);
@@ -269,9 +314,15 @@ class WealthPurchaseConfirmationResumeTest {
             case "eligibility_batch" -> ScriptExecutor.ScriptResult.success(
                     Map.of("isOnSale", true, "suitabilityResult", "matched"),
                     Map.of("fundPurchase.suitabilityResult", "matched"));
-            case "list_accounts" -> ScriptExecutor.ScriptResult.success(Map.of("count", 1), Map.of(
-                    "fundPurchase.availableAccounts", "[{\"accountId\":\"account-1234\",\"label\":\""
-                            + ACCOUNT + "\",\"last4\":\"1234\"}]"));
+            case "list_accounts" -> {
+                String otherTail = duplicateLastFour ? "1234" : "5678";
+                String accounts = """
+                        [{"accountId":"account-1234","label":"%s","last4":"1234"},
+                         {"accountId":"account-other","label":"尾号****%s 理财户","last4":"%s"}]
+                        """.formatted(ACCOUNT, otherTail, otherTail);
+                yield ScriptExecutor.ScriptResult.success(Map.of("count", 2),
+                        Map.of("fundPurchase.availableAccounts", accounts));
+            }
             case "assembly_build" -> ScriptExecutor.ScriptResult.success(
                     Map.of("passed", true, "mode", "transaction_enabled"), Map.of(
                             "fundPurchase.amount", 10000.0, "fundPurchase.validated", true,

@@ -94,7 +94,15 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                     + "购买金额\\h*[:：]\\h*(?<amount>" + AMOUNT_NUMBER + ")\\h*元" + FIELD_SEPARATOR
                     + "扣款账户\\h*[:：]\\h*(?<account>[^\\r\\n]+)");
     private static final Pattern STRUCTURED_CONFIRMATION_START = Pattern.compile("^基金名称\\h*[:：]");
+    private static final Pattern SHARED_CARD_CONFIRMATION = Pattern.compile(
+            "(?<fund>[^,，\\r\\n]+)，购买(?<amount>[0-9]+(?:\\.[0-9]{1,2})?)元，扣款账户尾号(?<last4>[0-9]{4})");
+    private static final Pattern SHARED_CARD_FRAGMENT = Pattern.compile(
+            "扣款账户\\h*尾号|(?:^|[,，])\\h*(?:购买|扣款账户)\\h*$"
+                    + "|[,，]\\h*购买\\h*[0-9]|^购买\\h*[0-9.]+元?$");
+    private static final Pattern SHARED_CARD_FUND_DECORATION = Pattern.compile(
+            "[（(][^）)]*[）)]|\\s+", Pattern.UNICODE_CHARACTER_CLASS);
     private static final Pattern PREVIEW_ACCOUNT = Pattern.compile("(?m)^扣款账户:\\h*(?<label>[^\\r\\n]+)$");
+    private static final Pattern PREVIEW_LAST_FOUR = Pattern.compile("^尾号\\h*\\**([0-9]{4})(?:\\h+[^0-9]+)?$");
     private static final Pattern ACCOUNT_LABEL_SPACING = Pattern.compile("^尾号\\h+");
     private static final Set<String> SIMPLE_CONSENT = Set.of(
             "确认", "好的", "好", "可以", "继续", "帮我办了", "confirm", "ok", "sure", "yes", "continue");
@@ -989,18 +997,59 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             return "RETRY";
         }
         var fields = STRUCTURED_CONFIRMATION.matcher(input);
+        String name = getStringValue(state, "fundPurchase.fundName");
+        String cardFund = SHARED_CARD_FUND_DECORATION.matcher(name).replaceAll("");
+        var card = SHARED_CARD_CONFIRMATION.matcher(input);
+        if (card.matches()) {
+            return card.group("fund").equals(cardFund)
+                    && matchesConfirmationAmount(state, card.group("amount"))
+                    && matchesOwnedAccountLastFour(state, card.group("last4")) ? "EXACT" : "RETRY";
+        }
         if (!fields.matches()) {
-            return STRUCTURED_CONFIRMATION_START.matcher(input).find() ? "RETRY" : "REVIEW";
+            if (STRUCTURED_CONFIRMATION_START.matcher(input).find()
+                    || SHARED_CARD_FRAGMENT.matcher(input).find()
+                    || input.equals(cardFund)) {
+                return "RETRY";
+            }
+            return "REVIEW";
         }
         String fund = fields.group("fund").strip();
-        String name = getStringValue(state, "fundPurchase.fundName");
         String code = getStringValue(state, "fundPurchase.fundCode");
         String account = confirmationAccountLabel(state);
         return (fund.equals(name) || fund.equals(code) || fund.equals(name + " (" + code + ")"))
                 && normalizeAccountLabel(fields.group("account")).equals(normalizeAccountLabel(account))
-                && new BigDecimal(fields.group("amount").replace(",", ""))
-                        .compareTo(new BigDecimal(getStringValue(state, "fundPurchase.amount"))) == 0
+                && matchesConfirmationAmount(state, fields.group("amount").replace(",", ""))
                 ? "EXACT" : "RETRY";
+    }
+
+    private boolean matchesConfirmationAmount(OverAllState state, String amount) {
+        return new BigDecimal(amount).compareTo(new BigDecimal(getStringValue(state, "fundPurchase.amount"))) == 0;
+    }
+
+    private boolean matchesOwnedAccountLastFour(OverAllState state, String lastFour) {
+        var previewAccount = PREVIEW_LAST_FOUR.matcher(confirmationAccountLabel(state));
+        if (!previewAccount.matches() || !lastFour.equals(previewAccount.group(1))) {
+            return false;
+        }
+        String selectedAccount = getStringValue(state, "fundPurchase.accountId");
+        try {
+            var accounts = objectMapper.readTree(state.value("fundPurchase.availableAccounts", "[]"));
+            if (accounts == null || !accounts.isArray()) {
+                return false;
+            }
+            boolean matched = false;
+            for (var account : accounts) {
+                if (lastFour.equals(account.path("last4").textValue())) {
+                    if (matched || !selectedAccount.equals(account.path("accountId").textValue())) {
+                        return false;
+                    }
+                    matched = true;
+                }
+            }
+            return matched;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+            return false;
+        }
     }
 
     private static String normalizeAccountLabel(String label) {
