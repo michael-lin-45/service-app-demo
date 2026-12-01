@@ -1,6 +1,7 @@
 package com.mobileagent.app.workflow;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -10,10 +11,19 @@ import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.execution.GraphExecutionEngine;
 import com.mobileagent.app.execution.MissingCheckpointException;
+import com.mobileagent.app.execution.TurnAbortException;
 import com.mobileagent.app.i18n.TurnContext;
 import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.MetricsRegistry;
 import com.mobileagent.app.observability.ObservabilityMetrics;
+import com.mobileagent.app.orchestration.OrchestrationBusinessResultBridge;
+import com.mobileagent.app.orchestration.StepResultSinkRegistry;
+import com.mobileagent.app.orchestration.model.OrchestrationProperties;
+import com.mobileagent.app.orchestration.model.OrchestrationStateKeys;
+import com.mobileagent.app.orchestration.model.StepResumeBindingHelper;
+import com.mobileagent.app.orchestration.model.StepTypeResolver;
+import com.mobileagent.app.orchestration.tool.L2GraphTool;
+import com.mobileagent.app.orchestration.tool.OrchestrationStateAccessor;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +34,7 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.publisher.Flux;
 
@@ -32,6 +43,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -41,6 +57,9 @@ class WealthPurchaseConfirmationResumeTest {
     private static final String INTENT = "WEALTH_PURCHASE";
     private static final String SESSION = "confirmation-resume-session";
     private static final String THREAD = SESSION + "-purchase";
+    private static final String ORCHESTRATION_TRACE = SESSION + "-orchestration";
+    private static final String PURCHASE_STEP = "s-0";
+    private static final String PURCHASE_TOOL = "wealth_purchase";
     private static final String CUSTOMER = "fixture-customer";
     private static final String FUND = "汇添富稳健债券";
     private static final String ACCOUNT = "尾号****1234 储蓄卡";
@@ -66,6 +85,7 @@ class WealthPurchaseConfirmationResumeTest {
     private String fallbackCommand;
     private String faultAt;
     private boolean duplicateLastFour;
+    private Runnable submitGate = () -> {};
     private String previewDebitAccount = "account-1234";
     private int turnNumber;
     private TurnContext.Frozen turn;
@@ -84,6 +104,7 @@ class WealthPurchaseConfirmationResumeTest {
             scriptCalls.add(List.of(args));
             assertThat(args[2]).isEqualTo("--customer-id");
             assertThat(args[3]).isEqualTo(CUSTOMER);
+            if ("submit".equals(args[1])) submitGate.run();
             return scriptResponse(args[1]);
         });
         var registry = new SubGraphRegistry(new SubGraphProperties());
@@ -290,6 +311,212 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(result.getContent()).contains("确认订单状态").doesNotContain("ORD-component");
         assertThatThrownBy(() -> resume(R22_REPLY)).isInstanceOf(MissingCheckpointException.class);
         assertThat(actions()).containsExactly("verify_confirm", "perform_auth", "get_sale_facts", "submit");
+    }
+
+    @Test
+    void orchestrationReusesTheAcceptedOutcomeEvenAfterTheCheckpointIsConsumed() {
+        openPreview();
+        nextTurn();
+        var sinks = new StepResultSinkRegistry();
+        var emitted = new ArrayList<StreamChunk>();
+        sinks.register(ORCHESTRATION_TRACE).asFlux().subscribe(emitted::add);
+        var purchase = orchestrationPurchase(sinks);
+        var first = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL);
+        var repeat = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL);
+        var cleared = purchase.call(PURCHASE_STEP, SESSION, null, PURCHASE_TOOL);
+
+        String original = purchase.tool().call(R32_REWRITTEN_REPLY, first.context());
+        assertThat(original).contains("ORD-component");
+        assertThat(graph.compileConfig.checkpointSaver().orElseThrow()
+                .get(RunnableConfig.builder().threadId(THREAD).build())).isEmpty();
+        assertThat(purchase.tool().call(R32_REWRITTEN_REPLY, repeat.context())).isEqualTo(original);
+        assertThat(purchase.tool().call(R32_REWRITTEN_REPLY, cleared.context())).isEqualTo(original);
+        assertThat(repeat.updates()).isEqualTo(first.updates());
+        assertThat(cleared.updates()).isEqualTo(first.updates());
+        assertAcceptedStep(repeat, original);
+        assertSinglePurchase(purchase);
+        assertThat(emitted).filteredOn(chunk -> chunk.getType() == ChunkType.CHUNK &&
+                chunk.getContent().contains("ORD-component")).hasSize(1);
+        assertThat(emitted).noneMatch(chunk -> chunk.getType() == ChunkType.ERROR);
+    }
+
+    @Test
+    void concurrentOrchestrationCallsJoinTheInFlightPurchaseResume() throws Exception {
+        openPreview();
+        nextTurn();
+        var beganSubmit = new CountDownLatch(1);
+        var releaseSubmit = new CountDownLatch(1);
+        var purchaseClaims = new CountDownLatch(2);
+        submitGate = () -> {
+            beganSubmit.countDown();
+            awaitGate(releaseSubmit);
+        };
+        var sinks = spy(new StepResultSinkRegistry());
+        sinks.register(ORCHESTRATION_TRACE);
+        doAnswer(invocation -> {
+            Object resume = invocation.callRealMethod();
+            purchaseClaims.countDown();
+            return resume;
+        }).when(sinks).purchaseResume(eq(ORCHESTRATION_TRACE), eq(turn), eq(SESSION),
+                eq(PURCHASE_STEP), eq(THREAD), any());
+        var purchase = orchestrationPurchase(sinks);
+        var first = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL);
+        var repeat = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL);
+
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var firstResult = workers.submit(() -> invoke(purchase, first));
+            awaitGate(beganSubmit);
+            var repeatResult = workers.submit(() -> invoke(purchase, repeat));
+            awaitGate(purchaseClaims);
+            releaseSubmit.countDown();
+            String original = firstResult.get(10, TimeUnit.SECONDS);
+            assertThat(repeatResult.get(10, TimeUnit.SECONDS)).isEqualTo(original);
+            assertAcceptedStep(first, original);
+            assertAcceptedStep(repeat, original);
+            assertSinglePurchase(purchase);
+        } finally {
+            releaseSubmit.countDown();
+            workers.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"step", "session", "turn", "owner", "checkpoint", "registration"})
+    void scopedOutcomeDoesNotOverrideAnotherExecutionIdentity(String boundary) {
+        openPreview();
+        nextTurn();
+        var sinks = new StepResultSinkRegistry();
+        sinks.register(ORCHESTRATION_TRACE);
+        var purchase = orchestrationPurchase(sinks);
+        var first = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL);
+        assertThat(purchase.tool().call(R32_REWRITTEN_REPLY, first.context())).contains("ORD-component");
+
+        if ("turn".equals(boundary)) nextTurn();
+        if ("registration".equals(boundary)) {
+            sinks.unregister(ORCHESTRATION_TRACE);
+            sinks.register(ORCHESTRATION_TRACE);
+        }
+        var foreign = purchase.call("step".equals(boundary) ? "s-1" : PURCHASE_STEP,
+                "session".equals(boundary) ? "other-session" : SESSION,
+                "checkpoint".equals(boundary) ? "foreign-checkpoint" : THREAD,
+                "owner".equals(boundary) ? "wealth_transfer" : PURCHASE_TOOL);
+        assertThatThrownBy(() -> purchase.tool().call(R32_REWRITTEN_REPLY, foreign.context()))
+                .isInstanceOf(TurnAbortException.class);
+        assertThat(foreign.updates()).doesNotContainKeys(OrchestrationStateKeys.LAST_BUSINESS_RESULT_CODE,
+                OrchestrationStateKeys.STEP_DISPLAY_CONTENT);
+        assertThat(actions()).containsExactly("verify_confirm", "perform_auth", "get_sale_facts",
+                "submit", "get_order_status");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "foreign-owner"})
+    void firstOrchestrationResumeStillRejectsMissingOrForeignCheckpoint(String failure) {
+        openPreview();
+        nextTurn();
+        var sinks = new StepResultSinkRegistry();
+        sinks.register(ORCHESTRATION_TRACE);
+        var purchase = orchestrationPurchase(sinks);
+        var invalid = purchase.call(PURCHASE_STEP, SESSION,
+                "missing".equals(failure) ? "missing-checkpoint" : THREAD,
+                "foreign-owner".equals(failure) ? "wealth_transfer" : PURCHASE_TOOL);
+        assertThatThrownBy(() -> purchase.tool().call(R32_REWRITTEN_REPLY, invalid.context()))
+                .isInstanceOf(TurnAbortException.class);
+        assertThat(invalid.updates()).isEmpty();
+        assertThat(actions()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"确认", "不买了", R32_REWRITTEN_REPLY})
+    void repeatedUnacceptedOutcomeKeepsTheOriginalBusinessStatus(String reply) {
+        openPreview();
+        nextTurn();
+        faultAt = "submit";
+        var sinks = new StepResultSinkRegistry();
+        sinks.register(ORCHESTRATION_TRACE);
+        var purchase = orchestrationPurchase(sinks);
+        var first = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL);
+        var repeat = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL);
+
+        String original = purchase.tool().call(reply, first.context());
+        assertThat(purchase.tool().call(reply, repeat.context())).isEqualTo(original);
+        assertThat(repeat.updates()).isEqualTo(first.updates())
+                .doesNotContainKey(OrchestrationStateKeys.LAST_BUSINESS_RESULT_CODE);
+        if ("确认".equals(reply)) {
+            assertThat(repeat.updates()).containsEntry(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
+            assertThat(actions()).isEmpty();
+        } else if ("不买了".equals(reply)) {
+            assertThat(original).contains("取消");
+            assertThat(actions()).isEmpty();
+        } else {
+            assertThat(original).contains("确认订单状态").doesNotContain("ORD-component");
+            assertThat(actions()).containsExactly("verify_confirm", "perform_auth", "get_sale_facts", "submit");
+        }
+        verify(purchase.engine()).resumeGraph(graph, INTENT, reply, THREAD);
+    }
+
+    private PurchaseTool orchestrationPurchase(StepResultSinkRegistry sinks) {
+        var accessor = mock(OrchestrationStateAccessor.class);
+        var observedEngine = spy(engine);
+        var properties = new OrchestrationProperties();
+        properties.getGlobal().setTimeoutSeconds(10);
+        return new PurchaseTool(new L2GraphTool(graph, observedEngine, accessor, PURCHASE_TOOL,
+                "purchase", sinks, properties, mock(StepTypeResolver.class)), accessor, observedEngine);
+    }
+
+    private record PurchaseCall(ToolContext context, Map<String, Object> updates, TurnContext.Frozen execution) {}
+
+    private record PurchaseTool(L2GraphTool tool, OrchestrationStateAccessor accessor, GraphExecutionEngine engine) {
+        PurchaseCall call(String step, String session, String pending, String owner) {
+            var updates = new HashMap<String, Object>();
+            var context = new ToolContext(Map.of("_AGENT_STATE_FOR_UPDATE_", updates,
+                    "_AGENT_CONFIG_", RunnableConfig.builder().threadId(ORCHESTRATION_TRACE).build()));
+            when(accessor.extractTraceId(context)).thenReturn(ORCHESTRATION_TRACE);
+            when(accessor.readSessionId(context)).thenReturn(Optional.of(session));
+            when(accessor.readCurrentStepId(context)).thenReturn(Optional.of(step));
+            when(accessor.readStepIntent(context, step)).thenReturn(Optional.of(INTENT));
+            var binding = new HashMap<String, Object>();
+            StepResumeBindingHelper.put(binding, Map.of(), step, owner, pending);
+            when(accessor.readStepThreadMap(context)).thenReturn(pending == null
+                    ? Optional.empty() : Optional.of(Map.of(step, pending)));
+            when(accessor.readStepResumeBinding(context, step)).thenReturn(
+                    Optional.ofNullable(StepResumeBindingHelper.get(binding).get(step)));
+            return new PurchaseCall(context, updates, TurnContext.boundExecution());
+        }
+    }
+
+    private static String invoke(PurchaseTool purchase, PurchaseCall call) {
+        TurnContext.bindCurrent(call.execution());
+        try {
+            return purchase.tool().call(R32_REWRITTEN_REPLY, call.context());
+        } finally {
+            TurnContext.bindCurrent(null);
+        }
+    }
+
+    private static void awaitGate(CountDownLatch gate) {
+        try {
+            assertThat(gate.await(8, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
+    }
+
+    private void assertSinglePurchase(PurchaseTool purchase) {
+        verify(purchase.engine()).resumeGraph(graph, INTENT, R32_REWRITTEN_REPLY, THREAD);
+        assertThat(actions()).containsExactly("verify_confirm", "perform_auth", "get_sale_facts",
+                "submit", "get_order_status");
+    }
+
+    private static void assertAcceptedStep(PurchaseCall call, String originalBody) {
+        assertThat(call.updates()).containsEntry(OrchestrationStateKeys.STEP_DISPLAY_CONTENT, originalBody)
+                .containsKey(OrchestrationStateKeys.STEP_SUMMARIES);
+        var terminal = OrchestrationBusinessResultBridge.attach(StreamChunk.complete("ORCHESTRATION", originalBody),
+                new OverAllState(call.updates()));
+        assertThat(terminal.getType()).isEqualTo(ChunkType.COMPLETE);
+        assertThat(terminal.getBusinessType()).isEqualTo(INTENT);
+        assertThat(terminal.getBusinessResultCode()).isEqualTo("ACCEPTED");
     }
 
     private StreamChunk openPreview() {

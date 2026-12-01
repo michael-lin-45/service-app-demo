@@ -1,12 +1,17 @@
 package com.mobileagent.app.orchestration;
 
 import com.mobileagent.app.data.StreamChunk;
+import com.mobileagent.app.data.WorkflowOutput;
+import com.mobileagent.app.i18n.TurnContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 
 /**
  * L2子图流式输出桥接注册表
@@ -32,7 +37,37 @@ public class StepResultSinkRegistry {
 
     private final ConcurrentHashMap<String, StepStream> streams = new ConcurrentHashMap<>();
 
-    private record StepStream(Sinks.Many<StreamChunk> sink, ConcurrentHashMap<String, Boolean> balanceCalls) { }
+    private record StepStream(Sinks.Many<StreamChunk> sink, ConcurrentHashMap<String, Boolean> balanceCalls,
+                              ConcurrentHashMap<PurchaseStep, PurchaseResume> purchaseResumes) { }
+
+    private record PurchaseStep(TurnContext.Frozen execution, String sessionId, String stepId) { }
+
+    public record PurchaseResume(String threadId, FutureTask<WorkflowOutput> result) {
+        public WorkflowOutput await() throws Exception {
+            result.run();
+            try {
+                return result.get();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw interrupted;
+            } catch (ExecutionException failed) {
+                if (failed.getCause() instanceof Exception cause) throw cause;
+                if (failed.getCause() instanceof Error cause) throw cause;
+                throw failed;
+            }
+        }
+    }
+
+    /** One purchase resume per step and bound turn, with the same lifetime as the orchestration stream. */
+    public PurchaseResume purchaseResume(String graphThreadId, TurnContext.Frozen execution, String sessionId,
+                                         String stepId, String threadId, Callable<WorkflowOutput> resume) {
+        StepStream stream = streams.get(graphThreadId);
+        if (stream == null) return null;
+        PurchaseStep step = new PurchaseStep(execution, sessionId, stepId);
+        if (threadId == null) return stream.purchaseResumes().get(step);
+        return stream.purchaseResumes().computeIfAbsent(step,
+                key -> new PurchaseResume(threadId, new FutureTask<>(resume)));
+    }
 
     public enum BalanceCall { ALLOW, REJECT, ALREADY_ALLOWED }
 
@@ -52,7 +87,7 @@ public class StepResultSinkRegistry {
     /** 注册一个sink，返回sink引用供OrchestrationAgent使用 */
     public Sinks.Many<StreamChunk> register(String graphThreadId) {
         Sinks.Many<StreamChunk> sink = Sinks.many().replay().limit(1024);
-        streams.put(graphThreadId, new StepStream(sink, new ConcurrentHashMap<>()));
+        streams.put(graphThreadId, new StepStream(sink, new ConcurrentHashMap<>(), new ConcurrentHashMap<>()));
         log.info("[StepResultSinkRegistry] Registered sink for graphThreadId={}", graphThreadId);
         return sink;
     }
