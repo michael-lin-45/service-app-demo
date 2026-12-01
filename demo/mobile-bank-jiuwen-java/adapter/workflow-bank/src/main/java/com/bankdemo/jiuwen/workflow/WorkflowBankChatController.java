@@ -1111,11 +1111,9 @@ public class WorkflowBankChatController {
             boolean cancel = decision.contextDecision() == BankLayeredIntentRouter.ContextDecision.CANCEL;
             if ("TRANSFER".equals(intent)) {
                 // Confirmation comes only from the original user input, never an LLM rewrite.
-                var action = cancel ? TransferL2Service.Decision.CANCEL
-                        : TransferL2Service.isConfirmedAmountSubmission(original) ? TransferL2Service.Decision.CONFIRM_INPUT
-                        : isTransferConfirmation(original) ? TransferL2Service.Decision.CONFIRM : TransferL2Service.Decision.INPUT;
-                var reply = transferL2.handle(action == TransferL2Service.Decision.CONFIRM_INPUT
-                        ? original : rewritten, action, observedRequest);
+                var action = TransferL2Service.decision(original, isTransferConfirmation(original), cancel);
+                var reply = transferL2.handle(action == TransferL2Service.Decision.INPUT
+                        ? rewritten : original, action, observedRequest);
                 span.setAttribute("business.outcome", reply.status().name());
                 if (reply.status() == TransferL2Service.Status.OUTCOME_UNKNOWN)
                     throw new WorkflowAgentHost.Failure("TRANSFER_OUTCOME_UNKNOWN");
