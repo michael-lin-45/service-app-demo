@@ -1,5 +1,6 @@
 package com.mobileagent.app.observability;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.config.ModelConfig;
 import com.mobileagent.app.config.ModelThinkingProperties;
@@ -12,8 +13,10 @@ import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.retry.support.RetryTemplate;
@@ -109,6 +112,95 @@ class RecommendationReasoningTransportTest {
             meter.close();
         }
     }
+
+    @Test
+    void captureSwitchChangesNeitherRequestsNorVisibleBodyToolAndTerminal() throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonNode>();
+        var tool = """
+                {"id":"call-1","type":"function","function":{"name":"query_products","arguments":"{}"}}""";
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                var request = JSON.readTree(exchange.getRequestBody());
+                requests.add(request);
+                boolean streaming = request.path("stream").asBoolean();
+                boolean callTool = request.path("messages").get(0).path("content").asText().equals("TOOL_FIXTURE");
+                String finish = callTool ? "tool_calls" : "stop";
+                String first = "{\"role\":\"assistant\",\"reasoning\":\"" + RAW_MARKER + "\"";
+                String response = streaming
+                        ? fixedChunk("fixture", first + "}", "null")
+                          + fixedChunk("fixture", callTool
+                                  ? "{\"tool_calls\":[" + tool.replace("{\"id\"", "{\"index\":0,\"id\"") + "]}"
+                                  : "{\"content\":\"正常正文\"}", "null")
+                          + fixedChunk("fixture", "{}", "\"" + finish + "\"") + "data: [DONE]\n\n"
+                        : completion(finish, first + (callTool
+                                  ? ",\"tool_calls\":[" + tool + "]}" : ",\"content\":\"正常正文\"}"));
+                byte[] body = response.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", streaming ? "text/event-stream" : "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        upstream.start();
+        var exporter = InMemorySpanExporter.create();
+        var meter = new SimpleMeterRegistry();
+        try (var sdk = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+            ObsChatModel.installReasoningTracer(sdk.get(SCOPE, "1"));
+            var factory = new ModelConfig();
+            var thinking = new ModelThinkingProperties();
+            thinking.setRoles(Map.of("wealth-recommend", true));
+            ReflectionTestUtils.setField(factory, "modelThinkingProperties", thinking);
+            ReflectionTestUtils.setField(factory, "reasoningProvider", "sensenova");
+            ReflectionTestUtils.setField(factory, "retryTemplate", new RetryTemplate());
+            ReflectionTestUtils.setField(factory, "meterRegistry", meter);
+            String base = "http://127.0.0.1:" + upstream.getAddress().getPort();
+
+            var on = exerciseCaptureArm(factory.wealthRecommendChatModel(base, "test-only", "fixture"));
+            assertThat(reasoningEvents(exporter)).isEqualTo(4);
+            ReflectionTestUtils.setField(factory, "reasoningCaptureEnabled", false);
+            var off = exerciseCaptureArm(factory.wealthRecommendChatModel(base, "test-only", "fixture"));
+            assertThat(reasoningEvents(exporter)).isEqualTo(4);
+
+            assertThat(on).isEqualTo(off);
+            assertThat(on.get(0)).containsExactly(new VisibleReply("正常正文", List.of(), "STOP"));
+            assertThat(on.get(1)).anyMatch(reply -> "正常正文".equals(reply.text()));
+            assertThat(on.get(1)).anyMatch(reply -> "stop".equalsIgnoreCase(reply.finish()));
+            var expectedTool = new AssistantMessage.ToolCall("call-1", "function", "query_products", "{}");
+            assertThat(on.get(2)).anyMatch(reply -> "tool_calls".equalsIgnoreCase(reply.finish()) && reply.tools().equals(List.of(expectedTool)));
+            assertThat(on.get(3)).anyMatch(reply -> reply.tools().equals(List.of(expectedTool)));
+            assertThat(on.get(3)).anyMatch(reply -> "tool_calls".equalsIgnoreCase(reply.finish()));
+
+            assertThat(requests).hasSize(8).allSatisfy(request -> {
+                assertThat(request.path("enable_thinking").asBoolean()).isTrue();
+                assertThat(request.path("model").asText()).isEqualTo("fixture");
+            });
+            assertThat(requests.subList(0, 4)).containsExactlyElementsOf(requests.subList(4, 8));
+            assertThat(exporter.getFinishedSpanItems()).hasSize(8).allSatisfy(
+                    span -> assertThat(span.getInstrumentationScopeInfo().getName()).isEqualTo(SCOPE));
+        } finally {
+            ObsChatModel.installReasoningTracer(null);
+            upstream.stop(0);
+            meter.close();
+        }
+    }
+
+    private static List<List<VisibleReply>> exerciseCaptureArm(org.springframework.ai.chat.model.ChatModel model) {
+        var options = OpenAiChatOptions.builder().internalToolExecutionEnabled(false).build();
+        var body = new Prompt("BODY_FIXTURE", options);
+        var tool = new Prompt("TOOL_FIXTURE", options);
+        return List.of(visible(List.of(model.call(body))), visible(model.stream(body).collectList().block(Duration.ofSeconds(10))),
+                visible(List.of(model.call(tool))), visible(model.stream(tool).collectList().block(Duration.ofSeconds(10))));
+    }
+
+    private static List<VisibleReply> visible(List<ChatResponse> responses) {
+        return responses.stream().flatMap(response -> response.getResults().stream()).map(result -> {
+            var output = result.getOutput();
+            assertThat(output.getMetadata().toString()).doesNotContain(RAW_MARKER);
+            return new VisibleReply(output.getText(), output.getToolCalls(), result.getMetadata().getFinishReason());
+        }).toList();
+    }
+
+    private record VisibleReply(String text, List<AssistantMessage.ToolCall> tools, String finish) { }
 
     private static void assertReplyAndObservation(org.springframework.ai.chat.model.ChatModel model, Prompt prompt,
                                                   InMemorySpanExporter exporter, boolean capture) {

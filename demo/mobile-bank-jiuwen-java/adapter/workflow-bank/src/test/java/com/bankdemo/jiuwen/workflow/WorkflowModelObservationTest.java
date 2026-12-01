@@ -12,8 +12,6 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -46,7 +44,8 @@ class WorkflowModelObservationTest {
         }
     }
 
-    @Test void reasoningContentEmitsGovernedProcessEventWithoutOrdinaryLeakAndRedactsSensitiveText() throws Exception {
+
+    @Test void reasoningContentOnlyEmitsPresenceWhenCaptureIsEnabled() throws Exception {
         try(var exporter=InMemorySpanExporter.create();var provider=SdkTracerProvider.builder()
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
             var span=provider.get("bank-workflow", "1.0.0").spanBuilder("model").startSpan();
@@ -61,15 +60,16 @@ class WorkflowModelObservationTest {
             assertFalse(spanData.getAttributes().toString().contains("13800138000"));
             assertFalse(spanData.getAttributes().toString().contains("sk-secret123456"));
             var events=spanData.getEvents().stream().filter(e->"obs.process.record.v1".equals(e.getName())).toList();
-            assertEquals(1, events.size());
-            var payload=new ObjectMapper().readTree(events.get(0).getAttributes().get(AttributeKey.stringKey("obs.process.payload")));
+            assertEquals(captureEnabled() ? 1 : 0, events.size());
+            if (!captureEnabled()) return;
+
+            String wire = events.get(0).getAttributes().get(AttributeKey.stringKey("obs.process.payload"));
+            var payload = new ObjectMapper().readTree(wire);
             assertEquals("JIUWEN_MODEL", payload.path("source_channel").asText());
             assertEquals("MODEL_STAGE", payload.path("source_kind").asText());
-            assertEquals("READABLE_SUMMARY", payload.path("data").path("content_state").path("value").asText());
-            assertEquals("VENDOR_SUMMARY", payload.path("data").path("content_source").path("value").asText());
-            String text=payload.path("data").path("content_text").path("value").asText();
-            assertEquals("分析手机138****8000与密钥[REDACTED_KEY]\n继续", text);
-            assertEquals(sha256(text), payload.path("data").path("content_sha256").path("value").asText());
+            assertEquals(span.getSpanContext().getTraceId() + span.getSpanContext().getSpanId(),
+                    payload.path("invocation_id").asText());
+            assertPresenceOnly(wire);
         }
     }
 
@@ -86,29 +86,41 @@ class WorkflowModelObservationTest {
                     .content("ok").metadata(Map.of("reasoning", "从metadata提取的思考")).build());
             metaSpan.end();
             var events=exporter.getFinishedSpanItems().get(1).getEvents();
-            assertEquals(1, events.size());
-            assertTrue(events.get(0).getAttributes().get(AttributeKey.stringKey("obs.process.payload")).contains("从metadata提取的思考"));
+            assertEquals(captureEnabled() ? 1 : 0, events.size());
+            if (captureEnabled()) {
+                String wire = events.get(0).getAttributes().get(AttributeKey.stringKey("obs.process.payload"));
+                assertFalse(wire.contains("从metadata提取的思考"));
+                assertPresenceOnly(wire);
+            }
         }
     }
 
-    @Test void oversizedReasoningTruncatesCleanlyOnUtf8CodePoints() throws Exception {
+    @Test void oversizedReasoningCannotReachTheOrdinaryEvent() throws Exception {
         try(var exporter=InMemorySpanExporter.create();var provider=SdkTracerProvider.builder()
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
             var span=provider.get("bank-workflow", "1.0.0").spanBuilder("model").startSpan();
             String longReasoning="思维链段落🚀".repeat(600);
             WorkflowModelObservation.response(span,AssistantMessage.builder().content("ok").reasoningContent(longReasoning).build());
             span.end();
-            var event=exporter.getFinishedSpanItems().get(0).getEvents().get(0);
-            String rawPayload=event.getAttributes().get(AttributeKey.stringKey("obs.process.payload"));
-            assertTrue(rawPayload.getBytes(StandardCharsets.UTF_8).length <= 8 * 1024);
-            var payload=new ObjectMapper().readTree(rawPayload);
-            String text=payload.path("data").path("content_text").path("value").asText();
-            assertTrue(text.getBytes(StandardCharsets.UTF_8).length <= 3800);
-            assertEquals(sha256(text), payload.path("data").path("content_sha256").path("value").asText());
+            var events = exporter.getFinishedSpanItems().get(0).getEvents();
+            assertEquals(captureEnabled() ? 1 : 0, events.size());
+            if (captureEnabled()) {
+                String wire = events.get(0).getAttributes().get(AttributeKey.stringKey("obs.process.payload"));
+                assertTrue(wire.getBytes(StandardCharsets.UTF_8).length <= 8 * 1024);
+                assertFalse(wire.contains("思维链段落"));
+                assertPresenceOnly(wire);
+            }
         }
     }
 
-    private static String sha256(String text) throws Exception {
-        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+    static boolean captureEnabled() {
+        return !"false".equalsIgnoreCase(System.getenv("OBS_REASONING_CAPTURE_ENABLED"));
+    }
+
+    private static void assertPresenceOnly(String wire) throws Exception {
+        var data = new ObjectMapper().readTree(wire).path("data");
+        assertEquals("METADATA_ONLY", data.path("content_state").path("value").asText());
+        assertEquals(1, data.path("observed_fragments").path("value").asInt());
+        assertEquals(2, data.size());
     }
 }

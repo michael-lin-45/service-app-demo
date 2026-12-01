@@ -69,6 +69,10 @@ public class ModelConfig {
     @Value("${models.wealth-recommend.reasoning-provider:}")
     private String reasoningProvider;
 
+    /** Producer-side capture gate. Provider requests and SDK decoding remain independent. */
+    @Value("${OBS_REASONING_CAPTURE_ENABLED:true}")
+    private boolean reasoningCaptureEnabled = true;
+
     @Value("${models.wealth-recommend.reasoning-profile-id:}")
     private String reasoningProfileId = "";
 
@@ -339,14 +343,14 @@ public class ModelConfig {
         boolean thinking = !"wealth-recommend-output".equals(role)
                 && modelThinkingProperties != null && modelThinkingProperties.thinkingEnabledFor(role);
         log.info("[ModelConfig] role={} thinking={}", role, thinking);
-        boolean captureReasoning = thinking && "wealth-recommend".equals(role) && "sensenova".equals(reasoningProvider);
-        ReasoningCapture capture = captureReasoning ? recommendationCapture() : null;
+        boolean senseNovaReasoning = thinking && "wealth-recommend".equals(role) && "sensenova".equals(reasoningProvider);
+        ReasoningCapture capture = senseNovaReasoning && reasoningCaptureEnabled ? recommendationCapture() : null;
         var restClient = llmRestClientBuilder(capture);
         var webClient = llmWebClientBuilder(capture);
-        if (capture != null) {
+        if (senseNovaReasoning) {
             SenseNovaReasoningCallCodec.configure(restClient);
             webClient.codecs(codecs -> codecs.customCodecs()
-                    .registerWithDefaultConfig(new SenseNovaReasoningSseReader()));
+                    .registerWithDefaultConfig(new SenseNovaReasoningSseReader(meterRegistry != null)));
         }
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(baseUrl)
@@ -364,7 +368,7 @@ public class ModelConfig {
                 .build();
         ChatModel explanation = capture != null && posthocExplanationEnabled && meterRegistry != null
                 ? buildPosthocModel(baseUrl, apiKey, model) : null;
-        return observe(delegate, model, capture, explanation);
+        return observe(delegate, model, senseNovaReasoning, capture, explanation);
     }
 
     private ReasoningCapture recommendationCapture() {
@@ -405,10 +409,11 @@ public class ModelConfig {
     }
 
     private ChatModel observe(ChatModel delegate, String modelName) {
-        return observe(delegate, modelName, null, null);
+        return observe(delegate, modelName, false, null, null);
     }
 
-    private ChatModel observe(ChatModel delegate, String modelName, ReasoningCapture capture, ChatModel explanation) {
+    private ChatModel observe(ChatModel delegate, String modelName, boolean senseNovaReasoning,
+                              ReasoningCapture capture, ChatModel explanation) {
         if (meterRegistry == null) {
             return delegate;
         }
@@ -425,7 +430,7 @@ public class ModelConfig {
         return new ObsChatModel(delegate, meterRegistry, modelName, "LLM", modelName,
                 includePrompt, includeCompletion, metricsRegistry, capture != null,
                 capture, capture != null ? summaryImplementationRef : "",
-                posthocExplanation, explanation);
+                posthocExplanation, explanation, senseNovaReasoning);
     }
 
     /** 构建 ChatClient — advisor 模式时注册 MemoryAutoSaveAdvisor */
