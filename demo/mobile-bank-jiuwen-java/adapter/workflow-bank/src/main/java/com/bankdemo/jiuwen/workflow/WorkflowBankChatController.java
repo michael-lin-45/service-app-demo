@@ -3,6 +3,7 @@
  */
 package com.bankdemo.jiuwen.workflow;
 
+import com.bankdemo.jiuwen.result.BankDemoCallerVerifier;
 import com.bankdemo.jiuwen.result.meter.TrustedExecution;
 import com.openjiuwen.core.workflow.WorkflowOutput;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory;
@@ -62,6 +63,8 @@ public class WorkflowBankChatController {
     private final P05EvidenceJournal p05Journal;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private WorkflowTurnLog turnLog;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private WorkflowBankIdentityAdmission identityAdmission;
     private final WorkflowGenAiOwner genAiOwner;
     private final ThreadLocal<WorkflowSessionObservationSource.Turn> sessionObservationTurn=new ThreadLocal<>();
     private void sessionEntry(WorkflowSessionObservationSource.Role role,String intent){
@@ -598,6 +601,9 @@ public class WorkflowBankChatController {
         value.put("session_delivery_enabled", ownerRegistered);
         value.put("observation_export_enabled", graphTracer != null || ownerRegistered);
         value.put("ready", ownerRegistered || localDemoBusinessEnabled);
+        if (identityAdmission != null) {
+            value.put("identity_enabled", true);
+        }
         value.put("ready_reason", ownerRegistered ? "owner-registered"
                 : localDemoBusinessEnabled ? "local-demo-business" : "OWNER_NOT_REGISTERED");
         return value;
@@ -611,6 +617,13 @@ public class WorkflowBankChatController {
             WorkflowLifecycleMeters.activeOrNoop().recordRequestOutcome("rejected", "4xx", "gateway_required");
             return ResponseEntity.status(403).contentType(MediaType.APPLICATION_JSON)
                     .body(Map.of("reason", "WORKFLOW_READ_ONLY_CONTEXT_GATEWAY_REQUIRED"));
+        }
+        if (identityAdmission != null) {
+            try {
+                identityAdmission.requireOwner(servletRequest, sessionId);
+            } catch (BankDemoCallerVerifier.Failure failure) {
+                return WorkflowBankIdentityAdmission.refusal(failure);
+            }
         }
         if (!ownerRegistered && !localDemoBusinessEnabled) {
             WorkflowLifecycleMeters.activeOrNoop().recordRequestOutcome("error", "5xx", "owner_not_registered");

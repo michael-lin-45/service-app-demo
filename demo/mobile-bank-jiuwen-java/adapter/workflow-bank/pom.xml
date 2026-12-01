@@ -52,6 +52,15 @@
             <artifactId>business-result</artifactId>
             <version>0.1.2-h02-product-explanation-20261126-01</version>
         </dependency>
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>agent-service-adapters-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>redis.clients</groupId>
+            <artifactId>jedis</artifactId>
+            <version>7.0.0</version>
+        </dependency>
         <!-- Fixed typed-time contract built from the pinned private source artifact. -->
         <dependency>
             <groupId>com.openjiuwen</groupId>
