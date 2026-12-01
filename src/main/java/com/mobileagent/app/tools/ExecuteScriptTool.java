@@ -1,5 +1,6 @@
 package com.mobileagent.app.tools;
 
+import com.mobileagent.app.observability.SpringToolExecutionMetrics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
@@ -48,9 +49,16 @@ public class ExecuteScriptTool implements ToolCallback {
 
     private final String projectRoot;
     private final ToolDefinition toolDefinition;
+    private final Runnable onTerminal;
 
     public ExecuteScriptTool(String projectRoot) {
+        this(projectRoot, null);
+    }
+
+    public ExecuteScriptTool(String projectRoot, SpringToolExecutionMetrics toolMetrics) {
         this.projectRoot = projectRoot;
+        this.onTerminal = toolMetrics == null ? null
+                : () -> toolMetrics.recordTerminal(SpringToolExecutionMetrics.Tool.SCRIPT);
         this.toolDefinition = DefaultToolDefinition.builder()
             .name(TOOL_NAME)
             .description(TOOL_DESCRIPTION)
@@ -83,7 +91,7 @@ public class ExecuteScriptTool implements ToolCallback {
             pb.environment().put("PYTHONIOENCODING", "utf-8");
             // Request-level locale for scripts that keep locale-specific demo records.
             pb.environment().put(TURN_LOCALE_ENV, turnLocale);
-            ScriptProcessSupport.Execution execution = ScriptProcessSupport.execute(pb, TIMEOUT_SECONDS);
+            ScriptProcessSupport.Execution execution = ScriptProcessSupport.execute(pb, TIMEOUT_SECONDS, onTerminal);
             if (execution.timedOut()) {
                 return timeoutMessage(english);
             }

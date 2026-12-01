@@ -4,6 +4,7 @@ import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.observability.WealthToolProcessFacts;
 import lombok.extern.slf4j.Slf4j;
+import com.mobileagent.app.observability.SpringToolExecutionMetrics;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
 import org.springframework.ai.tool.definition.ToolDefinition;
@@ -55,14 +56,21 @@ public class WealthProductQueryTool implements ToolCallback {
     private final BankingPort mockBankingService;
     private final ToolDefinition toolDefinition;
     private final boolean observeProcess;
+    private final SpringToolExecutionMetrics toolMetrics;
 
     public WealthProductQueryTool(BankingPort mockBankingService) {
         this(mockBankingService, false);
     }
 
     public WealthProductQueryTool(BankingPort mockBankingService, boolean observeProcess) {
+        this(mockBankingService, observeProcess, null);
+    }
+
+    protected WealthProductQueryTool(BankingPort mockBankingService, boolean observeProcess,
+                                     SpringToolExecutionMetrics toolMetrics) {
         this.mockBankingService = mockBankingService;
         this.observeProcess = observeProcess;
+        this.toolMetrics = toolMetrics;
         this.toolDefinition = DefaultToolDefinition.builder()
             .name(TOOL_NAME)
             .description(TOOL_DESCRIPTION)
@@ -142,6 +150,9 @@ public class WealthProductQueryTool implements ToolCallback {
             facts.complete(false);
             throw failure;
         } finally {
+            if (toolMetrics != null) {
+                toolMetrics.recordTerminal(SpringToolExecutionMetrics.Tool.PRODUCT_QUERY);
+            }
             facts.close();
         }
     }

@@ -100,6 +100,76 @@ class NestedRunLeaseTest {
             assertEquals(end,f.childSpan().getEndEpochNanos());assertEquals("COMPLETED",state(f.childSpan()));
         }
     }
+    @Test void firstChildEntryAfterDelegateReturnsKeepsBusinessResultAndAddsNoSpan() {
+        try (var f = new Fixture()) {
+            f.trace.childReturned(f.parent, "child", new CancellationException("delegate cancelled"), true);
+            f.parentNode.finish(false);
+            f.parentNode.close();
+            int before = f.capture.spans.size();
+            var caller = Context.current();
+            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            var result = Map.of("result", "late business result");
+            var delegate = new com.openjiuwen.core.workflow.WorkflowComponent<Object, Object>() {
+                public Object onInvoke(Object input, com.openjiuwen.core.session.BaseSession session, Object... kwargs) {
+                    calls.incrementAndGet();
+                    assertFalse(WorkflowToolExecutionContext.writableSpan().getSpanContext().isValid());
+                    return result;
+                }
+            };
+            var node = new ObservedWorkflowNode(f.child, new EdgeTransferRegistry(), "body",
+                    WorkflowPlan.Kind.TRANSFORM, delegate, List.of(), null, null, f.trace);
+
+            assertSame(result, node.onInvoke(Map.of(), WorkflowBankSessions.newSession()));
+            assertEquals(1, calls.get());
+            assertSame(caller, Context.current());
+            assertEquals(before, f.capture.spans.size());
+            f.trace.finish(Map.of("parent", false));
+            assertTrue(f.capture.spans.stream().noneMatch(span -> "child".equals(
+                    span.getAttributes().get(AttributeKey.stringKey("graph.run.id")))));
+        }
+    }
+
+    @Test void childWithoutAnEntryAtOuterFinishRemainsUnobserved() {
+        try (var f = new Fixture()) {
+            f.parentNode.finish(false);
+            f.parentNode.close();
+            f.trace.finish(Map.of("parent", false));
+            int before = f.capture.spans.size();
+
+            var node = f.trace.start(f.child, "start", "late-first-exec");
+            try {
+                assertFalse(node.writableSpan().getSpanContext().isValid());
+                node.finish(true);
+            } finally {
+                node.close();
+            }
+            assertEquals(before, f.capture.spans.size());
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void childTerminalOutcomeIncludesActiveNodeThatEndsAfterDelegateReturn(boolean succeeds) {
+        try (var f = new Fixture()) {
+            var finalNode = f.trace.start(f.child, "end", "child-end");
+            try {
+                f.trace.childReturned(f.parent, "child", null, false);
+                assertTrue(f.capture.spans.isEmpty());
+                finalNode.finish(succeeds);
+            } finally {
+                finalNode.close();
+            }
+
+            f.parentNode.finish(succeeds);
+            f.parentNode.close();
+            assertEquals(succeeds ? "COMPLETED" : "FAILED", state(f.childSpan()));
+            var parent = f.capture.spans.stream().filter(span -> span.getName().equals("graph.node.child"))
+                    .findFirst().orElseThrow();
+            assertTrue(f.childSpan().getEndEpochNanos() <= parent.getEndEpochNanos());
+            assertTrue(f.capture.order.get(f.childSpan().getSpanId()) < f.capture.order.get(parent.getSpanId()));
+        }
+    }
+
     @Test void closedRootLateEntryAlsoAddsNoSpan() {
         try(var f=new Fixture()) {
             f.parentNode.finish(true);f.parentNode.close();f.trace.finish(Map.of("parent",true));

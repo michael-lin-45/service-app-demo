@@ -8,9 +8,12 @@ import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
-import java.util.concurrent.TimeUnit;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.api.trace.StatusCode;
 
@@ -123,18 +126,20 @@ public final class ObservedGraphTracer implements AutoCloseable {
         private final com.bankdemo.jiuwen.result.meter.TrustedExecution.P05RequestContext inputRequest;
         private final com.bankdemo.jiuwen.result.meter.TrustedExecution.AgentExecutionIdentity inputAgent;
         private final Map<String, WorkflowPlanCompiler.RunDefinition> definitions;
-        private final Map<String, Span> runSpans = new ConcurrentHashMap<>();
         private final Map<String, RunLease> leases = new ConcurrentHashMap<>();
+        // Admission and the return boundary share the same lock, even before the first node enters.
+        private final Set<String> returnedBeforeEntry = new HashSet<>();
+        private boolean finishStarted;
         private final class RunLease {
             final Span span;
-            final boolean child;
             final java.util.concurrent.CompletableFuture<Void> closed = new java.util.concurrent.CompletableFuture<>();
-            int activeNodes;
-            boolean failedNode, completedEnd, closeRequested, ended;
+            int activeNodes = 1;
+            boolean failedNode, completedEnd, ended;
             String terminal;
-            RunLease(Span span, boolean child) { this.span = span; this.child = child; this.activeNodes = 1; }
+            String lifecycleSource;
+            RunLease(Span span) { this.span = span; }
             synchronized boolean entered() {
-                if (closeRequested || ended) return false;
+                if (lifecycleSource != null) return false;
                 activeNodes++;
                 return true;
             }
@@ -144,25 +149,19 @@ public final class ObservedGraphTracer implements AutoCloseable {
                 activeNodes--;
                 tryEnd();
             }
-            synchronized void returned(Throwable failure, boolean cancellationObserved) {
-                if (closeRequested) return;
-                terminal = failure != null && (cancellationObserved || cancelled(failure)) ? "CANCELLED" : failure != null || failedNode ? "FAILED"
-                        : completedEnd ? "COMPLETED" : "UNKNOWN";
-                closeRequested = true;
-                span.setAttribute("graph.run.lifecycle.source", "CHILD_DELEGATE_RETURN_V1");
-                tryEnd();
-            }
-            synchronized void fallback(String state) {
-                if (closeRequested) return;
+            synchronized void requestClose(String state, String source) {
+                if (lifecycleSource != null) return;
                 terminal = state;
-                closeRequested = true;
-                span.setAttribute("graph.run.lifecycle.source", "OUTER_FINISH_FALLBACK_V1");
-                tryEnd();
+                lifecycleSource = source;
             }
-            private void tryEnd() {
-                if (!closeRequested || activeNodes != 0 || ended) return;
+            synchronized void tryEnd() {
+                if (lifecycleSource == null || activeNodes != 0 || ended) return;
                 ended = true;
-                if (child && "COMPLETED".equals(terminal) && failedNode) terminal = "FAILED";
+                // A successful delegate return leaves the outcome to this run's own settled nodes.
+                if (terminal == null) {
+                    terminal = failedNode ? "FAILED" : completedEnd ? "COMPLETED" : "UNKNOWN";
+                }
+                span.setAttribute("graph.run.lifecycle.source", lifecycleSource);
                 span.setAttribute("graph.run.state", terminal);
                 if ("COMPLETED".equals(terminal)) span.setStatus(StatusCode.OK);
                 else if (!"UNKNOWN".equals(terminal)) span.setStatus(StatusCode.ERROR);
@@ -182,11 +181,26 @@ public final class ObservedGraphTracer implements AutoCloseable {
             if (own == null || !own.scope().equals(parent)
                     || !request.systemKey().equals(parent.systemKey()) || !request.producer().equals(parent.producer())
                     || !request.sessionId().equals(parent.sessionId()) || !request.inputTurnId().equals(parent.inputTurnId())) return;
+            final String terminal;
+            if (failure == null) {
+                terminal = null;
+            } else {
+                terminal = cancellationObserved || cancelled(failure) ? "CANCELLED" : "FAILED";
+            }
             definitions.values().stream().filter(d -> parent.runId().equals(d.scope().parentRunId())
                     && parentNodeId.equals(d.parentNodeId())).forEach(d -> {
-                var lease = leases.get(d.scope().runId());
-                if (lease != null) lease.returned(failure, cancellationObserved); // Not entered means no span and no invented execution.
+                var lease = stopChildAdmission(d.scope().runId(), terminal);
+                if (lease != null) lease.tryEnd();
             });
+        }
+        private synchronized RunLease stopChildAdmission(String runId, String terminal) {
+            var lease = leases.get(runId);
+            if (lease == null) {
+                returnedBeforeEntry.add(runId);
+            } else {
+                lease.requestClose(terminal, "CHILD_DELEGATE_RETURN_V1");
+            }
+            return lease;
         }
         private void afterChildren(WorkflowRunScope parent, String nodeId, Runnable endNode) {
             var children = definitions.values().stream().filter(d -> parent.runId().equals(d.scope().parentRunId())
@@ -214,42 +228,35 @@ public final class ObservedGraphTracer implements AutoCloseable {
                     &&actualAgent.agentId()!=null&&!actualAgent.agentId().isBlank()
                     &&actualAgent.executionId()!=null&&!actualAgent.executionId().isBlank()?actualAgent:null;
         }
-        private RunLease enterRun(WorkflowRunScope scope) {
-            var admission = new java.util.concurrent.atomic.AtomicReference<RunLease>();
-            runSpans.compute(scope.runId(), (ignored, existing) -> {
-                if (existing != null) {
-                    var lease = leases.get(scope.runId());
-                    if (lease.entered()) admission.set(lease);
-                    return existing;
-                }
-                var definition = definitions.get(scope.runId());
-                Context parent = request.observationContext();
-                if (scope.parentRunId() != null) {
-                    Span actualParent = nodeSpans.get(scope.parentRunId() + ":" + definition.parentNodeId());
-                    if (actualParent == null) throw new IllegalStateException("CHILD_PARENT_EXECUTION_MISSING");
-                    parent = parent.with(actualParent); // Builder-local SDK handle; never changes the external request context.
-                }
-                var builder = tracer.spanBuilder("graph.run").setParent(parent)
-                        .setAttribute("ai.span.kind", "GRAPH_RUN")
-                        .setAttribute("agent.layer", "L2")
-                        .setAttribute("graph.id", definition.plan().graphId())
-                        .setAttribute("graph.run.id", scope.runId())
-                        .setAttribute("graph.definition", new String(WorkflowDefinitionExporter.canonicalBytes(definition.plan()), java.nio.charset.StandardCharsets.UTF_8))
-                        .setAttribute("system.key", scope.systemKey()).setAttribute("session.id", scope.sessionId())
-                        .setAttribute("input.turn.id", scope.inputTurnId());
-                if (scope.parentRunId() != null) {
-                    builder.setAttribute("graph.parent.run.id", scope.parentRunId());
-                    builder.setAttribute("graph.parent.node.execution.id", nodeExecutions.get(scope.parentRunId() + ":" + definition.parentNodeId()));
-                }
-                if (definition.plan().sampleOrigin() != null) builder.setAttribute("sample.origin", definition.plan().sampleOrigin());
-                inputAttributes(builder, request);
-                Span span = builder.startSpan();
-                var lease = new RunLease(span, scope.parentRunId() != null);
-                leases.put(scope.runId(), lease);
-                admission.set(lease);
-                return span;
-            });
-            return admission.get();
+        private synchronized RunLease enterRun(WorkflowRunScope scope) {
+            if (finishStarted || returnedBeforeEntry.contains(scope.runId())) return null;
+            var existing = leases.get(scope.runId());
+            if (existing != null) return existing.entered() ? existing : null;
+            var definition = definitions.get(scope.runId());
+            Context parent = request.observationContext();
+            if (scope.parentRunId() != null) {
+                Span actualParent = nodeSpans.get(scope.parentRunId() + ":" + definition.parentNodeId());
+                if (actualParent == null) throw new IllegalStateException("CHILD_PARENT_EXECUTION_MISSING");
+                parent = parent.with(actualParent); // Builder-local SDK handle; never changes the external request context.
+            }
+            var builder = tracer.spanBuilder("graph.run").setParent(parent)
+                    .setAttribute("ai.span.kind", "GRAPH_RUN")
+                    .setAttribute("agent.layer", "L2")
+                    .setAttribute("graph.id", definition.plan().graphId())
+                    .setAttribute("graph.run.id", scope.runId())
+                    .setAttribute("graph.definition", new String(WorkflowDefinitionExporter.canonicalBytes(definition.plan()), java.nio.charset.StandardCharsets.UTF_8))
+                    .setAttribute("system.key", scope.systemKey()).setAttribute("session.id", scope.sessionId())
+                    .setAttribute("input.turn.id", scope.inputTurnId());
+            if (scope.parentRunId() != null) {
+                builder.setAttribute("graph.parent.run.id", scope.parentRunId());
+                builder.setAttribute("graph.parent.node.execution.id", nodeExecutions.get(scope.parentRunId() + ":" + definition.parentNodeId()));
+            }
+            if (definition.plan().sampleOrigin() != null) builder.setAttribute("sample.origin", definition.plan().sampleOrigin());
+            inputAttributes(builder, request);
+            Span span = builder.startSpan();
+            var lease = new RunLease(span);
+            leases.put(scope.runId(), lease);
+            return lease;
         }
         private Observation lateObservation() {
             // A late node still executes business; it cannot reuse an already settled run/source.
@@ -328,13 +335,22 @@ public final class ObservedGraphTracer implements AutoCloseable {
                 }
             };
         }
-        String traceId(String runId) { return runSpans.containsKey(runId) ? runSpans.get(runId).getSpanContext().getTraceId() : null; }
+        String traceId(String runId) {
+            var lease = leases.get(runId);
+            return lease != null ? lease.span.getSpanContext().getTraceId() : null;
+        }
+        private synchronized Map<String, RunLease> stopAdmission() {
+            if (finishStarted) return Map.of();
+            finishStarted = true;
+            return new HashMap<>(leases);
+        }
         void finish(Map<String,Boolean> outcomes) {
-            leases.forEach((runId, lease) -> {
+            stopAdmission().forEach((runId, lease) -> {
                 var definition = definitions.get(runId);
                 String state = definition.scope().parentRunId() == null
                         ? Boolean.TRUE.equals(outcomes.get(runId)) ? "COMPLETED" : "FAILED" : "UNKNOWN";
-                lease.fallback(state); // Closed child leases keep their own outcome and end instant.
+                lease.requestClose(state, "OUTER_FINISH_FALLBACK_V1");
+                lease.tryEnd();
             });
         }
     }

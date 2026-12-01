@@ -81,6 +81,36 @@ final class BankWorkflowPurchaseTool {
         });
     }
 
+    static Tool explicitOnly() {
+        return new LocalFunction(extended().getCard(), inputs -> {
+            throw new FundPurchaseSkill.Rejected("PURCHASE_PREVIEW_BINDING_INVALID");
+        });
+    }
+
+    /** Bound to one server-side preview and a confirmation turn, never to user-supplied IDs. */
+    static Tool shared(FundPurchaseSkill skill, FundPurchaseSkill.Preview preview, String session, String key) {
+        return new LocalFunction(extended().getCard(), inputs -> {
+            long started = System.nanoTime();
+            String outcome = "error";
+            try {
+                if (preview == null || !preview.offer.product().equals(inputs.get("product"))
+                        || !(inputs.get("amount") instanceof Number amount)
+                        || preview.offer.amount().compareTo(new java.math.BigDecimal(amount.toString())) != 0
+                        || !preview.account.label().equals(inputs.get(ACCOUNT))
+                        || key == null || !key.equals(inputs.get(IDEMPOTENCY_KEY))) {
+                    throw new FundPurchaseSkill.Rejected("PURCHASE_PREVIEW_BINDING_INVALID");
+                }
+                var receipt = skill.submit(preview, session);
+                outcome = "success";
+                return receipt;
+            } finally {
+                var meters = WorkflowLifecycleMeters.activeOrNoop();
+                meters.recordToolExecution(BankTools.WEALTH_PURCHASE, outcome);
+                meters.recordExternalDependency("bank_core", outcome, Math.max(0L, System.nanoTime() - started));
+            }
+        });
+    }
+
     private static Object invokeUpstream(Tool upstream, Map<String, Object> inputs) {
         try {
             return upstream.invoke(inputs);

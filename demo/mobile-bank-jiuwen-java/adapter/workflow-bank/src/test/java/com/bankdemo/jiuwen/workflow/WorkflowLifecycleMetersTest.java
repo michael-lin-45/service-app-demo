@@ -24,6 +24,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -62,6 +63,19 @@ class WorkflowLifecycleMetersTest {
 
     @Test
     void skillMetricsEmitForFundPurchaseConfirmationAndLoadFailures() throws Exception {
+        Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        while (root != null && !Files.isRegularFile(root.resolve(FundPurchaseSkill.SCRIPT))) {
+            root = root.getParent();
+        }
+        if (root == null) throw new AssertionError("Shared FUND_PURCHASE script not found");
+        Path purchaseDb = Files.copy(root.resolve("scripts/wealth/db/customer_risk.db"), temp.resolve("purchase-skill.db"));
+        AccountTestDatabase.execute(purchaseDb,
+                "UPDATE customer_risk_assessment SET expires_at='2099-12-31' WHERE customer_id='沈砚'");
+        String previousRoot = System.setProperty("app.project-root", root.toString());
+        System.setProperty(AccountTruthProvider.CUSTOMER_PROPERTY, AccountTruthProvider.DEMO_CUSTOMER_ID);
+        // The command-line binding takes precedence over any inherited DB environment configuration.
+        AccountTruthProvider.configureCommandLineDb(purchaseDb.toString());
+
         InMemoryMetricReader reader = InMemoryMetricReader.create();
         SdkMeterProvider provider = SdkMeterProvider.builder().registerMetricReader(reader).build();
         NativeMeterSource meterSource = meterSource(provider, "skill-test");
@@ -73,19 +87,28 @@ class WorkflowLifecycleMetersTest {
                     "", 1.0, "deterministic", "", "", "unused-model", "", "", "");
             try {
                 String sid = "skill-purchase-session";
-                WorkflowRequestContext req = new WorkflowRequestContext(
-                        WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER,
-                        sid, "turn-skill-1", Context.root());
-
-                executeLegacyRequest(controller, "我要购买汇添富稳健债券，金额10000元", req, List.of("HTF-WJ"));
-                executeLegacyRequest(controller, "尾号****1234 储蓄卡", req, List.of());
-                executeLegacyRequest(controller, "汇添富稳健债券，购买10000元，扣款账户尾号1234", req, List.of());
+                String accountQuestion = executePurchaseTurn(controller, sid, 1,
+                        "我要购买汇添富稳健债券，金额10000元", List.of("HTF-WJ"));
+                assertTrue(accountQuestion.contains("尾号****1234 储蓄卡"), accountQuestion);
+                String preview = executePurchaseTurn(controller, sid, 2, "尾号****1234 储蓄卡", List.of());
+                assertTrue(preview.contains("请完整复述") && preview.contains("10000 元")
+                        && preview.contains("尾号****1234 储蓄卡"), preview);
+                String receipt = executePurchaseTurn(controller, sid, 3,
+                        "汇添富稳健债券，购买10000元，扣款账户尾号1234", List.of());
+                assertTrue(receipt.matches("(?s).*订单编号：ORD-[0-9a-f]{8}.*订单状态：ACCEPTED.*"), receipt);
 
                 WorkflowLifecycleMeters active = WorkflowLifecycleMeters.activeOrNoop();
                 active.recordSkillExecution("demo_skill", "error", 5_000_000L);
                 active.recordSkillLoadFailed("broken_skill");
 
                 Collection<MetricData> metrics = reader.collectAllMetrics();
+
+                MetricData skillStarted = findMetric(metrics, WorkflowLifecycleMeters.SKILL_STARTED_TOTAL_METRIC);
+                assertEquals("1", skillStarted.getUnit());
+                assertEquals(1L, skillStarted.getLongSumData().getPoints().stream()
+                        .filter(p -> "fund_purchase_confirmation".equals(p.getAttributes().get(SKILL_NAME))
+                                && WorkflowBankApplication.SYSTEM_KEY.equals(p.getAttributes().get(SYSTEM_KEY)))
+                        .mapToLong(LongPointData::getValue).sum());
 
                 MetricData skillTotal = findMetric(metrics, WorkflowLifecycleMeters.SKILL_EXECUTION_TOTAL_METRIC);
                 assertEquals("1", skillTotal.getUnit());
@@ -120,6 +143,13 @@ class WorkflowLifecycleMetersTest {
             } finally {
                 closeResources(controller);
                 assertSame(outbox, outbox);
+            }
+        } finally {
+            AccountTruthProvider.configureCommandLineDb(null);
+            if (previousRoot == null) {
+                System.clearProperty("app.project-root");
+            } else {
+                System.setProperty("app.project-root", previousRoot);
             }
         }
     }
@@ -365,12 +395,17 @@ class WorkflowLifecycleMetersTest {
                 Duration.ZERO);
     }
 
-    private static Object executeLegacyRequest(WorkflowBankChatController controller, String message,
-            WorkflowRequestContext request, List<String> productCodes) throws Exception {
+    private static String executePurchaseTurn(WorkflowBankChatController controller, String session, int turn,
+            String message, List<String> productCodes) throws Exception {
+        var request = new WorkflowRequestContext(WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER,
+                session, "turn-skill-" + turn, Context.root());
         Method method = WorkflowBankChatController.class.getDeclaredMethod(
                 "executeLegacyRequest", String.class, WorkflowRequestContext.class, List.class);
         method.setAccessible(true);
-        return method.invoke(controller, message, request, productCodes);
+        Object result = method.invoke(controller, message, request, productCodes);
+        Method summary = result.getClass().getDeclaredMethod("summary");
+        summary.setAccessible(true);
+        return (String) summary.invoke(result);
     }
 
     private static void closeResources(WorkflowBankChatController controller) throws Exception {

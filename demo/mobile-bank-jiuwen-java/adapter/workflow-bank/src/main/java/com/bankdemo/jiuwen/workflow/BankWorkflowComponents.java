@@ -174,7 +174,7 @@ final class BankWorkflowComponents extends WorkflowComponent {
                 yield Map.of("classification", Set.of("ASK_ACCOUNT", "CONFIRM", "SUBMIT").contains(stage)
                         ? stage : "UNSUPPORTED");
             }
-            case "ask_account_question" -> Map.of("question", accountQuestion());
+            case "ask_account_question" -> Map.of("question", text(values.get("accountQuestion"), accountQuestion()));
             case "purchase_confirm_question" -> Map.of("question",
                     purchaseConfirmPrompt(values.get("product"), values.get("amount"), values.get("accountLabel")));
             case "validate_purchase" -> {
@@ -203,16 +203,15 @@ final class BankWorkflowComponents extends WorkflowComponent {
                 String amount = text(values.get("amount"), String.valueOf(purchase.get("amount")));
                 // 扣款账户以工具实际收到的执行参数为准；工具未回传时才回落到会话标签。
                 String account = text(purchase.get("account"), text(values.get("accountLabel"), "当前账户"));
-                String receipt = "您的理财购买申请已受理（模拟）。\n\n"
+                String receipt = "您的理财购买申请已受理。\n\n"
                         + "产品名称：" + product + "\n"
                         + "购买金额：" + amount + " 元\n"
                         + "扣款账户：" + account + "\n"
                         + "订单编号：" + purchaseId + "\n"
-                        + "订单状态：ACCEPTED\n\n"
-                        + "此回执仅供演示。";
+                        + "订单状态：ACCEPTED";
                 yield Map.of("errCode", 0, "data", Map.of("status", "COMPLETED", "product", product,
                         "amount", amount, "currency", String.valueOf(purchase.get("currency")),
-                        "purchaseId", purchaseId, "message", receipt));
+                        "purchaseId", purchaseId, "simulated", true, "message", receipt));
             }
             case "format_compare" -> compareResult(text(values.get("product1"), ""), text(values.get("product2"), ""));
             default -> inputs;
@@ -250,6 +249,9 @@ final class BankWorkflowComponents extends WorkflowComponent {
         if (knowledge.hasEvidence() && knowledge.references().size() == 1) {
             data.put("catalogFields", ProductInterpretationPresentation.fields(knowledge.evidenceText(),
                     knowledge.references().get(0).productCode()));
+            if (knowledge.purchaseCapability() != null) {
+                data.put("purchaseCapability", knowledge.purchaseCapability().name());
+            }
         }
         data.put("message", message);
         return Map.of("errCode", 0, "data", data);
@@ -789,12 +791,13 @@ final class BankWorkflowComponents extends WorkflowComponent {
             }
             var copy = new LinkedHashMap<String,Object>();
             for (String key : List.of("code", "name", "riskLevel", "riskLabel", "yieldText", "term",
-                    "minInvest", "fee", "assets")) {
+                    "minInvest", "fee", "assets", "purchaseCapability")) {
                 Object value = row.get(key);
                 if (value == null) continue;
                 if (!(value instanceof String text) || text.isBlank()) return sharedProductUnavailable("INVALID_RESPONSE");
                 copy.put(key, text);
             }
+            if (row.get("buyEnabled") instanceof Boolean enabled) copy.put("buyEnabled", enabled);
             copy.put("product", name);
             if (row.get("riskLevel") instanceof String risk) copy.put("risk", risk);
             if (row.get("yieldText") instanceof String yieldText) copy.put("annualRate", yieldText);

@@ -5,7 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Read-only presentation of the exact RAG document used in this run. */
+/** Displays the exact RAG document and the shared catalog capability for the same product. */
 final class ProductInterpretationPresentation {
     private static final List<String> LABELS = List.of("产品名称", "产品编码", "产品类型", "投资方向", "风险等级",
             "风险标签", "年化收益", "投资期限", "费率", "起投金额", "底层资产");
@@ -36,7 +36,12 @@ final class ProductInterpretationPresentation {
         product.put("riskLabel", facts.get("风险标签")); product.put("yieldText", facts.get("年化收益"));
         product.put("term", facts.get("投资期限")); product.put("minInvest", facts.get("起投金额"));
         product.put("fee", facts.get("费率")); product.put("assets", facts.get("底层资产"));
-        product.put("buyEnabled", false);
+        var capability = data.get("purchaseCapability") instanceof String value ? purchaseCapability(value) : null;
+        if (capability != null) {
+            product.put("purchaseCapability", capability.name());
+            product.put("purchaseCapabilityLabel", capability.label());
+        }
+        product.put("buyEnabled", capability == BankProductCatalog.PurchaseStatus.PURCHASABLE);
         var fields = new ArrayList<Map<String, Object>>();
         add(fields, "产品代码", code);
         add(fields, "产品类型", facts.get("产品类型") + "（" + facts.get("投资方向") + "方向）");
@@ -47,6 +52,14 @@ final class ProductInterpretationPresentation {
         add(fields, "适合人群", suitable(String.valueOf(facts.get("风险等级")), String.valueOf(facts.get("投资期限"))));
         return List.of(Map.of("kind", "products", "products", List.of(Map.copyOf(product))),
                 Map.of("kind", "spec", "title", "产品解读", "fields", List.copyOf(fields)));
+    }
+
+    static BankProductCatalog.PurchaseStatus purchaseCapability(String capability) {
+        return switch (capability) {
+            case "PURCHASABLE", "DISPLAY_ONLY", "OFF_SALE", "NEED_CHOICE", "NOT_SUPPORTED_ONLINE" ->
+                    BankProductCatalog.PurchaseStatus.valueOf(capability);
+            default -> null;
+        };
     }
 
     private static void add(List<Map<String, Object>> fields, String label, Object value) {

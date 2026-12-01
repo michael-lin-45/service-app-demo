@@ -59,6 +59,9 @@ import java.util.stream.Collectors;
 @Configuration
 public class OrchAgentConfig {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.mobileagent.app.observability.SpringToolExecutionMetrics toolMetrics;
+
     // ===== Helper Beans =====
 
     @Bean
@@ -291,7 +294,7 @@ public class OrchAgentConfig {
                 if (hasSkills) {
                     allTools.add(new AskUserTool(stateAccessor, sinkRegistry));
                     allTools.add(new ExecuteScriptTool(
-                            ScriptProcessSupport.resolveProjectRoot().toString()));
+                            ScriptProcessSupport.resolveProjectRoot().toString(), toolMetrics));
                     log.info("[OrchAgentConfig] Added AskUserTool + ExecuteScriptTool for Skill agent: {}", def.getName());
                 }
 

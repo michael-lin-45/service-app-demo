@@ -113,13 +113,14 @@ class BankWorkflowsTest {
                 handler().handle(BankWorkflowPlans.BALANCE, Map.of("account", "工资卡")));
         // 可用余额断言取 provider 实际值；总资产段已下线，且不得出现任何被作废的演示常量。
         assertThat(account).contains("可用余额：" + expected + "元")
+                .doesNotContain("【DEMO】")
                 .doesNotContain("总资产").doesNotContain("328650.00").doesNotContain("78650.00")
                 .doesNotContain("持仓明细").doesNotContain("近3个月应收情况");
 
         String product = WorkflowBankChatController.render(handler().handle(BankWorkflowPlans.PRODUCT,
                 Map.of("query", "产品解读 稳利宝稳健版", "product", "稳利宝稳健版")));
         assertThat(product).contains("暂无可核验的产品资料来源", "暂不提供产品解读")
-                .doesNotContain("WLB-WJ");
+                .doesNotContain("【DEMO】", "WLB-WJ");
     }
 
     @Test

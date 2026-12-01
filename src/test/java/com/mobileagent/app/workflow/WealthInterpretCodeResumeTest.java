@@ -25,8 +25,8 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.any;
 
 class WealthInterpretCodeResumeTest {
-    @ParameterizedTest @ValueSource(strings={"VALID","UNKNOWN","CANCEL"})
-    void realInterruptedGraphResumesByCodeOrRejectsItWhileCancellationWins(String mode) throws Exception {
+    @ParameterizedTest @ValueSource(strings={"VALID","UNKNOWN_TEXT","UNKNOWN","CANCEL"})
+    void realInterruptedGraphResumesByExactCodeOrReturnsNoEvidenceWhileCancellationWins(String mode) throws Exception {
         var extract=mock(ChatModel.class);
         when(extract.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("{\"productName\":null}")))));
         var generate=mock(ChatModel.class);
@@ -49,14 +49,22 @@ class WealthInterpretCodeResumeTest {
             assertThat(firstChunks.get(firstChunks.size()-1).getType()).isEqualTo(ChunkType.INTERRUPTED);
             verifyNoInteractions(service);verify(generate,never()).stream(any(Prompt.class));
             TurnContext.close(session,first.turnId());
-            var second=new TurnContext.Frozen(session+"-second","en-US",mode.equals("UNKNOWN")?"FAKE-CODE":"WL-XNY-JJ");
+            boolean typedUnknown = mode.equals("UNKNOWN_TEXT");
+            String code = mode.equals("UNKNOWN") ? "FAKE-CODE" : typedUnknown ? null : "WL-XNY-JJ";
+            var second = new TurnContext.Frozen(session + "-second", typedUnknown ? "zh-CN" : "en-US", code);
             TurnContext.open(session,second);TurnContext.bindCurrent(second);
             try {
-                if(mode.equals("UNKNOWN")) {
-                    var chunks=engine.resumeGraph(graph,"WEALTH_INTERPRET","this one",thread).collectList().block(Duration.ofSeconds(10));
-                    assertThat(chunks.get(chunks.size()-1).getType()).isEqualTo(ChunkType.ERROR);
-                    assertThat(chunks).noneMatch(c->c.getType()==ChunkType.COMPLETE);
-                    verifyNoInteractions(service);verify(generate,never()).stream(any(Prompt.class));
+                if (typedUnknown || mode.equals("UNKNOWN")) {
+                    String input = typedUnknown ? "基金123456的最新收益" : "this one";
+                    String missingCode = typedUnknown ? "123456" : code;
+                    var chunks = engine.resumeGraph(graph, "WEALTH_INTERPRET", input, thread)
+                            .collectList().block(Duration.ofSeconds(10));
+                    assertThat(chunks.get(chunks.size() - 1).getType()).isEqualTo(ChunkType.COMPLETE);
+                    assertThat(chunks).anyMatch(chunk -> WealthInterpretGraphConfig
+                            .buildNoEvidenceAnswer(missingCode, second.locale()).equals(chunk.getContent()));
+                    assertThat(chunks).noneMatch(chunk -> chunk.getType() == ChunkType.INTERRUPTED);
+                    verifyNoInteractions(service);
+                    verify(generate, never()).stream(any(Prompt.class));
                 } else {
                     var chunks=(mode.equals("CANCEL")?engine.cancelGraph(graph,"WEALTH_INTERPRET",thread,"cancel")
                             :engine.resumeGraph(graph,"WEALTH_INTERPRET","this one",thread)).collectList().block(Duration.ofSeconds(10));

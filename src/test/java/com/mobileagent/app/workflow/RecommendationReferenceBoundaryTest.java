@@ -52,7 +52,12 @@ class RecommendationReferenceBoundaryTest {
    var chunks=engine.executeGraph(graph,"WEALTH_RECOMMEND",new HashMap<>(Map.of("messages",input)),session+"-graph").collectList().block(Duration.ofSeconds(15));
    assertThat(chunks.get(chunks.size()-1).getType()).isEqualTo(ChunkType.COMPLETE);
    String shown=chunks.stream().map(c->c.getContent()==null?"":c.getContent()).collect(java.util.stream.Collectors.joining());
-   if(mode.startsWith("VALID"))assertThat(shown).isEqualTo(valid);
+   if(mode.startsWith("VALID")) {
+    assertThat(shown).isEqualTo(valid);
+    var cards=chunks.get(chunks.size()-1).getCards();
+    assertThat(cards).isNotEmpty();
+    assertThat(String.valueOf(cards)).contains("WL-XNY-WJ", "buyEnabled=false");
+   }
    else {
     assertThat(shown).doesNotContain("WL-MMF-01","519066","40%","60%","Product code ABC","UNVERIFIED_PARTIAL_ALLOCATION");
     if((mode.equals("NO_TOOL")||mode.equals("HISTORY_ONLY"))) {assertThat(shown).containsIgnoringCase("unavailable");verify(bank,never()).wealthFilter(any(),any(),any(),any(String.class));}

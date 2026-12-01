@@ -1,7 +1,8 @@
 package com.mobileagent.app.rag;
 
 import com.mobileagent.app.mock.MockBankingService;
-import com.mobileagent.app.i18n.RecommendationProjector;
+import com.mobileagent.app.mock.ProductCatalog;
+import com.mobileagent.app.observability.rag.RagStageTimingHandoff;
 import com.mobileagent.app.rag.adapter.SharedProductCatalogReader;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.InetAddress;
@@ -10,6 +11,7 @@ import java.security.MessageDigest;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -41,7 +43,8 @@ public class SharedProductKnowledgeController {
     record Lookup(String productName, String question) { }
     record RecommendationLookup(String query, String risk, String productType, String focusArea) { }
     record ProductRecommendation(String code, String name, String riskLevel, String riskLabel,
-            String yieldText, String term, String minInvest, String fee, String assets) { }
+            String yieldText, String term, String minInvest, String fee, String assets,
+            String purchaseCapability, boolean buyEnabled) { }
     record RecommendationResponse(String status, String source, String catalogVersion,
             List<ProductRecommendation> recommendations) { }
 
@@ -54,10 +57,52 @@ public class SharedProductKnowledgeController {
                 || input.question() == null || input.question().length() > 4096) {
             return ResponseEntity.badRequest().build();
         }
+        if (RagStageTimingHandoff.VERSION.equals(request.getHeader(RagStageTimingHandoff.VERSION_HEADER))) {
+            var handoff = new RagStageTimingHandoff();
+            try (var scope = handoff.bind()) {
+                var evidence = lookupProduct(input);
+                return ResponseEntity.ok().headers(handoff.responseHeaders())
+                        .headers(productPurchaseHeaders(evidence)).body(evidence);
+            }
+        }
+        var evidence = lookupProduct(input);
+        return ResponseEntity.ok().headers(productPurchaseHeaders(evidence)).body(evidence);
+    }
+
+    private ProductKnowledgeEvidence lookupProduct(Lookup input) {
         var evidence = ProductKnowledgeEvidence.from(input.productName(),
                 knowledge.retrieve(input.productName(), input.question()));
         evidence.record("workflow");
-        return ResponseEntity.ok(evidence);
+        return evidence;
+    }
+
+    private HttpHeaders productPurchaseHeaders(ProductKnowledgeEvidence evidence) {
+        var headers = new HttpHeaders();
+        if (evidence.references().size() != 1) {
+            return headers;
+        }
+        var reference = evidence.references().get(0);
+        String code = reference.productCode();
+        if (!code.matches("[A-Za-z0-9_-]{1,64}")) {
+            return headers;
+        }
+        try {
+            var snapshot = productCatalog.snapshot();
+            if (!snapshot.version().equals(reference.sourceVersion())) {
+                return headers;
+            }
+            snapshot.products().stream()
+                    .filter(product -> code.equals(product.code()) && product.name().equals(evidence.productName()))
+                    .findFirst()
+                    .map(ProductCatalog::capabilityOf)
+                    .ifPresent(capability -> {
+                        headers.set("X-Bank-Product-Code", code);
+                        headers.set("X-Bank-Purchase-Capability", capability.code());
+                    });
+        } catch (IllegalStateException unavailable) {
+            // The knowledge response can still carry the cited facts while purchase capability is unavailable.
+        }
+        return headers;
     }
 
     @PostMapping("/internal/bank/wealth-recommendations")
@@ -77,13 +122,22 @@ public class SharedProductKnowledgeController {
             catalogVersion = snapshot.version();
             var result = banking.wealthFilter(blankToNull(input.risk()),
                     blankToNull(input.productType()), blankToNull(input.focusArea()), "zh-CN");
-            List<String> recommendationLines = recommendationLines(result.message());
-            List<ProductRecommendation> recommendations = projectRecommendations(recommendationLines, snapshot);
-            if (!recommendationLines.isEmpty() && recommendations.size() != recommendationLines.size()) {
+            List<String> selectedCodes = result.selectedCodes();
+            boolean catalogSelection = selectedCodes != null && !selectedCodes.isEmpty();
+            if (selectedCodes == null && !result.cards().isEmpty()
+                    && result.cards().get(0).get("products") instanceof List<?> products) {
+                selectedCodes = products.stream().filter(java.util.Map.class::isInstance)
+                        .map(java.util.Map.class::cast).map(row -> row.get("code"))
+                        .filter(String.class::isInstance).map(String.class::cast).toList();
+            }
+            if (selectedCodes == null) return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(unavailableResponse(catalogVersion));
+            List<ProductRecommendation> recommendations = projectRecommendations(selectedCodes, snapshot, catalogSelection);
+            if (!selectedCodes.isEmpty() && recommendations.size() != selectedCodes.size()) {
                 return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                         .body(unavailableResponse(catalogVersion));
             }
-            String status = recommendationLines.isEmpty() ? "EMPTY" : "COMPLETED";
+            String status = selectedCodes.isEmpty() ? "EMPTY" : "COMPLETED";
             return ResponseEntity.ok(new RecommendationResponse(status, RECOMMENDATION_SOURCE,
                     catalogVersion, recommendations));
         } catch (RuntimeException unavailable) {
@@ -102,23 +156,18 @@ public class SharedProductKnowledgeController {
         return new RecommendationResponse("UNAVAILABLE", RECOMMENDATION_SOURCE, catalogVersion, List.of());
     }
 
-    private static List<String> recommendationLines(String message) {
-        if (message == null || message.isBlank()) {
-            return List.of();
-        }
-        return message.lines().map(String::strip).filter(line -> line.startsWith("- "))
-                .map(line -> line.substring(2)).toList();
-    }
-
     private static List<ProductRecommendation> projectRecommendations(
-            List<String> recommendationLines, SharedProductCatalogReader.CatalogSnapshot snapshot) {
+            List<String> selectedCodes, SharedProductCatalogReader.CatalogSnapshot snapshot, boolean catalogSelection) {
         List<ProductRecommendation> recommendations = new java.util.ArrayList<>();
-        for (String productLine : recommendationLines) {
-            var product = RecommendationProjector.findProductFromLine(productLine, snapshot.products());
-            if (product != null) {
+        for (String code : selectedCodes) {
+            var matches = snapshot.products().stream().filter(product -> product.code().equals(code)).toList();
+            if (matches.size() == 1) {
+                var product = matches.get(0);
+                var capability = com.mobileagent.app.mock.ProductCatalog.capabilityOf(product);
                 recommendations.add(new ProductRecommendation(product.code(), product.name(),
                         product.riskLevel(), product.riskLabel(), product.yieldText(), product.term(),
-                        product.minInvest(), product.fee(), product.assets()));
+                        product.minInvest(), product.fee(), product.assets(), capability == null ? null : capability.code(),
+                        catalogSelection && capability == com.mobileagent.app.mock.ProductCatalog.PurchaseCapability.PURCHASABLE));
             }
         }
         return List.copyOf(recommendations);

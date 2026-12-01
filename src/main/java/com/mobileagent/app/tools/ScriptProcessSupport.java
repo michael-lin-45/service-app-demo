@@ -323,6 +323,10 @@ public final class ScriptProcessSupport {
     }
 
     public static Execution execute(ProcessBuilder pb, long timeoutSeconds) {
+        return execute(pb, timeoutSeconds, null);
+    }
+
+    public static Execution execute(ProcessBuilder pb, long timeoutSeconds, Runnable onTerminal) {
         if (runsWealthScript(pb)) {
             var location = AccountTruthProvider.resolveLocation();
             if (!location.available()) {
@@ -337,6 +341,16 @@ public final class ScriptProcessSupport {
         } catch (IOException e) {
             throw new IllegalStateException("启动进程失败: " + e.getMessage(), e);
         }
+        try {
+            return collectOutput(process, timeoutSeconds);
+        } finally {
+            if (onTerminal != null) {
+                onTerminal.run();
+            }
+        }
+    }
+
+    private static Execution collectOutput(Process process, long timeoutSeconds) {
         StringBuilder output = new StringBuilder();
         Thread reader = new Thread(() -> {
             try (BufferedReader in = new BufferedReader(

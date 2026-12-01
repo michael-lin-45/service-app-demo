@@ -384,9 +384,39 @@ class PurchaseAndCompareSourceTest {
     void productCodesAreReadFromTheStructuredPayload() {
         assertEquals(List.of("WLB", "HTF"),
                 WorkflowBankChatController.productCodesOf(Map.of("message", "对比这几款",
-                        "productCodes", List.of("WLB", "HTF"))));
+                        "productCodes", List.of(" WLB ", "HTF", " ", 519066),
+                        "productCode", "HTF-WJ", "code", "519066")));
         assertEquals(List.of("WLB"),
-                WorkflowBankChatController.productCodesOf(Map.of("productCode", "WLB")));
+                WorkflowBankChatController.productCodesOf(Map.of("productCode", "WLB", "code", "519066")));
+        assertTrue(WorkflowBankChatController.productCodesOf(Map.of("productCodes", List.of(),
+                "productCode", "WLB", "code", "519066")).isEmpty());
+        assertTrue(WorkflowBankChatController.productCodesOf(Map.of("code", 519066)).isEmpty());
+        assertTrue(WorkflowBankChatController.productCodesOf(Map.of("code", " ")).isEmpty());
         assertTrue(WorkflowBankChatController.productCodesOf(null).isEmpty());
+    }
+
+    @Test
+    void mobileBuyCodeSelectsTheCatalogProductWhenTheDisplayNameDiffers() {
+        var payload = Map.<String, Object>of("message", "我要购买稳利宝，金额10000元",
+                "productCode", " ", "code", " 519066 ");
+        var purchase = WorkflowBankChatController.parsePurchase((String) payload.get("message"));
+        var codes = WorkflowBankChatController.productCodesOf(payload);
+        assertEquals(List.of("519066"), codes);
+
+        var checked = BankWorkflowComponents.applyAmount(
+                BankWorkflowComponents.resolvePurchase(purchase[0], codes.get(0)), purchase[1]);
+        assertTrue(checked.purchasable(), checked.toString());
+        assertEquals("519066", checked.code());
+        assertEquals(BankProductCatalog.byCode("519066").orElseThrow().name(), checked.product());
+    }
+
+    @Test
+    void unknownMobileBuyCodeCannotFallBackToAPurchasableDisplayName() {
+        var codes = WorkflowBankChatController.productCodesOf(Map.of("code", "NOT-A-CODE"));
+        assertEquals(List.of("NOT-A-CODE"), codes);
+
+        var resolution = BankWorkflowComponents.resolvePurchase("稳利宝", codes.get(0));
+        assertEquals(BankProductCatalog.PurchaseStatus.NOT_FOUND, resolution.status());
+        assertFalse(resolution.purchasable());
     }
 }

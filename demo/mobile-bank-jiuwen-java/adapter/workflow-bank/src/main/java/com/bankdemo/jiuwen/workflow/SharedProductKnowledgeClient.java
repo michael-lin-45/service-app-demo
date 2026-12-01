@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 final class SharedProductKnowledgeClient {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(SharedProductKnowledgeClient.class);
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private final URI endpoint;
     private final String token;
@@ -67,7 +68,13 @@ final class SharedProductKnowledgeClient {
 
     record Knowledge(String productName, String retrievalOutcome, String businessOutcome, String knowledgeVersion,
                      String evidenceSource, List<Reference> references, String evidenceText,
-                     String retrievalErrorType) {
+                     String retrievalErrorType,
+                     @com.fasterxml.jackson.annotation.JsonIgnore BankProductCatalog.PurchaseStatus purchaseCapability) {
+        Knowledge(String productName, String retrievalOutcome, String businessOutcome, String knowledgeVersion,
+                  String evidenceSource, List<Reference> references, String evidenceText, String retrievalErrorType) {
+            this(productName, retrievalOutcome, businessOutcome, knowledgeVersion,
+                    evidenceSource, references, evidenceText, retrievalErrorType, null);
+        }
         private static final Set<String> RETRIEVAL_OUTCOMES = Set.of("HIT", "EMPTY", "ERROR");
         private static final Set<String> BUSINESS_OUTCOMES = Set.of("HIT", "FALLBACK_HIT", "EMPTY", "ERROR");
         private static final Set<String> ERROR_TYPES = Set.of(
@@ -128,8 +135,11 @@ final class SharedProductKnowledgeClient {
         }
     }
 
-    private static Knowledge error(String productName, String errorType) {
-        return new Knowledge(productName, "ERROR", "ERROR", null, "UNAVAILABLE", List.of(), "", errorType);
+    private record LookupResult(Knowledge knowledge, SharedRagStageTimings stages) { }
+
+    private static LookupResult error(String productName, String errorType) {
+        return new LookupResult(
+                new Knowledge(productName, "ERROR", "ERROR", null, "UNAVAILABLE", List.of(), "", errorType, null), null);
     }
 
     Knowledge lookup(String productName, String question) {
@@ -139,25 +149,35 @@ final class SharedProductKnowledgeClient {
                 .setAttribute("server.address", endpoint.getHost()).setAttribute("server.port", endpoint.getPort()).startSpan();
         long startedNanos = nanoTime.getAsLong();
         try (var scope = span.makeCurrent()) {
-            var result = lookupActual(productName, question);
+            WorkflowLifecycleMeters meters = lifecycleMeters.get();
+            var lookup = lookupActual(productName, question, meters);
             long elapsedNanos = Math.max(0L, nanoTime.getAsLong() - startedNanos);
-            if (result != null) {
-                int refCount = result.references() == null ? 0 : result.references().size();
-                span.setAttribute("rag.retrieval.outcome", result.retrievalOutcome());
-                span.setAttribute("rag.business.outcome", result.businessOutcome());
-                span.setAttribute("rag.reference.count", refCount);
-                if (result.knowledgeVersion() != null) span.setAttribute("rag.knowledge.version", result.knowledgeVersion());
-                if ("ERROR".equals(result.retrievalOutcome())) span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
-                WorkflowLifecycleMeters meters = lifecycleMeters.get();
-                if (meters != null) {
-                    meters.recordRagLookup(elapsedNanos, result.retrievalOutcome(), refCount);
+            if (lookup == null) {
+                return null;
+            }
+            var result = lookup.knowledge();
+            int refCount = result.references() == null ? 0 : result.references().size();
+            span.setAttribute("rag.retrieval.outcome", result.retrievalOutcome());
+            span.setAttribute("rag.business.outcome", result.businessOutcome());
+            span.setAttribute("rag.reference.count", refCount);
+            if (result.knowledgeVersion() != null) span.setAttribute("rag.knowledge.version", result.knowledgeVersion());
+            if ("ERROR".equals(result.retrievalOutcome())) span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
+            if (meters != null) {
+                meters.recordRagLookup(elapsedNanos, result.retrievalOutcome(), refCount);
+                if (lookup.stages() != null) {
+                    try {
+                        meters.recordRagStages(lookup.stages());
+                    } catch (RuntimeException error) {
+                        LOG.warn("Failed to record shared RAG stages: errorType={}",
+                                error.getClass().getSimpleName());
+                    }
                 }
             }
             return result;
         } finally { span.end(); }
     }
 
-    private Knowledge lookupActual(String productName, String question) {
+    private LookupResult lookupActual(String productName, String question, WorkflowLifecycleMeters meters) {
         String requestedName = productName == null ? "" : productName.strip();
         String requestedQuestion = question == null ? "" : question;
         if (requestedName.isBlank() || requestedName.length() > 200 || requestedQuestion.length() > 4096) {
@@ -175,6 +195,10 @@ final class SharedProductKnowledgeClient {
         var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(15))
                 .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(requestBody));
+        boolean transferStages = meters != null && meters.isRecordingActive();
+        if (transferStages) {
+            request.header(SharedRagStageTimings.VERSION_HEADER, SharedRagStageTimings.VERSION);
+        }
         W3CTraceContextPropagator.getInstance().inject(Context.current(), request, HttpRequest.Builder::header);
         final HttpResponse<String> response;
         try {
@@ -192,11 +216,27 @@ final class SharedProductKnowledgeClient {
             var knowledge = JSON.readValue(response.body(), Knowledge.class);
             if (knowledge != null && knowledge.valid() && lookupName.equals(knowledge.productName())
                     && knowledge.receipt(expectedProductCode) != null) {
-                return knowledge;
+                var stages = transferStages ? SharedRagStageTimings.from(response.headers()) : null;
+                var capability = purchaseCapability(response, knowledge, expectedProductCode);
+                return new LookupResult(new Knowledge(knowledge.productName(), knowledge.retrievalOutcome(),
+                        knowledge.businessOutcome(), knowledge.knowledgeVersion(), knowledge.evidenceSource(),
+                        knowledge.references(), knowledge.evidenceText(), knowledge.retrievalErrorType(), capability), stages);
             }
         } catch (IOException | RuntimeException invalidResponse) {
             // Invalid shared responses stay diagnosable failures; they never become no-hit evidence.
         }
         return error(lookupName, "INVALID_RESPONSE");
+    }
+
+    private static BankProductCatalog.PurchaseStatus purchaseCapability(HttpResponse<?> response, Knowledge knowledge,
+                                                                        String expectedCode) {
+        var codeHeaders = response.headers().allValues("X-Bank-Product-Code");
+        var capabilityHeaders = response.headers().allValues("X-Bank-Purchase-Capability");
+        if (expectedCode == null || !knowledge.hasEvidence() || knowledge.references().size() != 1
+                || !expectedCode.equals(knowledge.references().get(0).productCode())
+                || !List.of(expectedCode).equals(codeHeaders) || capabilityHeaders.size() != 1) {
+            return null;
+        }
+        return ProductInterpretationPresentation.purchaseCapability(capabilityHeaders.get(0));
     }
 }

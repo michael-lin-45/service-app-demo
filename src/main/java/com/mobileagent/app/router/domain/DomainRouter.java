@@ -4,6 +4,8 @@ import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.data.SubGraphProperties;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
+import com.mobileagent.app.memory.model.ActiveAgentInfo;
+import com.mobileagent.app.memory.model.DomainState;
 import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.observability.ObservabilityMetrics;
@@ -15,6 +17,7 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
+import java.math.BigDecimal;
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -40,9 +43,27 @@ public class DomainRouter {
 
     private static final String UNSUPPORTED_DOMAIN = "UNSUPPORTED";
     private static final String ORCHESTRATION_DOMAIN = "ORCHESTRATION";
+    private static final String WEALTH_DOMAIN = "WEALTH";
+    private static final String WEALTH_STATE_KEY = "_wealthState";
+    private static final String WEALTH_PURCHASE = "WEALTH_PURCHASE";
+    private static final String SLOT_FILL_ROUTE = "DETERMINISTIC:slot_fill";
     private static final Pattern TRANSACTION_START = Pattern.compile(
             "^(?:确认|请帮我|请|帮我|我要|我想|我想要)?(?:购买|买入|买基金|买理财|转账|转钱|汇款|转给)");
     private static final Pattern PAYMENT_ACCOUNT_ROLE = Pattern.compile("(?:扣款|付款|支付)(?:账户|账号)");
+    private static final String FORM_SEPARATOR = "\\h*(?:[,，;；]|\\R)\\s*";
+    private static final String YUAN_AMOUNT =
+            "(?<amount>(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?)\\h*元";
+    private static final Pattern PURCHASE_CONFIRMATION_REPLY = Pattern.compile(
+            "基金名称\\h*[:：]\\h*(?<fund>[^,，;；\\r\\n]+)" + FORM_SEPARATOR
+                    + "购买金额\\h*[:：]\\h*" + YUAN_AMOUNT + FORM_SEPARATOR
+                    + "扣款账户\\h*[:：]\\h*(?<account>.+)");
+    private static final Pattern PURCHASE_PREVIEW_FIELD = Pattern.compile(
+            "^\\h*(?:(?:•|[123]\\.)\\h+)?(?<bold>\\*\\*|)(?<label>基金名称|购买金额|扣款账户)"
+                    + "\\k<bold>\\h*[:：]\\h*(?<value>.+)$", Pattern.MULTILINE);
+    private static final Pattern PURCHASE_PREVIEW_AMOUNT = Pattern.compile(YUAN_AMOUNT);
+    private static final Pattern DISPLAYED_FUND_CODE = Pattern.compile(
+            "\\h+\\((?:[A-Z][A-Z0-9]+(?:-[A-Z0-9]+)+|[0-9]{6})\\)$");
+    private static final Pattern ACCOUNT_TAIL_SPACING = Pattern.compile("^尾号\\h+");
 
     private final ChatClient domainChatClient;
     private final MemorySessionStateStoreAdapter globalSessionStore;
@@ -107,6 +128,11 @@ public class DomainRouter {
             observabilityMetrics.recordIntentRecognized(ORCHESTRATION_DOMAIN, 1.0);
             observabilityMetrics.recordRouterDecision("L0", "orch_active", ORCHESTRATION_DOMAIN);
             return new DomainResult("ORCHESTRATION", null, "ORCHESTRATION:active");
+        }
+
+        if (isActivePurchaseConfirmationReply(sessionId, userInput, safeExcludedDomains)) {
+            return completeDeterministicRoute(sessionId, userInput,
+                    new DomainResult(WEALTH_DOMAIN, null, SLOT_FILL_ROUTE));
         }
 
         DomainResult shortAnswer = routeShortAnswer(sessionId, userInput, safeExcludedDomains);
@@ -194,6 +220,71 @@ public class DomainRouter {
 
     // ==================== 确定性路由 ====================
 
+    /** Keep a matching purchase preview reply on the existing WEALTH confirmation path. */
+    private boolean isActivePurchaseConfirmationReply(
+            String sessionId, String userInput, Set<String> excludedDomains) {
+        if (userInput == null || excludedDomains.contains(WEALTH_DOMAIN)
+                || !domainKeywords.containsKey(WEALTH_DOMAIN)) {
+            return false;
+        }
+        var reply = PURCHASE_CONFIRMATION_REPLY.matcher(userInput.strip());
+        if (!reply.matches()) {
+            return false;
+        }
+
+        DomainState wealthState = globalSessionStore.getDomainState(sessionId, WEALTH_STATE_KEY);
+        ActiveAgentInfo active = wealthState != null ? wealthState.getActiveAgent() : null;
+        if (active == null || !WEALTH_PURCHASE.equals(active.getIntent()) || active.isExpired()
+                || active.getThreadId() == null || active.getThreadId().isBlank()) {
+            return false;
+        }
+        String question = active.getLastQuestion();
+        if (question == null || !question.contains("确认")) {
+            return false;
+        }
+
+        Map<String, String> preview = new HashMap<>();
+        var field = PURCHASE_PREVIEW_FIELD.matcher(question);
+        while (field.find()) {
+            String label = field.group("label");
+            String value = normalizePurchasePreviewValue(label, field.group("value"));
+            if (value == null) {
+                return false;
+            }
+            String previousValue = preview.putIfAbsent(label, value);
+            if (previousValue != null && !previousValue.equals(value)) {
+                return false;
+            }
+        }
+        return reply.group("fund").strip().equals(preview.get("基金名称"))
+                && normalizeAccountLabel(reply.group("account")).equals(preview.get("扣款账户"))
+                && normalizeAmount(reply.group("amount")).equals(preview.get("购买金额"));
+    }
+
+    private static String normalizePurchasePreviewValue(String label, String fieldValue) {
+        String value = fieldValue.strip();
+        if (value.length() > 4 && value.startsWith("**") && value.endsWith("**")) {
+            value = value.substring(2, value.length() - 2).strip();
+        }
+        return switch (label) {
+            case "基金名称" -> DISPLAYED_FUND_CODE.matcher(value).replaceFirst("");
+            case "购买金额" -> {
+                var amount = PURCHASE_PREVIEW_AMOUNT.matcher(value);
+                yield amount.matches() ? normalizeAmount(amount.group("amount")) : null;
+            }
+            case "扣款账户" -> normalizeAccountLabel(value);
+            default -> null;
+        };
+    }
+
+    private static String normalizeAccountLabel(String value) {
+        return ACCOUNT_TAIL_SPACING.matcher(value.strip()).replaceFirst("尾号");
+    }
+
+    private static String normalizeAmount(String value) {
+        return new BigDecimal(value.replace(",", "")).stripTrailingZeros().toPlainString();
+    }
+
     private DomainResult routeDeterministic(String userInput) {
         if (userInput == null || userInput.isBlank()) return null;
 
@@ -257,7 +348,7 @@ public class DomainRouter {
         if (!lastAssistantAskedQuestion(sessionId)) {
             return null;
         }
-        return new DomainResult(normalized, null, "DETERMINISTIC:slot_fill");
+        return new DomainResult(normalized, null, SLOT_FILL_ROUTE);
     }
 
     private boolean looksLikeMultiIntent(String userInput) {

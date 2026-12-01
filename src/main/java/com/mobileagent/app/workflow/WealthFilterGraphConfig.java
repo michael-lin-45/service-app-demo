@@ -59,6 +59,8 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
     private static final String KEY_RISK = "wealthFilter_riskLevel";
     private static final String KEY_PRODUCT_TYPE = "wealthFilter_productType";
     private static final String KEY_FOCUS = "wealthFilter_focusArea";
+    private static final String BROWSE_SHORTCUT_ZH = "看看有什么理财产品";
+    private static final String BROWSE_SHORTCUT_EN = "I'd like to explore wealth products.";
 
     private final BankingPort mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
@@ -141,6 +143,10 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
         if (cancelResult != null) return cancelResult;
 
         String userInput = getLatestInput(state);
+        if (BROWSE_SHORTCUT_ZH.equals(userInput) || BROWSE_SHORTCUT_EN.equals(userInput)) {
+            // The shared client's browse shortcut asks for a choice, without supplying any filter.
+            return Map.of();
+        }
         log.info("[WealthFilterGraph.extractParams] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
@@ -269,7 +275,13 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
         MockBankingService.WealthFilterResult filterResult =
             mockBankingService.wealthFilter(riskLevel, productType, focusArea, locale);
         String outputContent = filterResult.message();
-        if (filterResult.cards() == null || filterResult.cards().isEmpty()) {
+        var cards = filterResult.cards();
+        if (filterResult.selectedCodes() != null && !filterResult.selectedCodes().isEmpty()) {
+            var snapshot = productCatalog.snapshot();
+            cards = com.mobileagent.app.i18n.CatalogRecommendationCards.from(filterResult.selectedCodes(), snapshot.products(), locale);
+            outputContent = com.mobileagent.app.i18n.RecommendationProjector.projectFromSharedCatalog(
+                    outputContent, riskLevel, productType, focusArea, snapshot, locale);
+        } else if (cards == null || cards.isEmpty()) {
             outputContent = com.mobileagent.app.i18n.RecommendationProjector.projectFromSharedCatalog(
                     outputContent, riskLevel, productType, focusArea, productCatalog.snapshot(), locale);
         }
@@ -279,7 +291,7 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
         result.put("_outputType", "TEXT");
         result.put("_isFinal", true);
         result.put("_summaryContent", filterResult.summary());
-        result.put("__readonlyCards", filterResult.cards());
+        result.put("__readonlyCards", cards);
         return result;
     }
 
