@@ -993,7 +993,7 @@ public class WorkflowBankChatController {
     }
 
     /**
-     * 读取前端按钮携带的结构化产品身份：`productCodes` 数组为主，兼容单个 `productCode` 字符串。
+     * 读取前端按钮携带的结构化产品身份：`productCodes` 数组优先，兼容单项 `productCode` 和手机端 `code`。
      * 代码不参与翻译，只作为稳定身份；名称仍用于展示。
      */
     static List<String> productCodesOf(Map<String, Object> payload) {
@@ -1010,6 +1010,8 @@ public class WorkflowBankChatController {
             }
         } else if (payload.get("productCode") instanceof String single && !single.isBlank()) {
             codes.add(single.trim());
+        } else if (payload.get("code") instanceof String mobileCode && !mobileCode.isBlank()) {
+            codes.add(mobileCode.trim());
         }
         return List.copyOf(codes);
     }
