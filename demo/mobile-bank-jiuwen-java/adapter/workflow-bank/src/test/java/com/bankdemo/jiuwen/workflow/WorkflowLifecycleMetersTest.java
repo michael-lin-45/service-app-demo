@@ -2,6 +2,9 @@ package com.bankdemo.jiuwen.workflow;
 
 import com.bankdemo.jiuwen.result.meter.NativeMeterSource;
 import com.bankdemo.jiuwen.result.meter.OtelNativeExecutionMeter;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mobilebank.contract.ProductInteractionIssuer;
+import com.mobilebank.contract.PurchaseFunnelPublisher;
 import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.SessionEventOutbox;
@@ -23,11 +26,13 @@ import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +84,15 @@ class WorkflowLifecycleMetersTest {
         InMemoryMetricReader reader = InMemoryMetricReader.create();
         SdkMeterProvider provider = SdkMeterProvider.builder().registerMetricReader(reader).build();
         NativeMeterSource meterSource = meterSource(provider, "skill-test");
+        Path purchaseEvents = temp.resolve("purchase-funnel");
+        var platform = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        platform.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(503, -1);
+            }
+        });
+        platform.start();
 
         try (var outbox = outbox(temp.resolve("skill-outbox.db"));
              var owner = WorkflowServerTurnMetricsOwner.create(true, () -> meterSource, System::nanoTime)) {
@@ -86,16 +100,30 @@ class WorkflowLifecycleMetersTest {
                     false, "skill-test", "", "", temp.resolve("ctrl-data").toString(),
                     "", 1.0, "deterministic", "", "", "unused-model", "", "", "");
             try {
+                attachPurchaseFunnel(controller, purchaseEvents, platform.getAddress().getPort());
                 String sid = "skill-purchase-session";
                 String accountQuestion = executePurchaseTurn(controller, sid, 1,
                         "我要购买汇添富稳健债券，金额10000元", List.of("HTF-WJ"));
                 assertTrue(accountQuestion.contains("尾号****1234 储蓄卡"), accountQuestion);
-                String preview = executePurchaseTurn(controller, sid, 2, "尾号****1234 储蓄卡", List.of());
+                String repeatedQuestion = executePurchaseTurn(controller, sid, 2, "尾号0000", List.of());
+                assertEquals(accountQuestion, repeatedQuestion);
+                String preview = executePurchaseTurn(controller, sid, 3, "尾号****1234 储蓄卡", List.of());
                 assertTrue(preview.contains("请完整复述") && preview.contains("10000 元")
                         && preview.contains("尾号****1234 储蓄卡"), preview);
-                String receipt = executePurchaseTurn(controller, sid, 3,
+                String receipt = executePurchaseTurn(controller, sid, 4,
                         "汇添富稳健债券，购买10000元，扣款账户尾号1234", List.of());
                 assertTrue(receipt.matches("(?s).*订单编号：ORD-[0-9a-f]{8}.*订单状态：ACCEPTED.*"), receipt);
+
+                var mapper = new ObjectMapper();
+                try (var files = Files.list(purchaseEvents)) {
+                    var starts = files.filter(file -> file.getFileName().toString().endsWith(".start.json")).toList();
+                    assertEquals(1, starts.size());
+                    var start = starts.get(0);
+                    assertEquals("turn-skill-1", mapper.readTree(start.toFile()).path("turn").asText());
+                    var completion = start.resolveSibling(start.getFileName().toString()
+                            .replace(".start.json", ".complete.json"));
+                    assertEquals("turn-skill-4", mapper.readTree(completion.toFile()).path("turn").asText());
+                }
 
                 WorkflowLifecycleMeters active = WorkflowLifecycleMeters.activeOrNoop();
                 active.recordSkillExecution("demo_skill", "error", 5_000_000L);
@@ -145,6 +173,7 @@ class WorkflowLifecycleMetersTest {
                 assertSame(outbox, outbox);
             }
         } finally {
+            platform.stop(0);
             AccountTruthProvider.configureCommandLineDb(null);
             if (previousRoot == null) {
                 System.clearProperty("app.project-root");
@@ -393,6 +422,22 @@ class WorkflowLifecycleMetersTest {
                 Clock.systemUTC(),
                 Duration.ZERO,
                 Duration.ZERO);
+    }
+
+    private static void attachPurchaseFunnel(WorkflowBankChatController controller, Path outbox, int port)
+            throws ReflectiveOperationException {
+        var owner = WorkflowBankChatController.class.getDeclaredField("ownerRegistered");
+        owner.setAccessible(true);
+        owner.set(controller, true);
+        var publisher = WorkflowBankChatController.class.getDeclaredField("purchaseFunnel");
+        publisher.setAccessible(true);
+        var constructor = PurchaseFunnelPublisher.class.getDeclaredConstructor(
+                URI.class, ProductInteractionIssuer.class, Path.class);
+        constructor.setAccessible(true);
+        var issuer = ProductInteractionIssuer.fromConfiguration(WorkflowBankApplication.SYSTEM_KEY,
+                WorkflowBankApplication.PRODUCER, "fixture", Base64.getEncoder().encodeToString(new byte[32]));
+        publisher.set(controller, constructor.newInstance(
+                URI.create("http://127.0.0.1:" + port + "/purchase-events"), issuer, outbox));
     }
 
     private static String executePurchaseTurn(WorkflowBankChatController controller, String session, int turn,

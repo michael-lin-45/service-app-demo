@@ -1600,7 +1600,11 @@ public class WorkflowBankChatController {
             created.skill = skill;
             created.offer = offer;
             purchaseSessions.put(sid, created);
-            return purchaseTurn("ASK_ACCOUNT", created, request);
+            Execution initial = purchaseTurn("ASK_ACCOUNT", created, request);
+            if (purchaseFunnel != null && ownerRegistered && initial.question() != null) {
+                created.trustedFlowId = purchaseFunnel.started(request.sessionId(), request.inputTurnId(), created.productCode);
+            }
+            return initial;
         } catch (FundPurchaseSkill.Rejected rejected) {
             return purchaseSkillRejection(rejected);
         }
@@ -1678,16 +1682,12 @@ public class WorkflowBankChatController {
         }
         Object value = result.output().getResult();
         String question = questionOf(value);
-        if (purchaseFunnel != null && ownerRegistered) {
-            if ("ASK_ACCOUNT".equals(stage) && question != null) {
-                session.trustedFlowId = purchaseFunnel.started(request.sessionId(), request.inputTurnId(), session.productCode);
-            } else if ("SUBMIT".equals(stage) && value instanceof Map<?, ?> output
-                    && output.get("result") instanceof Map<?, ?> envelope
-                    && envelope.get("data") instanceof Map<?, ?> receipt && "COMPLETED".equals(receipt.get("status"))
-                    && receipt.get("purchaseId") instanceof String orderId && !orderId.isBlank()) {
-                purchaseFunnel.accepted(request.sessionId(), request.inputTurnId(), session.productCode,
-                        session.trustedFlowId, orderId);
-            }
+        if (purchaseFunnel != null && ownerRegistered && "SUBMIT".equals(stage)
+                && value instanceof Map<?, ?> output && output.get("result") instanceof Map<?, ?> envelope
+                && envelope.get("data") instanceof Map<?, ?> receipt && "COMPLETED".equals(receipt.get("status"))
+                && receipt.get("purchaseId") instanceof String orderId && !orderId.isBlank()) {
+            purchaseFunnel.accepted(request.sessionId(), request.inputTurnId(), session.productCode,
+                    session.trustedFlowId, orderId);
         }
         if (question != null) {
             return new Execution("wealth_purchase", question, "wealth_purchase", List.of(), question);
