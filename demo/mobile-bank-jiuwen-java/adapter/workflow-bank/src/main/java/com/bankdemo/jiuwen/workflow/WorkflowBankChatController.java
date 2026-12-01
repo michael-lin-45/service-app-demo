@@ -321,6 +321,7 @@ public class WorkflowBankChatController {
     private final ObservedGraphTracer graphTracer;
     private final String businessEventsUrl;
     private final String businessEventsToken;
+    private final com.fasterxml.jackson.databind.ObjectMapper businessEventJson = new com.fasterxml.jackson.databind.ObjectMapper();
     private final java.net.http.HttpClient businessEventHttp = java.net.http.HttpClient.newBuilder()
             .connectTimeout(java.time.Duration.ofSeconds(3)).build();
 
@@ -363,21 +364,56 @@ public class WorkflowBankChatController {
         if (intent != null && !intent.isBlank()) body.put("intent", intent);
         body.put("source", WorkflowBankApplication.SYSTEM_KEY);
         body.put("ts", java.time.Instant.now().toString());
+        sendBusinessEvent(body);
+    }
+
+    @PostMapping(value = "/api/jiuwen/workflow-bank/page-views", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public java.util.concurrent.CompletableFuture<ResponseEntity<Void>> pageView(@RequestBody PageView visit) {
+        if (!ownerRegistered || visit == null || businessEventsUrl == null || businessEventsUrl.isBlank()
+                || businessEventsToken == null || businessEventsToken.isBlank()) {
+            return java.util.concurrent.CompletableFuture.completedFuture(ResponseEntity.status(503).build());
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("eventId", visit.eventId());
+        body.put("userId", visit.userId());
+        body.put("sessionId", visit.sessionId());
+        body.put("page", visit.page());
+        body.put("eventType", "mbank_page_view");
+        body.put("systemKey", WorkflowBankApplication.SYSTEM_KEY);
+        body.put("producer", WorkflowBankApplication.PRODUCER);
+        body.put("source", "demo-page-visit");
+        body.put("channel", "app");
+        return sendBusinessEvent(body).thenApply(accepted -> accepted
+                ? ResponseEntity.noContent().build() : ResponseEntity.status(503).build());
+    }
+
+    public record PageView(String eventId, String userId, String sessionId, String page) { }
+
+    private java.util.concurrent.CompletableFuture<Boolean> sendBusinessEvent(Map<String, Object> body) {
         try {
-            String json = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(body);
+            String json = businessEventJson.writeValueAsString(body);
             var req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(businessEventsUrl))
                     .timeout(java.time.Duration.ofSeconds(5))
                     .header("Content-Type", "application/json")
                     .header("Authorization", "Bearer " + businessEventsToken)
                     .POST(java.net.http.HttpRequest.BodyPublishers.ofString(json, java.nio.charset.StandardCharsets.UTF_8))
                     .build();
-            businessEventHttp.sendAsync(req, java.net.http.HttpResponse.BodyHandlers.discarding())
-                    .exceptionally(err -> {
-                        LOG.debug("answer_presented.ingest.failed session={} answer={}", sessionId, answerId);
-                        return null;
+            return businessEventHttp.sendAsync(req, java.net.http.HttpResponse.BodyHandlers.ofString())
+                    .thenApply(response -> acceptedBusinessEvent(response.statusCode(), response.body()))
+                    .exceptionally(error -> {
+                        LOG.debug("Bank business event delivery failed: {}", error.getClass().getSimpleName());
+                        return false;
                     });
         } catch (Exception ignored) {
-            // Best-effort telemetry; never fail the user response.
+            return java.util.concurrent.CompletableFuture.completedFuture(false);
+        }
+    }
+
+    private boolean acceptedBusinessEvent(int status, String body) {
+        try {
+            return status == 200 && businessEventJson.readTree(body).path("code").asInt(-1) == 0;
+        } catch (java.io.IOException failure) {
+            return false;
         }
     }
 

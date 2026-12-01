@@ -102,6 +102,7 @@ class BankControllerObservabilityTest {
         verify(turnLifecycleMetrics).instrument(eq("session-1"), any(), any());
         verify(metricsRegistry).recordCatalogCounter("AGT-001", 1);
         verify(metricsRegistry).recordCatalogCounter("REL-016", 1);
+        verify(metricsRegistry).recordCatalogCounter("USG-003", 1, "modality", "text", "channel", "app");
         verify(metricsRegistry, never()).recordCatalogDuration(eq("RUN-001"), anyLong());
         verify(metricsRegistry, never()).recordCatalogCounter(eq("BUS-001"), anyDouble(), any(), any(), any(), any());
         verify(metricsRegistry, never()).recordCatalogCounter(eq("BUS-002"), anyDouble());
@@ -186,6 +187,7 @@ class BankControllerObservabilityTest {
         verifyNoInteractions(turnLifecycleMetrics);
         verify(metricsRegistry, never()).recordCatalogCounter("AGT-001", 1);
         verify(metricsRegistry, never()).recordCatalogCounter("REL-016", 1);
+        verify(metricsRegistry, never()).recordCatalogCounter("USG-003", 1, "modality", "text", "channel", "app");
 
         MockHttpServletResponse sseResponse = new MockHttpServletResponse();
         SseEmitter emitter = new SseEmitter();

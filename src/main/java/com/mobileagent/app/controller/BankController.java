@@ -7,6 +7,7 @@ import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.infrastructure.SseOutputAdapter;
 import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.AgentSpanScope;
+import com.mobileagent.app.observability.AnswerPresentedPublisher;
 import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.observability.MetricsRegistry;
@@ -73,6 +74,8 @@ public class BankController {
     private final SessionBridge sessionBridge;
     private final MetricsRegistry metricsRegistry;
     private final TurnLifecycleMetrics turnLifecycleMetrics;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AnswerPresentedPublisher answerPresentedPublisher;
     private final Set<String> seenSessions = ConcurrentHashMap.newKeySet();
 
     public BankController(DomainRouter domainRouter,
@@ -95,6 +98,18 @@ public class BankController {
 
     public Object chat(String sessionId, Map<String, String> req, String accept, HttpServletResponse response) {
         return chat(sessionId, new java.util.LinkedHashMap<String, Object>(req), accept, null, response);
+    }
+
+    @PostMapping(value = "/page-views", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public java.util.concurrent.CompletableFuture<org.springframework.http.ResponseEntity<Void>> pageView(
+            @RequestBody AnswerPresentedPublisher.PageView visit) {
+        if (answerPresentedPublisher == null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(
+                    org.springframework.http.ResponseEntity.status(503).build());
+        }
+        return answerPresentedPublisher.publishPageView(visit).thenApply(accepted -> accepted
+                ? org.springframework.http.ResponseEntity.noContent().build()
+                : org.springframework.http.ResponseEntity.status(503).build());
     }
 
     @PostMapping(value = "/chat", produces = {
@@ -141,6 +156,7 @@ public class BankController {
         // 治理指标埋点(20260828): 每次接受的用户轮次计入 AGT-001/REL-016
         metricsRegistry.recordCatalogCounter("AGT-001", 1);
         metricsRegistry.recordCatalogCounter("REL-016", 1);
+        metricsRegistry.recordCatalogCounter("USG-003", 1, "modality", "text", "channel", "app");
         recordKeywordHandoff(userInput);
 
         boolean sse = accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE);
@@ -262,6 +278,9 @@ public class BankController {
                     String reportStatus = signal == reactor.core.publisher.SignalType.CANCEL
                             ? "CANCELLED"
                             : (businessSuccess ? "COMPLETED" : (pending ? "WAITING" : "ERROR"));
+                    if (businessSuccess && answerPresentedPublisher != null) {
+                        answerPresentedPublisher.publish(wireIdentity, intent, userId);
+                    }
                     String terminalOutcome = terminalOutcomeRef.get();
                     if (terminalOutcome == null || terminalOutcome.isBlank()) {
                         terminalOutcome = signal == reactor.core.publisher.SignalType.CANCEL
