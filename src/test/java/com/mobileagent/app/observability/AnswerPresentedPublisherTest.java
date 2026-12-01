@@ -11,7 +11,9 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AnswerPresentedPublisherTest {
     @Test
@@ -52,6 +54,53 @@ class AnswerPresentedPublisherTest {
             assertEquals(body.path("turn_id"), body.path("answer_id"));
             assertEquals("COMPLETED", body.path("answer_status").asText());
             assertEquals(body.path("event_id"), json.readTree(replay.body()).path("event_id"));
+        } finally {
+            receiver.stop(0);
+        }
+    }
+
+    @Test
+    void pageViewWaitsForTheTrustedPlatformReceipt() throws Exception {
+        var json = new ObjectMapper();
+        var inbox = new LinkedBlockingQueue<Capture>();
+        var receiver = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        receiver.createContext("/api/v1/business-events", request -> {
+            try (request) {
+                var capture = new Capture(request.getRequestMethod(),
+                        request.getRequestHeaders().getFirst("Authorization"),
+                        request.getRequestBody().readAllBytes());
+                inbox.add(capture);
+                boolean accepted = json.readTree(capture.body()).path("eventId").asText().equals("visit-accepted");
+                byte[] receipt = (accepted ? "{\"code\":0}" : "{\"code\":1}")
+                        .getBytes(StandardCharsets.UTF_8);
+                request.sendResponseHeaders(200, receipt.length);
+                request.getResponseBody().write(receipt);
+            }
+        });
+        receiver.start();
+        try {
+            var properties = new ObservabilityProperties();
+            properties.session().setBackendUrl("http://127.0.0.1:" + receiver.getAddress().getPort());
+            var publisher = new AnswerPresentedPublisher(json, properties, "test-server-token");
+
+            var accepted = new AnswerPresentedPublisher.PageView(
+                    "visit-accepted", "demo-user", "visit-session", "assistant");
+            assertTrue(publisher.publishPageView(accepted).get(5, TimeUnit.SECONDS));
+
+            var result = inbox.poll(5, TimeUnit.SECONDS);
+            assertNotNull(result);
+            assertEquals("POST", result.method());
+            assertEquals("Bearer test-server-token", result.authorization());
+            var body = json.readTree(result.body());
+            assertEquals("mbank_page_view", body.path("eventType").asText());
+            assertEquals("demo-page-visit", body.path("source").asText());
+            assertEquals("visit-session", body.path("sessionId").asText());
+            assertEquals("demo-user", body.path("userId").asText());
+            assertEquals("assistant", body.path("page").asText());
+
+            var rejected = new AnswerPresentedPublisher.PageView(
+                    "visit-rejected", "demo-user", "visit-session", "assistant");
+            assertFalse(publisher.publishPageView(rejected).get(5, TimeUnit.SECONDS));
         } finally {
             receiver.stop(0);
         }
