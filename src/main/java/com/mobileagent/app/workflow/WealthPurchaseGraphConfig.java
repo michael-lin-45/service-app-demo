@@ -95,7 +95,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                     + "扣款账户\\h*[:：]\\h*(?<account>[^\\r\\n]+)");
     private static final Pattern STRUCTURED_CONFIRMATION_START = Pattern.compile("^基金名称\\h*[:：]");
     private static final Pattern SHARED_CARD_CONFIRMATION = Pattern.compile(
-            "(?<fund>[^,，\\r\\n]+)，购买(?<amount>[0-9]+(?:\\.[0-9]{1,2})?)元，扣款账户尾号(?<last4>[0-9]{4})");
+            "(?<fund>[^,，\\r\\n]+)，购买\\h*(?<amount>[0-9]+(?:\\.[0-9]{1,2})?)\\h*元，"
+                    + "扣款账户尾号\\h*(?<last4>[0-9]{4})");
     private static final Pattern SHARED_CARD_FRAGMENT = Pattern.compile(
             "扣款账户\\h*尾号|(?:^|[,，])\\h*(?:购买|扣款账户)\\h*$"
                     + "|[,，]\\h*购买\\h*[0-9]|^购买\\h*[0-9.]+元?$");

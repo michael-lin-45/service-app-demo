@@ -47,6 +47,7 @@ class WealthPurchaseConfirmationResumeTest {
     private static final String PREVIEW = "PV-component";
     private static final String R22_REPLY = "基金名称：" + FUND + "，购买金额：10000元，扣款账户：" + ACCOUNT;
     private static final String R25_CARD_REPLY = FUND + "，购买10000元，扣款账户尾号1234";
+    private static final String R32_REWRITTEN_REPLY = FUND + "，购买 10000 元，扣款账户尾号 1234";
 
     private final List<List<String>> scriptCalls = new ArrayList<>();
     private final List<Prompt> confirmationPrompts = new ArrayList<>();
@@ -56,6 +57,7 @@ class WealthPurchaseConfirmationResumeTest {
     private String fallbackCommand;
     private String faultAt;
     private boolean duplicateLastFour;
+    private String previewDebitAccount = "account-1234";
     private int turnNumber;
     private TurnContext.Frozen turn;
 
@@ -94,7 +96,10 @@ class WealthPurchaseConfirmationResumeTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {R22_REPLY, R25_CARD_REPLY, FUND + "，购买10000.00元，扣款账户尾号1234"})
+    @ValueSource(strings = {
+            R22_REPLY, R25_CARD_REPLY, FUND + "，购买10000.00元，扣款账户尾号1234",
+            R32_REWRITTEN_REPLY, FUND + "，购买\t10000\u00a0元，扣款账户尾号\u30001234"
+    })
     void exactTypedOrSharedCardReplyResumesTheOriginalPreviewWithoutAnotherModelCall(String reply) {
         openPreview();
 
@@ -120,6 +125,15 @@ class WealthPurchaseConfirmationResumeTest {
             FUND + "，购买10000元，扣款账户尾号01234",
             FUND + "，购买10000元，扣款账户尾号1234或5678",
             FUND + "，购买10000元，扣款账户尾号1234，再帮我查账单",
+            "其他基金，购买 10000 元，扣款账户尾号 1234",
+            FUND + "，购买 1000 元，扣款账户尾号 1234",
+            FUND + "，购买 10000 元，扣款账户尾号 5678",
+            FUND + "，购买 10 000 元，扣款账户尾号 1234",
+            FUND + "，购买 10000 元，扣款账户尾号 12 34",
+            FUND + "，购买\n10000 元，扣款账户尾号 1234",
+            FUND + "，购买 10000 元，扣款账户尾号 1234 或 5678",
+            R32_REWRITTEN_REPLY + "，再帮我查账单",
+            FUND + "，购买 10000 元，再帮我查账单，扣款账户尾号 1234",
             "不买" + R25_CARD_REPLY,
             FUND + "，购买",
             FUND + "，购买10000元",
@@ -139,12 +153,23 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(checkpointValue("fundPurchase.previewRef")).isEqualTo(PREVIEW);
     }
 
-    @Test
-    void sharedCardCannotConfirmTwoOwnedAccountsWithTheSameLastFour() {
+    @ParameterizedTest
+    @ValueSource(strings = {R25_CARD_REPLY, R32_REWRITTEN_REPLY})
+    void sharedCardCannotConfirmTwoOwnedAccountsWithTheSameLastFour(String reply) {
         duplicateLastFour = true;
         openPreview();
 
-        assertThat(resume(R25_CARD_REPLY).getType()).isEqualTo(ChunkType.INTERRUPTED);
+        assertThat(resume(reply).getType()).isEqualTo(ChunkType.INTERRUPTED);
+        assertThat(actions()).isEmpty();
+        assertThat(confirmationPrompts).hasSize(1);
+    }
+
+    @Test
+    void rewrittenSharedCardCannotConfirmAPreviewBoundToADifferentDebitAccount() {
+        previewDebitAccount = "account-other";
+        openPreview();
+
+        assertThat(resume(R32_REWRITTEN_REPLY).getType()).isEqualTo(ChunkType.INTERRUPTED);
         assertThat(actions()).isEmpty();
         assertThat(confirmationPrompts).hasSize(1);
     }
@@ -244,7 +269,7 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(checkpointValue("fundPurchase.mode")).isEqualTo("transaction_enabled");
         assertThat(checkpointValue("fundPurchase.amount").toString()).isEqualTo("10000.0");
         assertThat(checkpointValue("fundPurchase.accountId")).isEqualTo("account-1234");
-        assertThat(checkpointValue("fundPurchase.debitAccount")).isEqualTo("account-1234");
+        assertThat(checkpointValue("fundPurchase.debitAccount")).isEqualTo(previewDebitAccount);
         assertThat(checkpointValue("fundPurchase.previewContent").toString()).contains(ACCOUNT);
         assertThat(checkpointValue("fundPurchase.fundName")).isEqualTo(FUND);
         assertThat(checkpointValue("fundPurchase.fundCode")).isEqualTo("HTF-WJ");
@@ -328,7 +353,7 @@ class WealthPurchaseConfirmationResumeTest {
                             "fundPurchase.amount", 10000.0, "fundPurchase.validated", true,
                             "fundPurchase.previewRef", PREVIEW,
                             "fundPurchase.previewContent", "基金名称: " + FUND + "\n购买金额: 10000.0 元\n扣款账户: " + ACCOUNT,
-                            "fundPurchase.mode", "transaction_enabled", "fundPurchase.debitAccount", "account-1234",
+                            "fundPurchase.mode", "transaction_enabled", "fundPurchase.debitAccount", previewDebitAccount,
                             "fundPurchase.debitAccountLabel", ACCOUNT));
             case "verify_confirm" -> ScriptExecutor.ScriptResult.success(
                     Map.of("confirmed", true, "confirmationId", "CFM-component"), Map.of());
