@@ -1149,7 +1149,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             }
             log.warn("[WealthPurchaseGraph] Rejected out-of-scope confirmation tool request");
             updates.put(CONFIRMATION_METHOD, "RETRY");
-            updates.put("_question", confirmationQuestion(null, null, com.mobileagent.app.i18n.TurnContext.locale()));
+            updates.put("_question", confirmationQuestion(null, com.mobileagent.app.i18n.TurnContext.locale()));
             return "Only verify_confirm is available. Wait for the customer's reply.";
         }
 
@@ -1458,34 +1458,15 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         return Boolean.TRUE.equals(confirmed) && Boolean.TRUE.equals(validated) ? "PASS" : "NEED_CONFIRM";
     }
 
-    static String confirmationQuestion(String existingQuestion, String previewContent) {
-        return confirmationQuestion(existingQuestion, previewContent, "zh-CN");
-    }
-
-    static String confirmationQuestion(String existingQuestion, String previewContent, String locale) {
-        boolean english = com.mobileagent.app.i18n.AppLocale.isEnglish(locale);
-        // 英文 locale 下不能直接复用 LLM 生成的中文 `_question`：那句预览绕过了
-        // projectPurchasePreview，会把「基金名称: 汇添富蓝筹稳健混合」原样透出。
-        // 只要残留汉字就改走确定性英文预览；纯英文的既有问句仍保留。
-        if (existingQuestion != null && !existingQuestion.isBlank()
-                && !(english && containsCjk(existingQuestion))) {
-            return existingQuestion;
+    static String confirmationQuestion(String previewContent, String locale) {
+        if (previewContent == null || previewContent.isBlank()) {
+            return Messages.get("purchase.assemblyFailed", locale);
         }
-        if (previewContent != null && !previewContent.isBlank()) {
-            if (english) {
-                return "Please confirm this purchase:\n" + projectPurchasePreview(previewContent)
-                        + "\nReply with the fund name, amount, and the last four digits of the debit account.";
-            }
-            return "请确认以下购买信息：\n" + previewContent + "\n请复述基金名称、购买金额和扣款账户尾号。";
+        if (AppLocale.isEnglish(locale)) {
+            return "Please confirm this purchase:\n" + projectPurchasePreview(previewContent)
+                    + "\nReply with the fund name, amount, and the last four digits of the debit account.";
         }
-        if (english) {
-            return "Please confirm this fund purchase. Reply with the fund name, amount, and the last four digits of the debit account.";
-        }
-        return "请确认是否购买该基金。回复「确认」继续，或复述基金名称、金额和扣款账户尾号。";
-    }
-
-    private static boolean containsCjk(String text) {
-        return text.codePoints().anyMatch(cp -> cp >= 0x4E00 && cp <= 0x9FFF);
+        return "请确认以下购买信息：\n" + previewContent + "\n请复述基金名称、购买金额和扣款账户尾号。";
     }
 
     static String projectPurchasePreview(String preview) {
@@ -1521,12 +1502,9 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     }
 
     private Map<String, Object> ensureConfirmQuestionNode(OverAllState state) {
-        Map<String, Object> result = new HashMap<>();
-        result.put("_question", confirmationQuestion(
-                "RETRY".equals(state.value(CONFIRMATION_METHOD, "")) ? null : getStringValue(state, "_question"),
-                getStringValue(state, "fundPurchase.previewContent"),
-                turnLocale(state)));
-        return result;
+        // The shared client reads bare fields from the bound Skill preview to build the confirmation card.
+        String preview = hasConfirmationBinding(state) ? getStringValue(state, "fundPurchase.previewContent") : null;
+        return Map.of("_question", confirmationQuestion(preview, turnLocale(state)));
     }
 
     private Map<String, Object> failNodeLogic(OverAllState state) {

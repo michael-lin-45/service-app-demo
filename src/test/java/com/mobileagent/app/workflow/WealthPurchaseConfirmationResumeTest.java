@@ -48,12 +48,21 @@ class WealthPurchaseConfirmationResumeTest {
     private static final String R22_REPLY = "基金名称：" + FUND + "，购买金额：10000元，扣款账户：" + ACCOUNT;
     private static final String R25_CARD_REPLY = FUND + "，购买10000元，扣款账户尾号1234";
     private static final String R32_REWRITTEN_REPLY = FUND + "，购买 10000 元，扣款账户尾号 1234";
+    private static final String SKILL_PREVIEW = """
+            基金名称: 汇添富稳健债券
+            基金代码: HTF-WJ
+            风险等级: R2
+            购买金额: 10000.0 元
+            扣款账户: 尾号****1234 储蓄卡
+            净值: 1.25
+            预计份额: 8000.0""";
 
     private final List<List<String>> scriptCalls = new ArrayList<>();
     private final List<Prompt> confirmationPrompts = new ArrayList<>();
     private final ObjectMapper mapper = new ObjectMapper();
     private GraphExecutionEngine engine;
     private CompiledGraph graph;
+    private String agentQuestion;
     private String fallbackCommand;
     private String faultAt;
     private boolean duplicateLastFour;
@@ -115,6 +124,31 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(result.getContent()).contains("ORD-component");
     }
 
+    @Test
+    void numberedAgentQuestionCannotDisplaceTheBoundSkillPreview() {
+        agentQuestion = """
+                请核对以下基金购买信息：
+
+                **购买预览：**
+                - 基金名称：汇添富稳健债券
+                - 购买金额：1000.0 元
+                - 扣款账户：尾号****5678 理财户
+
+                请复述：
+                1. 基金名称
+                2. 购买金额
+                3. 扣款账户
+                """;
+
+        assertThat(openPreview().getQuestion()).isEqualTo(
+                "请确认以下购买信息：\n" + SKILL_PREVIEW + "\n请复述基金名称、购买金额和扣款账户尾号。");
+        assertThat(resume(R32_REWRITTEN_REPLY).getBusinessResultCode()).isEqualTo("ACCEPTED");
+        assertThatThrownBy(() -> resume(R32_REWRITTEN_REPLY)).isInstanceOf(MissingCheckpointException.class);
+        assertThat(actions()).containsExactly("verify_confirm", "perform_auth", "get_sale_facts",
+                "submit", "get_order_status");
+        assertThat(confirmationPrompts).hasSize(1);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "其他基金，购买10000元，扣款账户尾号1234",
@@ -167,9 +201,12 @@ class WealthPurchaseConfirmationResumeTest {
     @Test
     void rewrittenSharedCardCannotConfirmAPreviewBoundToADifferentDebitAccount() {
         previewDebitAccount = "account-other";
-        openPreview();
+        agentQuestion = "请确认以下购买信息：\n" + SKILL_PREVIEW;
+        assertThat(openPreview().getQuestion()).isEqualTo("交易组装失败，请稍后重试。");
 
-        assertThat(resume(R32_REWRITTEN_REPLY).getType()).isEqualTo(ChunkType.INTERRUPTED);
+        var result = resume(R32_REWRITTEN_REPLY);
+        assertThat(result.getType()).isEqualTo(ChunkType.INTERRUPTED);
+        assertThat(result.getQuestion()).isEqualTo("交易组装失败，请稍后重试。");
         assertThat(actions()).isEmpty();
         assertThat(confirmationPrompts).hasSize(1);
     }
@@ -255,7 +292,7 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(actions()).containsExactly("verify_confirm", "perform_auth", "get_sale_facts", "submit");
     }
 
-    private void openPreview() {
+    private StreamChunk openPreview() {
         nextTurn();
         var accountPrompt = last(engine.executeGraph(graph, INTENT,
                 new HashMap<>(Map.of("messages", "购买汇添富稳健债券1万元")), THREAD));
@@ -263,7 +300,6 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(accountPrompt.getQuestion()).contains(ACCOUNT);
         var output = resume("1");
         assertThat(output.getType()).isEqualTo(ChunkType.INTERRUPTED);
-        assertThat(output.getQuestion()).contains(FUND, ACCOUNT);
         assertThat(checkpointValue("fundPurchase.previewRef")).isEqualTo(PREVIEW);
         assertThat(checkpointValue("fundPurchase.validated")).isEqualTo(true);
         assertThat(checkpointValue("fundPurchase.mode")).isEqualTo("transaction_enabled");
@@ -276,6 +312,7 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(actions()).containsExactly("get_prerequisites", "resolve_fund", "eligibility_batch",
                 "list_accounts", "assembly_build");
         scriptCalls.clear();
+        return output;
     }
 
     private StreamChunk resume(String reply) {
@@ -315,11 +352,16 @@ class WealthPurchaseConfirmationResumeTest {
     private ChatResponse confirmationResponse(Prompt prompt) throws Exception {
         confirmationPrompts.add(prompt);
         if (confirmationPrompts.size() == 1) {
-            return text("展示购买预览");
+            return agentQuestion == null ? text("展示购买预览")
+                    : toolResponse("l2_ask_user", Map.of("question", agentQuestion));
         }
         assertThat(confirmationPrompts).hasSize(2);
-        String args = mapper.writeValueAsString(Map.of("command", fallbackCommand));
-        var call = new AssistantMessage.ToolCall("component-tool", "function", "execute_script_stateful", args);
+        return toolResponse("execute_script_stateful", Map.of("command", fallbackCommand));
+    }
+
+    private ChatResponse toolResponse(String toolName, Map<String, String> values) throws Exception {
+        String args = mapper.writeValueAsString(values);
+        var call = new AssistantMessage.ToolCall("component-tool", "function", toolName, args);
         return new ChatResponse(List.of(new Generation(AssistantMessage.builder()
                 .content("").toolCalls(List.of(call)).build())));
     }
@@ -352,7 +394,7 @@ class WealthPurchaseConfirmationResumeTest {
                     Map.of("passed", true, "mode", "transaction_enabled"), Map.of(
                             "fundPurchase.amount", 10000.0, "fundPurchase.validated", true,
                             "fundPurchase.previewRef", PREVIEW,
-                            "fundPurchase.previewContent", "基金名称: " + FUND + "\n购买金额: 10000.0 元\n扣款账户: " + ACCOUNT,
+                            "fundPurchase.previewContent", SKILL_PREVIEW,
                             "fundPurchase.mode", "transaction_enabled", "fundPurchase.debitAccount", previewDebitAccount,
                             "fundPurchase.debitAccountLabel", ACCOUNT));
             case "verify_confirm" -> ScriptExecutor.ScriptResult.success(
