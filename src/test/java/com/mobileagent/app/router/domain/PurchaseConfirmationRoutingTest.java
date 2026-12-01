@@ -30,6 +30,24 @@ class PurchaseConfirmationRoutingTest {
             预计份额: 8000.0
             回复「确认」，或复述基金名称、购买金额和扣款账户尾号。
             """;
+    private static final String R21_MARKDOWN_PREVIEW = """
+            📋 **基金购买交易预览**
+
+            您即将购买的基金详情如下：
+            • **基金名称**：汇添富稳健债券 (HTF-WJ)
+            • **风险等级**：R2（中低风险）
+            • **购买金额**：10,000.00 元
+            • **扣款账户**：尾号 ****1234 储蓄卡
+            • **最新净值**：1.25
+            • **预计确认份额**：约 8,000.00 份
+
+            ⚠️ **请完整复述以下三项信息进行最终确认（必须完全匹配）：**
+            1. 基金名称：**汇添富稳健债券**
+            2. 购买金额：**10,000.0 元**
+            3. 扣款账户：**尾号 ****1234 储蓄卡**
+
+            请回复您的复述内容，核对无误后将为您提交订单。
+            """;
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
@@ -71,6 +89,22 @@ class PurchaseConfirmationRoutingTest {
         assertThat(result.rawResponse()).isEqualTo("DETERMINISTIC:slot_fill");
         verifyNoInteractions(client);
         assertThat(state.getActiveAgent().getThreadId()).isEqualTo(SESSION_ID + "-WEALTH_PURCHASE-original");
+    }
+
+    @Test
+    void markdownPreviewMatchesOnlyWhenItsRepeatedFieldsAgree() {
+        var store = mock(MemorySessionStateStoreAdapter.class);
+        var client = mock(ChatClient.class);
+        var router = newRouter(client, store, mock(CompiledGraph.class));
+        when(store.getDomainState(SESSION_ID, "_wealthState")).thenReturn(
+                pendingPurchase(R21_MARKDOWN_PREVIEW),
+                pendingPurchase(R21_MARKDOWN_PREVIEW.replace("**10,000.0 元**", "**10,001.0 元**")));
+
+        var matching = router.route(SESSION_ID, R21_REPLY, Set.of());
+        assertThat(matching.domain()).isEqualTo("WEALTH");
+        assertThat(matching.rawResponse()).isEqualTo("DETERMINISTIC:slot_fill");
+        assertThat(router.route(SESSION_ID, R21_REPLY, Set.of()).domain()).isEqualTo("ORCHESTRATION");
+        verifyNoInteractions(client);
     }
 
     @ParameterizedTest

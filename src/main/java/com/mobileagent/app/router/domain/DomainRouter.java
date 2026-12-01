@@ -58,8 +58,12 @@ public class DomainRouter {
                     + "购买金额\\h*[:：]\\h*" + YUAN_AMOUNT + FORM_SEPARATOR
                     + "扣款账户\\h*[:：]\\h*(?<account>.+)");
     private static final Pattern PURCHASE_PREVIEW_FIELD = Pattern.compile(
-            "^\\h*(基金名称|购买金额|扣款账户)\\h*[:：]\\h*(.+)$", Pattern.MULTILINE);
+            "^\\h*(?:(?:•|[123]\\.)\\h+)?(?<bold>\\*\\*|)(?<label>基金名称|购买金额|扣款账户)"
+                    + "\\k<bold>\\h*[:：]\\h*(?<value>.+)$", Pattern.MULTILINE);
     private static final Pattern PURCHASE_PREVIEW_AMOUNT = Pattern.compile(YUAN_AMOUNT);
+    private static final Pattern DISPLAYED_FUND_CODE = Pattern.compile(
+            "\\h+\\((?:[A-Z][A-Z0-9]+(?:-[A-Z0-9]+)+|[0-9]{6})\\)$");
+    private static final Pattern ACCOUNT_TAIL_SPACING = Pattern.compile("^尾号\\h+");
 
     private final ChatClient domainChatClient;
     private final MemorySessionStateStoreAdapter globalSessionStore;
@@ -242,18 +246,43 @@ public class DomainRouter {
         Map<String, String> preview = new HashMap<>();
         var field = PURCHASE_PREVIEW_FIELD.matcher(question);
         while (field.find()) {
-            if (preview.putIfAbsent(field.group(1), field.group(2).strip()) != null) {
+            String label = field.group("label");
+            String value = normalizePurchasePreviewValue(label, field.group("value"));
+            if (value == null) {
+                return false;
+            }
+            String previousValue = preview.putIfAbsent(label, value);
+            if (previousValue != null && !previousValue.equals(value)) {
                 return false;
             }
         }
-        if (!reply.group("fund").strip().equals(preview.get("基金名称"))
-                || !reply.group("account").strip().equals(preview.get("扣款账户"))) {
-            return false;
+        return reply.group("fund").strip().equals(preview.get("基金名称"))
+                && normalizeAccountLabel(reply.group("account")).equals(preview.get("扣款账户"))
+                && normalizeAmount(reply.group("amount")).equals(preview.get("购买金额"));
+    }
+
+    private static String normalizePurchasePreviewValue(String label, String fieldValue) {
+        String value = fieldValue.strip();
+        if (value.length() > 4 && value.startsWith("**") && value.endsWith("**")) {
+            value = value.substring(2, value.length() - 2).strip();
         }
-        var amount = PURCHASE_PREVIEW_AMOUNT.matcher(preview.getOrDefault("购买金额", ""));
-        return amount.matches()
-                && new BigDecimal(reply.group("amount").replace(",", ""))
-                        .compareTo(new BigDecimal(amount.group("amount").replace(",", ""))) == 0;
+        return switch (label) {
+            case "基金名称" -> DISPLAYED_FUND_CODE.matcher(value).replaceFirst("");
+            case "购买金额" -> {
+                var amount = PURCHASE_PREVIEW_AMOUNT.matcher(value);
+                yield amount.matches() ? normalizeAmount(amount.group("amount")) : null;
+            }
+            case "扣款账户" -> normalizeAccountLabel(value);
+            default -> null;
+        };
+    }
+
+    private static String normalizeAccountLabel(String value) {
+        return ACCOUNT_TAIL_SPACING.matcher(value.strip()).replaceFirst("尾号");
+    }
+
+    private static String normalizeAmount(String value) {
+        return new BigDecimal(value.replace(",", "")).stripTrailingZeros().toPlainString();
     }
 
     private DomainResult routeDeterministic(String userInput) {
