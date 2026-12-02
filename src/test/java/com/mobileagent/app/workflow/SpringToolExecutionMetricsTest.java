@@ -37,7 +37,7 @@ class SpringToolExecutionMetricsTest {
             var json = new ObjectMapper();
 
             assertThat(tool.getToolDefinition().name()).isEqualTo("query_products");
-            assertThat(reader.collectAllMetrics()).isEmpty();
+            assertCount(reader, "query_products", 0);
 
             assertThat(json.readTree(tool.call("稳健")).path("success").asBoolean()).isTrue();
             assertCount(reader, "query_products", 1);
@@ -64,7 +64,8 @@ class SpringToolExecutionMetricsTest {
             assertThat(stateful.call("bash scripts/success.py")).doesNotContain("return_marker");
             assertThat(plain.call("python ../success.py")).doesNotContain("return_marker");
             assertThat(executor.execute("scripts/success.py").isSuccess()).isTrue();
-            assertThat(reader.collectAllMetrics()).isEmpty();
+            assertCount(reader, "execute_script", 0);
+            assertCount(reader, "execute_script_stateful", 0);
 
             assertThat(stateful.call("python scripts/success.py --fixture")).contains("return_marker");
             assertCount(reader, "execute_script_stateful", 1);

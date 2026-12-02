@@ -3,6 +3,8 @@
  */
 package com.bankdemo.jiuwen.workflow;
 
+import com.mobilebank.cohort.NativeTurnRoster;
+
 import com.bankdemo.jiuwen.result.BankDemoCallerVerifier;
 import com.bankdemo.jiuwen.result.meter.TrustedExecution;
 import com.openjiuwen.core.workflow.WorkflowOutput;
@@ -65,6 +67,8 @@ public class WorkflowBankChatController {
     private WorkflowTurnLog turnLog;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private WorkflowBankIdentityAdmission identityAdmission;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private NativeTurnRoster nativeTurnRoster;
     private final WorkflowGenAiOwner genAiOwner;
     private final ThreadLocal<WorkflowSessionObservationSource.Turn> sessionObservationTurn=new ThreadLocal<>();
     private void sessionEntry(WorkflowSessionObservationSource.Role role,String intent){
@@ -698,7 +702,8 @@ public class WorkflowBankChatController {
                         businessResultCaptureEnabled,recommendationBusinessResultEnabled,requestId,traceId,
                         genAiOwner==null?null:genAiOwner.sessionSource());
                 serverTurn.set(serverTurnPending.admit(actualInputFactory, input.serveRequest(),
-                        (com.openjiuwen.service.spec.spi.ServeInputBoundary) input.serveRequest().getInputTurnContext()));
+                        (com.openjiuwen.service.spec.spi.ServeInputBoundary) input.serveRequest().getInputTurnContext(),
+                        nativeTurnRoster, sid));
                 if (graphTracer != null) graphTracer.bindInputExecution(root, input.request());
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
                         traceId, null, traceSampled);

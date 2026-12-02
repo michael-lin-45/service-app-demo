@@ -1,6 +1,7 @@
 package com.mobileagent.app.observability;
 
 import com.mobileagent.app.data.StreamChunk;
+import com.mobilebank.cohort.NativeTurnRoster;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -46,6 +47,11 @@ public class TurnLifecycleMetrics {
     }
 
     public Flux<StreamChunk> instrument(String sessionId, Flux<StreamChunk> source, Transport transport) {
+        return instrument(sessionId, source, transport, NativeTurnRoster.DISABLED);
+    }
+
+    public Flux<StreamChunk> instrument(String sessionId, Flux<StreamChunk> source, Transport transport,
+            NativeTurnRoster.Ticket admitted) {
         Objects.requireNonNull(source, "source");
         Transport mode = transport == null ? Transport.SSE : transport;
         return Flux.defer(() -> {
@@ -70,8 +76,15 @@ public class TurnLifecycleMetrics {
                             recordFirstVisible(startedAt, firstVisibleRecorded, chunk);
                         }
                     })
-                    .doFinally(signal -> closeTurn(
-                            startedAt, closed, firstVisibleRecorded, logicalErrorObserved.get(), explicitOutcome.get(), signal, mode));
+                    .doFinally(signal -> {
+                        boolean logicalError = logicalErrorObserved.get();
+                        admitted.finish(switch (result(logicalError, signal)) {
+                            case "completed" -> NativeTurnRoster.Outcome.SUCCESS;
+                            case "cancelled" -> NativeTurnRoster.Outcome.CANCELLED;
+                            default -> NativeTurnRoster.Outcome.FAILURE;
+                        });
+                        closeTurn(startedAt, closed, firstVisibleRecorded, logicalError, explicitOutcome.get(), signal, mode);
+                    });
         });
     }
 

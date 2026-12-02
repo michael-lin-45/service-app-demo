@@ -3,6 +3,7 @@ package com.bankdemo.jiuwen.workflow;
 import com.bankdemo.jiuwen.result.meter.NativeMeterSource;
 import com.bankdemo.jiuwen.result.meter.OwnedSdkNativeMeterSource;
 import com.mobileagent.app.observability.HandoffKeyword;
+import com.mobilebank.cohort.NativeTurnRoster;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputExecutionIdentity;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory;
 import com.openjiuwen.service.spec.dto.ServeRequest;
@@ -100,6 +101,11 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
         private Pending(WorkflowServerTurnMetricsOwner owner, long started) { this.owner = owner; this.started = started; }
 
         synchronized Turn admit(InputTurnBoundaryFactory factory, ServeRequest request, ServeInputBoundary boundary) {
+            return admit(factory, request, boundary, null, null);
+        }
+
+        synchronized Turn admit(InputTurnBoundaryFactory factory, ServeRequest request, ServeInputBoundary boundary,
+                NativeTurnRoster roster, String sessionId) {
             if (owner == null || owner.closed) return NOOP;
             try {
                 InputExecutionIdentity verified = factory.requireExecutionOf(boundary, request);
@@ -110,6 +116,7 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
                     turn = owner.admitted.get(verified);
                     if (turn == null) {
                         turn = new Turn(owner, started);
+                        if (roster != null) turn.admission = roster.admitted(sessionId);
                         owner.admitted.put(verified, turn);
                         owner.lifecycleMeters.recordTurnAdmitted(matchesHandoff(request));
                     }
@@ -128,6 +135,7 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
         private boolean firstPublished;
         private boolean logicalError;
         private boolean ended;
+        private NativeTurnRoster.Ticket admission = NativeTurnRoster.DISABLED;
         private String outcomeOverride;
         private String statusClassOverride;
         private String errorTypeOverride;
@@ -169,6 +177,11 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
             owner.lifecycleMeters.recordRequestOutcome(resolvedOutcome, resolvedStatusClass, resolvedErrorType);
             String result = logicalError || signal == Terminal.ERROR ? "error"
                     : signal == Terminal.PRODUCER_CANCELLED ? "cancelled" : "completed";
+            admission.finish(switch (result) {
+                case "completed" -> NativeTurnRoster.Outcome.SUCCESS;
+                case "cancelled" -> NativeTurnRoster.Outcome.CANCELLED;
+                default -> NativeTurnRoster.Outcome.FAILURE;
+            });
             owner.record(owner.duration, started, Attributes.builder()
                     .put("ai.metric.id", "RUN-002").put("ai.metric.kind", "timer")
                     .put("endpoint", ENDPOINT).put("result", result).build());

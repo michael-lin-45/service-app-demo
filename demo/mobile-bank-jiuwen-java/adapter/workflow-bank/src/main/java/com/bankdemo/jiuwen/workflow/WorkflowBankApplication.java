@@ -3,9 +3,12 @@
  */
 package com.bankdemo.jiuwen.workflow;
 
+import com.mobilebank.cohort.NativeTurnRoster;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.SimpleCommandLinePropertySource;
 
 /**
@@ -29,6 +32,13 @@ public class WorkflowBankApplication {
     public static final String SYSTEM_KEY = "mobile-bank-jiuwen-java";
 
     private static ConfigurableApplicationContext context;
+
+    @Bean
+    NativeTurnRoster nativeTurnRoster(@Value("${BANK_NATIVE_TURN_READ_TOKEN:}") String token,
+            @Value("${workflow.bank.input-execution.observation-enabled:false}") boolean observesInput,
+            @Value("${workflow.bank.server-turn-metrics.enabled:false}") boolean observesTerminal) {
+        return new NativeTurnRoster(SYSTEM_KEY, PRODUCER, observesInput && observesTerminal ? token : "");
+    }
 
     public static void main(String[] args) {
         var commandLine = new SimpleCommandLinePropertySource(args);

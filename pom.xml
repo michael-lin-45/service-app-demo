@@ -231,6 +231,15 @@
 		</resources>
 		<plugins>
 			<plugin>
+				<groupId>org.codehaus.mojo</groupId>
+				<artifactId>build-helper-maven-plugin</artifactId>
+				<version>3.6.1</version>
+				<executions><execution><id>native-turn-cohort</id><phase>generate-sources</phase>
+					<goals><goal>add-source</goal></goals>
+					<configuration><sources><source>shared/native-turn-cohort/src/main/java</source></sources></configuration>
+				</execution></executions>
+			</plugin>
+			<plugin>
 				<groupId>org.springframework.boot</groupId>
 				<artifactId>spring-boot-maven-plugin</artifactId>
 			</plugin>

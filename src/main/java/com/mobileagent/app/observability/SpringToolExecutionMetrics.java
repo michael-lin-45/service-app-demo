@@ -33,11 +33,20 @@ public final class SpringToolExecutionMetrics {
                 .setUnit("{call}")
                 .setDescription("Completed native Spring bank tool executions")
                 .build();
+        // Establish the registered series before their first terminal so a cumulative export can
+        // show the first execution even when the SDK started before the queried window.
+        for (Tool tool : Tool.values()) {
+            add(tool, 0);
+        }
     }
 
     public void recordTerminal(Tool tool) {
+        add(tool, 1);
+    }
+
+    private void add(Tool tool, long delta) {
         try {
-            executions.add(1, tool.attributes);
+            executions.add(delta, tool.attributes);
         } catch (RuntimeException unavailableMetric) {
             // Preserve the native tool result or exception when telemetry is unavailable.
         }

@@ -1,0 +1,7 @@
+# AGT-002 native APP run source
+
+The bank process records each run where it accepts the APP turn and settles it at the producer's technical terminal. The observability backend reads the admitted runs and their terminal states in an authenticated snapshot. A run belongs to the five-minute bucket in which it was admitted, even when its terminal occurs later.
+
+For the single-process Demo topology, set `BANK_NATIVE_TURN_READ_TOKEN` separately on each bank process. Use a distinct owner token of at least 32 characters per stack. Set the matching `observability.metrics.native-run-cohort.spring.read-token` and `observability.metrics.native-run-cohort.jiuwen.read-token` on the platform with the corresponding `*.base-url` values. Each URL must address the registered process directly over HTTPS or loopback HTTP. Jiuwen also uses its existing `workflow.bank.input-execution.observation-enabled` and `workflow.bank.server-turn-metrics.enabled` settings.
+
+A missing owner, incomplete terminal coverage, or a window that extends beyond the roster's retention returns `WAITING_SOURCE`. The roster starts with the bank process and keeps up to 16,384 admissions. After a restart, windows that start before the new process return `WAITING_SOURCE`. Use the owner binding for a single bank process per system. Historical coverage across restarts and pooled coverage across replicas require a persistent shared owner roster.

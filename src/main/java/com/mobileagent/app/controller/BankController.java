@@ -1,5 +1,7 @@
 package com.mobileagent.app.controller;
 
+import com.mobilebank.cohort.NativeTurnRoster;
+
 import com.mobileagent.app.data.ChunkType;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.domain.DomainHandler;
@@ -77,6 +79,8 @@ public class BankController {
     private final SessionBridge sessionBridge;
     private final MetricsRegistry metricsRegistry;
     private final TurnLifecycleMetrics turnLifecycleMetrics;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private NativeTurnRoster nativeTurnRoster;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AnswerPresentedPublisher answerPresentedPublisher;
     private final Set<String> seenSessions = ConcurrentHashMap.newKeySet();
@@ -161,6 +165,8 @@ public class BankController {
 
         // 意图识别调用入口
         // 治理指标埋点(20260828): 每次接受的用户轮次计入 AGT-001/REL-016
+        NativeTurnRoster.Ticket admitted = nativeTurnRoster == null
+                ? NativeTurnRoster.DISABLED : nativeTurnRoster.admitted(sessionId);
         metricsRegistry.recordCatalogCounter("AGT-001", 1);
         metricsRegistry.recordCatalogCounter("REL-016", 1);
         metricsRegistry.recordCatalogCounter("USG-003", 1, "modality", "text", "channel", "app");
@@ -176,18 +182,26 @@ public class BankController {
                     sessionId,
                     Flux.just(StreamChunk.error(com.mobileagent.app.i18n.Messages.get("error.chat.unavailable", turnLocale))
                             .withOutcome("error", "UPSTREAM_ERROR")),
-                    transport);
+                    transport, admitted);
         } else {
             pipeline = AgentSpanScope.wrapL0(sessionId, userId, userInput, frozen,
                     () -> turnLifecycleMetrics.instrument(
                     sessionId,
                     Flux.defer(() -> buildChatPipeline(sessionId, userInput, userId, turnId,
                             attemptId, requestSpan, suggestionId, exposureId)),
-                            transport))
+                            transport, admitted))
                     .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
         }
 
-        pipeline = pipeline.doOnCancel(frozen.cancellation()::cancel);
+        pipeline = pipeline.doOnCancel(frozen.cancellation()::cancel)
+                .doFinally(signal -> {
+                    // Covers cancellation before the scheduled service pipeline subscribes.
+                    if (signal == reactor.core.publisher.SignalType.CANCEL) {
+                        admitted.finish(NativeTurnRoster.Outcome.CANCELLED);
+                    } else if (signal == reactor.core.publisher.SignalType.ON_ERROR) {
+                        admitted.finish(NativeTurnRoster.Outcome.FAILURE);
+                    }
+                });
 
         if (accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE)) {
             return sseAdapter.toSse(pipeline, response);
