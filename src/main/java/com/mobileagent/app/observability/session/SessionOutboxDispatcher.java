@@ -5,7 +5,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 
@@ -14,7 +16,8 @@ public class SessionOutboxDispatcher {
 
     private final OutboxEventRepository repository;
     private final SessionEventTransport transport;
-    private final ObjectMapper objectMapper;
+    private final ObjectReader eventReader;
+    private final ObjectReader transferReceiptReader;
     private final DispatcherSettings settings;
     private final Clock clock;
     private final String owner;
@@ -28,7 +31,8 @@ public class SessionOutboxDispatcher {
             String owner) {
         this.repository = repository;
         this.transport = transport;
-        this.objectMapper = objectMapper;
+        this.eventReader = objectMapper.readerFor(SessionEvent.class);
+        this.transferReceiptReader = eventReader.with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
         this.settings = settings;
         this.clock = clock;
         this.owner = owner;
@@ -51,7 +55,9 @@ public class SessionOutboxDispatcher {
     private void deliver(OutboxEvent outboxEvent, Instant now) {
         int nextAttempt = outboxEvent.attemptCount() + 1;
         try {
-            SessionEvent event = objectMapper.readValue(outboxEvent.payloadJson(), SessionEvent.class);
+            ObjectReader reader = SessionEvent.SPRING_TRANSFER_RECEIPT_SCHEMA_VERSION.equals(outboxEvent.schemaVersion())
+                    ? transferReceiptReader : eventReader;
+            SessionEvent event = reader.readValue(outboxEvent.payloadJson());
             DeliveryResult result = transport.send(event);
             if (result.successful()) {
                 repository.markSent(outboxEvent.id(), owner, now);

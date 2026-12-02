@@ -26,6 +26,7 @@ public class SessionBridge {
     private final SessionEventPublisher publisher;
     private final PayloadStore payloadStore;
     private final boolean productReceiptEnabled;
+    private final boolean transferReceiptEnabled;
 
     public SessionBridge(SessionEventPublisher publisher) {
         this(publisher, null);
@@ -36,13 +37,23 @@ public class SessionBridge {
     }
 
     public SessionBridge(SessionEventPublisher publisher, PayloadStore payloadStore, boolean productReceiptEnabled) {
+        this(publisher, payloadStore, productReceiptEnabled, false);
+    }
+
+    public SessionBridge(SessionEventPublisher publisher, PayloadStore payloadStore, boolean productReceiptEnabled,
+            boolean transferReceiptEnabled) {
         this.publisher = publisher;
         this.payloadStore = payloadStore;
         this.productReceiptEnabled = productReceiptEnabled;
+        this.transferReceiptEnabled = transferReceiptEnabled;
     }
 
     public SpringProductReceipt.Capture captureProductReceipt(String attemptId) {
         return productReceiptEnabled ? new SpringProductReceipt.Capture(attemptId) : null;
+    }
+
+    public SpringTransferReceipt.Capture captureTransferReceipt(String attemptId) {
+        return transferReceiptEnabled ? new SpringTransferReceipt.Capture(attemptId) : null;
     }
 
     public void reportSession(
@@ -111,27 +122,30 @@ public class SessionBridge {
             double confidence, long durationMs, int tokens, String traceId, String status,
             boolean reRouted, String originalQuery, String userId, String clientTurnId, String attemptId) {
         publishSession(sessionId, userInput, aiResponse, intent, agentPath, confidence, durationMs,
-                tokens, traceId, status, reRouted, userId, clientTurnId, attemptId, null);
+                tokens, traceId, status, reRouted, userId, clientTurnId, attemptId, null, null);
     }
 
     private void publishSession(
             String sessionId, String userInput, String aiResponse, String intent, String agentPath,
             double confidence, long durationMs, int tokens, String traceId, String status,
-            boolean reRouted, String userId, String clientTurnId, String attemptId, SpringProductReceipt receipt) {
+            boolean reRouted, String userId, String clientTurnId, String attemptId, SpringProductReceipt receipt,
+            SpringTransferReceipt transferReceipt) {
         String normalizedSessionId = sessionId == null ? null : sessionId.trim();
         String turnId = clientTurnId == null || clientTurnId.isBlank()
                 ? newTurnId() : clientTurnId.trim();
-        String payloadRef = storePayload(
-                normalizedSessionId,
-                turnId,
-                userInput,
-                aiResponse);
+        boolean typedTransfer = transferReceipt != null;
+        String payloadRef = typedTransfer ? null : storePayload(normalizedSessionId, turnId, userInput, aiResponse);
         try {
             Map<String, Object> projection = safeProjection(userInput, aiResponse, intent, agentPath,
-                    confidence, durationMs, tokens, reRouted, userId);
+                    confidence, durationMs, tokens, reRouted, userId, typedTransfer);
             if (attemptId != null) projection.put("attempt_id", attemptId);
             SessionEvent event;
-            if (receipt != null) {
+            if (typedTransfer) {
+                projection.put("business_result_state", "AVAILABLE");
+                projection.put("business_result", transferReceipt.businessResult());
+                event = SessionEvent.createSpringTransferReceipt(
+                        normalizedSessionId, turnId, traceId, graphId(intent), projection);
+            } else if (receipt != null) {
                 projection.put("business_result_state", "AVAILABLE");
                 projection.put("business_result", receipt.businessResult());
                 event = SessionEvent.createSpringProductReceipt(
@@ -172,7 +186,18 @@ public class SessionBridge {
                 && identity.wireTraceId() != null && !reRouted && "COMPLETED".equals(status);
         publishSession(identity.sessionId(), userInput, aiResponse, intent, agentPath, confidence,
                 durationMs, tokens, identity.traceId(), status, reRouted, userId,
-                identity.turnId(), attemptId, publishReceipt ? receipt : null);
+                identity.turnId(), attemptId, publishReceipt ? receipt : null, null);
+    }
+
+    public void reportFrozenTransferSession(BankTurnIdentity identity, String userInput, String aiResponse,
+            String intent, String agentPath, double confidence, long durationMs, int tokens,
+            String status, boolean reRouted, String userId, String attemptId, SpringTransferReceipt receipt) {
+        boolean publishReceipt = transferReceiptEnabled && receipt != null && receipt.belongsTo(attemptId)
+                && identity.hasAcceptedKeys() && identity.wireTraceId() != null
+                && !reRouted && "COMPLETED".equals(status);
+        publishSession(identity.sessionId(), userInput, aiResponse, intent, agentPath, confidence,
+                durationMs, tokens, identity.traceId(), status, reRouted, userId,
+                identity.turnId(), attemptId, null, publishReceipt ? receipt : null);
     }
 
     private String storePayload(
@@ -207,10 +232,12 @@ public class SessionBridge {
             long durationMs,
             int tokens,
             boolean reRouted,
-            String userId) {
+            String userId, boolean typedTransfer) {
         Map<String, Object> projection = new LinkedHashMap<>();
-        projection.put("input_summary", SafeSessionProjection.sanitize(userInput));
-        projection.put("output_summary", SafeSessionProjection.sanitize(aiResponse));
+        if (!typedTransfer) {
+            projection.put("input_summary", SafeSessionProjection.sanitize(userInput));
+            projection.put("output_summary", SafeSessionProjection.sanitize(aiResponse));
+        }
         projection.put("intent", SafeSessionProjection.sanitize(intent));
         projection.put("agent_path", SafeSessionProjection.sanitize(agentPath));
         projection.put("confidence", confidence);
@@ -218,7 +245,7 @@ public class SessionBridge {
         projection.put("tokens", tokens);
         projection.put("rerouted", reRouted);
         projection.put("channel", "app");
-        if (userId != null && !userId.isBlank()) {
+        if (!typedTransfer && userId != null && !userId.isBlank()) {
             projection.put("user_id_token", userId.trim());
         }
         return projection;

@@ -1,6 +1,7 @@
 package com.mobileagent.app.i18n;
 
 import com.mobileagent.app.observability.SpringProductReceipt;
+import com.mobileagent.app.observability.SpringTransferReceipt;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -14,7 +15,14 @@ public final class TurnContext {
 
     public record Frozen(String turnId, String locale, String productCode, List<String> productCodes,
                          com.mobileagent.app.execution.CancellationToken cancellation,
-                         SpringProductReceipt.Capture productReceipt) {
+                         SpringProductReceipt.Capture productReceipt,
+                         SpringTransferReceipt.Capture transferReceipt) {
+        public Frozen(String turnId, String locale, String productCode, List<String> productCodes,
+                com.mobileagent.app.execution.CancellationToken cancellation,
+                SpringProductReceipt.Capture productReceipt) {
+            this(turnId, locale, productCode, productCodes, cancellation, productReceipt, null);
+        }
+
         public Frozen(String turnId, String locale, String productCode, List<String> productCodes,
                 com.mobileagent.app.execution.CancellationToken cancellation) {
             this(turnId, locale, productCode, productCodes, cancellation, null);

@@ -56,7 +56,7 @@ class BankControllerRerouteContractTest {
 
         TurnLifecycleMetrics lifecycle = mock(TurnLifecycleMetrics.class);
         when(lifecycle.instrument(
-                anyString(), ArgumentMatchers.<Flux<StreamChunk>>any(), ArgumentMatchers.any()))
+                anyString(), ArgumentMatchers.<Flux<StreamChunk>>any(), any(), any()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
         SessionBridge sessionBridge = mock(SessionBridge.class);
         when(sessionBridge.freezeAcceptedTurn(any(), any(), any(), any())).thenCallRealMethod();

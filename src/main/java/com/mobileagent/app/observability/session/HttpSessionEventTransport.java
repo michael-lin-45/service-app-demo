@@ -25,7 +25,6 @@ import lombok.extern.slf4j.Slf4j;
 public class HttpSessionEventTransport implements SessionEventTransport {
 
     private static final String INGEST_PATH = "/api/v1/sessions/events";
-    private static final String TYPED_ACK_SCHEMA = "1.2";
     private static final int MAX_ACK_BYTES = 8192;
 
     private final String ingestUrl;
@@ -92,7 +91,9 @@ public class HttpSessionEventTransport implements SessionEventTransport {
             if (statusCode >= 400) {
                 conn.getErrorStream();
             }
-            result = TYPED_ACK_SCHEMA.equals(event.schemaVersion())
+            boolean typedAck = SessionEvent.SPRING_PRODUCT_RECEIPT_SCHEMA_VERSION.equals(event.schemaVersion())
+                    || SessionEvent.SPRING_TRANSFER_RECEIPT_SCHEMA_VERSION.equals(event.schemaVersion());
+            result = typedAck
                     ? classifyTypedAck(conn, statusCode, event.eventId())
                     : classify(statusCode);
         } finally {

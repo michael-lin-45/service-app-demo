@@ -52,8 +52,9 @@ public class SessionOutboxConfiguration {
     SessionBridge sessionBridge(
             SessionEventPublisher publisher,
             ObjectProvider<PayloadStore> payloadStore,
-            @Value("${observability.session.spring-product-receipt.sender-enabled:false}") boolean productReceiptEnabled) {
-        return new SessionBridge(publisher, payloadStore.getIfAvailable(), productReceiptEnabled);
+            @Value("${observability.session.spring-product-receipt.sender-enabled:false}") boolean productReceiptEnabled,
+            @Value("${observability.session.spring-transfer-receipt.sender-enabled:false}") boolean transferReceiptEnabled) {
+        return new SessionBridge(publisher, payloadStore.getIfAvailable(), productReceiptEnabled, transferReceiptEnabled);
     }
 
     @Bean

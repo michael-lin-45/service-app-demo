@@ -32,7 +32,8 @@ public class MockBankingService implements BankingPort {
         return new TransferResult(true, receiver, amount, purpose, txnId,
                 "转账成功！已向" + receiver + "转账" + amount + "元。"
                 + (purpose != null ? "用途：" + purpose + "。" : "")
-                + "交易流水号：" + txnId);
+                + "交易流水号：" + txnId,
+                TransferResult.summaryFor(receiver, amount, purpose, txnId), Currency.getInstance("CNY"));
     }
 
     /**
@@ -712,13 +713,21 @@ public class MockBankingService implements BankingPort {
     }
 
     public record TransferResult(boolean success, String receiver, BigDecimal amount,
-                                  String purpose, String txnId, String message, String summary) {
+                                  String purpose, String txnId, String message, String summary, Currency currency) {
+        public TransferResult(boolean success, String receiver, BigDecimal amount,
+                              String purpose, String txnId, String message, String summary) {
+            this(success, receiver, amount, purpose, txnId, message, summary, null);
+        }
+
         public TransferResult(boolean success, String receiver, BigDecimal amount,
                               String purpose, String txnId, String message) {
-            this(success, receiver, amount, purpose, txnId, message,
-                 "TRANSFER_OK: receiver=" + receiver + ", amount=" + amount
-                 + (purpose != null ? ", purpose=" + purpose : "")
-                 + ", txnId=" + txnId);
+            this(success, receiver, amount, purpose, txnId, message, summaryFor(receiver, amount, purpose, txnId));
+        }
+
+        private static String summaryFor(String receiver, BigDecimal amount, String purpose, String txnId) {
+            return "TRANSFER_OK: receiver=" + receiver + ", amount=" + amount
+                    + (purpose != null ? ", purpose=" + purpose : "")
+                    + ", txnId=" + txnId;
         }
     }
 

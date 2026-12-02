@@ -3,6 +3,7 @@ package com.mobileagent.app.observability.session;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
@@ -58,11 +60,12 @@ class TypedSessionAckTransportTest {
         }
     }
 
-    @Test
-    void typedSingleAcceptsOnlyTheTwoApprovedTriples() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"1.2", "1.3"})
+    void typedSingleAcceptsOnlyTheTwoApprovedTriples(String version) throws Exception {
         var transport = start(new Reply(202, ack(EVENT, "SESSION_EVENT_ACCEPTED", "ACCEPTED")),
                 new Reply(200, ack(EVENT, "SESSION_EVENT_DUPLICATE", "DUPLICATE")));
-        var event = event("1.2");
+        var event = event(version);
         assertThat(transport.send(event)).isEqualTo(DeliveryResult.success(202, "SESSION_EVENT_ACCEPTED"));
         assertThat(transport.send(event)).isEqualTo(DeliveryResult.success(200, "SESSION_EVENT_DUPLICATE"));
     }
@@ -72,6 +75,12 @@ class TypedSessionAckTransportTest {
     void typedSingleRejectsUnboundOrAmbiguousSuccess(String scenario, int status, String body) throws Exception {
         var result = start(new Reply(status, body)).send(event("1.2"));
         assertThat(result).as(scenario).isEqualTo(DeliveryResult.permanentFailure(status, "SESSION_EVENT_INVALID_ACK"));
+    }
+
+    @Test
+    void transferVersionRejectsA2xxForAnotherEvent() throws Exception {
+        var result = start(new Reply(202, ack(OTHER_EVENT, "SESSION_EVENT_ACCEPTED", "ACCEPTED"))).send(event("1.3"));
+        assertThat(result).isEqualTo(DeliveryResult.permanentFailure(202, "SESSION_EVENT_INVALID_ACK"));
     }
 
     private static Stream<Arguments> invalidTypedAcks() {
@@ -95,13 +104,14 @@ class TypedSessionAckTransportTest {
                 Arguments.of("batch response on single endpoint", 207, "[{}]"));
     }
 
-    @Test
-    void quarantineStaysLegacySuccessButCannotMarkTypedOutboxSent() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"1.2", "1.3"})
+    void quarantineStaysLegacySuccessButCannotMarkTypedOutboxSent(String version) throws Exception {
         var body = ack(EVENT, "SESSION_EVENT_QUARANTINED", "QUARANTINED");
         var transport = start(new Reply(422, body), new Reply(422, body), new Reply(422, body));
         assertThat(transport.send(event("1.0"))).isEqualTo(DeliveryResult.success(422, "SESSION_EVENT_QUARANTINED"));
         assertThat(transport.send(event("1.1"))).isEqualTo(DeliveryResult.success(422, "SESSION_EVENT_QUARANTINED"));
-        publisher.publish(event("1.2"));
+        publisher.publish(event(version));
         assertThat(dispatch(transport, NOW)).isEqualTo(1);
         assertThat(row()).containsEntry("STATUS", "DEAD").containsEntry("LAST_ERROR_CODE", "SESSION_EVENT_QUARANTINED");
         assertThat(row().get("SENT_AT")).isNull();
@@ -121,10 +131,11 @@ class TypedSessionAckTransportTest {
         assertThat(transport.send(event("1.2"))).isEqualTo(DeliveryResult.transientFailure(503, "SESSION_EVENT_RETRYABLE"));
     }
 
-    @Test
-    void typedOutboxReplaysExactlyTheSameFrozenEventUntilExplicitDuplicateAck() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"1.2", "1.3"})
+    void typedOutboxReplaysExactlyTheSameFrozenEventUntilExplicitDuplicateAck(String version) throws Exception {
         var transport = start(new Reply(503, ""), new Reply(200, ack(EVENT, "SESSION_EVENT_DUPLICATE", "DUPLICATE")));
-        publisher.publish(event("1.2"));
+        publisher.publish(event(version));
         var frozen = row();
         assertThat(dispatch(transport, NOW)).isEqualTo(1);
         assertThat(row()).containsEntry("STATUS", "PENDING").containsEntry("ATTEMPT_COUNT", 1);
@@ -181,8 +192,12 @@ class TypedSessionAckTransportTest {
     }
 
     private static SessionEvent event(String version) {
+        Map<String, Object> projection = "1.3".equals(version)
+                ? Map.of("business_result", Map.of("operations", List.of(Map.of(
+                        "receipt", Map.of("amount", new BigDecimal("50.250000000000000000000123"))))))
+                : Map.of("intent", "WEALTH_INTERPRET");
         return new SessionEvent(version, EVENT, SessionEventType.TURN_COMPLETED, NOW, "mobile-ai-bank-agent",
                 "session-typed-ack", "turn-typed-ack", 0, "0123456789abcdef0123456789abcdef",
-                null, null, "bank.wealth.interpret", "COMPLETED", null, Map.of("intent", "WEALTH_INTERPRET"));
+                null, null, "bank.wealth.interpret", "COMPLETED", null, projection);
     }
 }

@@ -28,6 +28,8 @@ public record SessionEvent(
         Map<String, Object> safeProjection) {
 
     public static final String CURRENT_SCHEMA_VERSION = "1.0";
+    public static final String SPRING_PRODUCT_RECEIPT_SCHEMA_VERSION = "1.2";
+    public static final String SPRING_TRANSFER_RECEIPT_SCHEMA_VERSION = "1.3";
     public static final String DEFAULT_PRODUCER = "mobile-ai-bank-agent";
 
     public SessionEvent {
@@ -53,8 +55,20 @@ public record SessionEvent(
 
     public static SessionEvent createSpringProductReceipt(String sessionId, String turnId, String traceId,
             String graphId, String payloadRef, Map<String, Object> safeProjection) {
+        return createTypedCompletion(SPRING_PRODUCT_RECEIPT_SCHEMA_VERSION, sessionId, turnId, traceId,
+                graphId, payloadRef, safeProjection);
+    }
+
+    public static SessionEvent createSpringTransferReceipt(String sessionId, String turnId, String traceId,
+            String graphId, Map<String, Object> safeProjection) {
+        return createTypedCompletion(SPRING_TRANSFER_RECEIPT_SCHEMA_VERSION, sessionId, turnId, traceId,
+                graphId, null, safeProjection);
+    }
+
+    private static SessionEvent createTypedCompletion(String schemaVersion, String sessionId, String turnId,
+            String traceId, String graphId, String payloadRef, Map<String, Object> safeProjection) {
         String eventId = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "");
-        return create("1.2", eventId, SessionEventType.TURN_COMPLETED,
+        return create(schemaVersion, eventId, SessionEventType.TURN_COMPLETED,
                 sessionId, turnId, traceId, null, null, graphId, "COMPLETED", payloadRef, safeProjection);
     }
 

@@ -6,6 +6,7 @@ import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.i18n.Messages;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
+import com.mobileagent.app.i18n.TurnContext;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.banking.BankingPort;
@@ -294,7 +295,12 @@ public class TransferGraphConfig extends AbstractGraphConfig {
 
         log.info("[TransferGraph.executeTransfer] receiver={}, amount={}, purpose={}", receiver, amount, purpose);
 
-        MockBankingService.TransferResult transferResult = mockBankingService.executeTransfer(receiver, amount, purpose);
+        var request = TurnContext.current();
+        var capture = request != null && request.turnId().equals(getStringValue(state, "turn.id"))
+                ? request.transferReceipt() : null;
+        MockBankingService.TransferResult transferResult = capture == null
+                ? mockBankingService.executeTransfer(receiver, amount, purpose)
+                : capture.observe(() -> mockBankingService.executeTransfer(receiver, amount, purpose));
         String locale = turnLocale(state);
         String message = Messages.get("transfer.success", locale, receiver, amount.toPlainString());
         if (purpose != null && !purpose.isBlank()) message += "\n" + Messages.get("transfer.purpose", locale, purpose);
