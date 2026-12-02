@@ -61,6 +61,8 @@ class SharedProductRagStageTimingTest {
         verify(governed, never()).recordDuration(eq("RUN-007"), any(), any());
         verify(governed).recordDuration(eq("RUN-008"), any(), any());
 
+        assertNull(meters.find("deepflux." + RagConstants.METRIC_RETRIEVAL_HIT_RATE).summary());
+
         var legacyResponse = controller.lookup(INPUT, authorized(null));
         var futureResponse = controller.lookup(INPUT, authorized("v2"));
         assertEquals(response.getBody(), legacyResponse.getBody());
@@ -69,6 +71,9 @@ class SharedProductRagStageTimingTest {
         assertNull(futureResponse.getHeaders().getFirst(VERSION_HEADER));
         assertNull(legacyResponse.getHeaders().getFirst(RETRIEVE_HEADER));
         assertNull(futureResponse.getHeaders().getFirst(RERANK_HEADER));
+        var localHitRate = meters.get("deepflux." + RagConstants.METRIC_RETRIEVAL_HIT_RATE).summary();
+        assertEquals(2, localHitRate.count());
+        assertEquals(0.0, localHitRate.totalAmount());
         verify(governed, times(2)).recordDuration(eq("RUN-006"), any(), argThat(tags -> tags.asMap().equals(Map.of(
                 "vector_store", "simple", "index", INDEX, "top_k", "8", "query_type", "text"))));
         verify(governed, times(2)).recordDuration(eq("RUN-007"), any(), argThat(tags -> tags.asMap().equals(Map.of(
@@ -82,6 +87,7 @@ class SharedProductRagStageTimingTest {
         var response = controller.lookup(INPUT, authorized("v1"));
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(RagOutcome.ERROR, response.getBody().retrievalOutcome());
+        assertNull(meters.find("deepflux." + RagConstants.METRIC_RETRIEVAL_HIT_RATE).summary());
         assertEquals("v1", response.getHeaders().getFirst(VERSION_HEADER));
         assertNull(response.getHeaders().getFirst(RETRIEVE_HEADER));
         assertNull(response.getHeaders().getFirst(RERANK_HEADER));

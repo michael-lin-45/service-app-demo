@@ -7,7 +7,7 @@ import java.time.Duration;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpHeaders;
 
-/** Transfers the existing governed stage samples on a negotiated internal lookup. */
+/** Transfers stage timings for an internal lookup whose instrumented caller owns the hit-rate sample. */
 public final class RagStageTimingHandoff {
     public static final String VERSION_HEADER = "X-Bank-Rag-Stage-Timings";
     public static final String VERSION = "v1";
@@ -33,6 +33,10 @@ public final class RagStageTimingHandoff {
             headers.set(RERANK_HEADER, rerank);
         }
         return headers;
+    }
+
+    static boolean callerRecordsHitRate() {
+        return Context.current().get(CURRENT) != null;
     }
 
     static boolean transferRetrieval(Duration elapsed, String store, String index, int topK) {

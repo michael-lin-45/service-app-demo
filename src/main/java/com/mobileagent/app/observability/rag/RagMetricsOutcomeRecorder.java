@@ -65,7 +65,10 @@ public class RagMetricsOutcomeRecorder implements RagOutcomeRecorder {
         if (outcome == null) {
             return;
         }
-        ragMetrics.recordHitRate(outcome.hitSample(), RagConstants.TAG_COLLECTION, collection);
+        // The negotiated Workflow caller records this lookup against its own banking system.
+        if (!RagStageTimingHandoff.callerRecordsHitRate()) {
+            ragMetrics.recordHitRate(outcome.hitSample(), RagConstants.TAG_COLLECTION, collection);
+        }
         // 这个 latency 此前被整条丢弃过。它就是 RUN-008「知识库检索耗时」的原始样本：
         // 由 RagPipeline 从"检索前"计到"精排后"，比两段耗时之和还含编排开销。
         // ERROR 路径同样记录 —— 端到端耗时不因这次检索失败而变成"没有发生"。
