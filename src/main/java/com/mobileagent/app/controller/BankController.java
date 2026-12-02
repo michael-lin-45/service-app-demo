@@ -148,7 +148,8 @@ public class BankController {
         String turnId = clientTurnId != null ? clientTurnId : attemptId;
         Span requestSpan = Span.current();
         com.mobileagent.app.i18n.TurnContext.Frozen frozen =
-                new com.mobileagent.app.i18n.TurnContext.Frozen(attemptId, turnLocale, productCode, productCodes);
+                new com.mobileagent.app.i18n.TurnContext.Frozen(attemptId, turnLocale, productCode,
+                        productCodes, null, sessionBridge.captureProductReceipt(attemptId));
         bindSpanIdentity(sessionId, userId);
         log.info("[BankController] Chat request accepted: inputChars={}",
                 userInput == null ? 0 : userInput.length());
@@ -281,6 +282,7 @@ public class BankController {
         AtomicReference<String> currentDomainRef = new AtomicReference<>();
         AtomicReference<String> terminalOutcomeRef = new AtomicReference<>();
         AtomicReference<String> terminalReasonRef = new AtomicReference<>();
+        AtomicReference<Map<String, Object>> terminalProductEvidence = new AtomicReference<>();
         AssistantAccumulator accumulator = new AssistantAccumulator(sessionId, globalSessionStore, currentDomainRef, advisorMode);
 
         if (!advisorMode) {
@@ -318,6 +320,9 @@ public class BankController {
                 })
                 .doOnNext(accumulator::onChunk)
                 .doOnNext(chunk -> {
+                    if (frozen != null && frozen.productReceipt() != null && chunk.isTerminal()) {
+                        terminalProductEvidence.set(productReceiptEvidence(chunk));
+                    }
                     if (chunk.isTerminal() && chunk.getOutcome() != null) {
                         terminalOutcomeRef.set(chunk.getOutcome());
                         terminalReasonRef.set(chunk.getOutcomeReason());
@@ -364,20 +369,20 @@ public class BankController {
                             && reply != null && !reply.contains(terminalQuestion)) {
                         reply = reply.isBlank() ? terminalQuestion : reply + "\n\n" + terminalQuestion;
                     }
-                    sessionBridge.reportFrozenSession(
-                            wireIdentity,
-                            userInput,
-                            reply,
-                            intent,
-                            "L0→L1→L2(" + intent + ")",
-                            0.0,
-                            System.currentTimeMillis() - pipelineStartMs,
-                            0,
-                            reportStatus,
-                            rerouteCount.get() > 0,
-                            userInput,
-                            userId,
-                            attemptId);
+                    var receipt = frozen != null && frozen.productReceipt() != null
+                            && signal == reactor.core.publisher.SignalType.ON_COMPLETE && businessSuccess
+                            && !frozen.cancellation().isCancelled() && rerouteCount.get() == 0
+                            ? frozen.productReceipt().forTerminal(attemptId, terminalProductEvidence.get()) : null;
+                    String agentPath = "L0→L1→L2(" + intent + ")";
+                    long durationMs = System.currentTimeMillis() - pipelineStartMs;
+                    boolean rerouted = rerouteCount.get() > 0;
+                    if (receipt == null) {
+                        sessionBridge.reportFrozenSession(wireIdentity, userInput, reply, intent, agentPath,
+                                0.0, durationMs, 0, reportStatus, rerouted, userInput, userId, attemptId);
+                    } else {
+                        sessionBridge.reportFrozenSession(wireIdentity, userInput, reply, intent, agentPath,
+                                0.0, durationMs, 0, reportStatus, rerouted, userInput, userId, attemptId, receipt);
+                    }
                     if (signal == reactor.core.publisher.SignalType.CANCEL) {
                         observabilityMetrics.recordSessionAbandoned();
                         return;
@@ -389,6 +394,12 @@ public class BankController {
                         observabilityMetrics.recordBusinessFail();
                     }
                 });
+    }
+
+    static Map<String, Object> productReceiptEvidence(StreamChunk chunk) {
+        return chunk.getType() == ChunkType.COMPLETE && "WEALTH_INTERPRET".equals(chunk.getIntent())
+                && (chunk.getOutcome() == null || "completed".equals(chunk.getOutcome()))
+                ? chunk.getKnowledgeEvidence() : null;
     }
 
     private Flux<StreamChunk> dispatchWithReroute(String sessionId, String userInput, String userId,

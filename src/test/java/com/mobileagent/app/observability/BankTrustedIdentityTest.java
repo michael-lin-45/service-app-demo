@@ -41,7 +41,7 @@ public class BankTrustedIdentityTest {
             when(router.route(anyString(),anyString(),anySet())).thenReturn(new DomainRouter.DomainResult("WEALTH",null,"FIXTURE"));
             when(registry.getHandler("WEALTH")).thenReturn(handler);
             var bridge=new SessionBridge(event->{publishCalls.incrementAndGet();try{if(fail)throw new IllegalStateException("DECLARED_PUBLISH_FAILURE_FIXTURE");events.add(event);}finally{published.release();}});
-            var lifecycle=mock(TurnLifecycleMetrics.class);when(lifecycle.instrument(any(),any(),any())).thenAnswer(i->i.getArgument(1));
+            var lifecycle=mock(TurnLifecycleMetrics.class);when(lifecycle.instrument(any(),any(),any(),any())).thenAnswer(i->i.getArgument(1));
             controller=new BankController(router,registry,mock(MemorySessionStateStoreAdapter.class),new SseOutputAdapter(JSON),
                 mock(ObservabilityMetrics.class),bridge,mock(MetricsRegistry.class),lifecycle);
             set(controller,"memoryStrategy","explicit");set(controller,"turnTimeoutSeconds",60);
@@ -50,9 +50,11 @@ public class BankTrustedIdentityTest {
             when(handler.handle(eq(session),eq("fixture input"))).thenReturn(body);
             return Flux.defer(()->{
                 try(Scope ignored=root(trace)){
-                    Method m=BankController.class.getDeclaredMethod("buildChatPipeline",String.class,String.class,String.class,String.class,String.class,String.class);
+                    Method m=BankController.class.getDeclaredMethod("buildChatPipeline", String.class, String.class, String.class,
+                            String.class, String.class, Span.class, String.class, String.class);
                     m.setAccessible(true);
-                    return (Flux<StreamChunk>)m.invoke(controller,session,"fixture input",null,turn,"technical-execution-fixture",trace);
+                    return (Flux<StreamChunk>)m.invoke(controller, session, "fixture input", null, turn,
+                            UUID.randomUUID().toString(), Span.current(), null, null);
                 }catch(Exception e){return Flux.error(e);}
             }).doFinally(ignored->AgentSpanContext.clear());
         }

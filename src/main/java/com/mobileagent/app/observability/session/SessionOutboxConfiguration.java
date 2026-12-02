@@ -51,8 +51,9 @@ public class SessionOutboxConfiguration {
     @ConditionalOnMissingBean(SessionBridge.class)
     SessionBridge sessionBridge(
             SessionEventPublisher publisher,
-            ObjectProvider<PayloadStore> payloadStore) {
-        return new SessionBridge(publisher, payloadStore.getIfAvailable());
+            ObjectProvider<PayloadStore> payloadStore,
+            @Value("${observability.session.spring-product-receipt.sender-enabled:false}") boolean productReceiptEnabled) {
+        return new SessionBridge(publisher, payloadStore.getIfAvailable(), productReceiptEnabled);
     }
 
     @Bean

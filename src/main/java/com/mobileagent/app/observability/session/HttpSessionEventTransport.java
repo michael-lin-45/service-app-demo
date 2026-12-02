@@ -1,11 +1,16 @@
 package com.mobileagent.app.observability.session;
 
+import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 
@@ -20,6 +25,8 @@ import lombok.extern.slf4j.Slf4j;
 public class HttpSessionEventTransport implements SessionEventTransport {
 
     private static final String INGEST_PATH = "/api/v1/sessions/events";
+    private static final String TYPED_ACK_SCHEMA = "1.2";
+    private static final int MAX_ACK_BYTES = 8192;
 
     private final String ingestUrl;
     private final ObjectMapper objectMapper;
@@ -80,17 +87,56 @@ public class HttpSessionEventTransport implements SessionEventTransport {
             conn.getOutputStream().close();
         }
         int statusCode = conn.getResponseCode();
-        // 消费并关闭错误流, 防止连接泄漏
+        DeliveryResult result;
         try {
             if (statusCode >= 400) {
                 conn.getErrorStream();
             }
+            result = TYPED_ACK_SCHEMA.equals(event.schemaVersion())
+                    ? classifyTypedAck(conn, statusCode, event.eventId())
+                    : classify(statusCode);
         } finally {
             conn.disconnect();
         }
         log.debug("Session event posted: eventId={}, status={}, costMs={}",
                 event.eventId(), statusCode, System.currentTimeMillis() - startMs);
-        return classify(statusCode);
+        return result;
+    }
+
+    private DeliveryResult classifyTypedAck(HttpURLConnection connection, int statusCode, String expectedEventId)
+            throws IOException {
+        if (statusCode == 422) {
+            return DeliveryResult.permanentFailure(statusCode, "SESSION_EVENT_QUARANTINED");
+        }
+        if (statusCode < 200 || statusCode >= 300) {
+            return classify(statusCode);
+        }
+
+        boolean accepted = statusCode == 202;
+        if (!accepted && statusCode != 200) {
+            return DeliveryResult.permanentFailure(statusCode, "SESSION_EVENT_INVALID_ACK");
+        }
+
+        String outcome = accepted ? "ACCEPTED" : "DUPLICATE";
+        String code = accepted ? "SESSION_EVENT_ACCEPTED" : "SESSION_EVENT_DUPLICATE";
+        try (var response = connection.getInputStream()) {
+            byte[] body = response.readNBytes(MAX_ACK_BYTES + 1);
+            if (body.length > 0 && body.length <= MAX_ACK_BYTES) {
+                JsonNode ack = objectMapper.readerFor(JsonNode.class)
+                        .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .readValue(body);
+                JsonNode data = ack == null ? null : ack.path("data");
+                if (data != null && data.isObject() && code.equals(ack.path("code").textValue())
+                        && outcome.equals(data.path("ingest_status").textValue())
+                        && expectedEventId != null && expectedEventId.equals(data.path("event_id").textValue())) {
+                    return DeliveryResult.success(statusCode, code);
+                }
+            }
+        } catch (JsonProcessingException malformed) {
+            // An unparseable or ambiguous success body is a protocol failure.
+        }
+        return DeliveryResult.permanentFailure(statusCode, "SESSION_EVENT_INVALID_ACK");
     }
 
     private static DeliveryResult classify(int statusCode) {

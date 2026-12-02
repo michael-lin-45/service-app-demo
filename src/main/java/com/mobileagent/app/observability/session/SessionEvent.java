@@ -47,9 +47,23 @@ public record SessionEvent(
             String status,
             String payloadRef,
             Map<String, Object> safeProjection) {
+        return create(CURRENT_SCHEMA_VERSION, UUID.randomUUID().toString(), eventType,
+                sessionId, turnId, traceId, graphRunId, resumeOfGraphRunId, graphId, status, payloadRef, safeProjection);
+    }
+
+    public static SessionEvent createSpringProductReceipt(String sessionId, String turnId, String traceId,
+            String graphId, String payloadRef, Map<String, Object> safeProjection) {
+        String eventId = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "");
+        return create("1.2", eventId, SessionEventType.TURN_COMPLETED,
+                sessionId, turnId, traceId, null, null, graphId, "COMPLETED", payloadRef, safeProjection);
+    }
+
+    private static SessionEvent create(String schemaVersion, String eventId, SessionEventType eventType,
+            String sessionId, String turnId, String traceId, String graphRunId, String resumeOfGraphRunId,
+            String graphId, String status, String payloadRef, Map<String, Object> safeProjection) {
         return new SessionEvent(
-                CURRENT_SCHEMA_VERSION,
-                UUID.randomUUID().toString(),
+                schemaVersion,
+                eventId,
                 eventType,
                 Instant.now(),
                 DEFAULT_PRODUCER,

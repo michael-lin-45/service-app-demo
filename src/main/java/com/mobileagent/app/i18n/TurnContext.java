@@ -1,5 +1,7 @@
 package com.mobileagent.app.i18n;
 
+import com.mobileagent.app.observability.SpringProductReceipt;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -11,7 +13,12 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class TurnContext {
 
     public record Frozen(String turnId, String locale, String productCode, List<String> productCodes,
-                         com.mobileagent.app.execution.CancellationToken cancellation) {
+                         com.mobileagent.app.execution.CancellationToken cancellation,
+                         SpringProductReceipt.Capture productReceipt) {
+        public Frozen(String turnId, String locale, String productCode, List<String> productCodes,
+                com.mobileagent.app.execution.CancellationToken cancellation) {
+            this(turnId, locale, productCode, productCodes, cancellation, null);
+        }
         public Frozen(String turnId, String locale, String productCode) {
             this(turnId, locale, productCode, List.of(), new com.mobileagent.app.execution.CancellationToken());
         }

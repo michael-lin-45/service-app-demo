@@ -25,14 +25,24 @@ public class SessionBridge {
 
     private final SessionEventPublisher publisher;
     private final PayloadStore payloadStore;
+    private final boolean productReceiptEnabled;
 
     public SessionBridge(SessionEventPublisher publisher) {
         this(publisher, null);
     }
 
     public SessionBridge(SessionEventPublisher publisher, PayloadStore payloadStore) {
+        this(publisher, payloadStore, false);
+    }
+
+    public SessionBridge(SessionEventPublisher publisher, PayloadStore payloadStore, boolean productReceiptEnabled) {
         this.publisher = publisher;
         this.payloadStore = payloadStore;
+        this.productReceiptEnabled = productReceiptEnabled;
+    }
+
+    public SpringProductReceipt.Capture captureProductReceipt(String attemptId) {
+        return productReceiptEnabled ? new SpringProductReceipt.Capture(attemptId) : null;
     }
 
     public void reportSession(
@@ -100,6 +110,14 @@ public class SessionBridge {
             String sessionId, String userInput, String aiResponse, String intent, String agentPath,
             double confidence, long durationMs, int tokens, String traceId, String status,
             boolean reRouted, String originalQuery, String userId, String clientTurnId, String attemptId) {
+        publishSession(sessionId, userInput, aiResponse, intent, agentPath, confidence, durationMs,
+                tokens, traceId, status, reRouted, userId, clientTurnId, attemptId, null);
+    }
+
+    private void publishSession(
+            String sessionId, String userInput, String aiResponse, String intent, String agentPath,
+            double confidence, long durationMs, int tokens, String traceId, String status,
+            boolean reRouted, String userId, String clientTurnId, String attemptId, SpringProductReceipt receipt) {
         String normalizedSessionId = sessionId == null ? null : sessionId.trim();
         String turnId = clientTurnId == null || clientTurnId.isBlank()
                 ? newTurnId() : clientTurnId.trim();
@@ -112,19 +130,19 @@ public class SessionBridge {
             Map<String, Object> projection = safeProjection(userInput, aiResponse, intent, agentPath,
                     confidence, durationMs, tokens, reRouted, userId);
             if (attemptId != null) projection.put("attempt_id", attemptId);
-            publisher.publish(SessionEvent.create(
-                    "ERROR".equalsIgnoreCase(status)
-                            ? SessionEventType.TURN_FAILED
-                            : SessionEventType.TURN_COMPLETED,
-                    normalizedSessionId,
-                    turnId,
-                    traceId,
-                    null,
-                    null,
-                    graphId(intent),
-                    status,
-                    payloadRef,
-                    projection));
+            SessionEvent event;
+            if (receipt != null) {
+                projection.put("business_result_state", "AVAILABLE");
+                projection.put("business_result", receipt.businessResult());
+                event = SessionEvent.createSpringProductReceipt(
+                        normalizedSessionId, turnId, traceId, graphId(intent), payloadRef, projection);
+            } else {
+                var eventType = "ERROR".equalsIgnoreCase(status)
+                        ? SessionEventType.TURN_FAILED : SessionEventType.TURN_COMPLETED;
+                event = SessionEvent.create(eventType, normalizedSessionId, turnId, traceId,
+                        null, null, graphId(intent), status, payloadRef, projection);
+            }
+            publisher.publish(event);
         } catch (RuntimeException exception) {
             log.error(
                     "Session event local publish failed: errorType={}",
@@ -142,9 +160,19 @@ public class SessionBridge {
     public void reportFrozenSession(BankTurnIdentity identity, String userInput, String aiResponse,
             String intent, String agentPath, double confidence, long durationMs, Integer tokens,
             String status, boolean reRouted, String originalQuery, String userId, String attemptId) {
-        reportSession(identity.sessionId(), userInput, aiResponse, intent, agentPath, confidence,
-                durationMs, tokens, identity.traceId(), status, reRouted, originalQuery, userId,
-                identity.turnId(), attemptId);
+        reportFrozenSession(identity, userInput, aiResponse, intent, agentPath, confidence,
+                durationMs, tokens, status, reRouted, originalQuery, userId, attemptId, null);
+    }
+
+    public void reportFrozenSession(BankTurnIdentity identity, String userInput, String aiResponse,
+            String intent, String agentPath, double confidence, long durationMs, Integer tokens,
+            String status, boolean reRouted, String originalQuery, String userId, String attemptId,
+            SpringProductReceipt receipt) {
+        boolean publishReceipt = productReceiptEnabled && receipt != null && receipt.belongsTo(attemptId)
+                && identity.wireTraceId() != null && !reRouted && "COMPLETED".equals(status);
+        publishSession(identity.sessionId(), userInput, aiResponse, intent, agentPath, confidence,
+                durationMs, tokens, identity.traceId(), status, reRouted, userId,
+                identity.turnId(), attemptId, publishReceipt ? receipt : null);
     }
 
     private String storePayload(

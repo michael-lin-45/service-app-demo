@@ -16,6 +16,7 @@ import com.mobileagent.app.rag.RagEvidenceFormat;
 import com.mobileagent.app.rag.RagKnowledgeResult;
 import com.mobileagent.app.rag.RagKnowledgeService;
 import com.mobileagent.app.rag.ProductKnowledgeEvidence;
+import com.mobileagent.app.observability.SpringProductReceipt;
 import com.mobileagent.app.rag.adapter.ProductCatalogDocumentSource;
 import com.mobileagent.app.rag.adapter.ProductCatalogRagKnowledgeService;
 import com.mobileagent.app.rag.adapter.SharedProductCatalogReader;
@@ -320,7 +321,12 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
         }
 
         String productName = selected == null ? getStringValue(state, "wealthInterpret.productName") : selected.name();
-        RagKnowledgeResult knowledge = resolveKnowledge(state, productName);
+        var request = TurnContext.get(getStringValue(state, "turn.id"));
+        SpringProductReceipt.Capture receipt = request == null ? null : request.productReceipt();
+        String verifiedCode = receipt != null && selected != null
+                && selected.code().equals(exactProductParameters(state).get("wealthInterpret.productCode"))
+                ? selected.code() : null;
+        RagKnowledgeResult knowledge = resolveKnowledge(productName, getLatestInput(state), receipt, verifiedCode);
         ProductKnowledgeEvidence publicKnowledge = ProductKnowledgeEvidence.from(productName, knowledge);
         publicKnowledge.record("spring");
         log.info("[WealthInterpretGraph.executeWealthInterpret] productName={}, businessOutcome={}, "
@@ -543,17 +549,19 @@ public class WealthInterpretGraphConfig extends AbstractGraphConfig {
      * <p>门面自身不抛异常（依赖故障已收敛为 {@code ERROR} 结果）；这里再兜一层，
      * 是为了保证"任何检索侧意外都不能让用户拿不到回答"。
      */
-    private RagKnowledgeResult resolveKnowledge(OverAllState state, String productName) {
-        return resolveKnowledge(productName, getLatestInput(state));
+    RagKnowledgeResult resolveKnowledge(String productName, String userQuestion) {
+        return resolveKnowledge(productName, userQuestion, null, null);
     }
 
-    RagKnowledgeResult resolveKnowledge(String productName, String userQuestion) {
+    private RagKnowledgeResult resolveKnowledge(String productName, String userQuestion,
+            SpringProductReceipt.Capture receipt, String verifiedCode) {
         RagKnowledgeService service = knowledgeServiceProvider.getIfAvailable();
         if (service == null) {
             return ProductCatalogRagKnowledgeService.catalogFallbackOnly(productName, catalogDocumentSource);
         }
         try {
-            return service.retrieve(productName, userQuestion);
+            return receipt == null ? service.retrieve(productName, userQuestion)
+                    : receipt.observe(verifiedCode, () -> service.retrieve(productName, userQuestion));
         } catch (Exception e) {
             log.warn("[WealthInterpretGraph.resolveKnowledge] RAG knowledge service failed, "
                     + "falling back to product catalog: errorType={}", e.getClass().getSimpleName());

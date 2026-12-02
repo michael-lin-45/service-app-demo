@@ -95,7 +95,7 @@ class BankControllerObservabilityTest {
         when(domainServiceRegistry.getHandler("CHAT")).thenReturn(handler);
         when(handler.handle("session-1", "hello"))
                 .thenReturn(Flux.just(StreamChunk.complete("CHAT", "world")));
-        when(turnLifecycleMetrics.instrument(any(), any(), any()))
+        when(turnLifecycleMetrics.instrument(any(), any(), any(), any()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
     }
 
@@ -188,7 +188,7 @@ class BankControllerObservabilityTest {
 
         assertThat(output).isNotNull();
         assertThat(response.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
-        verify(turnLifecycleMetrics).instrument(eq("session-1"), any(), any());
+        verify(turnLifecycleMetrics).instrument(eq("session-1"), any(), any(), any());
         verify(metricsRegistry).recordCatalogCounter("AGT-001", 1);
         verify(metricsRegistry).recordCatalogCounter("REL-016", 1);
         verify(metricsRegistry).recordCatalogCounter("USG-003", 1, "modality", "text", "channel", "app");
@@ -313,7 +313,7 @@ class BankControllerObservabilityTest {
         assertThat(json).isNotNull();
         assertThat(json.toString()).contains("聊天服务暂时不可用");
         assertThat(response.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
-        verify(turnLifecycleMetrics).instrument(eq("session-1"), any(), any());
+        verify(turnLifecycleMetrics).instrument(eq("session-1"), any(), any(), any());
         verify(metricsRegistry).recordCatalogCounter("AGT-001", 1);
         verify(metricsRegistry).recordCatalogCounter("REL-016", 1);
         verifyNoInteractions(domainRouter);
@@ -340,7 +340,7 @@ class BankControllerObservabilityTest {
         when(domainServiceRegistry.getHandler("CHAT")).thenReturn(handler);
         when(handler.handle(any(), any()))
                 .thenReturn(Flux.just(StreamChunk.complete("CHAT", "ok")));
-        when(turnLifecycleMetrics.instrument(any(), any(), any()))
+        when(turnLifecycleMetrics.instrument(any(), any(), any(), any()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
 
         MockHttpServletResponse response = new MockHttpServletResponse();
