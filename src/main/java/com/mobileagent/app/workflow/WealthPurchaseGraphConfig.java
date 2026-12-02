@@ -14,7 +14,10 @@ import com.alibaba.cloud.ai.graph.skills.registry.filesystem.FileSystemSkillRegi
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.config.BankingCustomerProperties;
+import com.mobileagent.app.observability.AgentTracers;
+import com.mobileagent.app.observability.SkillInvocationTrace;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
+import io.opentelemetry.api.trace.Tracer;
 import com.mobileagent.app.i18n.AppLocale;
 import com.mobileagent.app.i18n.Messages;
 import com.mobileagent.app.i18n.ProductView;
@@ -115,6 +118,12 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.micrometer.core.instrument.MeterRegistry skillMetrics;
+    private Tracer skillTracer;
+
+    @Autowired
+    void configureSkillTracer(AgentTracers tracers) {
+        skillTracer = tracers.graph();
+    }
     @org.springframework.beans.factory.annotation.Autowired
     private com.mobileagent.app.observability.SpringToolExecutionMetrics toolMetrics;
     @org.springframework.beans.factory.annotation.Value("${bank.wealth.confirmation.skills-directory:skills/wealth/FUND_PURCHASE}")
@@ -271,8 +280,9 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 .instruction(confirmationInstruction)
                 .templateRenderer(new NoOpTemplateRenderer())
                 .tools(new ConfirmationRequestTool(objectMapper), l2AskUser)
-                .hooks(List.of(new L2QuestionHook(CONFIRMATION_REQUESTED), new ConfirmationSkillMetrics(skillMetrics)))
+                .hooks(List.of(new L2QuestionHook(CONFIRMATION_REQUESTED), new ConfirmationSkillMetrics(skillMetrics, skillTracer)))
                 .outputKey("confirmation_result").build();
+        var verifyConfirmation = node_async(this::verifyConfirmationNode);
 
         // --- paramRouter 边 ---
         Map<String, String> paramEdges = new HashMap<>(Map.of(
@@ -312,7 +322,11 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 .addNode("confirmationSkill", confirmationAgent.asNode(true, false))
                 .addNode("ensureConfirmQuestion", node_async(this::ensureConfirmQuestionNode))
                 .addNode("askConfirmation", askNode("askConfirmation", this::askFromQuestionLogic))
-                .addNode("verifyConfirmation", node_async(this::verifyConfirmationNode))
+                .addNode("verifyConfirmation", (state, config) -> {
+                    // The SDK afterAgent callback can run before its embedded result stream terminates.
+                    SkillInvocationTrace.from(config).ifPresent(SkillInvocationTrace::complete);
+                    return verifyConfirmation.apply(state, config);
+                })
                 // 确定性安全节点
                 .addNode("authNode", node_async(this::authNode))
                 .addNode("submitNode", node_async(this::submitNode))
@@ -1550,8 +1564,15 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         private final io.micrometer.core.instrument.MeterRegistry metrics;
         private final String timerOwner = java.util.UUID.randomUUID().toString();
 
+        private final Tracer tracer;
+
         ConfirmationSkillMetrics(io.micrometer.core.instrument.MeterRegistry metrics) {
+            this(metrics, null);
+        }
+
+        ConfirmationSkillMetrics(io.micrometer.core.instrument.MeterRegistry metrics, Tracer tracer) {
             this.metrics = metrics;
+            this.tracer = tracer;
         }
 
         @Override public String getName() { return "FundPurchaseConfirmationMetrics"; }
@@ -1561,6 +1582,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
         @Override public java.util.concurrent.CompletableFuture<Map<String, Object>> beforeAgent(
                 OverAllState state, com.alibaba.cloud.ai.graph.RunnableConfig config) {
+            SkillInvocationTrace.from(config).ifPresent(trace -> trace.start(tracer, SKILL));
             if (metrics == null) {
                 return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
             }

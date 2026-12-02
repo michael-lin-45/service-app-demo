@@ -16,6 +16,15 @@ import com.mobileagent.app.i18n.TurnContext;
 import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.MetricsRegistry;
 import com.mobileagent.app.observability.ObservabilityMetrics;
+import com.mobileagent.app.observability.SpanNaming;
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.mobileagent.app.orchestration.OrchestrationBusinessResultBridge;
 import com.mobileagent.app.orchestration.StepResultSinkRegistry;
 import com.mobileagent.app.orchestration.model.OrchestrationProperties;
@@ -79,6 +88,9 @@ class WealthPurchaseConfirmationResumeTest {
     private final List<List<String>> scriptCalls = new ArrayList<>();
     private final List<Prompt> confirmationPrompts = new ArrayList<>();
     private final ObjectMapper mapper = new ObjectMapper();
+    private final InMemorySpanExporter skillTraces = InMemorySpanExporter.create();
+    private SdkTracerProvider tracerProvider;
+    private boolean failConfirmationModel;
     private GraphExecutionEngine engine;
     private CompiledGraph graph;
     private String agentQuestion;
@@ -92,12 +104,18 @@ class WealthPurchaseConfirmationResumeTest {
 
     @BeforeEach
     void configure() throws Exception {
+        tracerProvider = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(skillTraces))
+                .build();
+        AgentSpanContext.installTracer(tracerProvider.get("purchase-l2-test"));
         var extract = mock(ChatModel.class);
         when(extract.call(any(Prompt.class))).thenReturn(text(
                 "{\"fundName\":\"" + FUND + "\",\"amount\":10000}"));
         var confirmation = mock(ChatModel.class);
         when(confirmation.stream(any(Prompt.class)))
-                .thenAnswer(invocation -> Flux.just(confirmationResponse(invocation.getArgument(0))));
+                .thenAnswer(invocation -> failConfirmationModel
+                        ? Flux.error(new IllegalStateException("test confirmation provider failure"))
+                        : Flux.just(confirmationResponse(invocation.getArgument(0))));
         var scripts = mock(ScriptExecutor.class);
         when(scripts.execute(anyString(), any(String[].class))).thenAnswer(invocation -> {
             String[] args = (String[]) invocation.getRawArguments()[1];
@@ -111,9 +129,17 @@ class WealthPurchaseConfirmationResumeTest {
         registry.register(INTENT, "purchase", "{}", true, "OPERATION", null);
         var customer = mock(BankingCustomerProperties.class);
         when(customer.getCustomerId()).thenReturn(CUSTOMER);
-        graph = new WealthPurchaseGraphConfig(extract, confirmation, MemorySaver::new,
-                mapper, registry, null, customer, scripts).wealthPurchaseGraph();
+        var purchase = new WealthPurchaseGraphConfig(extract, confirmation, MemorySaver::new,
+                mapper, registry, null, customer, scripts);
+        ReflectionTestUtils.setField(purchase, "skillTracer", tracerProvider.get("purchase-skill-test"));
+        graph = purchase.wealthPurchaseGraph();
         engine = new GraphExecutionEngine(registry, mock(ObservabilityMetrics.class), mock(MetricsRegistry.class));
+    }
+
+    @AfterEach
+    void closeTraceProvider() {
+        tracerProvider.close();
+        AgentSpanContext.installTracer(GlobalOpenTelemetry.getTracer(SpanNaming.APP));
     }
 
     @AfterEach
@@ -123,6 +149,48 @@ class WealthPurchaseConfirmationResumeTest {
         }
         TurnContext.bindCurrent(null);
         AgentSpanContext.clear();
+    }
+
+    @Test
+    void actualConfirmationSkillEmitsOneScopedSpanAndExactReplyDoesNotEmitAnother() {
+        openPreview();
+
+        SpanData skill = assertSkillSpan(StatusCode.OK);
+        assertThat(skill.getAttributes().get(AttributeKey.stringKey("ai.span.kind"))).isEqualTo("SKILL");
+        assertThat(skill.getAttributes().get(AttributeKey.stringKey("skill.name"))).isEqualTo("fund_purchase_confirmation");
+
+        assertThat(resume(R25_CARD_REPLY).getBusinessResultCode()).isEqualTo("ACCEPTED");
+        assertThat(confirmationPrompts).hasSize(1);
+        assertSkillSpan(StatusCode.OK);
+    }
+
+    @Test
+    void confirmationModelFailureClosesTheStartedSkillWithError() {
+        nextTurn();
+        var account = last(engine.executeGraph(graph, INTENT,
+                new HashMap<>(Map.of("messages", "购买汇添富稳健债券1万元")), THREAD));
+        assertThat(account.getType()).isEqualTo(ChunkType.INTERRUPTED);
+
+        failConfirmationModel = true;
+        assertThat(resume("1").getType()).isEqualTo(ChunkType.ERROR);
+        assertSkillSpan(StatusCode.ERROR);
+        assertThat(actions()).doesNotContain("submit");
+    }
+
+    private SpanData assertSkillSpan(StatusCode result) {
+        var spans = skillTraces.getFinishedSpanItems();
+        var skills = spans.stream()
+                .filter(span -> span.getName().equals("skill:fund_purchase_confirmation"))
+                .toList();
+        assertThat(skills).as("exported spans %s", spans.stream().map(SpanData::getName).toList()).hasSize(1);
+        SpanData skill = skills.get(0);
+        assertThat(skill.getStatus().getStatusCode()).isEqualTo(result);
+        assertThat(spans).anySatisfy(parent -> {
+            assertThat(parent.getName()).isEqualTo("L2-WEALTH_PURCHASE");
+            assertThat(parent.getTraceId()).isEqualTo(skill.getTraceId());
+            assertThat(parent.getSpanId()).isEqualTo(skill.getParentSpanId());
+        });
+        return skill;
     }
 
     @ParameterizedTest

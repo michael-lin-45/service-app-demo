@@ -6,6 +6,8 @@ import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import com.mobileagent.app.data.StreamChunk;
 import com.mobileagent.app.data.WorkflowOutput;
 import com.mobileagent.app.observability.AgentSpanContext;
+import com.mobileagent.app.observability.SkillInvocationTrace;
+import io.opentelemetry.context.Context;
 import com.mobileagent.app.observability.MetricsRegistry;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
@@ -23,7 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 /**
  * Graph执行服务 - 封装官方模式二: interruptBefore + updateState + resume
@@ -75,33 +77,52 @@ public class GraphExecutionEngine {
      */
     public Flux<StreamChunk> executeGraph(CompiledGraph graph, String intent,
                                            Map<String, Object> input, String threadId) {
-        return withL2Envelope(intent, l2UserInput(input), () -> {
+        return withL2Envelope(intent, l2UserInput(input), threadId, config -> {
             boolean streamable = subGraphRegistry.isStreamable(intent);
             if (!streamable) {
-                return executeBlocking(graph, intent, input, threadId);
+                return executeBlocking(graph, intent, input, threadId, config);
             }
-            return executeStreaming(graph, intent, input, threadId);
+            return executeStreaming(graph, intent, input, threadId, config);
         });
     }
 
     public Flux<StreamChunk> resumeGraph(CompiledGraph graph, String intent,
                                            String userInput, String threadId) {
-        return withL2Envelope(intent, userInput, () -> {
+        return withL2Envelope(intent, userInput, threadId, config -> {
             boolean streamable = subGraphRegistry.isStreamable(intent);
             if (!streamable) {
-                return resumeBlocking(graph, intent, userInput, threadId);
+                return resumeBlocking(graph, intent, userInput, threadId, config);
             }
-            return resumeStreaming(graph, intent, userInput, threadId);
+            return resumeStreaming(graph, intent, userInput, threadId, config);
         });
     }
 
-    private Flux<StreamChunk> withL2Envelope(String intent, String userInput, Supplier<Flux<StreamChunk>> inner) {
+    private Flux<StreamChunk> withL2Envelope(String intent, String userInput, String threadId,
+                                             Function<RunnableConfig, Flux<StreamChunk>> inner) {
         return Flux.defer(() -> {
             CancellationGuard.check();
             String name = (intent == null || intent.isBlank()) ? "Skill" : intent.trim();
             // L2 信封只做父子挂载：输入/输出都在子图节点或 LLM 上，避免只写 USER 没有输出。
             AgentSpanContext ctx = AgentSpanContext.openRouterSpan("L2", name, null, null, null);
-            return inner.get().doFinally(sig -> AgentSpanContext.finishEnvelope(ctx, null));
+            SkillInvocationTrace skills = new SkillInvocationTrace(Context.current());
+            RunnableConfig config = RunnableConfig.builder(threadConfig(threadId))
+                    .addMetadata(SkillInvocationTrace.METADATA_KEY, skills)
+                    .build();
+            try {
+                return inner.apply(config)
+                        .doOnNext(chunk -> {
+                            if (chunk.getType() == com.mobileagent.app.data.ChunkType.ERROR) skills.fail();
+                        })
+                        .doOnError(error -> skills.fail())
+                        .doFinally(signal -> {
+                            skills.close();
+                            AgentSpanContext.finishEnvelope(ctx, null);
+                        });
+            } catch (RuntimeException failure) {
+                skills.fail();
+                AgentSpanContext.finishEnvelope(ctx, null);
+                throw failure;
+            }
         });
     }
 
@@ -183,12 +204,11 @@ public class GraphExecutionEngine {
     // ==================== 非流式路径（同一订阅完成后读取结果） ====================
 
     private Flux<StreamChunk> executeBlocking(CompiledGraph graph, String intent,
-                                               Map<String, Object> input, String threadId) {
+                                               Map<String, Object> input, String threadId, RunnableConfig config) {
         return Flux.defer(() -> {
             var frozen = com.mobileagent.app.i18n.TurnContext.boundExecution();
             String locale = com.mobileagent.app.i18n.TurnContext.locale();
             try {
-                RunnableConfig config = threadConfig(threadId);
                 input.put("_threadId", threadId);
                 stampTurn(input);
                 normalizeMessages(input);
@@ -218,12 +238,11 @@ public class GraphExecutionEngine {
     }
 
     private Flux<StreamChunk> resumeBlocking(CompiledGraph graph, String intent,
-                                               String userInput, String threadId) {
+                                               String userInput, String threadId, RunnableConfig config) {
         return Flux.defer(() -> {
             var frozen = com.mobileagent.app.i18n.TurnContext.boundExecution();
             String locale = com.mobileagent.app.i18n.TurnContext.locale();
             try {
-                RunnableConfig config = threadConfig(threadId);
                 requireCheckpoint(graph, config, intent, threadId);
                 log.info("[GraphExec] Non-streaming resume: intent={}", intent);
                 Map<String, Object> updateData = new HashMap<>();
@@ -263,10 +282,9 @@ public class GraphExecutionEngine {
     // ==================== 流式路径（Phase 2启用，Phase 1为骨架） ====================
 
     private Flux<StreamChunk> executeStreaming(CompiledGraph graph, String intent,
-                                                Map<String, Object> input, String threadId) {
+                                                Map<String, Object> input, String threadId, RunnableConfig config) {
         String locale = com.mobileagent.app.i18n.TurnContext.locale();
         try {
-            RunnableConfig config = threadConfig(threadId);
             input.put("_threadId", threadId);
             stampTurn(input);
             normalizeMessages(input);
@@ -301,10 +319,9 @@ public class GraphExecutionEngine {
     }
 
     private Flux<StreamChunk> resumeStreaming(CompiledGraph graph, String intent,
-                                                String userInput, String threadId) {
+                                                String userInput, String threadId, RunnableConfig config) {
         String locale = com.mobileagent.app.i18n.TurnContext.locale();
         try {
-            RunnableConfig config = threadConfig(threadId);
             requireCheckpoint(graph, config, intent, threadId);
             log.info("[GraphExec] Streaming resume: intent={}", intent);
 
