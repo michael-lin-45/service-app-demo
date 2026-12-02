@@ -1,6 +1,7 @@
 package com.mobileagent.app.workflow;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
+import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
@@ -17,11 +18,19 @@ import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.MetricsRegistry;
 import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.observability.SpanNaming;
+import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
+import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.ReadableSpan;
+import io.opentelemetry.sdk.trace.ReadWriteSpan;
+import io.opentelemetry.sdk.trace.SpanProcessor;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -53,10 +62,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -89,10 +101,13 @@ class WealthPurchaseConfirmationResumeTest {
     private final List<Prompt> confirmationPrompts = new ArrayList<>();
     private final ObjectMapper mapper = new ObjectMapper();
     private final InMemorySpanExporter skillTraces = InMemorySpanExporter.create();
+    private final Map<String, CountDownLatch> exportedL2Envelopes = new ConcurrentHashMap<>();
     private SdkTracerProvider tracerProvider;
     private boolean failConfirmationModel;
     private GraphExecutionEngine engine;
     private CompiledGraph graph;
+    private PurchaseGraphFactory purchaseGraphFactory;
+    private SubGraphRegistry purchaseRegistry;
     private String agentQuestion;
     private String fallbackCommand;
     private String faultAt;
@@ -106,6 +121,17 @@ class WealthPurchaseConfirmationResumeTest {
     void configure() throws Exception {
         tracerProvider = SdkTracerProvider.builder()
                 .addSpanProcessor(SimpleSpanProcessor.create(skillTraces))
+                .addSpanProcessor(new SpanProcessor() {
+                    @Override public boolean isStartRequired() { return false; }
+                    @Override public boolean isEndRequired() { return true; }
+                    @Override public void onStart(Context parent, ReadWriteSpan span) {}
+                    @Override public void onEnd(ReadableSpan span) {
+                        if (span.getName().equals("L2-WEALTH_PURCHASE")) {
+                            exportedL2Envelopes.computeIfAbsent(span.getSpanContext().getSpanId(),
+                                    absent -> new CountDownLatch(1)).countDown();
+                        }
+                    }
+                })
                 .build();
         AgentSpanContext.installTracer(tracerProvider.get("purchase-l2-test"));
         var extract = mock(ChatModel.class);
@@ -129,10 +155,14 @@ class WealthPurchaseConfirmationResumeTest {
         registry.register(INTENT, "purchase", "{}", true, "OPERATION", null);
         var customer = mock(BankingCustomerProperties.class);
         when(customer.getCustomerId()).thenReturn(CUSTOMER);
-        var purchase = new WealthPurchaseGraphConfig(extract, confirmation, MemorySaver::new,
-                mapper, registry, null, customer, scripts);
-        ReflectionTestUtils.setField(purchase, "skillTracer", tracerProvider.get("purchase-skill-test"));
-        graph = purchase.wealthPurchaseGraph();
+        purchaseGraphFactory = () -> {
+            var purchase = new WealthPurchaseGraphConfig(extract, confirmation, MemorySaver::new,
+                    mapper, registry, null, customer, scripts);
+            ReflectionTestUtils.setField(purchase, "skillTracer", tracerProvider.get("purchase-skill-test"));
+            return purchase.wealthPurchaseGraph();
+        };
+        purchaseRegistry = registry;
+        graph = purchaseGraphFactory.create();
         engine = new GraphExecutionEngine(registry, mock(ObservabilityMetrics.class), mock(MetricsRegistry.class));
     }
 
@@ -150,6 +180,210 @@ class WealthPurchaseConfirmationResumeTest {
         TurnContext.bindCurrent(null);
         AgentSpanContext.clear();
     }
+
+    @Test
+    void recordsPurchaseSdkCallbacksDefinitionWriteAndExportAcrossCheckpointTurns() throws Exception {
+        List<ReadWriteSpan> sourceStarts = new CopyOnWriteArrayList<>();
+        List<SpanData> sourceEnds = new CopyOnWriteArrayList<>();
+        InMemorySpanExporter outlet = InMemorySpanExporter.create();
+        SpanProcessor observer = new SpanProcessor() {
+            @Override public boolean isStartRequired() { return true; }
+            @Override public boolean isEndRequired() { return true; }
+            @Override public void onStart(Context parent, ReadWriteSpan span) { sourceStarts.add(span); }
+            @Override public void onEnd(ReadableSpan span) { sourceEnds.add(span.toSpanData()); }
+        };
+
+        Tracer previous = (Tracer) ReflectionTestUtils.getField(GraphTraceLifecycleListener.class, "defaultTracer");
+        boolean previousGovernedContent = AgentSpanContext.includePromptContent();
+        try (SdkTracerProvider proof = SdkTracerProvider.builder()
+                .addSpanProcessor(observer)
+                .addSpanProcessor(SimpleSpanProcessor.create(outlet)).build()) {
+            Tracer tracer = proof.get("purchase-graph-source-probe");
+            GraphTraceLifecycleListener.installDefaultTracer(tracer);
+            AgentSpanContext.configureGovernedContent(true);
+            assertThat(AgentSpanContext.includePromptContent()).isTrue();
+            graph = purchaseGraphFactory.create();
+            assertThat(graph).isSameAs(purchaseRegistry.getGraph(INTENT));
+            assertThat(purchaseRegistry.isStreamable(INTENT)).isFalse();
+            System.out.println("PURCHASE_TRACE compiledRecursionLimit=" + graph.compileConfig.recursionLimit());
+            assertThat(graph.compileConfig.interruptsBefore()).contains("askDebitAccount", "askConfirmation");
+            System.out.println("PURCHASE_TRACE listeners=" + graph.compileConfig.lifecycleListeners().stream()
+                    .map(listener -> listener.getClass().getName()).toList());
+            String definition = GraphDefinitionRegistry.definitionJsonOf("WealthPurchaseGraph");
+            assertThat(definition).contains("askDebitAccount", "askConfirmation", "submitNode");
+            assertThat(mapper.readTree(definition).get("nodes").size()).isPositive();
+            var callbacks = new CallbackLog();
+            graph.compileConfig.lifecycleListeners().add(callbacks);
+
+            nextTurn();
+            var first = observePurchaseTurn("amount", callbacks, tracer, sourceStarts, sourceEnds, outlet,
+                    () -> last(engine.executeGraph(graph, INTENT,
+                            new HashMap<>(Map.of("messages", "购买汇添富稳健债券1万元")), THREAD)));
+            nextTurn();
+            var second = observePurchaseTurn("account", callbacks, tracer, sourceStarts, sourceEnds, outlet,
+                    () -> last(engine.resumeGraph(graph, INTENT, "1", THREAD)));
+            nextTurn();
+            var last = observePurchaseTurn("confirm", callbacks, tracer, sourceStarts, sourceEnds, outlet,
+                    () -> last(engine.resumeGraph(graph, INTENT, R25_CARD_REPLY, THREAD)));
+
+            assertThat(List.of(first.traceId(), second.traceId(), last.traceId())).doesNotHaveDuplicates();
+            assertThat(List.of(first.executionId(), second.executionId(), last.executionId())).doesNotHaveDuplicates();
+            assertThat(first.executionId()).isEqualTo(first.checkpointExecutionId());
+            assertThat(second.executionId()).isEqualTo(second.checkpointExecutionId());
+            assertThat(first.chunk().getType()).isEqualTo(ChunkType.INTERRUPTED);
+            assertThat(first.next()).isEqualTo("askDebitAccount");
+            assertThat(first.callbacks()).anyMatch(callback -> callback.phase().equals("start"));
+            assertThat(first.callbacks()).noneMatch(callback -> callback.node().equals("askDebitAccount"));
+            assertThat(second.chunk().getType()).isEqualTo(ChunkType.INTERRUPTED);
+            assertThat(second.next()).isEqualTo("askConfirmation");
+            assertThat(second.callbacks()).anyMatch(callback -> callback.phase().equals("before")
+                    && callback.node().equals("askDebitAccount"));
+            assertThat(second.callbacks()).noneMatch(callback -> callback.node().equals("askConfirmation"));
+            assertThat(last.chunk().getType()).isEqualTo(ChunkType.COMPLETE);
+            assertThat(last.chunk().getBusinessResultCode()).isEqualTo("ACCEPTED");
+            assertThat(last.callbacks()).anyMatch(callback -> callback.phase().equals("complete"));
+            assertThat(scriptCalls.stream().filter(call -> call.get(1).equals("submit"))).hasSize(1);
+
+            assertPurchaseSourceAndOutlet(first, definition, "WAITING_USER");
+            assertPurchaseSourceAndOutlet(second, definition, "WAITING_USER");
+            assertPurchaseSourceAndOutlet(last, definition, "COMPLETED");
+
+            assertThat(callbacks.sensitiveStateKeys).containsExactlyInAnyOrderElementsOf(CallbackLog.SENSITIVE_STATE_KEYS);
+            System.out.println("PURCHASE_TRACE privacyNegativeControls=PASS governedEnabled=true callbacksContain="
+                    + callbacks.sensitiveStateKeys.stream().sorted().toList());
+        } finally {
+            AgentSpanContext.configureGovernedContent(previousGovernedContent);
+            ReflectionTestUtils.setField(GraphTraceLifecycleListener.class, "defaultTracer", previous);
+        }
+    }
+
+    private TurnProbe observePurchaseTurn(String name, CallbackLog callbacks, Tracer tracer,
+                                          List<ReadWriteSpan> starts, List<SpanData> ends,
+                                          InMemorySpanExporter outlet, Supplier<StreamChunk> action) {
+        int callbackOffset = callbacks.events.size();
+        int startOffset = starts.size();
+        int endOffset = ends.size();
+        int exportOffset = outlet.getFinishedSpanItems().size();
+        Span root = tracer.spanBuilder("controlled-ingress-" + name).setNoParent().startSpan();
+        StreamChunk chunk;
+        try (var scope = root.makeCurrent()) {
+            chunk = action.get();
+        } finally {
+            root.end();
+        }
+        var checkpoint = graph.stateOf(RunnableConfig.builder().threadId(THREAD).build()).orElse(null);
+        String next = checkpoint == null ? null : checkpoint.next();
+        Object checkpointId = checkpoint == null ? null : checkpoint.state().data().get(GraphLifecycleListener.EXECUTION_ID_KEY);
+        Object checkpointThread = checkpoint == null ? null : checkpoint.state().data().get("_threadId");
+        var events = List.copyOf(callbacks.events.subList(callbackOffset, callbacks.events.size()));
+        var started = starts.subList(startOffset, starts.size()).stream().map(ReadWriteSpan::toSpanData).toList();
+        var ended = List.copyOf(ends.subList(endOffset, ends.size()));
+        var exported = outlet.getFinishedSpanItems().subList(exportOffset, outlet.getFinishedSpanItems().size());
+        System.out.println("PURCHASE_TRACE " + name + " traceId=" + root.getSpanContext().getTraceId()
+                + " next=" + next + " checkpointExecutionId=" + checkpointId + " checkpointThread=" + checkpointThread
+                + " callbacks=" + events);
+        printEvidence(name, "started", started);
+        printEvidence(name, "ended", ended);
+        printEvidence(name, "exported", exported);
+        return new TurnProbe(name, chunk, next, events, root.getSpanContext().getTraceId(),
+                checkpointId, started, ended, exported);
+    }
+
+    private static void assertPurchaseSourceAndOutlet(TurnProbe turn, String definition, String outcome) {
+        String runName = "agent.graph.run WealthPurchaseGraph";
+        var sourceRuns = turn.started().stream().filter(s -> s.getName().equals(runName)).toList();
+        assertThat(sourceRuns).as("%s SDK callbacks must start exactly one true purchase run", turn.name()).hasSize(1);
+        SpanData source = sourceRuns.get(0);
+        assertThat(source.getTraceId()).isEqualTo(turn.traceId());
+        assertThat(source.getAttributes().get(AttributeKey.stringKey("graph.definition"))).isEqualTo(definition);
+        var callbackIds = turn.callbacks().stream().map(Callback::executionId).distinct().toList();
+        assertThat(callbackIds).hasSize(1).doesNotContainNull();
+        assertThat(source.getAttributes().get(AttributeKey.stringKey("graph.run.id"))).isEqualTo(callbackIds.get(0));
+        var sourceEnd = turn.ended().stream().filter(s -> s.getName().equals(runName)).toList();
+        assertThat(sourceEnd).as("%s source must end within its own execution turn", turn.name()).hasSize(1);
+        assertThat(sourceEnd.get(0).getSpanId()).isEqualTo(source.getSpanId());
+        assertThat(sourceEnd.get(0).getAttributes().get(AttributeKey.stringKey("graph.outcome"))).isEqualTo(outcome);
+        var exports = turn.exported().stream().filter(s -> s.getName().equals(runName)).toList();
+        assertThat(exports).as("%s graph run reached the local exporter", turn.name()).hasSize(1);
+        assertThat(exports.get(0).getSpanId()).isEqualTo(source.getSpanId());
+        assertThat(exports.get(0).getAttributes().get(AttributeKey.stringKey("graph.definition"))).isEqualTo(definition);
+        for (List<SpanData> stage : List.of(turn.started(), turn.ended(), turn.exported())) {
+            assertThat(stage.stream().filter(span -> span.getName().startsWith("agent.graph.")).toList())
+                    .allSatisfy(WealthPurchaseConfirmationResumeTest::assertPurchaseGraphContainsOnlyTraceEvidence);
+        }
+        var executedNodes = turn.callbacks().stream().filter(c -> c.phase().equals("before")).map(Callback::node).toList();
+        assertThat(turn.exported().stream().filter(s -> s.getName().startsWith("agent.graph.node ")).toList())
+                .allSatisfy(node -> {
+                    assertThat(node.getTraceId()).isEqualTo(turn.traceId());
+                    assertThat(node.getParentSpanId()).isEqualTo(source.getSpanId());
+                }).extracting(s -> s.getAttributes().get(AttributeKey.stringKey("graph.node.id")))
+                .containsExactlyInAnyOrderElementsOf(executedNodes);
+    }
+
+    private static void assertPurchaseGraphContainsOnlyTraceEvidence(SpanData span) {
+        assertThat(span.getAttributes().asMap()).doesNotContainKeys(
+                AttributeKey.stringKey("ai.io.prompt"), AttributeKey.stringKey("ai.io.response"),
+                AttributeKey.stringKey("graph.node.input"), AttributeKey.stringKey("graph.node.output"));
+        assertThat(span.getAttributes().asMap().entrySet()).allSatisfy(entry -> {
+            assertThat(entry.getKey().getKey()).isIn("ai.span.kind", "graph.id", "graph.run.id",
+                    "graph.node.id", "graph.start.node", "graph.definition", "graph.thread.id.token",
+                    "graph.node.outcome", "graph.outcome", "graph.error.type", "display.locale", "display.name");
+            assertThat(String.valueOf(entry.getValue())).doesNotContain(
+                    PREVIEW, "account-1234", "account-other", "AUTH-component", "CFM-component",
+                    "ORD-component", CUSTOMER, ACCOUNT, R25_CARD_REPLY, "购买汇添富稳健债券1万元");
+        });
+    }
+
+    private static void printEvidence(String turn, String stage, List<SpanData> spans) {
+        var evidence = spans.stream().filter(s -> s.getName().startsWith("agent.graph.") || s.getName().contains("ingress"))
+                .map(s -> String.format("%s@%s:%s>%s{id=%s,def=%s,outcome=%s}", s.getName(), s.getTraceId(),
+                        s.getSpanId(), s.getParentSpanId(), s.getAttributes().get(AttributeKey.stringKey("graph.run.id")),
+                        s.getAttributes().get(AttributeKey.stringKey("graph.definition")) != null,
+                        s.getAttributes().get(AttributeKey.stringKey("graph.outcome")))).toList();
+        System.out.println("PURCHASE_TRACE " + turn + " " + stage + "=" + evidence);
+    }
+
+    @FunctionalInterface
+    private interface PurchaseGraphFactory { CompiledGraph create() throws Exception; }
+
+    private record TurnProbe(String name, StreamChunk chunk, String next, List<Callback> callbacks, String traceId,
+                             Object checkpointExecutionId,
+                             List<SpanData> started, List<SpanData> ended, List<SpanData> exported) {
+        Object executionId() { return callbacks.get(0).executionId(); }
+    }
+
+    private record Callback(String phase, String node, Object executionId, Object stateThread, String configThread) {}
+
+    private static final class CallbackLog implements GraphLifecycleListener {
+        private static final Set<String> SENSITIVE_STATE_KEYS = Set.of(
+                "_latestUserInput", "fundPurchase.customerId", "fundPurchase.accountId",
+                "fundPurchase.debitAccount", "fundPurchase.availableAccounts", "fundPurchase.previewRef",
+                "fundPurchase.authId", "fundPurchase.orderId");
+        private final List<Callback> events = new CopyOnWriteArrayList<>();
+        private final Set<String> sensitiveStateKeys = ConcurrentHashMap.newKeySet();
+        @Override public void onStart(String node, Map<String, Object> state, RunnableConfig config) {
+            add("start", node, state, config);
+        }
+        @Override public void before(String node, Map<String, Object> state, RunnableConfig config, Long timestamp) {
+            add("before", node, state, config);
+        }
+        @Override public void after(String node, Map<String, Object> state, RunnableConfig config, Long timestamp) {
+            add("after", node, state, config);
+        }
+        @Override public void onComplete(String node, Map<String, Object> state, RunnableConfig config) {
+            add("complete", node, state, config);
+        }
+        @Override public void onError(String node, Map<String, Object> state, Throwable error, RunnableConfig config) {
+            add("error", node, state, config);
+        }
+        private void add(String phase, String node, Map<String, Object> state, RunnableConfig config) {
+            SENSITIVE_STATE_KEYS.stream().filter(key -> state.get(key) != null).forEach(sensitiveStateKeys::add);
+            events.add(new Callback(phase, node, state.get(EXECUTION_ID_KEY), state.get("_threadId"),
+                    config.threadId().orElse(null)));
+        }
+    }
+
+
 
     @Test
     void actualConfirmationSkillEmitsOneScopedSpanAndExactReplyDoesNotEmitAnother() {
@@ -185,7 +419,9 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(skills).as("exported spans %s", spans.stream().map(SpanData::getName).toList()).hasSize(1);
         SpanData skill = skills.get(0);
         assertThat(skill.getStatus().getStatusCode()).isEqualTo(result);
-        assertThat(spans).anySatisfy(parent -> {
+        // The Reactor subscriber can receive its terminal chunk before the L2 envelope's doFinally.
+        awaitGate(exportedL2Envelopes.computeIfAbsent(skill.getParentSpanId(), absent -> new CountDownLatch(1)));
+        assertThat(skillTraces.getFinishedSpanItems()).anySatisfy(parent -> {
             assertThat(parent.getName()).isEqualTo("L2-WEALTH_PURCHASE");
             assertThat(parent.getTraceId()).isEqualTo(skill.getTraceId());
             assertThat(parent.getSpanId()).isEqualTo(skill.getParentSpanId());

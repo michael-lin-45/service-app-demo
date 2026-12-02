@@ -17,6 +17,7 @@ import com.mobileagent.app.config.BankingCustomerProperties;
 import com.mobileagent.app.observability.AgentTracers;
 import com.mobileagent.app.observability.SkillInvocationTrace;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
+import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
 import io.opentelemetry.api.trace.Tracer;
 import com.mobileagent.app.i18n.AppLocale;
 import com.mobileagent.app.i18n.Messages;
@@ -1719,6 +1720,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 .saverConfig(createSaverConfig())
                 .interruptBefore(interruptBeforeNodes)
                 .recursionLimit(80)
+                .withLifecycleListener(GraphTraceLifecycleListener.usingGlobalTelemetryWithoutNodeIo(getGraphName()))
                 .build();
     }
 

@@ -49,13 +49,19 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
 
     private final Tracer tracer;
     private final String graphId;
+    private final boolean captureNodeIo;
     private final Map<String, RunTrace> runs = new ConcurrentHashMap<>();
 
     private static volatile Tracer defaultTracer;
 
     public GraphTraceLifecycleListener(Tracer tracer, String graphId) {
+        this(tracer, graphId, true);
+    }
+
+    private GraphTraceLifecycleListener(Tracer tracer, String graphId, boolean captureNodeIo) {
         this.tracer = tracer;
         this.graphId = normalizeRequired(graphId, "graphId");
+        this.captureNodeIo = captureNodeIo;
     }
 
     public static void installDefaultTracer(Tracer tracer) {
@@ -65,10 +71,18 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
     }
 
     public static GraphTraceLifecycleListener usingGlobalTelemetry(String graphId) {
+        return usingGlobalTelemetry(graphId, true);
+    }
+
+    public static GraphTraceLifecycleListener usingGlobalTelemetryWithoutNodeIo(String graphId) {
+        return usingGlobalTelemetry(graphId, false);
+    }
+
+    private static GraphTraceLifecycleListener usingGlobalTelemetry(String graphId, boolean captureNodeIo) {
         Tracer resolved = defaultTracer != null
                 ? defaultTracer
                 : GlobalOpenTelemetry.getTracer(SpanNaming.GRAPH);
-        return new GraphTraceLifecycleListener(resolved, graphId);
+        return new GraphTraceLifecycleListener(resolved, graphId, captureNodeIo);
     }
 
     /** L2 图编译时把 KeyStrategy 业务键并入节点 IO 白名单。 */
@@ -128,8 +142,11 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
                 SAFE_ATTRIBUTES, nodeSpan, nodeId, turnLocale(state));
         Scope scope = Context.root().with(nodeSpan).makeCurrent();
         AgentSpanContext.set("L2", nodeId, null, null, null);
-        Map<String, Object> beforeProjected = projectState(state);
-        writeGovernedIo(nodeSpan, "ai.io.prompt", "graph.node.input", compactStateJson(beforeProjected));
+        Map<String, Object> beforeProjected = Map.of();
+        if (captureNodeIo) {
+            beforeProjected = projectState(state);
+            writeGovernedIo(nodeSpan, "ai.io.prompt", "graph.node.input", compactStateJson(beforeProjected));
+        }
         run.nodes.computeIfAbsent(nodeId, ignored -> new ConcurrentLinkedDeque<>())
                 .addLast(new NodeTrace(nodeSpan, scope, true, beforeProjected));
         run.seenNodes.add(nodeId);
@@ -150,11 +167,13 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
             return;
         }
         node.span.setAttribute("graph.node.outcome", "OK");
-        writeGovernedIo(
-                node.span,
-                "ai.io.response",
-                "graph.node.output",
-                compactMapJson(nodeOutputPayload(nodeId, node.beforeProjected(), state, "OK"), false));
+        if (captureNodeIo) {
+            writeGovernedIo(
+                    node.span,
+                    "ai.io.response",
+                    "graph.node.output",
+                    compactMapJson(nodeOutputPayload(nodeId, node.beforeProjected(), state, "OK"), false));
+        }
         closeAndEnd(node);
     }
 
@@ -270,13 +289,15 @@ public final class GraphTraceLifecycleListener implements GraphLifecycleListener
                 } else {
                     String normalized = normalizedOutcome(outcome);
                     node.span.setAttribute("graph.node.outcome", normalized);
-                    writeGovernedIo(
-                            node.span,
-                            "ai.io.response",
-                            "graph.node.output",
-                            compactMapJson(
-                                    nodeOutputPayload(leftoverNodeId, node.beforeProjected(), state, normalized),
-                                    false));
+                    if (captureNodeIo) {
+                        writeGovernedIo(
+                                node.span,
+                                "ai.io.response",
+                                "graph.node.output",
+                                compactMapJson(
+                                        nodeOutputPayload(leftoverNodeId, node.beforeProjected(), state, normalized),
+                                        false));
+                    }
                 }
                 closeAndEnd(node);
             }
