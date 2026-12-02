@@ -24,20 +24,20 @@ class MetricCatalogContractTest {
             new ClassPathResource("observability/metric-catalog-v1.yaml"));
 
     @Test
-    void approvedToolTotalHasOnlyItsGovernedDimensionAndIsNotPrematurelyAvailable() {
+    void approvedToolTotalKeepsItsGovernedDimensionAfterSourceAdmission() {
         var metric = catalog.require("AGT-020");
         assertThat(metric.canonicalName()).isEqualTo("ai.agent.tool.execution.count");
         assertThat(metric.instrument()).isEqualTo(MetricCatalog.InstrumentType.COUNTER);
         assertThat(metric.unit()).isEqualTo("{call}");
         assertThat(metric.allowedTags()).containsExactly("tool_name");
-        assertThat(metric.status()).isEqualTo(MetricCatalog.ImplementationStatus.WAITING_SOURCE);
+        assertThat(metric.status()).isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(metric.derivedFormula()).isBlank();
     }
 
     @Test
     void catalogMustContainTheApproved97UniqueMetricIds() {
         assertThat(catalog.schemaVersion()).isEqualTo("2.0");
-        assertThat(catalog.catalogVersion()).isEqualTo("2026-10-31.1");
+        assertThat(catalog.catalogVersion()).isEqualTo("2026-10-31.3");
         assertThat(catalog.metrics()).hasSize(97);
         assertThat(catalog.metrics().stream().map(MetricCatalog.MetricDefinition::id))
                 .contains("USG-003", "GOV-016")
@@ -60,8 +60,8 @@ class MetricCatalogContractTest {
                 .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("QLT-003").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL);
-        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.AVAILABLE, 44L);
-        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_SOURCE, 18L);
+        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.AVAILABLE, 55L);
+        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_SOURCE, 7L);
         assertThat(statuses.getOrDefault(MetricCatalog.ImplementationStatus.WAITING_EVALUATION, 0L)).isZero();
         assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL, 35L);
         assertThat(catalog.metrics().stream()
@@ -69,7 +69,10 @@ class MetricCatalogContractTest {
                 .map(MetricCatalog.MetricDefinition::id))
                 .contains("QLT-003", "GOV-001", "GOV-008", "GOV-015");
         assertThat(catalog.require("RUN-024").status()).isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
-        assertThat(catalog.require("REL-006").status().name()).isEqualTo("WAITING_SOURCE");
+        assertThat(catalog.require("REL-006").status()).isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("BUS-015").status()).isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
+        assertThat(catalog.require("BUS-015").displayUnit()).isEqualTo("%");
+        assertThat(catalog.require("BUS-015").aggregation()).isEqualTo("Top-box Rate");
         assertThat(catalog.require("BUS-002").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("RUN-014").displayName()).isEqualTo("周期总Token消耗量");
@@ -133,9 +136,13 @@ class MetricCatalogContractTest {
         String rules = Files.readString(
                 Path.of("observability", "prometheus", "recording-rules.yml"));
 
-        assertThat(rules)
-                .doesNotContain("\"metric_id\", \"REL-006\"")
-                .doesNotContain("metric_id: REL-006");
+        assertThat(rules).contains("metric_id: REL-006");
+        catalog.metrics().stream()
+                .filter(metric -> metric.status() == MetricCatalog.ImplementationStatus.WAITING_SOURCE)
+                .map(MetricCatalog.MetricDefinition::id)
+                .forEach(id -> assertThat(rules)
+                        .doesNotContain("\"metric_id\", \"" + id + "\"")
+                        .doesNotContain("metric_id: " + id));
     }
 
     @Test
