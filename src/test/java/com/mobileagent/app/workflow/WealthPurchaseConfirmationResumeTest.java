@@ -47,6 +47,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -68,6 +69,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -88,6 +90,7 @@ class WealthPurchaseConfirmationResumeTest {
     private static final String R22_REPLY = "基金名称：" + FUND + "，购买金额：10000元，扣款账户：" + ACCOUNT;
     private static final String R25_CARD_REPLY = FUND + "，购买10000元，扣款账户尾号1234";
     private static final String R32_REWRITTEN_REPLY = FUND + "，购买 10000 元，扣款账户尾号 1234";
+    private static final String PLANNER_CONFIRMATION_REWRITE = "确认购买" + FUND + "，金额10000元，扣款账户尾号1234";
     private static final String SKILL_PREVIEW = """
             基金名称: 汇添富稳健债券
             基金代码: HTF-WJ
@@ -618,7 +621,7 @@ class WealthPurchaseConfirmationResumeTest {
     }
 
     @Test
-    void orchestrationReusesTheAcceptedOutcomeEvenAfterTheCheckpointIsConsumed() {
+    void orchestrationUsesTheCurrentCardReplyAndReusesTheAcceptedOutcomeAfterCheckpointConsumption() {
         openPreview();
         nextTurn();
         var sinks = new StepResultSinkRegistry();
@@ -629,12 +632,12 @@ class WealthPurchaseConfirmationResumeTest {
         var repeat = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL);
         var cleared = purchase.call(PURCHASE_STEP, SESSION, null, PURCHASE_TOOL);
 
-        String original = purchase.tool().call(R32_REWRITTEN_REPLY, first.context());
+        String original = purchase.tool().call(PLANNER_CONFIRMATION_REWRITE, first.context());
         assertThat(original).contains("ORD-component");
         assertThat(graph.compileConfig.checkpointSaver().orElseThrow()
                 .get(RunnableConfig.builder().threadId(THREAD).build())).isEmpty();
-        assertThat(purchase.tool().call(R32_REWRITTEN_REPLY, repeat.context())).isEqualTo(original);
-        assertThat(purchase.tool().call(R32_REWRITTEN_REPLY, cleared.context())).isEqualTo(original);
+        assertThat(purchase.tool().call(PLANNER_CONFIRMATION_REWRITE, repeat.context())).isEqualTo(original);
+        assertThat(purchase.tool().call(PLANNER_CONFIRMATION_REWRITE, cleared.context())).isEqualTo(original);
         assertThat(repeat.updates()).isEqualTo(first.updates());
         assertThat(cleared.updates()).isEqualTo(first.updates());
         assertAcceptedStep(repeat, original);
@@ -642,6 +645,76 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(emitted).filteredOn(chunk -> chunk.getType() == ChunkType.CHUNK &&
                 chunk.getContent().contains("ORD-component")).hasSize(1);
         assertThat(emitted).noneMatch(chunk -> chunk.getType() == ChunkType.ERROR);
+        assertThat(confirmationPrompts).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {
+            "其他基金，购买10000元，扣款账户尾号1234",
+            FUND + "，购买1000元，扣款账户尾号1234",
+            FUND + "，购买10000元，扣款账户尾号5678",
+            "确认"
+    })
+    void validPlannerCardCannotReplaceMissingOrNonConfirmingCurrentTurnInput(String rawInput) {
+        openPreview();
+        nextTurn();
+        var sinks = new StepResultSinkRegistry();
+        sinks.register(ORCHESTRATION_TRACE);
+        var purchase = orchestrationPurchase(sinks);
+        var call = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL,
+                R25_CARD_REPLY, rawInput, turn.turnId());
+
+        assertPurchaseStillWaiting(purchase, call);
+        assertThat(confirmationPrompts).hasSize(1);
+    }
+
+    @Test
+    void orchestratedConfirmationKeepsOrdinaryTextAwayFromModelApproval() {
+        fallbackCommand = command("verify_confirm");
+        openPreview();
+        nextTurn();
+        var sinks = new StepResultSinkRegistry();
+        sinks.register(ORCHESTRATION_TRACE);
+        var purchase = orchestrationPurchase(sinks);
+        var call = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL,
+                R25_CARD_REPLY, "现在几点", turn.turnId());
+
+        assertPurchaseStillWaiting(purchase, call);
+        assertThat(confirmationPrompts).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"previous-turn"})
+    void validPlannerCardCannotAuthorizeWhenTheRawCardIsNotBoundToTheCurrentTurn(String stateTurnId) {
+        openPreview();
+        nextTurn();
+        var sinks = new StepResultSinkRegistry();
+        sinks.register(ORCHESTRATION_TRACE);
+        var purchase = orchestrationPurchase(sinks);
+        var call = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL,
+                R25_CARD_REPLY, R25_CARD_REPLY, stateTurnId);
+
+        assertPurchaseStillWaiting(purchase, call);
+        assertThat(confirmationPrompts).hasSize(1);
+        verify(purchase.engine()).resumePurchaseGraph(graph, INTENT, R25_CARD_REPLY, THREAD, Optional.empty());
+    }
+
+    @Test
+    void orchestrationAccountSelectionStillUsesThePlannerAnswer() {
+        openAccountSelection();
+        nextTurn();
+        var sinks = new StepResultSinkRegistry();
+        sinks.register(ORCHESTRATION_TRACE);
+        var purchase = orchestrationPurchase(sinks);
+        var call = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL, "1", "2", turn.turnId());
+
+        assertThat(purchase.tool().call("2", call.context())).contains(SKILL_PREVIEW);
+        assertThat(call.updates()).containsEntry(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
+        assertThat(checkpointValue("fundPurchase.accountId")).isEqualTo("account-1234");
+        assertThat(actions()).containsExactly("get_prerequisites", "resolve_fund", "eligibility_batch",
+                "list_accounts", "assembly_build");
     }
 
     @Test
@@ -694,7 +767,7 @@ class WealthPurchaseConfirmationResumeTest {
         sinks.register(ORCHESTRATION_TRACE);
         var purchase = orchestrationPurchase(sinks);
         var first = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL);
-        assertThat(purchase.tool().call(R32_REWRITTEN_REPLY, first.context())).contains("ORD-component");
+        assertThat(purchase.tool().call(PLANNER_CONFIRMATION_REWRITE, first.context())).contains("ORD-component");
 
         if ("turn".equals(boundary)) nextTurn();
         if ("registration".equals(boundary)) {
@@ -705,7 +778,7 @@ class WealthPurchaseConfirmationResumeTest {
                 "session".equals(boundary) ? "other-session" : SESSION,
                 "checkpoint".equals(boundary) ? "foreign-checkpoint" : THREAD,
                 "owner".equals(boundary) ? "wealth_transfer" : PURCHASE_TOOL);
-        assertThatThrownBy(() -> purchase.tool().call(R32_REWRITTEN_REPLY, foreign.context()))
+        assertThatThrownBy(() -> purchase.tool().call(PLANNER_CONFIRMATION_REWRITE, foreign.context()))
                 .isInstanceOf(TurnAbortException.class);
         assertThat(foreign.updates()).doesNotContainKeys(OrchestrationStateKeys.LAST_BUSINESS_RESULT_CODE,
                 OrchestrationStateKeys.STEP_DISPLAY_CONTENT);
@@ -724,7 +797,7 @@ class WealthPurchaseConfirmationResumeTest {
         var invalid = purchase.call(PURCHASE_STEP, SESSION,
                 "missing".equals(failure) ? "missing-checkpoint" : THREAD,
                 "foreign-owner".equals(failure) ? "wealth_transfer" : PURCHASE_TOOL);
-        assertThatThrownBy(() -> purchase.tool().call(R32_REWRITTEN_REPLY, invalid.context()))
+        assertThatThrownBy(() -> purchase.tool().call(PLANNER_CONFIRMATION_REWRITE, invalid.context()))
                 .isInstanceOf(TurnAbortException.class);
         assertThat(invalid.updates()).isEmpty();
         assertThat(actions()).isEmpty();
@@ -739,11 +812,13 @@ class WealthPurchaseConfirmationResumeTest {
         var sinks = new StepResultSinkRegistry();
         sinks.register(ORCHESTRATION_TRACE);
         var purchase = orchestrationPurchase(sinks);
-        var first = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL);
-        var repeat = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL);
+        var first = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL,
+                PLANNER_CONFIRMATION_REWRITE, reply, turn.turnId());
+        var repeat = purchase.call(PURCHASE_STEP, SESSION, THREAD, PURCHASE_TOOL,
+                PLANNER_CONFIRMATION_REWRITE, reply, turn.turnId());
 
-        String original = purchase.tool().call(reply, first.context());
-        assertThat(purchase.tool().call(reply, repeat.context())).isEqualTo(original);
+        String original = purchase.tool().call(PLANNER_CONFIRMATION_REWRITE, first.context());
+        assertThat(purchase.tool().call(PLANNER_CONFIRMATION_REWRITE, repeat.context())).isEqualTo(original);
         assertThat(repeat.updates()).isEqualTo(first.updates())
                 .doesNotContainKey(OrchestrationStateKeys.LAST_BUSINESS_RESULT_CODE);
         if ("确认".equals(reply)) {
@@ -756,7 +831,8 @@ class WealthPurchaseConfirmationResumeTest {
             assertThat(original).contains("确认订单状态").doesNotContain("ORD-component");
             assertThat(actions()).containsExactly("verify_confirm", "perform_auth", "get_sale_facts", "submit");
         }
-        verify(purchase.engine()).resumeGraph(graph, INTENT, reply, THREAD);
+        verify(purchase.engine()).resumePurchaseGraph(graph, INTENT, PLANNER_CONFIRMATION_REWRITE, THREAD,
+                Optional.of(reply));
     }
 
     private PurchaseTool orchestrationPurchase(StepResultSinkRegistry sinks) {
@@ -772,6 +848,12 @@ class WealthPurchaseConfirmationResumeTest {
 
     private record PurchaseTool(L2GraphTool tool, OrchestrationStateAccessor accessor, GraphExecutionEngine engine) {
         PurchaseCall call(String step, String session, String pending, String owner) {
+            return call(step, session, pending, owner, PLANNER_CONFIRMATION_REWRITE, R25_CARD_REPLY,
+                    TurnContext.boundExecution().turnId());
+        }
+
+        PurchaseCall call(String step, String session, String pending, String owner,
+                          String rewrittenInput, String rawInput, String stateTurnId) {
             var updates = new HashMap<String, Object>();
             var context = new ToolContext(Map.of("_AGENT_STATE_FOR_UPDATE_", updates,
                     "_AGENT_CONFIG_", RunnableConfig.builder().threadId(ORCHESTRATION_TRACE).build()));
@@ -779,6 +861,16 @@ class WealthPurchaseConfirmationResumeTest {
             when(accessor.readSessionId(context)).thenReturn(Optional.of(session));
             when(accessor.readCurrentStepId(context)).thenReturn(Optional.of(step));
             when(accessor.readStepIntent(context, step)).thenReturn(Optional.of(INTENT));
+            when(accessor.readStepRewrittenInput(context, step)).thenReturn(Optional.of(rewrittenInput));
+            var serverState = new HashMap<String, Object>();
+            serverState.put(OrchestrationStateKeys.SESSION_ID, session);
+            if (stateTurnId != null) serverState.put(OrchestrationStateKeys.TURN_ID, stateTurnId);
+            if (rawInput != null) serverState.put(OrchestrationStateKeys.RAW_TURN_INPUT, rawInput);
+            var state = new OverAllState(serverState);
+            doAnswer(invocation -> {
+                var read = invocation.<Function<OverAllState, Object>>getArgument(1);
+                return Optional.ofNullable(read.apply(state));
+            }).when(accessor).withState(same(context), any());
             var binding = new HashMap<String, Object>();
             StepResumeBindingHelper.put(binding, Map.of(), step, owner, pending);
             when(accessor.readStepThreadMap(context)).thenReturn(pending == null
@@ -792,7 +884,7 @@ class WealthPurchaseConfirmationResumeTest {
     private static String invoke(PurchaseTool purchase, PurchaseCall call) {
         TurnContext.bindCurrent(call.execution());
         try {
-            return purchase.tool().call(R32_REWRITTEN_REPLY, call.context());
+            return purchase.tool().call(PLANNER_CONFIRMATION_REWRITE, call.context());
         } finally {
             TurnContext.bindCurrent(null);
         }
@@ -808,9 +900,21 @@ class WealthPurchaseConfirmationResumeTest {
     }
 
     private void assertSinglePurchase(PurchaseTool purchase) {
-        verify(purchase.engine()).resumeGraph(graph, INTENT, R32_REWRITTEN_REPLY, THREAD);
+        verify(purchase.engine()).resumePurchaseGraph(graph, INTENT, PLANNER_CONFIRMATION_REWRITE, THREAD,
+                Optional.of(R25_CARD_REPLY));
         assertThat(actions()).containsExactly("verify_confirm", "perform_auth", "get_sale_facts",
                 "submit", "get_order_status");
+    }
+
+    private void assertPurchaseStillWaiting(PurchaseTool purchase, PurchaseCall call) {
+        assertThat(purchase.tool().call(R25_CARD_REPLY, call.context()))
+                .startsWith("需要用户输入: ").doesNotContain("ORD-component");
+        assertThat(call.updates()).containsEntry(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER")
+                .doesNotContainKey(OrchestrationStateKeys.LAST_BUSINESS_RESULT_CODE);
+        assertThat(graph.getState(RunnableConfig.builder().threadId(THREAD).build()).next())
+                .isEqualTo("askConfirmation");
+        assertThat(checkpointValue("fundPurchase.previewRef")).isEqualTo(PREVIEW);
+        assertThat(actions()).isEmpty();
     }
 
     private static void assertAcceptedStep(PurchaseCall call, String originalBody) {
@@ -824,11 +928,7 @@ class WealthPurchaseConfirmationResumeTest {
     }
 
     private StreamChunk openPreview() {
-        nextTurn();
-        var accountPrompt = last(engine.executeGraph(graph, INTENT,
-                new HashMap<>(Map.of("messages", "购买汇添富稳健债券1万元")), THREAD));
-        assertThat(accountPrompt.getType()).isEqualTo(ChunkType.INTERRUPTED);
-        assertThat(accountPrompt.getQuestion()).contains(ACCOUNT);
+        openAccountSelection();
         var output = resume("1");
         assertThat(output.getType()).isEqualTo(ChunkType.INTERRUPTED);
         assertThat(checkpointValue("fundPurchase.previewRef")).isEqualTo(PREVIEW);
@@ -844,6 +944,14 @@ class WealthPurchaseConfirmationResumeTest {
                 "list_accounts", "assembly_build");
         scriptCalls.clear();
         return output;
+    }
+
+    private void openAccountSelection() {
+        nextTurn();
+        var accountPrompt = last(engine.executeGraph(graph, INTENT,
+                new HashMap<>(Map.of("messages", "购买汇添富稳健债券1万元")), THREAD));
+        assertThat(accountPrompt.getType()).isEqualTo(ChunkType.INTERRUPTED);
+        assertThat(accountPrompt.getQuestion()).contains(ACCOUNT);
     }
 
     private StreamChunk resume(String reply) {

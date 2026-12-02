@@ -8,6 +8,7 @@ import com.alibaba.cloud.ai.graph.agent.hook.HookPositions;
 import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import com.mobileagent.app.execution.AgentCancellationInterceptors;
+import com.mobileagent.app.execution.GraphExecutionEngine;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.skills.registry.SkillRegistry;
 import com.alibaba.cloud.ai.graph.skills.registry.filesystem.FileSystemSkillRegistry;
@@ -251,6 +252,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         strategies.put(CONFIRMED, new ReplaceStrategy());
         strategies.put(CONFIRMATION_METHOD, new ReplaceStrategy());
         strategies.put(CONFIRMATION_REQUESTED, new ReplaceStrategy());
+        strategies.put(GraphExecutionEngine.ORCHESTRATED_PURCHASE_REPLY, new ReplaceStrategy());
         strategies.put("fundPurchase.authId", new ReplaceStrategy());
         strategies.put("fundPurchase.authStatus", new ReplaceStrategy());
         strategies.put("fundPurchase.orderId", new ReplaceStrategy());
@@ -978,13 +980,28 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
     }
 
     private Map<String, Object> askFromQuestionLogic(OverAllState state) {
+        Map<?, ?> carriedReply = state.value(GraphExecutionEngine.ORCHESTRATED_PURCHASE_REPLY).orElse(null)
+                instanceof Map<?, ?> reply ? reply : Map.of();
+        boolean explicitReplyRequired = !carriedReply.isEmpty();
         String userInput = getLatestInput(state);
+        if (explicitReplyRequired) {
+            String turnId = state.value("turn.id", "");
+            userInput = !turnId.isBlank() && turnId.equals(carriedReply.get("turnId"))
+                    && carriedReply.get("text") instanceof String text
+                    ? text : "";
+            log.info("[WealthPurchaseGraph] Orchestrated confirmation uses current-turn reply: available={}",
+                    !userInput.isBlank());
+        }
         String question = getStringValue(state, "_question");
         boolean previewBound = hasConfirmationBinding(state);
         String method = confirmationMethod(state, question, userInput, previewBound);
+        if (explicitReplyRequired && "REVIEW".equals(method)) {
+            method = "RETRY";
+        }
         log.info("[WealthPurchaseGraph] Confirmation reply: path={}, previewBound={}, questionPresent={}",
                 method, previewBound, question != null && !question.isBlank());
         Map<String, Object> result = new HashMap<>();
+        result.put(GraphExecutionEngine.ORCHESTRATED_PURCHASE_REPLY, Map.of());
         result.put(CONFIRMATION_METHOD, method);
         result.put(CONFIRMATION_REQUESTED, false);
         result.put(CONFIRMED, false);

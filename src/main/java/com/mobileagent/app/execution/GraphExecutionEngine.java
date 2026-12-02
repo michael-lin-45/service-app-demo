@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Function;
 
 /**
@@ -44,6 +45,11 @@ import java.util.function.Function;
 @Slf4j
 @Service
 public class GraphExecutionEngine {
+
+    public static final String ORCHESTRATED_PURCHASE_REPLY = "fundPurchase.orchestratedReply";
+    private static final String PURCHASE_INTENT = "WEALTH_PURCHASE";
+
+    private record ResumeInput(String plannerInput, boolean orchestratedPurchase, String currentReply) {}
 
     private final SubGraphRegistry subGraphRegistry;
     private final ObservabilityMetrics observabilityMetrics;
@@ -88,12 +94,22 @@ public class GraphExecutionEngine {
 
     public Flux<StreamChunk> resumeGraph(CompiledGraph graph, String intent,
                                            String userInput, String threadId) {
-        return withL2Envelope(intent, userInput, threadId, config -> {
-            boolean streamable = subGraphRegistry.isStreamable(intent);
-            if (!streamable) {
-                return resumeBlocking(graph, intent, userInput, threadId, config);
+        return resumeGraph(graph, intent, threadId, new ResumeInput(userInput, false, ""));
+    }
+
+    /** Carries the verified current-turn reply separately from the planner's input. */
+    public Flux<StreamChunk> resumePurchaseGraph(CompiledGraph graph, String intent,
+                                                   String plannerInput, String threadId,
+                                                   Optional<String> currentTurnInput) {
+        return resumeGraph(graph, intent, threadId, new ResumeInput(plannerInput, true, currentTurnInput.orElse("")));
+    }
+
+    private Flux<StreamChunk> resumeGraph(CompiledGraph graph, String intent, String threadId, ResumeInput input) {
+        return withL2Envelope(intent, input.plannerInput(), threadId, config -> {
+            if (!subGraphRegistry.isStreamable(intent)) {
+                return resumeBlocking(graph, intent, threadId, config, input);
             }
-            return resumeStreaming(graph, intent, userInput, threadId, config);
+            return resumeStreaming(graph, intent, threadId, config, input);
         });
     }
 
@@ -238,18 +254,15 @@ public class GraphExecutionEngine {
     }
 
     private Flux<StreamChunk> resumeBlocking(CompiledGraph graph, String intent,
-                                               String userInput, String threadId, RunnableConfig config) {
+                                               String threadId, RunnableConfig config,
+                                               ResumeInput input) {
         return Flux.defer(() -> {
             var frozen = com.mobileagent.app.i18n.TurnContext.boundExecution();
             String locale = com.mobileagent.app.i18n.TurnContext.locale();
             try {
                 requireCheckpoint(graph, config, intent, threadId);
                 log.info("[GraphExec] Non-streaming resume: intent={}", intent);
-                Map<String, Object> updateData = new HashMap<>();
-                updateData.put("_latestUserInput", userInput);
-                updateData.put("_threadId", threadId);
-                stampTurn(updateData);
-                updateData.put("messages", List.of(new UserMessage(userInput)));
+                Map<String, Object> updateData = resumeInput(intent, threadId, input);
                 long startMs = System.currentTimeMillis();
                 var timerSample = observabilityMetrics.startWorkflowTimer();
                 RunnableConfig updatedConfig = graph.updateState(config, updateData, null);
@@ -319,17 +332,14 @@ public class GraphExecutionEngine {
     }
 
     private Flux<StreamChunk> resumeStreaming(CompiledGraph graph, String intent,
-                                                String userInput, String threadId, RunnableConfig config) {
+                                                String threadId, RunnableConfig config,
+                                                ResumeInput input) {
         String locale = com.mobileagent.app.i18n.TurnContext.locale();
         try {
             requireCheckpoint(graph, config, intent, threadId);
             log.info("[GraphExec] Streaming resume: intent={}", intent);
 
-            Map<String, Object> updateData = new HashMap<>();
-            updateData.put("_latestUserInput", userInput);
-            updateData.put("_threadId", threadId);
-            stampTurn(updateData);
-            updateData.put("messages", List.of(new UserMessage(userInput)));
+            Map<String, Object> updateData = resumeInput(intent, threadId, input);
             RunnableConfig updatedConfig = graph.updateState(config, updateData, null);
             long startMs = System.currentTimeMillis();
             var timerSample = observabilityMetrics.startWorkflowTimer();
@@ -373,10 +383,25 @@ public class GraphExecutionEngine {
                 ? java.util.Optional.<com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver>empty()
                 : compileConfig.checkpointSaver();
         if (saver.isEmpty() || saver.get().get(config).isEmpty()) {
-            log.error("[GraphExec] Resume rejected: no checkpoint owned by target graph | intent={}",
-                    intent);
+            log.error("[GraphExec] Resume rejected: no checkpoint owned by target graph | intent={}", intent);
             throw new MissingCheckpointException(intent, threadId);
         }
+    }
+
+    private Map<String, Object> resumeInput(String intent, String threadId, ResumeInput input) {
+        Map<String, Object> updates = new HashMap<>();
+        updates.put("_latestUserInput", input.plannerInput());
+        updates.put("_threadId", threadId);
+        stampTurn(updates);
+        updates.put("messages", List.of(new UserMessage(input.plannerInput())));
+        if (PURCHASE_INTENT.equalsIgnoreCase(intent)) {
+            // Only the confirmation node reads this attempt-bound reply. Other nodes keep the planner input.
+            Map<String, Object> confirmation = input.orchestratedPurchase()
+                    ? Map.of("turnId", updates.getOrDefault("turn.id", ""), "text", input.currentReply())
+                    : Map.of();
+            updates.put(ORCHESTRATED_PURCHASE_REPLY, confirmation);
+        }
+        return updates;
     }
 
     /**

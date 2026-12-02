@@ -332,25 +332,19 @@ public class L2GraphTool implements StateAwareToolCallback {
 
         if (isResume) {
             l2ThreadId = pendingL2ThreadId;
-            // Resume: use the user's direct answer (step.rewrittenInput) instead of actualInput.
-            //
-            // 【架构原则】NEW 和 Resume 的输入来源不同：
-            // - NEW (首次执行): actualInput = ReactAgent 改写后的内容（含前置步骤上下文）
-            //   → extractParams 可以一次提取多个参数，减少追问
-            // - Resume: 用户回答的那句话（如"45"），从 step.rewrittenInput 读取
-            //   → L2 Graph 的 askXxx 节点从 _latestUserInput 提取参数
-            //
-            // 为什么不用 actualInput 做 resume？
-            // actualInput 是 ReactAgent 改写后的（如"用户45岁，总资产128650元..."），
-            // 不是用户直接说的原话。L2 Graph 有 checkpoint，知道自己的上下文，
-            // 只需要用户的回答，不需要 ReactAgent 再加上下文。
+            // Non-confirmation resumes retain the orchestration step's input.
             String userAnswer = accessor.readStepRewrittenInput(toolContext, currentStepId).orElse(null);
             String resumeInput = (userAnswer != null && !userAnswer.isEmpty()) ? userAnswer : actualInput;
-            log.info("[L2GraphTool] RESUMING via GES | tool={} | stepId={} | threadId={} | owner={} | inputChars={} | source={}",
+            log.info("[L2GraphTool] RESUMING via GES | tool={} | stepId={} | threadId={} | owner={} | plannerInputChars={} | plannerInputSource={}",
                 toolName, currentStepId, l2ThreadId, pending.owner(), resumeInput == null ? 0 : resumeInput.length(),
                 (userAnswer != null && !userAnswer.isEmpty()) ? "stepRewrittenInput" : "actualInput(fallback)");
             // Pending is cleared only after the outcome is known (processOutput INTERRUPTED/COMPLETED).
-            resultFlux = graphExecutionEngine.resumeGraph(l2Graph, toolName.toUpperCase(), resumeInput, l2ThreadId);
+            if (PURCHASE_INTENT.equalsIgnoreCase(toolName)) {
+                resultFlux = graphExecutionEngine.resumePurchaseGraph(l2Graph, PURCHASE_INTENT, resumeInput,
+                        l2ThreadId, currentPurchaseReply(toolContext, currentStepId));
+            } else {
+                resultFlux = graphExecutionEngine.resumeGraph(l2Graph, toolName.toUpperCase(), resumeInput, l2ThreadId);
+            }
         } else {
             l2ThreadId = traceId + "-" + toolName + "-" + (currentStepId != null ? currentStepId : "anon")
                 + "-" + System.currentTimeMillis();
@@ -364,6 +358,23 @@ public class L2GraphTool implements StateAwareToolCallback {
         }
 
         return new L2ExecutionPlan(isResume, l2ThreadId, resultFlux);
+    }
+
+    private Optional<String> currentPurchaseReply(ToolContext context, String stepId) {
+        var execution = TurnContext.boundExecution();
+        String sessionId = accessor.readSessionId(context).filter(id -> !id.isBlank()).orElse(null);
+        if (execution == null || execution.turnId() == null || execution.turnId().isBlank() || sessionId == null
+                || !PURCHASE_INTENT.equalsIgnoreCase(accessor.readStepIntent(context, stepId).orElse(null))) {
+            return Optional.empty();
+        }
+        return accessor.withState(context, state -> {
+            if (!execution.turnId().equals(state.value(OrchestrationStateKeys.TURN_ID).orElse(null))
+                    || !sessionId.equals(state.value(OrchestrationStateKeys.SESSION_ID).orElse(null))) {
+                return null;
+            }
+            return state.value(OrchestrationStateKeys.RAW_TURN_INPUT).orElse(null) instanceof String reply
+                    && !reply.isBlank() ? reply : null;
+        });
     }
 
     /**
