@@ -194,6 +194,31 @@ class WorkflowObservabilityMetricsEmissionTest {
             LongPointData englishHandoff = singleLongPoint(afterEnglish, "ai.agent.handoff.user.initiated.count", "1");
             assertEquals(2L, englishHandoff.getValue());
             assertEquals(bus001.getAttributes(), englishHandoff.getAttributes());
+
+            record ServiceMention(String text, long increment) {}
+            var serviceMentions = List.of(
+                    new ServiceMention("I do not want a human agent. Show my balance.", 0),
+                    new ServiceMention("What are your customer service hours?", 0),
+                    new ServiceMention("Can I talk to human support?", 1),
+                    new ServiceMention("不要转人工，先查余额", 0),
+                    new ServiceMention("取消转人工", 0),
+                    new ServiceMention("人工客服几点上班？", 0),
+                    new ServiceMention("请转人工处理", 1));
+            long handoffCount = 2;
+            for (var mention : serviceMentions) {
+                var req = serveRequest(mention.text());
+                var boundary = factory.openOwned(req);
+                req.setInputTurnContext(boundary);
+                var turn = owner.businessStarted().admit(factory, req, boundary);
+                assertSame(turn, owner.businessStarted().admit(factory, req, boundary));
+                turn.terminal(WorkflowServerTurnMetricsOwner.Terminal.COMPLETED);
+                handoffCount += mention.increment();
+                assertEquals(handoffCount, singleLongPoint(reader.collectAllMetrics(),
+                        "ai.agent.handoff.user.initiated.count", "1").getValue(), mention.text());
+            }
+            Collection<MetricData> afterServiceMentions = reader.collectAllMetrics();
+            assertEquals(11L, singleLongPoint(afterServiceMentions, "ai.agent.http.request.count", "1").getValue());
+            assertEquals(4L, singleLongPoint(afterServiceMentions, "ai.agent.handoff.user.initiated.count", "1").getValue());
         }
         assertSame(WorkflowLifecycleMeters.NOOP, WorkflowLifecycleMeters.activeOrNoop());
     }

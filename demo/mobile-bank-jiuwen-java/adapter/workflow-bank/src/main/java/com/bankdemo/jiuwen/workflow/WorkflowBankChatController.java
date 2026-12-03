@@ -1164,12 +1164,22 @@ public class WorkflowBankChatController {
         Execution result;
         String rewritten = decision.intent().rewrittenInput();
         String intentName = decision.intent().name();
-        if (isHandoff(message) || isHandoff(rewritten)
-                || "HUMAN_SERVICE".equals(intentName) || "TRANSFER_TO_HUMAN".equals(intentName)) {
+        boolean requestsHandoff = WorkflowHandoffIntent.requestsHandoff(message);
+        boolean nonRequestServiceMention = !requestsHandoff && WorkflowHandoffIntent.mentionsService(message);
+        boolean preservePurchase = pendingPurchase != null && nonRequestServiceMention;
+        boolean pendingPurchaseReply = !requestsHandoff && pendingPurchase != null
+                && isPendingPurchaseReply(message, pendingPurchase);
+        if ("HUMAN_SERVICE".equals(intentName) || "TRANSFER_TO_HUMAN".equals(intentName)
+                || (preservePurchase && "WEALTH_PURCHASE".equals(intentName)
+                        && !pendingPurchaseReply && !isPurchaseIntent(message))) {
+            intentName = "CHAT";
+        }
+        if (requestsHandoff) {
             purchaseSessions.remove(sid);
             result = new Execution("CHAT", HANDSHAKE_REPLY, "chat", List.of(), null);
-        } else if (pendingPurchase != null && isPendingPurchaseReply(message, pendingPurchase)) {
-            if (decision.contextDecision() == BankLayeredIntentRouter.ContextDecision.CANCEL || isCancel(message)) {
+        } else if (pendingPurchaseReply) {
+            if (isCancel(message)
+                    || (!nonRequestServiceMention && decision.contextDecision() == BankLayeredIntentRouter.ContextDecision.CANCEL)) {
                 purchaseSessions.remove(sid);
                 result = new Execution("wealth_purchase", "已取消本次购买，未提交任何扣款。",
                         "wealth_purchase", List.of(), null);
@@ -1183,13 +1193,13 @@ public class WorkflowBankChatController {
             String question = "您希望办理哪类业务？请选择：" + choices + "。";
             result = new Execution("ROUTING_CLARIFICATION", question, "routing_clarification", List.of(), question);
         } else if (!decision.intent().belongsToDomain() || "UNKNOWN".equals(intentName) || "UNSUPPORTED".equals(intentName)) {
-            purchaseSessions.remove(sid);
+            clearPurchaseOnNewIntent(sid, preservePurchase);
             result = new Execution("UNSUPPORTED", UNSUPPORTED_GUIDANCE_REPLY, "unsupported", List.of(), null);
         } else if ("WEALTH_INTERPRET".equals(intentName) && decision.contextDecision() == BankLayeredIntentRouter.ContextDecision.CANCEL) {
-            purchaseSessions.remove(sid);
+            clearPurchaseOnNewIntent(sid, preservePurchase);
             result = new Execution("WEALTH_INTERPRET", "已取消本次产品解读。", "shared_product_knowledge", List.of(), null);
         } else if ("WEALTH_INTERPRET".equals(intentName)) {
-            purchaseSessions.remove(sid);
+            clearPurchaseOnNewIntent(sid, preservePurchase);
             var run = executeProductL2(rewritten, request);
             if (run.output() == null || run.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED) {
                 throw new WorkflowAgentHost.Failure("PRODUCT_WORKFLOW_NOT_COMPLETED");
@@ -1197,7 +1207,7 @@ public class WorkflowBankChatController {
             result = new Execution("WEALTH_INTERPRET", render(run), "shared_product_knowledge", cardsFor(run),
                     ProductInterpretationL2Workflow.question(run.output().getResult()), java.util.Optional.empty(), knowledgeFrom(List.of(run)));
         } else if ("BILL_ACCOUNT_QUERY".equals(intentName)) {
-            purchaseSessions.remove(sid);
+            clearPurchaseOnNewIntent(sid, preservePurchase);
             sessionEntry(WorkflowSessionObservationSource.Role.L2,"BILL_ACCOUNT_QUERY");
             var tracer = graphTracer == null ? io.opentelemetry.api.OpenTelemetry.noop().getTracer("bank-workflow") : graphTracer.modelTracer();
             var run = AccountQueryL2Observation.handle(pipeline, request,
@@ -1206,10 +1216,10 @@ public class WorkflowBankChatController {
             result = new Execution("BILL_ACCOUNT_QUERY", render(run), "query_balance", cardsFor(run), null);
         } else if ("TRANSFER".equals(intentName)
                 || "WEALTH_FILTER".equals(intentName) || "WEALTH_RECOMMEND".equals(intentName)) {
-            purchaseSessions.remove(sid);
+            clearPurchaseOnNewIntent(sid, preservePurchase);
             result = executeIndependentL2(message, rewritten, decision, request);
         } else if ("CHAT".equals(intentName)) {
-            purchaseSessions.remove(sid);
+            clearPurchaseOnNewIntent(sid, preservePurchase);
             result = executeChat(message, context, request);
         } else if ("WEALTH_PURCHASE".equals(intentName)) {
             String purchaseInput = isPurchaseIntent(message) || pendingPurchase != null ? message : rewritten;
@@ -1219,10 +1229,10 @@ public class WorkflowBankChatController {
                     "wealth_purchase", List.of(),
                     "请告诉我您想购买的产品名称和购买金额，例如「我要购买汇添富稳健债券，金额10000元」。");
         } else if ("WEALTH_PORTFOLIO_COMPARE".equals(intentName) || "ORCHESTRATION".equals(intentName)) {
-            purchaseSessions.remove(sid);
-            result = executeLegacyRequest(rewritten, request, productCodes);
+            clearPurchaseOnNewIntent(sid, preservePurchase);
+            result = executeLegacyRequest(rewritten, request, productCodes, false, nonRequestServiceMention);
         } else {
-            purchaseSessions.remove(sid);
+            clearPurchaseOnNewIntent(sid, preservePurchase);
             result = new Execution("UNSUPPORTED", UNSUPPORTED_GUIDANCE_REPLY, "unsupported", List.of(), null);
         }
         var history = new java.util.ArrayList<>(context.history());
@@ -1230,12 +1240,21 @@ public class WorkflowBankChatController {
         history.add(result.summary().substring(0, Math.min(2000, result.summary().length())));
         if (history.size() > 20) history = new java.util.ArrayList<>(history.subList(history.size() - 20, history.size()));
         boolean pendingPurchaseActive = purchaseSessions.containsKey(sid);
+        boolean preservePurchaseContext = preservePurchase && purchaseSessions.get(sid) == pendingPurchase
+                && result.question() == null;
         String nextActiveIntent = result.question() == null || decision.intent().ambiguous()
                 ? null : (pendingPurchaseActive ? "WEALTH_PURCHASE" : decision.intent().name());
         String nextDomain = pendingPurchaseActive ? "WEALTH" : decision.domain();
-        layeredContexts.put(sid, new BankLayeredIntentRouter.Context(nextActiveIntent,
-                nextDomain, result.question(), history));
+        layeredContexts.put(sid, new BankLayeredIntentRouter.Context(
+                preservePurchaseContext ? "WEALTH_PURCHASE" : nextActiveIntent,
+                nextDomain, preservePurchaseContext ? context.pendingQuestion() : result.question(), history));
         return result;
+        }
+    }
+
+    private void clearPurchaseOnNewIntent(String sessionId, boolean preservePurchase) {
+        if (!preservePurchase) {
+            purchaseSessions.remove(sessionId);
         }
     }
 
@@ -1288,6 +1307,13 @@ public class WorkflowBankChatController {
 
     private Execution executeLegacyRequest(String message, WorkflowRequestContext request, List<String> productCodes)
             throws Exception {
+        boolean requestsHandoff = WorkflowHandoffIntent.requestsHandoff(message);
+        return executeLegacyRequest(message, request, productCodes, requestsHandoff,
+                !requestsHandoff && WorkflowHandoffIntent.mentionsService(message));
+    }
+
+    private Execution executeLegacyRequest(String message, WorkflowRequestContext request, List<String> productCodes,
+            boolean requestsHandoff, boolean nonRequestServiceMention) throws Exception {
         if (readOnlyContext != null && WorkflowReadOnlyContext.asksForFirstRecommendation(message)) {
             return explainFirstRecommendation(message, request);
         }
@@ -1336,7 +1362,7 @@ public class WorkflowBankChatController {
             throw new AccountQueryFailure("UNSUPPORTED_ACCOUNT", "演示模式仅支持已登记的账户别名");
         }
         // 人工客服请求与闲聊：人工客服返回友好引导，闲聊（含天气）真实调用独立闲聊模型并记录 GEN_AI Span。
-        if (isHandoff(message)) {
+        if (requestsHandoff) {
             return new Execution("CHAT", HANDSHAKE_REPLY, "chat", List.of(), null);
         }
         if (isWeather(message)) {
@@ -1352,7 +1378,10 @@ public class WorkflowBankChatController {
         }
         // 购买链是多轮状态机（账户追问 → 复述确认 → 提交），先于模型路由拦截；
         // 非购买意图且无挂起会话时返回 null，交回原有路由。
-        Execution purchase = executePurchase(message, request, productCodes);
+        PurchaseSession pendingPurchase = purchaseSessions.get(sid);
+        boolean unrelatedToPurchase = nonRequestServiceMention && pendingPurchase != null
+                && !isPurchaseIntent(message) && !isPendingPurchaseReply(message, pendingPurchase);
+        Execution purchase = unrelatedToPurchase ? null : executePurchase(message, request, productCodes);
         if (purchase != null) {
             return purchase;
         }
@@ -1360,6 +1389,9 @@ public class WorkflowBankChatController {
         Execution compare = executeCompare(message, request, productCodes);
         if (compare != null) {
             return compare;
+        }
+        if (nonRequestServiceMention && planId == null && agentHost == null) {
+            return executeChat(message, null, request);
         }
         if (agentHost != null) {
             if (needsTransferDetails(message)) {
@@ -2028,6 +2060,9 @@ public class WorkflowBankChatController {
 
     private static boolean isCancel(String message) {
         String text = message == null ? "" : message;
+        if (WorkflowHandoffIntent.mentionsService(text)) {
+            text = WorkflowHandoffIntent.withoutChineseNonRequests(text);
+        }
         return text.contains("取消") || text.contains("不要了") || text.contains("不买了");
     }
 
@@ -2203,7 +2238,7 @@ public class WorkflowBankChatController {
         }
         if (message.contains("余额") || message.contains("账单") || message.contains("流水")
                 || message.contains("转账") || message.contains("推荐") || message.contains("解读")
-                || message.contains("对比") || isWeather(message) || isHandoff(message)) {
+                || message.contains("对比") || isWeather(message) || WorkflowHandoffIntent.requestsHandoff(message)) {
             return false;
         }
         if (pending.stage == PurchaseStage.ASK_ACCOUNT) {
@@ -2337,16 +2372,6 @@ public class WorkflowBankChatController {
     private static boolean isWeather(String message) {
         String text = message == null ? "" : message;
         return text.contains("天气") || text.contains("气温");
-    }
-
-    private static boolean isHandoff(String message) {
-        if (message == null || message.isBlank()) return false;
-        String text = message.replaceAll("\\s+", "");
-        if (text.matches(".*(转人工客服|人工客服|转人工|转客服|人工(?!智能)).*")) return true;
-        String lower = message.toLowerCase(java.util.Locale.ROOT);
-        return lower.contains("human agent") || lower.contains("customer service")
-                || lower.contains("human service") || lower.contains("human support")
-                || lower.contains("live agent");
     }
 
     private static List<Map<String, Object>> cardsFor(WorkflowBankHandler.Result result) {

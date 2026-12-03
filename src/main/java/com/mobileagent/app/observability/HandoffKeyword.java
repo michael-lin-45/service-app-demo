@@ -11,6 +11,16 @@ public final class HandoffKeyword {
 
     private static final Pattern HANDOFF_PATTERN = Pattern.compile(
             "转人工客服|人工客服|转人工|转客服|人工(?!智能)");
+    private static final String CHINESE_HANDOFF_TARGET =
+            "(?:(?:转(?:接)?(?:到|给)?|接入|接通|联系|找|换)?人工(?:客服|服务|坐席)?|转(?:接)?客服)";
+    private static final Pattern CHINESE_NON_REQUEST = Pattern.compile(
+            "(?:不要|不用|不必|无需|不需要|不想|不愿意|不是要|没说要|拒绝|别|取消|不)"
+                    + "(?:再|现在|马上|给我|帮我|替我|把我)*" + CHINESE_HANDOFF_TARGET
+                    + "|" + CHINESE_HANDOFF_TARGET + "(?:先)?(?:不需要|不用了?|不要了)"
+                    + "|(?:怎么|如何|怎样)(?:才能|可以)?(?:申请)?" + CHINESE_HANDOFF_TARGET
+                    + "|人工(?:客服|服务|坐席)(?:的)?"
+                    + "(?:工作时间|服务时间|营业时间|在线时间|上班时间|什么时候(?:上班|在线)"
+                    + "|几点(?:上班|下班|在线)|联系方式|电话号码|电话|热线|是什么)");
 
     private static final String ENGLISH_HANDOFF_TARGET =
             "(?:(?:an?|the)\\s+)?(?:human[\\s-]+(?:agent|service|support)|customer[\\s-]+service|live[\\s-]+agent)";
@@ -42,7 +52,7 @@ public final class HandoffKeyword {
         if (userInput == null || userInput.isBlank()) {
             return false;
         }
-        String normalized = userInput.replaceAll("\\s+", "");
+        String normalized = CHINESE_NON_REQUEST.matcher(userInput.replaceAll("\\s+", "")).replaceAll("，");
         if (HANDOFF_PATTERN.matcher(normalized).find()
                 || ENGLISH_HANDOFF_LABEL.matcher(userInput).matches()) {
             return true;

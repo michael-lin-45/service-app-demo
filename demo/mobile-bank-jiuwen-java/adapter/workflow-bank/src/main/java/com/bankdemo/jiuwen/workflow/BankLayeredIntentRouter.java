@@ -132,7 +132,7 @@ final class BankLayeredIntentRouter {
         var span = tracer.spanBuilder("L0-DomainRouter").setAttribute("agent.layer", "L0").setAttribute("agent.name", "DomainRouter").startSpan();
         WorkflowModelIo.write(span, "ai.io.prompt", input);
         try (var scope = span.makeCurrent()) {
-            if (isHumanServiceRequest(input) && domainIntents.containsKey("CHAT")) {
+            if (WorkflowHandoffIntent.requestsHandoff(input) && domainIntents.containsKey("CHAT")) {
                 span.setAttribute("routing.mode", "deterministic");
                 span.setAttribute("routing.domain", "CHAT");
                 span.setAttribute("intent", "CHAT");
@@ -371,16 +371,6 @@ final class BankLayeredIntentRouter {
         } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
             throw new IllegalArgumentException("MALFORMED_JSON", failure);
         }
-    }
-
-    private static boolean isHumanServiceRequest(String input) {
-        if (input == null || input.isBlank()) return false;
-        String compact = input.replaceAll("\\s+", "");
-        if (compact.matches(".*(转人工客服|人工客服|转人工|转客服|人工(?!智能)).*")) return true;
-        String lower = input.toLowerCase(java.util.Locale.ROOT);
-        return lower.contains("human agent") || lower.contains("customer service")
-                || lower.contains("human service") || lower.contains("human support")
-                || lower.contains("live agent");
     }
 
     private static boolean isWealthFilterSlotReply(String input, Context context) {

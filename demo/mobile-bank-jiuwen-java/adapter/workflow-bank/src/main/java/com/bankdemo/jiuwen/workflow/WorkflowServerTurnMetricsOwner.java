@@ -2,7 +2,6 @@ package com.bankdemo.jiuwen.workflow;
 
 import com.bankdemo.jiuwen.result.meter.NativeMeterSource;
 import com.bankdemo.jiuwen.result.meter.OwnedSdkNativeMeterSource;
-import com.mobileagent.app.observability.HandoffKeyword;
 import com.mobilebank.cohort.NativeTurnRoster;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputExecutionIdentity;
 import com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputTurnBoundaryFactory;
@@ -214,7 +213,7 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
         if (request == null) return false;
         String userQuery = request.lastUserQuery();
         if (userQuery != null && !userQuery.isBlank()) {
-            return HandoffKeyword.matches(userQuery);
+            return WorkflowHandoffIntent.requestsHandoff(userQuery);
         }
         List<Map<String, Object>> messages = request.getMessages();
         if (messages != null) {
@@ -223,7 +222,7 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
                 if (message != null && "user".equals(message.get("role"))) {
                     Object content = message.get("content");
                     if (content instanceof String text && !text.isBlank()) {
-                        return HandoffKeyword.matches(text);
+                        return WorkflowHandoffIntent.requestsHandoff(text);
                     }
                 }
             }

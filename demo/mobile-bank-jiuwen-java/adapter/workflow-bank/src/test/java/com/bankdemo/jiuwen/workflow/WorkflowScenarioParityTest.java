@@ -207,6 +207,8 @@ class WorkflowScenarioParityTest {
                 .isEqualTo("CHAT");
         assertThat(router.domain("人工客服", new BankLayeredIntentRouter.Context(null, null, null, List.of())))
                 .isEqualTo("CHAT");
+        assertThat(router.domain("Please connect me to a live agent",
+                new BankLayeredIntentRouter.Context(null, null, null, List.of()))).isEqualTo("CHAT");
         verifyNoInteractions(routerModel);
 
         try (var provider = SdkTracerProvider.builder().build()) {
@@ -225,7 +227,11 @@ class WorkflowScenarioParityTest {
                         Map.of("TRANSFER", Set.of("转", "转账"), "CHAT", Set.of()),
                         Map.of("TRANSFER", Set.of("TRANSFER"), "CHAT", Set.of("CHAT", "HUMAN_SERVICE", "TRANSFER_TO_HUMAN"))));
 
-                for (String query : List.of("转人工", "人工客服")) {
+                for (String query : List.of("转人工", "人工客服", "Please connect me to a live agent",
+                        "Can I talk to human support?")) {
+                    Object legacy = executeLegacyRequest(controller, query,
+                            request("legacy-handoff-" + query.hashCode(), provider.get("test")), List.of());
+                    assertThat(component(legacy, "summary")).isEqualTo(WorkflowBankChatController.HANDSHAKE_REPLY);
                     Object reply = executeRequest(controller, query,
                             request("handoff-" + query.hashCode(), provider.get("test")), List.of());
                     assertThat(component(reply, "intent")).isEqualTo("CHAT");
@@ -233,6 +239,113 @@ class WorkflowScenarioParityTest {
                     assertThat(component(reply, "question")).isNull();
                     assertThat(component(reply, "summary")).isEqualTo(WorkflowBankChatController.HANDSHAKE_REPLY);
                 }
+            } finally {
+                closeResources(controller);
+            }
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void serviceDenialAndConsultationDoNotClearPendingPurchaseOrTrustRewrittenHandoff() throws Exception {
+        try (var provider = SdkTracerProvider.builder().build()) {
+            var tracer = provider.get("handoff-regression");
+            var controller = deterministicController();
+            controller.setTracerForTest(tracer);
+            try {
+                var model = mock(Model.class);
+                when(model.invoke(any(List.class))).thenReturn(CompletableFuture.completedFuture(
+                        AssistantMessage.builder().content("""
+                                {"intent_name":"HUMAN_SERVICE","rewritten_input":"Please connect me to a live agent"}
+                                """).build()));
+                var router = new BankLayeredIntentRouter(() -> model, tracer,
+                        Map.of("CHAT", Set.of("balance", "hours", "取消转人工", "上班", "取消购买")),
+                        Map.of("CHAT", Set.of("CHAT", "HUMAN_SERVICE")));
+                var purchaseField = WorkflowBankChatController.class.getDeclaredField("purchaseSessions");
+                purchaseField.setAccessible(true);
+                var purchases = (Map<String, WorkflowBankChatController.PurchaseSession>) purchaseField.get(controller);
+                var contextField = WorkflowBankChatController.class.getDeclaredField("layeredContexts");
+                contextField.setAccessible(true);
+                var contexts = (Map<String, BankLayeredIntentRouter.Context>) contextField.get(controller);
+                var question = "请选择扣款账户";
+
+                var messages = List.of("I do not want a human agent. Show my balance.",
+                        "What are your customer service hours?", "取消转人工", "人工客服几点上班？");
+                for (int index = 0; index < messages.size(); index++) {
+                    String session = "pending-handoff-" + index;
+                    var pending = new WorkflowBankChatController.PurchaseSession("fixture-product", "100");
+                    purchases.put(session, pending);
+                    contexts.put(session, new BankLayeredIntentRouter.Context(
+                            "WEALTH_PURCHASE", "WEALTH", question, List.of()));
+                    String message = messages.get(index);
+
+                    Object legacy = executeLegacyRequest(controller, message, request(session, tracer), List.of());
+                    assertThat(component(legacy, "summary")).isNotEqualTo(WorkflowBankChatController.HANDSHAKE_REPLY);
+                    assertThat(purchases).containsEntry(session, pending);
+
+                    controller.setLayeredRouterForTest(router);
+                    Object layered = executeRequest(controller, message, request(session, tracer), List.of());
+                    assertThat(component(layered, "summary")).isNotEqualTo(WorkflowBankChatController.HANDSHAKE_REPLY);
+                    assertThat(purchases).containsEntry(session, pending);
+                    assertThat(contexts.get(session).activeIntent()).isEqualTo("WEALTH_PURCHASE");
+                    assertThat(contexts.get(session).pendingQuestion()).isEqualTo(question);
+                }
+
+                String cancel = "取消购买，不要转人工";
+                for (boolean layered : List.of(false, true)) {
+                    String session = "explicit-purchase-cancel-" + layered;
+                    purchases.put(session, new WorkflowBankChatController.PurchaseSession("fixture-product", "100"));
+                    Object result = layered ? executeRequest(controller, cancel, request(session, tracer), List.of())
+                            : executeLegacyRequest(controller, cancel, request(session, tracer), List.of());
+                    assertThat(component(result, "summary")).contains("已取消本次购买");
+                    assertThat(purchases).doesNotContainKey(session);
+                }
+            } finally {
+                closeResources(controller);
+            }
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void chineseHandoffRefusalStillAcceptsAnExplicitPurchaseAccountReply() throws Exception {
+        try (var provider = SdkTracerProvider.builder().build()) {
+            var tracer = provider.get("handoff-purchase-reply");
+            var controller = deterministicController();
+            controller.setTracerForTest(tracer);
+            try {
+                var model = mock(Model.class);
+                when(model.invoke(any(List.class))).thenReturn(CompletableFuture.completedFuture(
+                        AssistantMessage.builder().content("{\"route_type\":\"CANCEL\"}").build()));
+                controller.setLayeredRouterForTest(new BankLayeredIntentRouter(() -> model, tracer,
+                        Map.of("WEALTH", Set.of("购买")), Map.of("WEALTH", Set.of("WEALTH_PURCHASE"))));
+                var purchaseField = WorkflowBankChatController.class.getDeclaredField("purchaseSessions");
+                purchaseField.setAccessible(true);
+                var purchases = (Map<String, WorkflowBankChatController.PurchaseSession>) purchaseField.get(controller);
+                var contextField = WorkflowBankChatController.class.getDeclaredField("layeredContexts");
+                contextField.setAccessible(true);
+                var contexts = (Map<String, BankLayeredIntentRouter.Context>) contextField.get(controller);
+                String session = "fixture-purchase-account-reply";
+                var pending = new WorkflowBankChatController.PurchaseSession("fixture-product", "100");
+                var account = new FundPurchaseSkill.Account("fixture-account", "尾号****1234 储蓄卡", "1234", "储蓄卡");
+                pending.offer = new FundPurchaseSkill.Offer(session, "fixture-code", pending.product,
+                        java.math.BigDecimal.valueOf(100), List.of(account));
+                pending.skill = mock(FundPurchaseSkill.class);
+                var preview = mock(FundPurchaseSkill.Preview.class);
+                when(pending.skill.preview(pending.offer, account)).thenReturn(preview);
+                purchases.put(session, pending);
+                contexts.put(session, new BankLayeredIntentRouter.Context(
+                        "WEALTH_PURCHASE", "WEALTH", "请选择扣款账户", List.of()));
+
+                Object result = executeRequest(controller, "不要转人工，尾号****1234 储蓄卡",
+                        request(session, tracer), List.of());
+
+                assertThat(purchases).containsEntry(session, pending);
+                assertThat(pending.preview).isSameAs(preview);
+                assertThat(component(result, "question")).contains(account.label());
+                verify(model).invoke(any(List.class));
+                verify(pending.skill).preview(pending.offer, account);
+                verify(pending.skill, times(0)).submit(any(), any());
             } finally {
                 closeResources(controller);
             }

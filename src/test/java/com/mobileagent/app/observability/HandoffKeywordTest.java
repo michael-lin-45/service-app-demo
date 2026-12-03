@@ -31,6 +31,19 @@ class HandoffKeywordTest {
     }
 
     @Test
+    void distinguishesChineseRequestsFromRefusalsAndServiceInformation() {
+        for (String input : new String[]{"不要转人工，先查余额", "不用帮我转接人工客服",
+                "取消转人工", "人工客服先不用", "人工客服几点上班？", "如何转人工客服？",
+                "请告诉我人工客服电话"}) {
+            assertThat(HandoffKeyword.matches(input)).as(input).isFalse();
+        }
+        for (String input : new String[]{"请帮我转人工客服", "能转人工吗？", "转客服",
+                "刚才不需要人工客服，现在请转人工", "先查余额，再请转人工处理"}) {
+            assertThat(HandoffKeyword.matches(input)).as(input).isTrue();
+        }
+    }
+
+    @Test
     void matchesEnglishHumanServicePhrasesWithCaseAndWhitespaceVariations() {
         for (String input : new String[] { "human agent", "customer service", "human agent and customer service",
                 "Talk to a HUMAN AGENT", "Connect me to Customer Service", "human\n agent", "customer-service",
