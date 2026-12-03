@@ -365,13 +365,16 @@ class BankControllerObservabilityTest {
                 MediaType.APPLICATION_JSON_VALUE,
                 response);
 
-        for (String english : List.of("human agent", "customer service", "human agent and customer service")) {
+        for (String english : List.of("human agent", "customer service", "human agent and customer service",
+                "Please connect me to a live agent.",
+                "Please don't connect me to a live agent. Continue my transfer.",
+                "What are your human support hours?")) {
             when(domainRouter.route(eq("session-handoff"), eq(english), ArgumentMatchers.<Set<String>>any()))
                     .thenReturn(new DomainRouter.DomainResult("CHAT", null, "test"));
             controller.chat("session-handoff", Map.of("message", english), MediaType.APPLICATION_JSON_VALUE, response);
         }
 
-        verify(metricsRegistry, times(7)).recordCatalogCounter(
+        verify(metricsRegistry, times(8)).recordCatalogCounter(
                 eq("BUS-001"), eq(1.0), eq("handoff_reason"), eq("keyword"), eq("channel"), eq("app"));
     }
 

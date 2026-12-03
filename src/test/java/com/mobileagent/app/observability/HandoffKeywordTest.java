@@ -32,10 +32,29 @@ class HandoffKeywordTest {
 
     @Test
     void matchesEnglishHumanServicePhrasesWithCaseAndWhitespaceVariations() {
-        for (String input : new String[] { "human agent", "customer service", "Talk to a HUMAN AGENT",
-                "Connect me to Customer Service", "human\n agent", "customer-service",
-                "Please connect me to a live agent", "I need HUMAN SUPPORT", "I'd like human-service" }) {
+        for (String input : new String[] { "human agent", "customer service", "human agent and customer service",
+                "Talk to a HUMAN AGENT", "Connect me to Customer Service", "human\n agent", "customer-service",
+                "Please connect me to a live agent.", "I need HUMAN SUPPORT", "I'd like human-service",
+                "I would like to speak to human service.", "Can I speak to a human agent?",
+                "Could you please transfer me to customer service?", "Human support, please.",
+                "Please, connect me to a live agent.",
+                "Can I speak with a human agent about my transfer?", "Connect me to a live agent now, please.",
+                "I don't understand. Please connect me to a live agent." }) {
             assertThat(HandoffKeyword.matches(input)).as(input).isTrue();
+        }
+    }
+
+    @Test
+    void doesNotTreatEnglishRefusalsOrInformationalMentionsAsRequests() {
+        for (String input : new String[] {
+                "Please don't connect me to a live agent. Continue my transfer.",
+                "I do not want to speak to a human agent.", "I don’t need human support.",
+                "Do not transfer me to customer service.", "No human agent, please.",
+                "I can't reach customer service.", "What are your human support hours?",
+                "Does customer service handle refunds?", "I need human support hours.",
+                "What are the opening hours? Human support.",
+                "How do I connect to a human agent?", "The live agent helped me yesterday." }) {
+            assertThat(HandoffKeyword.matches(input)).as(input).isFalse();
         }
     }
 }
