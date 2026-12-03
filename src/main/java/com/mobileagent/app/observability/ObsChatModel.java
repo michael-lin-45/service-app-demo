@@ -19,6 +19,7 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 
 import java.util.HashMap;
@@ -290,7 +291,7 @@ public class ObsChatModel implements ChatModel {
 
             Usage usage = extractUsage(response);
             if (usage != null) {
-                recordMetrics(usage, ttftMs, ttftMs, false, agentLevel, agentName, intent);
+                recordMetrics(usage, ttftMs, agentLevel, agentName, intent);
             } else {
                 // 非流式无 usage 是小概率事件，用返回内容长度估算
                 String content = response.getResult() != null && response.getResult().getOutput() != null
@@ -298,7 +299,7 @@ public class ObsChatModel implements ChatModel {
                 long estimatedOutputTokens = content != null
                         ? Math.max(1, Math.round(content.length() / CHARS_PER_TOKEN_ESTIMATE)) : 1;
                 long tpotMs = 0; // 非流式 TTFT == 总耗时，TPOT = 0
-                recordEstimatedMetrics(0, estimatedOutputTokens, ttftMs, ttftMs, tpotMs, agentLevel, agentName, intent);
+                recordEstimatedMetrics(0, estimatedOutputTokens, ttftMs, tpotMs, agentLevel, agentName, intent);
             }
 
             if(sink!=null)sink.rawSdkSucceeded();
@@ -381,6 +382,8 @@ public class ObsChatModel implements ChatModel {
         java.util.Set<String> seenToolCallIds = new java.util.LinkedHashSet<>();
         var finishReason = new java.util.concurrent.atomic.AtomicReference<String>();
         AtomicBoolean toolCallSeen = new AtomicBoolean(false);
+        // RUN-004 uses the first effective provider output independently of the legacy Span timestamp.
+        AtomicLong firstEffectiveOutputNs = new AtomicLong(-1);
         String requestedModel = originalPrompt.getOptions() == null ? null : originalPrompt.getOptions().getModel();
         ReasoningCapture.Sink sink = thinkingEnabled && reasoningCapture != null
                 ? reasoningCapture.streamingSink(requestedModel == null || requestedModel.isBlank() ? modelName : requestedModel,
@@ -413,6 +416,12 @@ public class ObsChatModel implements ChatModel {
         // Provider fields stay private even when the observation sink is disabled.
         return (reasoningTransportConfigured ? responseFlux.map(ObsChatModel::withoutSdkReasoning) : responseFlux)
             .doOnNext(response -> {
+                if (firstEffectiveOutputNs.get() < 0) {
+                    long arrived = System.nanoTime();
+                    if (hasEffectiveStreamOutput(response)) {
+                        firstEffectiveOutputNs.compareAndSet(-1, arrived - start);
+                    }
+                }
                 if (sink != null && response.getMetadata() != null) {
                     sink.bindSdkCallId(response.getMetadata().getId());
                 }
@@ -494,18 +503,19 @@ public class ObsChatModel implements ChatModel {
                     span.end();
                 }
 
+                long effectiveOutputNs = firstEffectiveOutputNs.get();
+                if (effectiveOutputNs >= 0) {
+                    safeRecord(() -> recordTtft(TimeUnit.NANOSECONDS.toMillis(effectiveOutputNs), agentLevel, agentName, intent));
+                }
                 if (usageCollected.get()) {
-                    long tpotMs = usageOutputTokens.get() > 0
-                            ? (totalMs - ttftMs) / usageOutputTokens.get() : 0;
-                    recordStreamMetrics(usageInputTokens.get(), usageOutputTokens.get(),
-                            ttftMs, totalMs, tpotMs, agentLevel, agentName, intent);
+                    recordStreamMetrics(usageInputTokens.get(), usageOutputTokens.get(), totalMs, agentLevel, agentName, intent);
                 } else {
                     // 兜底估算
                     String content = contentAccumulator.toString();
                     long estimatedOutput = content.length() > 0
                             ? Math.max(1, Math.round(content.length() / CHARS_PER_TOKEN_ESTIMATE)) : 1;
                     long tpotMs = (totalMs - ttftMs) / estimatedOutput;
-                    recordEstimatedMetrics(0, estimatedOutput, ttftMs, totalMs, tpotMs, agentLevel, agentName, intent);
+                    recordEstimatedMetrics(0, estimatedOutput, totalMs, tpotMs, agentLevel, agentName, intent);
                     log.debug("[ObsChatModel] Using estimated tokens: contentLen={}, estimatedOutput={}, model={}",
                             content.length(), estimatedOutput, modelName);
                 }
@@ -555,27 +565,24 @@ public class ObsChatModel implements ChatModel {
     // ==================== 指标记录 ====================
 
     /**
-     * 基于精确 Usage 记录指标（非流式 + 流式 usage chunk）
+     * 基于精确 Usage 记录同步模型耗时和 Token 指标。
      *
      * 注意: llm.first_token.latency / llm.operation.duration 必须使用
      * publishPercentileHistogram(true) 而非 publishPercentiles(...)，
      * 否则 Micrometer OTLP 导出器会将其导出为 OTLP Summary 类型，
      * 而观测后端 OtlpParser 只解析 Histogram/Sum/Gauge，导致 TTFT 永远为 0。
      */
-    private void recordMetrics(Usage usage, long ttftMs, long totalMs, boolean estimated,
+    private void recordMetrics(Usage usage, long totalMs,
                                String agentLevel, String agentName, String intent) {
         safeRecord(() -> {
             long inputTokens = usage.getPromptTokens() != null ? usage.getPromptTokens() : 0;
             long outputTokens = usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
-            long tpotMs = outputTokens > 0 ? (totalMs - ttftMs) / outputTokens : 0;
-
             if (metricsRegistry != null) {
                 // The governed path is the only producer of the catalog LLM facts.
                 // Legacy llm.* meters intentionally stay available only for callers
                 // that have not yet supplied a governed registry; emitting both would
                 // make the same request appear twice after OTLP ingestion.
                 recordGovernedLlmMetrics(inputTokens, outputTokens, totalMs);
-                recordTtft(ttftMs, agentLevel, agentName, intent);
                 return;
             }
 
@@ -597,16 +604,7 @@ public class ObsChatModel implements ChatModel {
                         .increment(Math.toIntExact(Math.min(outputTokens, Integer.MAX_VALUE)));
             }
 
-            recordTtft(ttftMs, agentLevel, agentName, intent);
             buildTimer("llm.operation.duration", "Total LLM operation duration", totalMs, agentLevel, agentName, intent);
-
-            if (estimated) {
-                Counter.builder("llm.token.estimated")
-                        .description("Token estimation fallback used (not from usage chunk)")
-                        .tag("model", modelName)
-                        .register(meterRegistry)
-                        .increment();
-            }
         });
     }
 
@@ -614,12 +612,11 @@ public class ObsChatModel implements ChatModel {
      * 基于精确 Usage 记录流式指标
      */
     private void recordStreamMetrics(long inputTokens, long outputTokens,
-                                      long ttftMs, long totalMs, long tpotMs,
+                                      long totalMs,
                                       String agentLevel, String agentName, String intent) {
         safeRecord(() -> {
             if (metricsRegistry != null) {
                 recordGovernedLlmMetrics(inputTokens, outputTokens, totalMs);
-                recordTtft(ttftMs, agentLevel, agentName, intent);
                 return;
             }
 
@@ -637,7 +634,6 @@ public class ObsChatModel implements ChatModel {
                         .register(meterRegistry)
                         .increment(Math.toIntExact(Math.min(outputTokens, Integer.MAX_VALUE)));
             }
-            recordTtft(ttftMs, agentLevel, agentName, intent);
             buildTimer("llm.operation.duration", "Total LLM operation duration", totalMs, agentLevel, agentName, intent);
         });
     }
@@ -646,14 +642,13 @@ public class ObsChatModel implements ChatModel {
      * 兜底估算记录（无 usage chunk 时）
      */
     private void recordEstimatedMetrics(long inputTokens, long outputTokens,
-                                         long ttftMs, long totalMs, long tpotMs,
+                                         long totalMs, long tpotMs,
                                          String agentLevel, String agentName, String intent) {
         safeRecord(() -> {
             if (metricsRegistry != null) {
                 // Estimated tokens are deliberately not published as RUN-011/012:
                 // those catalog facts require provider Usage. Keep the quality marker
-                // on the legacy compatibility meter while making duration/TTFT exact.
-                recordTtft(ttftMs, agentLevel, agentName, intent);
+                // on the legacy compatibility meter and keep the measured duration.
                 metricsRegistry.recordCatalogDuration(
                         "RUN-005", totalMs,
                         "model", modelName,
@@ -679,7 +674,6 @@ public class ObsChatModel implements ChatModel {
                         .register(meterRegistry)
                         .increment(Math.toIntExact(Math.min(outputTokens, Integer.MAX_VALUE)));
             }
-            recordTtft(ttftMs, agentLevel, agentName, intent);
             buildTimer("llm.operation.duration", "Total LLM operation duration", totalMs, agentLevel, agentName, intent);
 
             Counter.builder("llm.token.estimated")
@@ -720,10 +714,10 @@ public class ObsChatModel implements ChatModel {
             metricsRegistry.recordCatalogDuration(
                     "RUN-004", ttftMs,
                     "model", modelName,
-                    "modality", "text");
+                    "modality", "text", "streaming", "true");
             return;
         }
-        buildTimer("llm.first_token.latency", "Time to first token", ttftMs, agentLevel, agentName, intent);
+        buildTimer("llm.first_token.latency", "Time to first token", ttftMs, agentLevel, agentName, intent, "streaming", "true");
     }
 
     /**
@@ -731,10 +725,11 @@ public class ObsChatModel implements ChatModel {
      * publishPercentileHistogram(true) 以导出为 OTLP Histogram（被后端 OtlpParser 解析）。
      */
     private void buildTimer(String name, String description, long valueMs,
-                            String agentLevel, String agentName, String intent) {
+                            String agentLevel, String agentName, String intent, String... extraTags) {
         Timer.Builder tb = Timer.builder(name)
                 .description(description)
-                .tag("model", modelName);
+                .tag("model", modelName)
+                .tags(extraTags);
         if (agentLevel != null && !agentLevel.isBlank()) tb.tag("agent.level", agentLevel);
         if (agentName != null && !agentName.isBlank()) tb.tag("agent.name", agentName);
         if (intent != null && !intent.isBlank()) tb.tag("intent", intent);
@@ -799,6 +794,18 @@ public class ObsChatModel implements ChatModel {
             return true;
         }
         return output.getText() != null && !output.getText().isBlank();
+    }
+
+    private static boolean hasEffectiveStreamOutput(ChatResponse response) {
+        for (Generation generation : response.getResults()) {
+            AssistantMessage output = generation.getOutput();
+            if (output == null) continue;
+            if (StringUtils.hasText(output.getText())) return true;
+            var toolCalls = output.getToolCalls();
+            if (toolCalls != null && toolCalls.stream().anyMatch(call -> call != null
+                    && (StringUtils.hasText(call.name()) || StringUtils.hasText(call.arguments())))) return true;
+        }
+        return false;
     }
 
     static String completionToText(ChatResponse response) {

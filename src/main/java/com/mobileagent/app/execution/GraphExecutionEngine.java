@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.function.Function;
 
 /**
@@ -129,17 +130,27 @@ public class GraphExecutionEngine {
                         .doOnNext(chunk -> {
                             if (chunk.getType() == com.mobileagent.app.data.ChunkType.ERROR) skills.fail();
                         })
-                        .doOnError(error -> skills.fail())
+                        .doOnError(error -> endSkillOnException(skills, error))
                         .doFinally(signal -> {
                             skills.close();
                             AgentSpanContext.finishEnvelope(ctx, null);
                         });
             } catch (RuntimeException failure) {
-                skills.fail();
+                endSkillOnException(skills, failure);
                 AgentSpanContext.finishEnvelope(ctx, null);
                 throw failure;
             }
         });
+    }
+
+    private static void endSkillOnException(SkillInvocationTrace skills, Throwable failure) {
+        try {
+            CancellationGuard.rethrowIfCancelled(failure);
+        } catch (CancellationException cancelled) {
+            skills.close();
+            return;
+        }
+        skills.fail();
     }
 
     private static String l2UserInput(Map<String, Object> input) {

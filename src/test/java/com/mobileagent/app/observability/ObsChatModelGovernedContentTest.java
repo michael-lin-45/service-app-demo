@@ -2,6 +2,9 @@ package com.mobileagent.app.observability;
 
 import java.util.List;
 import java.util.Map;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.opentelemetry.api.GlobalOpenTelemetry;
@@ -14,6 +17,8 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -31,6 +36,7 @@ import com.mobileagent.app.observability.metrics.MetricRecorder;
 import com.mobileagent.app.observability.metrics.MicrometerMetricRecorder;
 import org.springframework.core.io.ClassPathResource;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -39,6 +45,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class ObsChatModelGovernedContentTest {
+
+    private static final String RUN_004_TIMER = "gen_ai.client.operation.time_to_first_chunk";
+    private static final String MODEL = "test-model";
 
     @Test void actualInterruptedModelErrorRemainsErrorRatherThanBeingRepaintedAsSuccess() {
         ChatModel delegate = mock(ChatModel.class);
@@ -105,10 +114,12 @@ class ObsChatModelGovernedContentTest {
         assertThat(meterRegistry.find("llm.token.output").counter().count()).isPositive();
         assertThat(meterRegistry.find("llm.token.estimated").counter()).isNotNull();
         assertThat(meterRegistry.find("llm.token.estimated").counter().count()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("llm.operation.duration").timer().count()).isEqualTo(1);
+        assertThat(meterRegistry.find("llm.first_token.latency").timer()).isNull();
     }
 
     @Test
-    void recordsCatalogTtftInsteadOfLegacyFirstTokenTimer() {
+    void synchronousEstimatedUsagePreservesDurationWithoutPublishingTtft() {
         ChatModel delegate = mock(ChatModel.class);
         ChatResponse response = mock(ChatResponse.class);
         Generation generation = mock(Generation.class);
@@ -127,9 +138,9 @@ class ObsChatModelGovernedContentTest {
                 false, false, metricsRegistry);
         model.call(new Prompt(new UserMessage("hello")));
 
-        assertThat(meterRegistry.get("gen_ai.client.operation.time_to_first_chunk")
-                .tag("model", "test-model")
-                .timer().count()).isEqualTo(1);
+        assertThat(meterRegistry.get("gen_ai.client.operation.duration").tag("ai.metric.id", "RUN-005").timer().count())
+                .isEqualTo(1);
+        assertThat(meterRegistry.find(RUN_004_TIMER).timers()).isEmpty();
         assertThat(meterRegistry.find("llm.first_token.latency").timer()).isNull();
     }
 
@@ -175,6 +186,134 @@ class ObsChatModelGovernedContentTest {
         assertThat(meterRegistry.get("llm.call.started")
                 .tag("model", "test-model").counter().count()).isEqualTo(1.0);
         assertThat(meterRegistry.find("llm.call.failed").counter()).isNull();
+        assertThat(meterRegistry.find(RUN_004_TIMER).timers()).isEmpty();
+    }
+
+    @Test
+    void streamRecordsOneTtftAtTheFirstTextRatherThanUsageOrMetadata() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse metadata = new ChatResponse(List.of(), usageMetadata());
+        ChatResponse text = new ChatResponse(List.of(new Generation(new AssistantMessage("first"))));
+        var dispatchAt = new AtomicLong();
+        var firstTextAt = new AtomicLong();
+        when(delegate.stream(any(Prompt.class))).thenAnswer(ignored -> {
+            dispatchAt.set(System.nanoTime());
+            return Flux.just(metadata).concatWith(Mono.delay(Duration.ofMillis(40)).map(ignoredTick -> {
+                firstTextAt.set(System.nanoTime());
+                return text;
+            })).concatWithValues(text);
+        });
+
+        var result = governedModel(delegate).stream(new Prompt("hello")).collectList().block(Duration.ofSeconds(5));
+        assertThat(result).containsExactly(metadata, text, text);
+        var timer = meterRegistry.get(RUN_004_TIMER).tags("ai.metric.id", "RUN-004", "model", MODEL, "streaming", "true").timer();
+        assertThat(meterRegistry.find(RUN_004_TIMER).timers()).hasSize(1);
+        assertThat(timer.count()).isEqualTo(1);
+        assertThat(timer.totalTime(TimeUnit.NANOSECONDS) + TimeUnit.MILLISECONDS.toNanos(1))
+                .isGreaterThanOrEqualTo(firstTextAt.get() - dispatchAt.get());
+        assertThat(meterRegistry.get("gen_ai.client.operation.duration").tag("ai.metric.id", "RUN-005").timer().count())
+                .isEqualTo(1);
+        assertThat(meterRegistry.get("gen_ai.client.token.usage").tag("ai.metric.id", "RUN-011").counter().count())
+                .isEqualTo(12.0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void streamAcceptsTheFirstNonBlankToolNameOrArguments(boolean nameFragment) {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse idOnly = toolChunk("", "");
+        ChatResponse output = nameFragment ? toolChunk("lookup", "") : toolChunk("", "{\"query\":");
+        when(delegate.stream(any(Prompt.class))).thenReturn(Flux.just(idOnly, output));
+
+        governedModel(delegate).stream(new Prompt("hello")).blockLast(Duration.ofSeconds(5));
+
+        assertThat(meterRegistry.get(RUN_004_TIMER).tag("streaming", "true").timer().count()).isEqualTo(1);
+        assertThat(meterRegistry.get("gen_ai.client.operation.duration").tag("ai.metric.id", "RUN-005").timer().count())
+                .isEqualTo(1);
+        assertThat(meterRegistry.find("gen_ai.client.token.usage").counters()).isEmpty();
+    }
+
+    @Test
+    void streamWithOnlyNonOutputChunksPreservesUsageWithoutPublishingTtft() {
+        ChatModel delegate = mock(ChatModel.class);
+        var hidden = AssistantMessage.builder().content("   ")
+                .properties(Map.of(SenseNovaReasoningSseReader.SDK_REASONING_PROPERTY, "private reasoning")).build();
+        when(delegate.stream(any(Prompt.class))).thenReturn(Flux.just(
+                new ChatResponse(List.of(new Generation(hidden))), toolChunk("  ", ""),
+                new ChatResponse(List.of(), usageMetadata())));
+
+        governedModel(delegate).stream(new Prompt("hello")).blockLast(Duration.ofSeconds(5));
+
+        assertThat(meterRegistry.find(RUN_004_TIMER).timers()).isEmpty();
+        assertThat(meterRegistry.find("llm.first_token.latency").timers()).isEmpty();
+        assertThat(meterRegistry.get("gen_ai.client.operation.duration").tag("ai.metric.id", "RUN-005").timer().count())
+                .isEqualTo(1);
+        assertThat(meterRegistry.get("gen_ai.client.token.usage").tag("ai.metric.id", "RUN-012").counter().count())
+                .isEqualTo(7.0);
+    }
+
+    @Test
+    void emptyStreamDoesNotUseOverallLatencyForTtft() {
+        ChatModel delegate = mock(ChatModel.class);
+        when(delegate.stream(any(Prompt.class))).thenReturn(Flux.empty());
+
+        governedModel(delegate).stream(new Prompt("hello")).blockLast(Duration.ofSeconds(5));
+
+        assertThat(meterRegistry.find(RUN_004_TIMER).timers()).isEmpty();
+        assertThat(meterRegistry.get("llm.call.failed").tag("error_type", "empty_response").counter().count())
+                .isEqualTo(1.0);
+    }
+
+    @Test
+    void errorOrCancellationAfterAValidChunkDoesNotAddACompletedTtftSample() {
+        ChatModel delegate = mock(ChatModel.class);
+        ChatResponse text = new ChatResponse(List.of(new Generation(new AssistantMessage("first"))));
+        when(delegate.stream(any(Prompt.class))).thenReturn(
+                Flux.just(text).concatWith(Flux.<ChatResponse>error(new IllegalStateException("controlled failure"))),
+                Flux.just(text).concatWith(Flux.never()));
+        var model = governedModel(delegate);
+
+        assertThatThrownBy(() -> model.stream(new Prompt("failure")).blockLast(Duration.ofSeconds(5)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(model.stream(new Prompt("cancel")).take(1).blockLast(Duration.ofSeconds(5))).isSameAs(text);
+
+        assertThat(meterRegistry.find(RUN_004_TIMER).timers()).isEmpty();
+        assertThat(meterRegistry.get("llm.call.failed").tag("error_type", "IllegalStateException").counter().count())
+                .isEqualTo(1.0);
+    }
+
+    @Test
+    void legacyMeterReceivesOnlyAValidStreamWithExplicitStreamingTag() {
+        ChatModel delegate = mock(ChatModel.class);
+        var text = new ChatResponse(List.of(new Generation(new AssistantMessage("first"))));
+        when(delegate.call(any(Prompt.class))).thenReturn(text);
+        when(delegate.stream(any(Prompt.class))).thenReturn(Flux.just(text));
+        var model = new ObsChatModel(delegate, meterRegistry, MODEL, "L1", "test-agent");
+
+        model.call(new Prompt("hello"));
+        assertThat(meterRegistry.find("llm.first_token.latency").timers()).isEmpty();
+        model.stream(new Prompt("hello")).blockLast(Duration.ofSeconds(5));
+
+        assertThat(meterRegistry.find("llm.first_token.latency").timers()).hasSize(1);
+        assertThat(meterRegistry.get("llm.first_token.latency").tag("streaming", "true").timer().count()).isEqualTo(1);
+        assertThat(meterRegistry.get("llm.operation.duration").timer().count()).isEqualTo(2);
+    }
+
+    private ObsChatModel governedModel(ChatModel delegate) {
+        var catalog = new MetricCatalogLoader().load(new ClassPathResource("observability/metric-catalog-v1.yaml"));
+        var recorder = new MicrometerMetricRecorder(meterRegistry, catalog, true);
+        return new ObsChatModel(delegate, meterRegistry, MODEL, "L1", "test-agent", false, false,
+                new MetricsRegistry(meterRegistry, recorder));
+    }
+
+    private static ChatResponse toolChunk(String name, String arguments) {
+        var tool = new AssistantMessage.ToolCall("call-1", "function", name, arguments);
+        var output = AssistantMessage.builder().content("").toolCalls(List.of(tool)).build();
+        return new ChatResponse(List.of(new Generation(output)));
+    }
+
+    private static ChatResponseMetadata usageMetadata() {
+        return ChatResponseMetadata.builder().model(MODEL).usage(new DefaultUsage(12, 7)).build();
     }
 
     @Test

@@ -9,13 +9,16 @@ import io.opentelemetry.context.Context;
 
 import java.util.Optional;
 
-/** Owns the active skill span for one L2 invocation, including asynchronous graph callbacks. */
+/** Owns the active Skill terminal for one L2 invocation, including asynchronous graph callbacks. */
 public final class SkillInvocationTrace {
     public static final String METADATA_KEY = "bank.skill.invocation.trace";
 
     private final Context parent;
     private Span active;
+    private boolean entered;
     private boolean closed;
+    private Runnable recordSuccess;
+    private Runnable recordFailure;
 
     public SkillInvocationTrace(Context parent) {
         this.parent = parent;
@@ -27,8 +30,13 @@ public final class SkillInvocationTrace {
                 .map(SkillInvocationTrace.class::cast);
     }
 
-    public synchronized void start(Tracer tracer, String skillName) {
-        if (closed || active != null || tracer == null || !Span.fromContext(parent).getSpanContext().isValid()) {
+    public synchronized void start(Tracer tracer, String skillName, Runnable onFailure) {
+        if (closed || entered) {
+            return;
+        }
+        entered = true;
+        recordFailure = onFailure;
+        if (tracer == null || !Span.fromContext(parent).getSpanContext().isValid()) {
             return;
         }
         active = tracer.spanBuilder("skill:" + skillName)
@@ -39,13 +47,28 @@ public final class SkillInvocationTrace {
                 .startSpan();
     }
 
+    /** The SDK callback can precede a failure in the embedded result stream. */
+    public synchronized void afterAgent(Runnable onSuccess) {
+        if (entered && recordSuccess == null) {
+            recordSuccess = onSuccess;
+        }
+    }
+
     public synchronized void complete() {
+        Runnable terminal = recordSuccess;
         end(StatusCode.OK);
+        if (terminal != null) {
+            terminal.run();
+        }
     }
 
     public synchronized void fail() {
         closed = true;
+        Runnable terminal = recordFailure;
         end(StatusCode.ERROR);
+        if (terminal != null) {
+            terminal.run();
+        }
     }
 
     public synchronized void close() {
@@ -54,6 +77,9 @@ public final class SkillInvocationTrace {
     }
 
     private void end(StatusCode status) {
+        entered = false;
+        recordSuccess = null;
+        recordFailure = null;
         if (active != null) {
             Span span = active;
             active = null;

@@ -1600,7 +1600,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
 
         @Override public java.util.concurrent.CompletableFuture<Map<String, Object>> beforeAgent(
                 OverAllState state, com.alibaba.cloud.ai.graph.RunnableConfig config) {
-            SkillInvocationTrace.from(config).ifPresent(trace -> trace.start(tracer, SKILL));
+            SkillInvocationTrace.from(config).ifPresent(trace -> trace.start(tracer, SKILL,
+                    metrics == null ? null : () -> recordExecution("error")));
             if (metrics == null) {
                 return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
             }
@@ -1612,21 +1613,40 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         @Override public java.util.concurrent.CompletableFuture<Map<String, Object>> afterAgent(
                 OverAllState state, com.alibaba.cloud.ai.graph.RunnableConfig config) {
             if (metrics != null) {
-                metrics.counter("ai.skill.execution.total", "skill_name", SKILL, "outcome", "success").increment();
-                Object timing = state.value(TIMING).orElse(null);
-                if (timing instanceof Map<?, ?> start && timerOwner.equals(start.get("owner"))
-                        && start.get("monotonicStart") instanceof Number nanos) {
-                    long elapsed = metrics.config().clock().monotonicTime() - nanos.longValue();
-                    if (elapsed >= 0) {
-                        io.micrometer.core.instrument.Timer.builder("ai.skill.execution.duration")
-                                .tag("skill_name", SKILL)
-                                .publishPercentileHistogram()
-                                .register(metrics)
-                                .record(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS);
-                    }
+                long elapsed = elapsedNanos(state);
+                Runnable success = () -> recordSuccess(elapsed);
+                var invocation = SkillInvocationTrace.from(config);
+                if (invocation.isPresent()) {
+                    invocation.get().afterAgent(success);
+                } else {
+                    success.run();
                 }
             }
             return java.util.concurrent.CompletableFuture.completedFuture(Map.of(TIMING, Map.of()));
+        }
+
+        private long elapsedNanos(OverAllState state) {
+            Object timing = state.value(TIMING).orElse(null);
+            if (timing instanceof Map<?, ?> start && timerOwner.equals(start.get("owner"))
+                    && start.get("monotonicStart") instanceof Number nanos) {
+                return metrics.config().clock().monotonicTime() - nanos.longValue();
+            }
+            return -1;
+        }
+
+        private void recordSuccess(long elapsed) {
+            recordExecution("success");
+            if (elapsed >= 0) {
+                io.micrometer.core.instrument.Timer.builder("ai.skill.execution.duration")
+                        .tag("skill_name", SKILL)
+                        .publishPercentileHistogram()
+                        .register(metrics)
+                        .record(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS);
+            }
+        }
+
+        private void recordExecution(String outcome) {
+            metrics.counter("ai.skill.execution.total", "skill_name", SKILL, "outcome", outcome).increment();
         }
     }
 

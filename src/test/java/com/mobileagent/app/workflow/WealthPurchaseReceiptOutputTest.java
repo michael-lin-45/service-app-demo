@@ -3,7 +3,13 @@ package com.mobileagent.app.workflow;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.OverAllStateBuilder;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
+import com.mobileagent.app.observability.SkillInvocationTrace;
+import io.micrometer.core.instrument.MockClock;
+import io.micrometer.core.instrument.simple.SimpleConfig;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.context.Context;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -14,6 +20,7 @@ import reactor.core.publisher.Flux;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -22,6 +29,72 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class WealthPurchaseReceiptOutputTest {
+
+    @Test
+    void embeddedStreamErrorDiscardsEarlySuccessAndRepeatedFailureOnlyCountsOnce() {
+        var meters = new SimpleMeterRegistry();
+        try {
+            var trace = new SkillInvocationTrace(Context.root());
+            var config = RunnableConfig.builder().addMetadata(SkillInvocationTrace.METADATA_KEY, trace).build();
+            var hook = new WealthPurchaseGraphConfig.ConfirmationSkillMetrics(meters);
+            var state = new OverAllState(hook.beforeAgent(new OverAllState(), config).join());
+            hook.afterAgent(state, config).join();
+            trace.fail();
+            trace.fail();
+            trace.complete();
+            trace.close();
+
+            assertThat(meters.get("ai.skill.execution.total")
+                    .tags("skill_name", "fund_purchase_confirmation", "outcome", "error").counter().count()).isEqualTo(1);
+            assertThat(meters.find("ai.skill.execution.total").tag("outcome", "success").counter()).isNull();
+            assertThat(meters.find("ai.skill.execution.duration").timer()).isNull();
+        } finally {
+            meters.close();
+        }
+    }
+
+    @Test
+    void skillSuccessKeepsHookTimingAndAnOuterFailureDoesNotReopenTheTerminal() {
+        var clock = new MockClock();
+        var meters = new SimpleMeterRegistry(SimpleConfig.DEFAULT, clock);
+        try {
+            var trace = new SkillInvocationTrace(Context.root());
+            var config = RunnableConfig.builder().addMetadata(SkillInvocationTrace.METADATA_KEY, trace).build();
+            var hook = new WealthPurchaseGraphConfig.ConfirmationSkillMetrics(meters);
+            var state = new OverAllState(hook.beforeAgent(new OverAllState(), config).join());
+            clock.add(Duration.ofMillis(410));
+            hook.afterAgent(state, config).join();
+            clock.add(Duration.ofMillis(90));
+            hook.afterAgent(state, config).join();
+            trace.complete();
+            trace.complete();
+            trace.fail();
+
+            assertThat(meters.get("ai.skill.execution.total").tag("outcome", "success").counter().count()).isEqualTo(1);
+            assertThat(meters.find("ai.skill.execution.total").tag("outcome", "error").counter()).isNull();
+            var timer = meters.get("ai.skill.execution.duration").tag("skill_name", "fund_purchase_confirmation").timer();
+            assertThat(timer.count()).isEqualTo(1);
+            assertThat(timer.totalTime(TimeUnit.MILLISECONDS)).isEqualTo(410);
+        } finally {
+            meters.close();
+        }
+    }
+
+    @Test
+    void failureBeforeEntryDoesNotEmitAnExecutionTerminal() {
+        var meters = new SimpleMeterRegistry();
+        try {
+            var trace = new SkillInvocationTrace(Context.root());
+            var config = RunnableConfig.builder().addMetadata(SkillInvocationTrace.METADATA_KEY, trace).build();
+            var hook = new WealthPurchaseGraphConfig.ConfirmationSkillMetrics(meters);
+            hook.afterAgent(new OverAllState(), config).join();
+            trace.fail();
+
+            assertThat(meters.find("ai.skill.execution.total").counters()).isEmpty();
+        } finally {
+            meters.close();
+        }
+    }
 
     @Test
     void confirmationDurationUsesTheActualStartFromTheSameAgentLifetime() {

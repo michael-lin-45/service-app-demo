@@ -20,6 +20,7 @@ import com.mobileagent.app.observability.ObservabilityMetrics;
 import com.mobileagent.app.observability.SpanNaming;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.observability.trace.GraphTraceLifecycleListener;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.StatusCode;
@@ -64,6 +65,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -103,10 +105,12 @@ class WealthPurchaseConfirmationResumeTest {
     private final List<List<String>> scriptCalls = new ArrayList<>();
     private final List<Prompt> confirmationPrompts = new ArrayList<>();
     private final ObjectMapper mapper = new ObjectMapper();
+    private final SimpleMeterRegistry skillMeters = new SimpleMeterRegistry();
     private final InMemorySpanExporter skillTraces = InMemorySpanExporter.create();
     private final Map<String, CountDownLatch> exportedL2Envelopes = new ConcurrentHashMap<>();
     private SdkTracerProvider tracerProvider;
-    private boolean failConfirmationModel;
+    private RuntimeException confirmationFailure;
+    private boolean captureSkillSpan = true;
     private GraphExecutionEngine engine;
     private CompiledGraph graph;
     private PurchaseGraphFactory purchaseGraphFactory;
@@ -142,8 +146,8 @@ class WealthPurchaseConfirmationResumeTest {
                 "{\"fundName\":\"" + FUND + "\",\"amount\":10000}"));
         var confirmation = mock(ChatModel.class);
         when(confirmation.stream(any(Prompt.class)))
-                .thenAnswer(invocation -> failConfirmationModel
-                        ? Flux.error(new IllegalStateException("test confirmation provider failure"))
+                .thenAnswer(invocation -> confirmationFailure != null
+                        ? Flux.error(confirmationFailure)
                         : Flux.just(confirmationResponse(invocation.getArgument(0))));
         var scripts = mock(ScriptExecutor.class);
         when(scripts.execute(anyString(), any(String[].class))).thenAnswer(invocation -> {
@@ -161,7 +165,9 @@ class WealthPurchaseConfirmationResumeTest {
         purchaseGraphFactory = () -> {
             var purchase = new WealthPurchaseGraphConfig(extract, confirmation, MemorySaver::new,
                     mapper, registry, null, customer, scripts);
-            ReflectionTestUtils.setField(purchase, "skillTracer", tracerProvider.get("purchase-skill-test"));
+            ReflectionTestUtils.setField(purchase, "skillTracer",
+                    captureSkillSpan ? tracerProvider.get("purchase-skill-test") : null);
+            ReflectionTestUtils.setField(purchase, "skillMetrics", skillMeters);
             return purchase.wealthPurchaseGraph();
         };
         purchaseRegistry = registry;
@@ -171,6 +177,7 @@ class WealthPurchaseConfirmationResumeTest {
 
     @AfterEach
     void closeTraceProvider() {
+        skillMeters.close();
         tracerProvider.close();
         AgentSpanContext.installTracer(GlobalOpenTelemetry.getTracer(SpanNaming.APP));
     }
@@ -399,19 +406,49 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(resume(R25_CARD_REPLY).getBusinessResultCode()).isEqualTo("ACCEPTED");
         assertThat(confirmationPrompts).hasSize(1);
         assertSkillSpan(StatusCode.OK);
+        assertThat(executions("success")).isEqualTo(1.0);
+        assertThat(executions("error")).isZero();
+        assertThat(skillMeters.get("ai.skill.execution.duration").tag("skill_name", "fund_purchase_confirmation")
+                .timer().count()).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void confirmationModelFailureEmitsExactlyOneErrorWithOrWithoutASkillSpan(boolean capture) throws Exception {
+        captureSkillSpan = capture;
+        graph = purchaseGraphFactory.create();
+        openAccountSelection();
+        assertThat(executions("error")).isZero();
+
+        confirmationFailure = new IllegalStateException("test confirmation provider failure");
+        assertThat(resume("1").getType()).isEqualTo(ChunkType.ERROR);
+        if (capture) {
+            assertSkillSpan(StatusCode.ERROR);
+        } else {
+            assertThat(skillTraces.getFinishedSpanItems()).noneMatch(span -> span.getName().startsWith("skill:"));
+        }
+        assertThat(skillMeters.get("ai.skill.execution.started.total").tag("skill_name", "fund_purchase_confirmation")
+                .counter().count()).isEqualTo(1.0);
+        assertThat(executions("error")).isEqualTo(1.0);
+        assertThat(executions("success")).isZero();
+        assertThat(skillMeters.find("ai.skill.execution.duration").timer()).isNull();
+        assertThat(actions()).doesNotContain("submit");
     }
 
     @Test
-    void confirmationModelFailureClosesTheStartedSkillWithError() {
-        nextTurn();
-        var account = last(engine.executeGraph(graph, INTENT,
-                new HashMap<>(Map.of("messages", "购买汇添富稳健债券1万元")), THREAD));
-        assertThat(account.getType()).isEqualTo(ChunkType.INTERRUPTED);
+    void cancellationFromAnEnteredSkillDoesNotEmitAFailure() {
+        openAccountSelection();
+        confirmationFailure = new CancellationException("controlled user cancellation");
+        assertThatThrownBy(() -> resume("1")).isInstanceOf(CancellationException.class);
+        assertSkillSpan(StatusCode.UNSET);
+        assertThat(executions("error")).isZero();
+        assertThat(executions("success")).isZero();
+    }
 
-        failConfirmationModel = true;
-        assertThat(resume("1").getType()).isEqualTo(ChunkType.ERROR);
-        assertSkillSpan(StatusCode.ERROR);
-        assertThat(actions()).doesNotContain("submit");
+    private double executions(String outcome) {
+        var counter = skillMeters.find("ai.skill.execution.total")
+                .tags("skill_name", "fund_purchase_confirmation", "outcome", outcome).counter();
+        return counter == null ? 0 : counter.count();
     }
 
     private SpanData assertSkillSpan(StatusCode result) {
@@ -567,6 +604,8 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(result.getContent()).contains("取消");
         assertThat(actions()).isEmpty();
         assertThat(confirmationPrompts).hasSize(1);
+        assertThat(executions("success")).isEqualTo(1.0);
+        assertThat(executions("error")).isZero();
     }
 
     @ParameterizedTest
