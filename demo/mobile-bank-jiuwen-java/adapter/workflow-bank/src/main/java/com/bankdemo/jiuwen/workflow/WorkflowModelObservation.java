@@ -1,7 +1,11 @@
 package com.bankdemo.jiuwen.workflow;
 
 import com.bankdemo.jiuwen.result.meter.NativeModelMeterObservation;
+import com.bankdemo.jiuwen.result.meter.TrustedExecution;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mobilebank.cohort.NativeTurnRoster;
+import com.openjiuwen.core.common.exception.BaseError;
+import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import io.opentelemetry.api.common.Attributes;
@@ -21,7 +25,8 @@ final class WorkflowModelObservation {
     private static final boolean REASONING_CAPTURE_ENABLED = Boolean.parseBoolean(
             System.getenv().getOrDefault("OBS_REASONING_CAPTURE_ENABLED", "true"));
 
-    private record PendingObservation(String modelName, boolean observedByOwner, boolean streamingActive) { }
+    private record PendingObservation(String modelName, boolean observedByOwner, boolean streamingActive,
+                                      Runnable markContextLimit) { }
 
     static void request(Span span, Model model, Object messages) {
         request(span, model, messages, WorkflowLifecycleMeters::activeOrNoop);
@@ -43,7 +48,7 @@ final class WorkflowModelObservation {
         var streamTarget = WorkflowFirstOutput.current();
         boolean streamingActive = (model instanceof WorkflowModelFactory.ProviderStreamOptIn)
                 && streamTarget != null && streamTarget.model == model;
-        CURRENT.set(new PendingObservation(modelName, observedByOwner, streamingActive));
+        CURRENT.set(new PendingObservation(modelName, observedByOwner, streamingActive, beginInference()));
         if (!observedByOwner) {
             resolveMeters(lifecycleMeters).recordLlmCallStarted(modelName);
         }
@@ -97,6 +102,7 @@ final class WorkflowModelObservation {
     static void error(Model model, Throwable failure, Supplier<WorkflowLifecycleMeters> lifecycleMeters) {
         PendingObservation pending = CURRENT.get();
         CURRENT.remove();
+        if (pending != null && contextLimit(failure)) pending.markContextLimit().run();
         if (pending != null && pending.observedByOwner()) {
             return;
         }
@@ -104,6 +110,20 @@ final class WorkflowModelObservation {
                 : (model != null && model.getModelConfig() != null ? model.getModelConfig().getModelName() : null);
         String errorType = failure == null ? "error" : failure.getClass().getSimpleName();
         resolveMeters(lifecycleMeters).recordLlmCallFailed(modelName, errorType);
+    }
+
+    static Runnable beginInference() {
+        var request = TrustedExecution.currentP05Request();
+        return NativeTurnRoster.modelEntered(request == null ? null : request.requestId());
+    }
+
+    static boolean contextLimit(Throwable failure) {
+        for (int depth = 0; failure != null && depth < 12; depth++, failure = failure.getCause()) {
+            if (failure instanceof BaseError error && error.getStatus() == StatusCode.MODEL_CONTEXT_LENGTH_EXCEEDED) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static WorkflowLifecycleMeters resolveMeters(Supplier<WorkflowLifecycleMeters> supplier) {

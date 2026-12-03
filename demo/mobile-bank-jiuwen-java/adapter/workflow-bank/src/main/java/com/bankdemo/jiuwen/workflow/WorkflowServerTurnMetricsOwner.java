@@ -101,11 +101,11 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
         private Pending(WorkflowServerTurnMetricsOwner owner, long started) { this.owner = owner; this.started = started; }
 
         synchronized Turn admit(InputTurnBoundaryFactory factory, ServeRequest request, ServeInputBoundary boundary) {
-            return admit(factory, request, boundary, null, null);
+            return admit(factory, request, boundary, null, null, null);
         }
 
         synchronized Turn admit(InputTurnBoundaryFactory factory, ServeRequest request, ServeInputBoundary boundary,
-                NativeTurnRoster roster, String sessionId) {
+                NativeTurnRoster roster, String sessionId, String requestId) {
             if (owner == null || owner.closed) return NOOP;
             try {
                 InputExecutionIdentity verified = factory.requireExecutionOf(boundary, request);
@@ -116,7 +116,7 @@ final class WorkflowServerTurnMetricsOwner implements AutoCloseable {
                     turn = owner.admitted.get(verified);
                     if (turn == null) {
                         turn = new Turn(owner, started);
-                        if (roster != null) turn.admission = roster.admitted(sessionId);
+                        if (roster != null) turn.admission = roster.admitted(sessionId, requestId);
                         owner.admitted.put(verified, turn);
                         owner.lifecycleMeters.recordTurnAdmitted(matchesHandoff(request));
                     }

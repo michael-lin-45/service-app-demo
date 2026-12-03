@@ -13,6 +13,29 @@ class NativeTurnRosterTest {
     private static final String TOKEN = "test-key-with-at-least-thirty-two-characters";
 
     @Test
+    void aRetryClearsItsEarlierContextLimitAndARecoveredTurnIsNotAFailure() {
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(BOOT);
+        var owner = new NativeTurnRoster("system", "producer", TOKEN, clock);
+        when(clock.instant()).thenReturn(BOOT.plusSeconds(30));
+        var retried = owner.admitted("session", "retried-model-turn");
+        var rejected = NativeTurnRoster.modelEntered("retried-model-turn");
+        rejected.run();
+        NativeTurnRoster.modelEntered("retried-model-turn");
+        rejected.run();
+        retried.finish(NativeTurnRoster.Outcome.FAILURE);
+
+        var recovered = owner.admitted("session", "recovered-model-turn");
+        NativeTurnRoster.modelEntered("recovered-model-turn").run();
+        recovered.finish(NativeTurnRoster.Outcome.SUCCESS);
+
+        when(clock.instant()).thenReturn(BOOT.plusSeconds(34));
+        var observed = read(owner, BOOT, BOOT.plusSeconds(33)).getBody();
+        assertThat(observed.terminals()).extracting(NativeTurnRoster.Terminal::inference)
+                .containsExactly(NativeTurnRoster.Inference.ENTERED, NativeTurnRoster.Inference.ENTERED);
+    }
+
+    @Test
     void servesOnlyTheRegisteredOwnerWithAnExactAdmissionRosterAndFirstTerminal() {
         Clock clock = mock(Clock.class);
         when(clock.instant()).thenReturn(BOOT);

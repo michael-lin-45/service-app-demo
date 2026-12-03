@@ -178,6 +178,7 @@ final class WorkflowGenAiOwner implements AutoCloseable {
             AtomicBoolean firstOutputSeen = new AtomicBoolean();
             AtomicBoolean finished = new AtomicBoolean();
             AtomicReference<String> exchangeFailureReason = new AtomicReference<>();
+            Runnable markContextLimit = WorkflowModelObservation.beginInference();
             return new LlmMeasurement() {
                 @Override
                 public void startedAt(long monotonicNanos) {
@@ -221,6 +222,7 @@ final class WorkflowGenAiOwner implements AutoCloseable {
                             String outcome = completion == null ? null : completion.outcome();
                             if ("FAILED".equals(outcome) || "CANCELLED".equals(outcome)) {
                                 String reason = exchangeFailureReason.get();
+                                if ("context_length_exceeded".equalsIgnoreCase(reason)) markContextLimit.run();
                                 String errorType = reason != null ? reason : outcome.toLowerCase(Locale.ROOT);
                                 meters.recordLlmCallFailed(modelName, errorType);
                             } else if (streamingCall && "COMPLETED".equals(outcome) && !firstOutputSeen.get()) {

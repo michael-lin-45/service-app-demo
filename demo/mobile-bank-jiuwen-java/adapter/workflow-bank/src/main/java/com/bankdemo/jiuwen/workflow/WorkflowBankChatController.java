@@ -703,7 +703,7 @@ public class WorkflowBankChatController {
                         genAiOwner==null?null:genAiOwner.sessionSource());
                 serverTurn.set(serverTurnPending.admit(actualInputFactory, input.serveRequest(),
                         (com.openjiuwen.service.spec.spi.ServeInputBoundary) input.serveRequest().getInputTurnContext(),
-                        nativeTurnRoster, sid));
+                        nativeTurnRoster, sid, requestId));
                 if (graphTracer != null) graphTracer.bindInputExecution(root, input.request());
                 identity = P05WireIdentity.of(sid, input.request().inputTurnId(), requestId,
                         traceId, null, traceSampled);
@@ -820,6 +820,9 @@ public class WorkflowBankChatController {
                         ? failure.getMessage() : "UPSTREAM_ERROR";
                 String requestOutcome = isTimeoutFailure(failure, code) ? "timeout"
                         : isCancellationFailure(failure) ? "cancelled" : "error";
+                if ("error".equals(requestOutcome) && WorkflowModelObservation.contextLimit(failure)) {
+                    NativeTurnRoster.modelEntered(requestId).run();
+                }
                 if (serverTurn.get() != null) {
                     serverTurn.get().outcome(requestOutcome, "5xx", code);
                 } else {

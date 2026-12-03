@@ -424,6 +424,7 @@ public class ModelConfig {
 
     private ChatModel observe(ChatModel delegate, String modelName, boolean senseNovaReasoning,
                               ReasoningCapture capture, ChatModel explanation) {
+        delegate = new com.mobileagent.app.observability.InferenceTurnChatModel(delegate);
         if (meterRegistry == null) {
             return delegate;
         }

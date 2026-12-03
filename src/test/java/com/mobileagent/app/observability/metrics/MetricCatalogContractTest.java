@@ -35,10 +35,10 @@ class MetricCatalogContractTest {
     }
 
     @Test
-    void catalogMustContainTheApproved97UniqueMetricIds() {
+    void catalogMustContainTheApproved99UniqueMetricIds() {
         assertThat(catalog.schemaVersion()).isEqualTo("2.0");
-        assertThat(catalog.catalogVersion()).isEqualTo("2026-10-31.3");
-        assertThat(catalog.metrics()).hasSize(97);
+        assertThat(catalog.catalogVersion()).isEqualTo("2026-10-31.4");
+        assertThat(catalog.metrics()).hasSize(99);
         assertThat(catalog.metrics().stream().map(MetricCatalog.MetricDefinition::id))
                 .contains("USG-003", "GOV-016")
                 .doesNotHaveDuplicates();
@@ -51,7 +51,7 @@ class MetricCatalogContractTest {
                         MetricCatalog.MetricDefinition::status,
                         Collectors.counting()));
 
-        assertThat(statuses.values().stream().mapToLong(Long::longValue).sum()).isEqualTo(97L);
+        assertThat(statuses.values().stream().mapToLong(Long::longValue).sum()).isEqualTo(99L);
         assertThat(catalog.require("RUN-001").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("USG-001").status())
@@ -60,8 +60,8 @@ class MetricCatalogContractTest {
                 .isEqualTo(MetricCatalog.ImplementationStatus.AVAILABLE);
         assertThat(catalog.require("QLT-003").status())
                 .isEqualTo(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL);
-        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.AVAILABLE, 55L);
-        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_SOURCE, 7L);
+        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.AVAILABLE, 58L);
+        assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_SOURCE, 6L);
         assertThat(statuses.getOrDefault(MetricCatalog.ImplementationStatus.WAITING_EVALUATION, 0L)).isZero();
         assertThat(statuses).containsEntry(MetricCatalog.ImplementationStatus.WAITING_EXTERNAL, 35L);
         assertThat(catalog.metrics().stream()
@@ -192,7 +192,7 @@ class MetricCatalogContractTest {
     @Test
     void schema2MustPreserveSourceSheetAndGovernanceMetadata() throws Exception {
         Map<String, Object> root = loadRawCatalog();
-        assertThat(root).containsEntry("metric_count", 97);
+        assertThat(root).containsEntry("metric_count", 99);
 
         List<Map<String, Object>> metrics = metricRows(root);
         Map<String, Object> usage = row(metrics, "USG-003");

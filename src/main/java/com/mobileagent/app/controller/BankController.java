@@ -169,7 +169,7 @@ public class BankController {
         // 意图识别调用入口
         // 治理指标埋点(20260828): 每次接受的用户轮次计入 AGT-001/REL-016
         NativeTurnRoster.Ticket admitted = nativeTurnRoster == null
-                ? NativeTurnRoster.DISABLED : nativeTurnRoster.admitted(sessionId);
+                ? NativeTurnRoster.DISABLED : nativeTurnRoster.admitted(sessionId, attemptId);
         metricsRegistry.recordCatalogCounter("AGT-001", 1);
         metricsRegistry.recordCatalogCounter("REL-016", 1);
         metricsRegistry.recordCatalogCounter("USG-003", 1, "modality", "text", "channel", "app");

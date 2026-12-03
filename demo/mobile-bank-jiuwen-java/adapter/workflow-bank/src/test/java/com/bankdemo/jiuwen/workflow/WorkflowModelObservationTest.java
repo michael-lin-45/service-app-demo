@@ -3,6 +3,8 @@ package com.bankdemo.jiuwen.workflow;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.common.exception.PermanentModelError;
+import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.UsageMetadata;
@@ -17,6 +19,15 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class WorkflowModelObservationTest {
+    @Test void onlyTheTypedProviderContextLimitIsAttributed() {
+        var contextLimit = new PermanentModelError(StatusCode.MODEL_CONTEXT_LENGTH_EXCEEDED);
+        var genericFailure = new PermanentModelError(StatusCode.MODEL_CALL_FAILED);
+
+        assertTrue(WorkflowModelObservation.contextLimit(new IllegalStateException("routing failed", contextLimit)));
+        assertFalse(WorkflowModelObservation.contextLimit(genericFailure));
+        assertFalse(WorkflowModelObservation.contextLimit(new IllegalArgumentException("context_length_exceeded")));
+    }
+
     @Test void modelIoUsesExistingMaskingAndDoesNotInventMissingTokens() {
         try(var exporter=InMemorySpanExporter.create();var provider=SdkTracerProvider.builder()
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {

@@ -17,7 +17,7 @@ class MetricCatalogGeneratorParityTest {
                 Path.of("src/main/resources/observability/metric-catalog-v1.yaml"),
                 StandardCharsets.UTF_8);
 
-        assertThat(yaml).contains("catalog_version: \"2026-10-31.3\"");
+        assertThat(yaml).contains("catalog_version: \"2026-10-31.4\"");
         assertThat(metricBlock(yaml, "RUN-024"))
                 .contains("implementation_method: \"Prometheus recording rule派生\"")
                 .contains("evidence_type: \"PROMETHEUS_RULE\"")
