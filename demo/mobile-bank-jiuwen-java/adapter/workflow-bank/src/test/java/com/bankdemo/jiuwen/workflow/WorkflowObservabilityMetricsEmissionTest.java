@@ -182,6 +182,18 @@ class WorkflowObservabilityMetricsEmissionTest {
             Collection<MetricData> afterInvalid = reader.collectAllMetrics();
             assertEquals(3L, singleLongPoint(afterInvalid, "ai.agent.http.request.count", "1").getValue());
             assertEquals(1L, singleLongPoint(afterInvalid, "ai.agent.handoff.user.initiated.count", "1").getValue());
+
+            ServeRequest englishReq = serveRequest("Please connect me to a live agent");
+            var englishBoundary = factory.openOwned(englishReq);
+            englishReq.setInputTurnContext(englishBoundary);
+            var englishTurn = owner.businessStarted().admit(factory, englishReq, englishBoundary);
+            assertSame(englishTurn, owner.businessStarted().admit(factory, englishReq, englishBoundary));
+            englishTurn.terminal(WorkflowServerTurnMetricsOwner.Terminal.COMPLETED);
+            Collection<MetricData> afterEnglish = reader.collectAllMetrics();
+            assertEquals(4L, singleLongPoint(afterEnglish, "ai.agent.http.request.count", "1").getValue());
+            LongPointData englishHandoff = singleLongPoint(afterEnglish, "ai.agent.handoff.user.initiated.count", "1");
+            assertEquals(2L, englishHandoff.getValue());
+            assertEquals(bus001.getAttributes(), englishHandoff.getAttributes());
         }
         assertSame(WorkflowLifecycleMeters.NOOP, WorkflowLifecycleMeters.activeOrNoop());
     }
