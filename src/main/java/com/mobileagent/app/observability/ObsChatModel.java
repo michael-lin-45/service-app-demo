@@ -374,6 +374,7 @@ public class ObsChatModel implements ChatModel {
                 setGovernedContent(span, "ai.io.prompt", promptToText(prompt));
             }
         AtomicLong ttftNs = new AtomicLong(0);
+        AtomicLong firstTextNs = new AtomicLong(-1);
         AtomicBoolean firstChunk = new AtomicBoolean(true);
         StringBuilder contentAccumulator = new StringBuilder();
         AtomicLong usageInputTokens = new AtomicLong(0);
@@ -446,6 +447,9 @@ public class ObsChatModel implements ChatModel {
                 if (response.getResult() != null && response.getResult().getOutput() != null) {
                     org.springframework.ai.chat.messages.AssistantMessage output =
                             response.getResult().getOutput();
+                    if (output.getText() != null && !output.getText().isBlank()) {
+                        firstTextNs.compareAndSet(-1, now - start);
+                    }
                     if (posthocModel != null) {
                         String finish = response.getResult().getMetadata().getFinishReason();
                         if (finish != null && !finish.isBlank()) {
@@ -485,6 +489,11 @@ public class ObsChatModel implements ChatModel {
                     if (usageCollected.get()) {
                         setSpanAttribute(span, "ai.token.input", String.valueOf(usageInputTokens.get()));
                         setSpanAttribute(span, "ai.token.output", String.valueOf(usageOutputTokens.get()));
+                        if (!emptyResponse && firstTextNs.get() >= 0 && totalNs > firstTextNs.get()
+                                && usageOutputTokens.get() > 1) {
+                            span.setAttribute("ai.llm.streaming.first_text_ms", firstTextNs.get() / 1_000_000.0);
+                            span.setAttribute("ai.llm.streaming.total_ms", totalNs / 1_000_000.0);
+                        }
                     }
                     // v1.3 D1：治理通道——流式聚合后的完整 completion 原文
                     if (includeCompletionContent) {

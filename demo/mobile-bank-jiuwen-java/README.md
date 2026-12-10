@@ -94,6 +94,16 @@ python -X utf8 test/observability/jiuwen_java_carrier_reconciliation.py --base h
    （`test/observability/fixtures/mobile-bank-jiuwen-java-systems.sql`，由栈脚本在 READY 后幂等导入）。
    **入口 `intent-bank-router` 与 transfer 续接场景仍未起**，故仍不签收 EVT/GRF 与 SCT 多数行。
 
+### Workflow-bank 接入令牌
+
+需要平台地址、现役账号引用或新隔离实例的接收方式时，先看[平台接入与联调](../../observability/backend/README.md#本机平台接入与联调)。
+
+使用 `adapter/workflow-bank` 运行当前 Java 高码载体时，平台写入凭据按[仓库启动说明](../../README.md#3-接入令牌启动前必须有)取用。先核目标平台地址及 `mobile-bank-jiuwen-java` 系统、`mobile-bank-jiuwen-java-workflow` 生产者已注册，再启用 `workflow.bank.owner-registered`。
+
+- 会话 outbox 把 `WORKFLOW_BANK_INGEST_TOKEN`（`workflow.bank.ingest-token`）作为 Bearer 值，发送到 `workflow.bank.platform-base-url` 下的 `/api/v1/sessions/events`。平台端配对应的 `OBS_INGEST_TOKEN`。
+- Trace 经 Collector 时，银行使用该轮 Collector 地址，Collector 向目标平台转发 OTLP 时取其进程的 `OBS_INGEST_TOKEN`。银行直接向同一平台发 OTLP 时，将对应值注入发射进程，并按实际协议配置出口。
+- `WORKFLOW_BANK_SHARED_RAG_TOKEN` 只用于共享产品知识和推荐服务。模型与 Embedding 凭据沿用本机模型配置，两类配置与平台采集认证独立。
+
 ## 4.1 bank demo（多进程形态）的启动规矩 —— 必须"炸开 fat jar + 显式类路径"
 
 ```powershell
