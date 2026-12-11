@@ -312,11 +312,12 @@ final class BankLayeredIntentRouter {
                 .setAttribute("agent.layer", layer).setAttribute("routing.model.attempt", attempt).startSpan();
         if (attempt > 1) span.setAttribute("routing.retry.reason", "EMPTY_CONTENT");
         java.util.concurrent.CompletableFuture<AssistantMessage> pending = null;
+        com.openjiuwen.core.foundation.llm.Model model = null;
         try (var scope = span.makeCurrent()) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException("ROUTING_INTERRUPTED");
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) throw new java.util.concurrent.TimeoutException("ROUTING_DEADLINE");
-            var model = Objects.requireNonNull(models.apply(layer), "model");
+            model = Objects.requireNonNull(models.apply(layer), "model");
             WorkflowModelObservation.request(span, model, messages);
             span.setAttribute("routing.model.stage", "INVOKING");
             AssistantMessage response;
@@ -344,6 +345,9 @@ final class BankLayeredIntentRouter {
                 pending.cancel(true);
             if (error instanceof InterruptedException) Thread.currentThread().interrupt();
             span.setStatus(StatusCode.ERROR, "ROUTING_MODEL_FAILED");
+            if (!(error instanceof EmptyOrdinaryResponse)) {
+                WorkflowModelObservation.error(model, error);
+            }
             if (error instanceof EmptyOrdinaryResponse empty) throw empty;
             throw new IllegalStateException("ROUTING_MODEL_FAILED", error);
         } finally { span.end(); }

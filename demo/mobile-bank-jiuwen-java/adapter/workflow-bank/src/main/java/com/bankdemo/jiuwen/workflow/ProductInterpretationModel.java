@@ -51,10 +51,11 @@ final class ProductInterpretationModel {
         if (input.length() > 2000) throw new IllegalArgumentException("PRODUCT_INPUT_TOO_LONG");
         var span = tracer.spanBuilder("product.extract.model").setParent(OwnedSpanContexts.forChildSpan(io.opentelemetry.context.Context.current(),tracer)).setAttribute("gen_ai.operation.name", "chat")
                 .setAttribute("agent.layer", "L2").setAttribute("agent.name", "WEALTH_INTERPRET").startSpan();
+        Model model = null;
         try (var scope = span.makeCurrent()) {
             List<BaseMessage> messages = List.of(new SystemMessage("从当前用户输入提取明确提到的产品名称或代码。"
                     + "没有明确产品就返回空字符串，不得猜测。只返回JSON {\"productName\":\"名称或代码\"}。"), new UserMessage(input));
-            var model = extractionModels.get();
+            model = extractionModels.get();
             WorkflowModelObservation.request(span, model, messages);
             var response = ProductModelCall.invoke(model, messages, extractionBudget);
             WorkflowModelObservation.response(span, response);
@@ -63,6 +64,7 @@ final class ProductInterpretationModel {
             if (product.length() > 200) throw new IllegalStateException("PRODUCT_NAME_TOO_LONG");
             return Map.of("product", product, "query", input);
         } catch (Exception error) {
+            WorkflowModelObservation.error(model, error);
             if (error instanceof InterruptedException) { Thread.currentThread().interrupt(); throw new IllegalStateException("PRODUCT_MODEL_CANCELLED", error); }
             span.setStatus(StatusCode.ERROR, "PRODUCT_PARAMETER_EXTRACTION_FAILED");
             return Map.of("product", "", "query", input);
@@ -83,8 +85,9 @@ final class ProductInterpretationModel {
         Span span = tracer.spanBuilder("product.interpret.model").setParent(OwnedSpanContexts.forChildSpan(io.opentelemetry.context.Context.current(),tracer)).setAttribute("gen_ai.operation.name", "chat")
                 .setAttribute("agent.layer", "L2").setAttribute("agent.name", "WEALTH_INTERPRET")
                 .setAttribute("bank.product.interpretation", true).startSpan();
+        Model model = null;
         try (var ignored = span.makeCurrent()) {
-            var model = Objects.requireNonNull(models.get(), "model");
+            model = Objects.requireNonNull(models.get(), "model");
             WorkflowModelObservation.request(span, model, messages);
             var response = ProductModelCall.invoke(model, messages, explanationBudget);
             WorkflowModelObservation.response(span, response);
@@ -99,6 +102,9 @@ final class ProductInterpretationModel {
             result.put("data", data);
             return result;
         } catch (Exception failure) {
+            if (!(failure instanceof IllegalStateException && "PRODUCT_MODEL_EMPTY".equals(failure.getMessage()))) {
+                WorkflowModelObservation.error(model, failure);
+            }
             if (failure instanceof InterruptedException) { Thread.currentThread().interrupt(); throw new IllegalStateException("PRODUCT_MODEL_CANCELLED", failure); }
             span.setStatus(StatusCode.ERROR, "PRODUCT_MODEL_UNAVAILABLE");
             var data = new LinkedHashMap<String, Object>();

@@ -116,7 +116,59 @@ final class WorkflowGenAiOwner implements AutoCloseable {
     Model observe(Model original) {
         Objects.requireNonNull(original, "original");
         if(closed.get())return original;
-        return streamEnabled?new StreamingModel(original):NativeModelMeterObservation.actualProvider(original, meterRecorder());
+        Model metered = streamEnabled ? new StreamingModel(original) : NativeModelMeterObservation.actualProvider(original, meterRecorder());
+        return new ModelFailureBoundary(metered);
+    }
+
+    /** Records a provider failure when the caller did not already open a WorkflowModelObservation. */
+    private final class ModelFailureBoundary extends Model {
+        private final Model delegate;
+
+        private ModelFailureBoundary(Model delegate) {
+            super(delegate);
+            this.delegate = delegate;
+        }
+
+        @Override
+        public java.util.concurrent.CompletionStage<com.openjiuwen.core.foundation.llm.schema.AssistantMessage> invoke(
+                java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,
+                com.openjiuwen.core.foundation.llm.ModelInvokeOptions options) {
+            boolean owned = WorkflowModelObservation.currentFailureClaim() != null;
+            if (!owned) {
+                recordBoundaryStarted(delegate);
+            }
+            return delegate.invoke(messages, options).whenComplete((result, failure) -> {
+                if (failure != null && !owned) {
+                    recordBoundaryFailed(delegate, failure);
+                }
+            });
+        }
+
+        @Override
+        public java.util.Iterator<com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk> stream(
+                java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,
+                com.openjiuwen.core.foundation.llm.ModelInvokeOptions options) {
+            return delegate.stream(messages, options);
+        }
+    }
+
+    private void recordBoundaryStarted(Model model) {
+        String modelName = model.getModelConfig() == null ? null : model.getModelConfig().getModelName();
+        lifecycleMeters.get().recordLlmCallStarted(modelName);
+    }
+
+    private void recordBoundaryFailed(Model model, Throwable failure) {
+        String modelName = model.getModelConfig() == null ? null : model.getModelConfig().getModelName();
+        Throwable current = failure;
+        while ((current instanceof java.util.concurrent.CompletionException
+                || current instanceof java.util.concurrent.ExecutionException)
+                && current.getCause() != null) {
+            current = current.getCause();
+        }
+        String errorType = current == null || current.getClass().getSimpleName() == null
+                || current.getClass().getSimpleName().isBlank()
+                ? "error" : current.getClass().getSimpleName();
+        lifecycleMeters.get().recordLlmCallFailed(modelName, errorType);
     }
     private NativeExecutionMeter meterRecorder() {
         NativeExecutionMeter delegate = sessionSource == null ? owner.recorder() : sessionSource;
@@ -173,7 +225,6 @@ final class WorkflowGenAiOwner implements AutoCloseable {
             WorkflowLifecycleMeters meters = resolveMeters();
             String modelName = call == null ? null : call.model();
             boolean streamingCall = call != null && call.stream();
-            meters.recordLlmCallStarted(modelName);
             LlmMeasurement inner = delegate.beginLlm(call);
             AtomicBoolean firstOutputSeen = new AtomicBoolean();
             AtomicBoolean finished = new AtomicBoolean();
@@ -220,12 +271,8 @@ final class WorkflowGenAiOwner implements AutoCloseable {
                     } finally {
                         if (finished.compareAndSet(false, true)) {
                             String outcome = completion == null ? null : completion.outcome();
-                            if ("FAILED".equals(outcome) || "CANCELLED".equals(outcome)) {
-                                String reason = exchangeFailureReason.get();
-                                if ("context_length_exceeded".equalsIgnoreCase(reason)) markContextLimit.run();
-                                String errorType = reason != null ? reason : outcome.toLowerCase(Locale.ROOT);
-                                meters.recordLlmCallFailed(modelName, errorType);
-                            } else if (streamingCall && "COMPLETED".equals(outcome) && !firstOutputSeen.get()) {
+                            boolean emptyStream = streamingCall && "COMPLETED".equals(outcome) && !firstOutputSeen.get();
+                            if (emptyStream) {
                                 meters.recordLlmCallFailed(modelName, "empty_response");
                             }
                         }

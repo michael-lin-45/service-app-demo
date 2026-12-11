@@ -27,8 +27,9 @@ final class WealthModelUnderstanding {
                 + "例如‘您想了解哪方面的产品？可以说说风险偏好、产品类型或投资方向。’；否则 question 为 null。用户输入：" + message;
         var span = tracer == null ? null : tracer.startUnderstandingModel("wealth-filter", request);
         com.openjiuwen.core.foundation.llm.schema.AssistantMessage reply;
+        com.openjiuwen.core.foundation.llm.Model model = null;
         try (var scope = span == null ? null : span.makeCurrent()) {
-            var model = models.get();
+            model = models.get();
             List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages = List.of(new UserMessage(prompt));
             if (span != null) WorkflowModelObservation.request(span, model, messages);
             try(var call = WorkflowFirstOutput.bind(span,model,WorkflowFirstOutput.understandingDeadline(model,"WEALTH_FILTER"))) {
@@ -37,6 +38,7 @@ final class WealthModelUnderstanding {
             if (span != null) WorkflowModelObservation.response(span, reply);
             if (span != null) span.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
         } catch (Exception | Error failure) {
+            WorkflowModelObservation.error(model, failure);
             if (span != null) span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
             throw failure;
         } finally { if (span != null) span.end(); }

@@ -15,6 +15,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /** Projects actual Core model boundary values through the existing governed IO writer. */
@@ -22,11 +23,13 @@ final class WorkflowModelObservation {
     private static final String SOURCE_INSTANCE = UUID.randomUUID().toString();
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final ThreadLocal<PendingObservation> CURRENT = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> CALL_CLOSED = new ThreadLocal<>();
+    private static final ThreadLocal<AtomicBoolean> DISPATCH_CLAIM = new ThreadLocal<>();
     private static final boolean REASONING_CAPTURE_ENABLED = Boolean.parseBoolean(
             System.getenv().getOrDefault("OBS_REASONING_CAPTURE_ENABLED", "true"));
 
     private record PendingObservation(String modelName, boolean observedByOwner, boolean streamingActive,
-                                      Runnable markContextLimit) { }
+                                      Runnable markContextLimit, AtomicBoolean failureRecorded) { }
 
     static void request(Span span, Model model, Object messages) {
         request(span, model, messages, WorkflowLifecycleMeters::activeOrNoop);
@@ -48,10 +51,28 @@ final class WorkflowModelObservation {
         var streamTarget = WorkflowFirstOutput.current();
         boolean streamingActive = (model instanceof WorkflowModelFactory.ProviderStreamOptIn)
                 && streamTarget != null && streamTarget.model == model;
-        CURRENT.set(new PendingObservation(modelName, observedByOwner, streamingActive, beginInference()));
-        if (!observedByOwner) {
-            resolveMeters(lifecycleMeters).recordLlmCallStarted(modelName);
-        }
+        CURRENT.set(new PendingObservation(modelName, observedByOwner, streamingActive, beginInference(), new AtomicBoolean()));
+        CALL_CLOSED.set(false);
+        // Same boundary as Spring ObsChatModel: one started count before the provider returns.
+        // The owner meter skips a second start when this claim is visible at dispatch.
+        resolveMeters(lifecycleMeters).recordLlmCallStarted(modelName);
+    }
+
+    static AtomicBoolean currentFailureClaim() {
+        PendingObservation pending = CURRENT.get();
+        return pending == null ? null : pending.failureRecorded();
+    }
+
+    static void enterDispatch(AtomicBoolean claim) {
+        DISPATCH_CLAIM.set(claim);
+    }
+
+    static void leaveDispatch() {
+        DISPATCH_CLAIM.remove();
+    }
+
+    static AtomicBoolean dispatchClaim() {
+        return DISPATCH_CLAIM.get();
     }
 
     static void response(Span span, AssistantMessage response) {
@@ -60,24 +81,23 @@ final class WorkflowModelObservation {
 
     static void response(Span span, AssistantMessage response, Supplier<WorkflowLifecycleMeters> lifecycleMeters) {
         PendingObservation pending = CURRENT.get();
-        CURRENT.remove();
-        if (response == null) {
-            span.setAttribute("gen_ai.response.content.state", "NULL_MESSAGE");
-            if (pending != null && !pending.streamingActive()) {
-                resolveMeters(lifecycleMeters).recordLlmCallFailed(pending.modelName(), "empty_response");
-            }
-            return;
-        }
         try {
-            String content = response.getContentAsString();
-            span.setAttribute("gen_ai.response.content.state", response.getContent() == null ? "ABSENT"
-                    : content == null || content.isBlank() ? "BLANK" : "PRESENT");
-            boolean noToolCalls = response.getToolCalls() == null || response.getToolCalls().isEmpty();
-            if (noToolCalls && pending != null && !pending.streamingActive() && (content == null || content.isBlank())) {
-                // Non-streaming NativeModelMeterObservation skips firstOutput, so inspect the returned message here.
-                resolveMeters(lifecycleMeters).recordLlmCallFailed(pending.modelName(), "empty_response");
+            if (response == null) {
+                span.setAttribute("gen_ai.response.content.state", "NULL_MESSAGE");
+                if (pending != null && !pending.streamingActive()) {
+                    recordFailureOnce(pending.modelName(), "empty_response", lifecycleMeters);
+                }
+                return;
             }
-            if (content != null) span.setAttribute("gen_ai.response.content.length", (long) content.length());
+            try {
+                String content = response.getContentAsString();
+                span.setAttribute("gen_ai.response.content.state", response.getContent() == null ? "ABSENT"
+                        : content == null || content.isBlank() ? "BLANK" : "PRESENT");
+                boolean noToolCalls = response.getToolCalls() == null || response.getToolCalls().isEmpty();
+                if (noToolCalls && pending != null && !pending.streamingActive() && (content == null || content.isBlank())) {
+                    recordFailureOnce(pending.modelName(), "empty_response", lifecycleMeters);
+                }
+                if (content != null) span.setAttribute("gen_ai.response.content.length", (long) content.length());
             String finish = response.getFinishReason();
             if (finish != null) span.setAttribute("gen_ai.response.finish_reason",
                     java.util.Set.of("stop", "length", "tool_calls", "content_filter", "error").contains(finish) ? finish : "OTHER");
@@ -92,7 +112,10 @@ final class WorkflowModelObservation {
             if ("PRESENT".equals(usage.outputState()) && usage.outputTokens() != null && usage.outputTokens() >= 0) {
                 span.setAttribute("gen_ai.usage.output_tokens", usage.outputTokens());
             }
-        } catch (RuntimeException ignored) { }
+            } catch (RuntimeException ignored) { }
+        } finally {
+            closeCall();
+        }
     }
 
     static void error(Model model, Throwable failure) {
@@ -101,15 +124,48 @@ final class WorkflowModelObservation {
 
     static void error(Model model, Throwable failure, Supplier<WorkflowLifecycleMeters> lifecycleMeters) {
         PendingObservation pending = CURRENT.get();
-        CURRENT.remove();
-        if (pending != null && contextLimit(failure)) pending.markContextLimit().run();
-        if (pending != null && pending.observedByOwner()) {
+        if (Boolean.TRUE.equals(CALL_CLOSED.get())) {
+            closeCall();
             return;
         }
-        String modelName = pending != null && pending.modelName() != null ? pending.modelName()
-                : (model != null && model.getModelConfig() != null ? model.getModelConfig().getModelName() : null);
-        String errorType = failure == null ? "error" : failure.getClass().getSimpleName();
+        try {
+            if (pending != null && contextLimit(failure)) pending.markContextLimit().run();
+            if (!claimFailure()) return;
+            String modelName = pending != null && pending.modelName() != null ? pending.modelName()
+                    : (model != null && model.getModelConfig() != null ? model.getModelConfig().getModelName() : null);
+            resolveMeters(lifecycleMeters).recordLlmCallFailed(modelName, errorType(failure));
+        } finally {
+            closeCall();
+        }
+    }
+
+    private static void recordFailureOnce(String modelName, String errorType, Supplier<WorkflowLifecycleMeters> lifecycleMeters) {
+        if (!claimFailure()) return;
         resolveMeters(lifecycleMeters).recordLlmCallFailed(modelName, errorType);
+    }
+
+    private static boolean claimFailure() {
+        PendingObservation pending = CURRENT.get();
+        AtomicBoolean claim = pending == null ? null : pending.failureRecorded();
+        if (claim == null) return true;
+        return claim.compareAndSet(false, true);
+    }
+
+    private static void closeCall() {
+        CURRENT.remove();
+        CALL_CLOSED.set(true);
+    }
+
+    private static String errorType(Throwable failure) {
+        Throwable current = failure;
+        while ((current instanceof java.util.concurrent.ExecutionException
+                || current instanceof java.util.concurrent.CompletionException)
+                && current.getCause() != null) {
+            current = current.getCause();
+        }
+        if (current == null) return "error";
+        String name = current.getClass().getSimpleName();
+        return name == null || name.isBlank() ? "error" : name;
     }
 
     static Runnable beginInference() {

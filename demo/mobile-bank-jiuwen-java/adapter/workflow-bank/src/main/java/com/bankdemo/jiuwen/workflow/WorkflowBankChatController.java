@@ -2295,6 +2295,7 @@ public class WorkflowBankChatController {
         try (var scope = span.makeCurrent()) {
             var model = java.util.Objects.requireNonNull(supplier.get(), "chatModel");
             WorkflowModelObservation.request(span, model, messages);
+            try {
             var response = ProductModelCall.invoke(model, messages, java.time.Duration.ofSeconds(30));
             WorkflowModelObservation.response(span, response);
             String reply = response == null || response.getContentAsString() == null
@@ -2306,15 +2307,18 @@ public class WorkflowBankChatController {
             }
             span.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
             return new Execution("CHAT", reply, "chat", List.of(), null);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "CHAT_INTERRUPTED");
-            throw interrupted;
-        } catch (Exception unavailable) {
-            LOG.warn("chat.model.unavailable type={}", unavailable.getClass().getSimpleName());
-            span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "CHAT_MODEL_UNAVAILABLE");
-            return new Execution("CHAT", isWeather(message) ? WEATHER_REPLY : CHAT_FALLBACK_REPLY,
-                    "chat", List.of(), null);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                WorkflowModelObservation.error(model, interrupted);
+                span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "CHAT_INTERRUPTED");
+                throw interrupted;
+            } catch (Exception unavailable) {
+                WorkflowModelObservation.error(model, unavailable);
+                LOG.warn("chat.model.unavailable type={}", unavailable.getClass().getSimpleName());
+                span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "CHAT_MODEL_UNAVAILABLE");
+                return new Execution("CHAT", isWeather(message) ? WEATHER_REPLY : CHAT_FALLBACK_REPLY,
+                        "chat", List.of(), null);
+            }
         } finally {
             span.end();
         }
