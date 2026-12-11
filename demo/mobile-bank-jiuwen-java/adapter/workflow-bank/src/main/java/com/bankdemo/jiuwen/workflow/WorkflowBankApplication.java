@@ -28,7 +28,7 @@ public class WorkflowBankApplication {
     /** Trusted producer of this mode (Task 4+ uses it for graph/event ownership). */
     public static final String PRODUCER = "mobile-bank-jiuwen-java-workflow";
 
-    /** Business system identity; the badge field the original UI reads verbatim. */
+    /** Business system identity; the badge field the original UI reads verbatim. Not a deploy alias such as jiuwen-workflow. */
     public static final String SYSTEM_KEY = "mobile-bank-jiuwen-java";
 
     private static ConfigurableApplicationContext context;
