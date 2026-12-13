@@ -188,8 +188,8 @@ final class TransferL2Service {
         var actions = List.of(
                 Map.of("label", "确认转账", "send", actionText(CONFIRM_PREFIX, state), "style", "primary"),
                 Map.of("label", "取消转账", "send", actionText(CANCEL_PREFIX, state), "style", "secondary"));
-        var card = Map.<String, Object>of("kind", "spec", "title", "确认模拟转账",
-                "subtitle", "请核对收款人和转账金额，再确认或取消此笔模拟转账。",
+        var card = Map.<String, Object>of("kind", "spec", "title", "确认转账",
+                "subtitle", "请核对收款人和转账金额，再确认或取消此笔转账。",
                 "fields", fields, "actions", actions, "source", "server", "absorbsQuestion", true);
         return new Reply(Status.ASK_CONFIRM, question, List.of(card));
     }
