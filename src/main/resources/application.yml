@@ -3,7 +3,9 @@ spring:
     name: mobile-ai-demo    # 应用名称
   # 本地联调凭据从 gitignore 的本地文件注入（生产/CI 用环境变量），主配置保持零明文回退
   config:
-    import: "optional:file:./config/application-local.yml"
+    import:
+      - "optional:file:./config/application-local.yml"
+      - "optional:file:./config/bank-routing-registry.yml"
 
   data:
     redis:
@@ -150,167 +152,10 @@ banking:
     channel: MOBILE_BANKING
 
 # ==================== 路由配置 ====================
-# 绑定到 SubGraphProperties, 新增领域只需改yml不动Java
-routing:
-  # 确定性路由 - 关键词匹配, 不调LLM
-  deterministic:
-    cancel-keywords: ["算了", "不转了", "取消", "不要了", "放弃"]                          # 取消意图关键词列表
-    short-answer-pattern: "^\\d+(\\.\\d+)?(元|块|万)?$|^(确认|好的|是的|对|继续|可以)$"     # 短答复正则(直接当作参数,不再路由)
-  # 对话历史条数配置
-  history:
-    l0-max-pairs: 10    # L0 域路由使用的历史对数
-    l1-max-pairs: 10    # L1 意图路由使用的历史对数
-    chat-max-pairs: 10  # ChatService 闲聊使用的历史对数
-    max-stored-pairs: 20  # OverAllState.messages 最大存储对话对数(超出时淘汰最早的对,0=不限制)
-  # 参数校验重试
-  verification:
-    max-retries: 1      # L2 提参校验最大重试次数
-
-  # 意图注册表 — 新增意图只需在此添加,无需改Java代码
-  # 每个意图对应一个L2子Graph, 由SubGraphRegistry在启动时读取
-  # ★ domain + graph-bean 同时服务 L0/L1/Orchestration 三层 ★
-  intents:
-    - name: TRANSFER             # 意图名(大写, 与GraphConfig中bindGraph()的名称一致)
-      domain: TRANSFER           # ← 所属领域 — Orchestration自动推导 domainAgent 的默认工具
-      graph-bean: transferGraph  # ← L2 CompiledGraph Bean — Orchestration自动绑定 L2GraphTool
-      description: "转账给他人"   # 意图描述(LLM可见,用于意图识别)
-      param-schema: "收款人名称, 转账金额, 用途(可选)"   # 参数schema(LLM可见,用于提参)
-      is-write-op: true          # 是否为写操作(写操作需确认)
-      intent-type: OPERATION     # 意图类型: OPERATION(操作) / QUERY(查询) / CONSULTATION(咨询)
-      scope: "资金转账操作，将钱转给他人或理财产品等"      # 处理范围描述(供SubGraphRouter判断belongs_to_domain)
-    - name: BILL_QUERY
-      domain: BILL
-      graph-bean: billQueryGraph
-      description: "查询账单收支明细（按时间段筛选流水）"
-      param-schema: "时间范围, 支出/收入类型(可选)"
-      is-write-op: false
-      intent-type: QUERY
-      provides-fields: [收入, 支出, 流水]
-      scope: "按时间段查询收支流水明细（收入多少、支出多少、花在哪了）；关键词：收入/支出/花了多少/赚了多少/流水/消费记录/账单明细；⚠️ 用户提到具体时间段（这个月/最近一周/上月）查收支 → 一定是 BILL_QUERY，不是 BILL_ACCOUNT_QUERY"
-    - name: BILL_ACCOUNT_QUERY
-      domain: BILL
-      graph-bean: accountBalanceGraph
-      description: "查询当前客户账户的可用余额（同账户、同币种范围）"
-      param-schema: "无"
-      is-write-op: false
-      intent-type: QUERY
-      provides-fields: [余额, 可用余额, 剩余金额, 账户余额, 账户可用余额, account balance, available balance, remaining amount]
-      unavailable-fields: [总资产, 持仓, 冻结余额, 冻结金额, total assets, holdings, frozen balance, frozen amount]
-      scope: "查账户此刻的可用余额（同账户、同币种范围）；关键词：余额/账户/有多少钱/持仓/资产/总资产/存款——命中持仓或资产合计时如实回答数据尚未接入，不得用余额顶替；⚠️ 不查流水明细——'收入了多少钱'/'花了多少'是流水查询用 BILL_QUERY"
-    - name: WEALTH_FILTER
-      domain: WEALTH
-      graph-bean: wealthFilterGraph
-      description: "理财产品筛选"
-      param-schema: "风险偏好(可选,默认稳健), 关注领域(可选,默认全部)"
-      is-write-op: false
-      intent-type: CONSULTATION
-      scope: "用户想浏览/筛选理财产品列表，不执行购买；关键词：筛选/有什么产品/查产品/列一下/看看理财；⚠️ 用户说买/购买/申购 → WEALTH_PURCHASE，不是 WEALTH_FILTER"
-    - name: WEALTH_RECOMMEND
-      domain: WEALTH
-      graph-bean: wealthRecommendGraph
-      description: "个性化理财推荐"
-      param-schema: "风险偏好(激进/稳健/保守), 投资期限(短期/中期/长期, 可选)"
-      is-write-op: false
-      intent-type: CONSULTATION
-      streamable: true
-      scope: "个性化投资推荐和资产配置方案，用户要投资建议而非单纯产品列表时使用；关键词：推荐/配置/投资建议/怎么投资/帮我选"
-    - name: WEALTH_INTERPRET
-      domain: WEALTH
-      graph-bean: wealthInterpretGraph
-      description: "理财产品解读"
-      param-schema: "理财产品名称"
-      is-write-op: false
-      intent-type: CONSULTATION
-      streamable: true
-      scope: "具体理财产品的解读与详情分析。触发词：解读XX产品、XX产品怎么样、分析XX基金详情。⚠️ 板块/类别层面的宏观比较(如'哪个板块涨得多')、概念/定义类知识问答(如'基金是什么') → 不匹配，应reroute到L0"
-    - name: WEALTH_PURCHASE
-      domain: WEALTH
-      graph-bean: wealthPurchaseGraph
-      description: "购买理财产品"
-      param-schema: "理财产品名称, 购买份额数"
-      is-write-op: true
-      intent-type: OPERATION
-      scope: "理财产品购买操作；关键词：买/购买/申购/买入/认购；⚠️ 用户说筛选/看看/有什么产品/浏览 → WEALTH_FILTER，不是 WEALTH_PURCHASE"
-    - name: WEALTH_RISK_ASSESSMENT
-      domain: WEALTH
-      graph-bean: riskAssessmentGraph
-      description: "风险评估问卷"
-      param-schema: "年龄段, 收入稳定性, 投资经验, 亏损承受力"
-      is-write-op: false
-      intent-type: CONSULTATION
-      provides-fields: [风险等级, 风险评估]
-      scope: "正式风险承受能力评估问卷，合规要求的标准化问卷+评分算法"
-    - name: WEALTH_PORTFOLIO_COMPARE
-      domain: WEALTH
-      graph-bean: portfolioCompareGraph
-      description: "产品/组合结构化对比"
-      param-schema: "产品1名称, 产品2名称"
-      is-write-op: false
-      intent-type: CONSULTATION
-      scope: "多维度对比产品或组合的收益、风险、期限、流动性"
-    - name: WEALTH_PLANNING_REPORT
-      domain: WEALTH
-      description: "理财规划报告"
-      param-schema: "规划目标, 相关信息"
-      is-write-op: false
-      intent-type: SKILL
-      skill-name: wealth-planning-report
-      streamable: true
-      scope: "综合前序分析生成理财规划报告"
-      prerequisites: [WEALTH_RISK_ASSESSMENT, WEALTH_RECOMMEND]
-    - name: WEALTH_MARKET_INSIGHT
-      domain: WEALTH
-      description: "市场行情洞察"
-      param-schema: "无(实时获取)"
-      is-write-op: false
-      intent-type: SKILL
-      skill-name: wealth-market-insight
-      scope: "获取当前市场行情摘要，辅助投资决策。触发场景：(1)用户直接问'行情'、'市场怎么样'、'大盘走势'、'最近市场'；(2)用户要做理财规划/推荐/配置时，应在本步骤之前编排WEALTH_MARKET_INSIGHT作为市场环境参考——市场行情是投资推荐的重要依据，在做WEALTH_RECOMMEND或WEALTH_PLANNING_REPORT前了解市场环境能显著提升建议质量"
-    - name: ACCOUNT_ASSET_ANALYSIS
-      domain: BILL
-      description: "账户资产综合分析"
-      param-schema: "无(默认近3个月)"
-      is-write-op: false
-      intent-type: SKILL
-      skill-name: account-asset-analysis
-      streamable: true
-      scope: "综合分析用户账户资产配置、收支模式、储蓄能力与风险承受力。⚠️用户说'资产分析'、'财务分析'、'收支分析'、'分析一下我的资产/收入/支出'→一定是ACCOUNT_ASSET_ANALYSIS（分析型），不是BILL_ACCOUNT_QUERY（查询型）。前置步骤BILL_ACCOUNT_QUERY只提供可用余额：资产合计与持仓数据尚未接入，收支明细需另查BILL_QUERY，不得声称前置余额查询已提供这些数据"
-      prerequisites: [BILL_ACCOUNT_QUERY]
-
-    - name: CLARIFY_PENDING
-      domain: CLARIFY
-      description: "对话澄清 — 用户意图模糊，需要通过对话明确需求"
-      intent-type: SKILL
-      streamable: true
-      clarify-peer: true
-      scope: "用户输入包含模糊/半闲聊段落，无法直接映射到具体业务意图。如'帮我回忆一下'、'我之前买过什么来着'、'看看最近涨了没有'"
-
-  # 意图消歧组 — 多个意图共享关键词时需要消歧追问
-  # 当LLM无法区分具体意图时, 系统向用户追问以明确意图
-  intent-groups:
-    - group-id: WEALTH                          # 组ID(大写, L1可能返回此组名而非具体意图)
-      display-name: "理财"                       # 组显示名(消歧追问时使用)
-      intent-names: [WEALTH_FILTER, WEALTH_RECOMMEND, WEALTH_INTERPRET, WEALTH_PURCHASE, WEALTH_RISK_ASSESSMENT, WEALTH_PORTFOLIO_COMPARE, WEALTH_PLANNING_REPORT, WEALTH_MARKET_INSIGHT]   # 组内意图列表
-      disambiguation-question: "请问您需要筛选理财产品、个性化投资推荐、产品解读、购买理财、风险评估还是产品对比？"  # 消歧追问话术
-    - group-id: BILL                             # BILL域现在有3个意图，需要消歧
-      display-name: "账单"
-      intent-names: [BILL_QUERY, BILL_ACCOUNT_QUERY, ACCOUNT_ASSET_ANALYSIS]
-      disambiguation-question: "请问您要查询账户综合信息、查询账单明细还是分析资产和收支？"
-
-  # 领域关键词 — DomainRouter确定性路由使用
-  # 新增领域只需在此添加关键词, 无需改Java代码
-  domains:
-    TRANSFER:
-      description: "资金转账 — 转账给他人或理财产品"
-      keywords: ["转账", "转钱", "汇款", "打款", "付款", "转给", "打给", "赚钱给", "打钱给", "转", "汇给"]   # 转账领域关键词
-    BILL:
-      description: "账单查询 — 账户可用余额、账单明细、收支模式分析"
-      keywords: ["账单", "明细", "消费", "支出", "收入", "收支", "开销", "流水", "开支", "余额", "账户", "账户余额", "可用余额", "总资产"]                     # 账单领域关键词
-    WEALTH:
-      description: "理财 — 产品咨询解读与购买、风险评估、组合推荐、理财规划报告"
-      keywords: ["理财", "投资", "收益", "基金", "推荐", "咨询", "解读", "股票", "购买", "买入", "买理财", "分析", "评估", "规划", "组合", "风险", "配置", "对比", "比较", "风险评估", "风险问卷", "产品对比", "保险", "黄金", "年金"]                             # 理财领域关键词
-    UNSUPPORTED:
-      keywords: ["贷款", "信用卡", "活动", "积分", "开户", "挂失", "存款", "理赔", "退保"]                           # 不支持的领域关键词(触发UNSUPPORTED回复)
+# routing 注册表（intents/domains/deterministic/history/verification）已抽到仓级共享文件
+# config/bank-routing-registry.yml —— 双栈单一来源，本应用经 spring.config.import 引入，
+# Jiuwen workflow-bank 经 --spring.config.additional-location 引入同一份。
+# 改路由只改那一份文件，不要再把这段抄回来。
 
 # ==================== 会话配置 ====================
 session:
