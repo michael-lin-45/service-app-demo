@@ -115,6 +115,12 @@ final class BankLayeredIntentRouter {
             meters().recordIntentRouting("low", false);
             return new Decision(domain, ContextDecision.SWITCH, new Intent("UNKNOWN", input));
         }
+        // 转人工是确定性意图（Spring ChatService 在入口即 keyword_handoff 短路）：
+        // L0 已确定性判为 CHAT，这里跳过 context()/intent() 两次 LLM 分类——
+        // 否则模型一次抖动就会把转人工拖成整轮“工作流执行失败，请稍后重试”。
+        if ("CHAT".equals(domain) && WorkflowHandoffIntent.requestsHandoff(input)) {
+            return new Decision(domain, ContextDecision.SWITCH, new Intent("CHAT", input));
+        }
         Context sameDomain = domain.equals(context.lastDomain()) ? context
                 : new Context(null, context.lastDomain(), null, context.history());
         ContextDecision decision = context(input, sameDomain);

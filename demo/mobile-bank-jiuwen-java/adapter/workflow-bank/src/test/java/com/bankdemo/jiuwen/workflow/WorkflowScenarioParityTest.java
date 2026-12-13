@@ -141,7 +141,7 @@ class WorkflowScenarioParityTest {
     }
 
     @Test
-    void weatherChatCallsDedicatedChatModelWithGenAiSpan() throws Exception {
+    void weatherChatReturnsFixedRefusalWithoutChatModelCall() throws Exception {
         try (var exporter = InMemorySpanExporter.create();
              var provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
             var controller = agentController(provider.get("test"));
@@ -161,10 +161,6 @@ class WorkflowScenarioParityTest {
                 Model chatModel = mock(Model.class);
                 ModelRequestConfig cfg = ModelRequestConfig.builder().modelName("qwen3.6-flash").build();
                 when(chatModel.getModelConfig()).thenReturn(cfg);
-                when(chatModel.invoke(any(List.class))).thenReturn(
-                        CompletableFuture.completedFuture(AssistantMessage.builder()
-                                .content("今天天气晴朗，记得留意添衣保暖！如需查询账户或理财，随时告诉我。")
-                                .finishReason("stop").build()));
                 controller.setChatModelSupplierForTest(() -> chatModel);
 
                 Object reply = executeRequest(controller, "今天天气怎么样？",
@@ -172,23 +168,15 @@ class WorkflowScenarioParityTest {
                 assertThat(component(reply, "intent")).isEqualTo("CHAT");
                 assertThat(component(reply, "businessType")).isEqualTo("chat");
                 assertThat(component(reply, "question")).isNull();
-                assertThat(component(reply, "summary")).contains("今天天气晴朗");
+                // 与 Spring AI ChatService.isUnavailableWeatherCapability 对齐：固定拒答话术。
+                assertThat(component(reply, "summary"))
+                        .isEqualTo(WorkflowBankChatController.WEATHER_UNAVAILABLE_REPLY);
 
-                @SuppressWarnings("unchecked")
-                ArgumentCaptor<List<BaseMessage>> captor = ArgumentCaptor.forClass(List.class);
-                verify(chatModel, times(1)).invoke(captor.capture());
-                assertThat(captor.getValue().get(captor.getValue().size() - 1).getContentAsString())
-                        .isEqualTo("今天天气怎么样？");
-
-                SpanData genAiSpan = exporter.getFinishedSpanItems().stream()
-                        .filter(span -> "L1-ChatService".equals(span.getName()))
-                        .findFirst()
-                        .orElseThrow(() -> new AssertionError("Missing L1-ChatService GEN_AI span"));
-                assertThat(genAiSpan.getAttributes().get(AttributeKey.stringKey("ai.span.kind"))).isEqualTo("GEN_AI");
-                assertThat(genAiSpan.getAttributes().get(AttributeKey.stringKey("gen_ai.operation.name"))).isEqualTo("chat");
-                assertThat(genAiSpan.getAttributes().get(AttributeKey.stringKey("gen_ai.request.model"))).isEqualTo("qwen3.6-flash");
-                assertThat(genAiSpan.getAttributes().get(AttributeKey.stringKey("ai.io.prompt"))).contains("今天天气怎么样");
-                assertThat(genAiSpan.getAttributes().get(AttributeKey.stringKey("ai.io.response"))).contains("今天天气晴朗");
+                // 天气不再交给闲聊模型自由发挥：闲聊模型零调用，闲聊 GEN_AI span 不出现。
+                verifyNoInteractions(chatModel);
+                assertThat(exporter.getFinishedSpanItems().stream()
+                        .noneMatch(span -> "L1-ChatService".equals(span.getName())))
+                        .isTrue();
             } finally {
                 closeResources(controller);
             }

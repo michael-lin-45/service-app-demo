@@ -1223,7 +1223,10 @@ public class WorkflowBankChatController {
             result = executeIndependentL2(message, rewritten, decision, request);
         } else if ("CHAT".equals(intentName)) {
             clearPurchaseOnNewIntent(sid, preservePurchase);
-            result = executeChat(message, context, request);
+            // 天气与 Spring AI 侧对齐：闲聊域内固定话术拒答，不交给闲聊模型自由发挥。
+            result = isWeather(message)
+                    ? new Execution("CHAT", WEATHER_UNAVAILABLE_REPLY, "chat", List.of(), null)
+                    : executeChat(message, context, request);
         } else if ("WEALTH_PURCHASE".equals(intentName)) {
             String purchaseInput = isPurchaseIntent(message) || pendingPurchase != null ? message : rewritten;
             Execution purchase = executePurchase(purchaseInput, request, productCodes);
@@ -1364,12 +1367,12 @@ public class WorkflowBankChatController {
                 && EXPLICIT_ACCOUNT_SELECTOR.matcher(message).find()) {
             throw new AccountQueryFailure("UNSUPPORTED_ACCOUNT", "演示模式仅支持已登记的账户别名");
         }
-        // 人工客服请求与闲聊：人工客服返回友好引导，闲聊（含天气）真实调用独立闲聊模型并记录 GEN_AI Span。
+        // 人工客服请求与天气：与 Spring AI 侧对齐，均返回固定引导/拒答话术，不调用闲聊模型。
         if (requestsHandoff) {
             return new Execution("CHAT", HANDSHAKE_REPLY, "chat", List.of(), null);
         }
         if (isWeather(message)) {
-            return executeChat(message, null, request);
+            return new Execution("CHAT", WEATHER_UNAVAILABLE_REPLY, "chat", List.of(), null);
         }
         // 转账先走会话状态机：只有用户看到收款人与金额并明确确认后才触发本地 MOCK 工具。
         Execution transfer = executeTransfer(message, request);
@@ -2354,6 +2357,10 @@ public class WorkflowBankChatController {
 
     static final String HANDSHAKE_REPLY =
             "您需要转接人工客服吗？请稍等，我为您接入客服人员。如果有其他问题也可以直接告诉我哦~";
+
+    /** 与 Spring AI ChatService.isUnavailableWeatherCapability 对齐的固定拒答话术。 */
+    static final String WEATHER_UNAVAILABLE_REPLY =
+            "抱歉，我是手机银行助手，暂时无法提供天气查询服务。您可以关注手机自带的天气应用获取实时气象信息。";
 
     static final String TRANSFER_HISTORY_REPLY =
             "演示版暂不支持查询转账记录或撤销交易。当前模拟转账仅演示「给某人转账 X 元」的成功回执。";
