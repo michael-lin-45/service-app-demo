@@ -1,5 +1,19 @@
 # AGT-002 native APP run source
 
+> **Retired as a data source (2026-12-12).** RUN-016 and AGT-002 now read a **Settled-Turn Push**:
+> each bank stack closes a turn exactly once and posts `mbank_turn_outcome` with
+> `(admitted_at, technical_outcome, inference_status)` to `POST /api/v1/business-events`. The platform
+> buckets by `admitted_at` in its own database, so a bank restart no longer loses history, multiple
+> replicas aggregate naturally, every governed window (5m/1h/24h/7d) is servable, and no
+> `BANK_NATIVE_TURN_READ_TOKEN` / reverse `base-url` is required to produce a value. An empty window
+> returns `NO_DATA` instead of `WAITING_SOURCE`.
+>
+> The reverse-pull roster below is **kept only for compatibility**: `NativeRunCohortQuery` answers
+> solely for systems whose reader is still explicitly configured, and it is no longer the documented
+> source for either metric. See
+> `docs/plans/2026-12-12-AI洞察整体重构与受信任BFF事件打通改造清单.md` (WP-6) and the platform query
+> `observability/backend/src/main/java/com/observability/metrics/SettledTurnCohortQuery.java`.
+
 The bank process records each run where it accepts the APP turn and settles it at the producer's technical terminal. The observability backend reads the admitted runs and their terminal states in an authenticated snapshot. A run belongs to the five-minute bucket in which it was admitted, even when its terminal occurs later.
 
 For the single-process Demo topology, set `BANK_NATIVE_TURN_READ_TOKEN` separately on each bank process. Use a distinct owner token of at least 32 characters per stack. Set the matching `observability.metrics.native-run-cohort.spring.read-token` and `observability.metrics.native-run-cohort.jiuwen.read-token` on the platform with the corresponding `*.base-url` values. Each URL must address the registered process directly over HTTPS or loopback HTTP. Jiuwen also uses its existing `workflow.bank.input-execution.observation-enabled` and `workflow.bank.server-turn-metrics.enabled` settings.

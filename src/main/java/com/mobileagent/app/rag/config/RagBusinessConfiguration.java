@@ -17,6 +17,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
+import org.springframework.boot.http.client.ClientHttpRequestFactorySettings;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Scope;
@@ -84,7 +86,7 @@ public class RagBusinessConfiguration {
                 baseUrl, model, embeddingsPath);
 
         OpenAiApi api = OpenAiApi.builder()
-                .restClientBuilder(RestClient.builder().observationRegistry(embeddingObservations()))
+                .restClientBuilder(embeddingRestClientBuilder())
                 .baseUrl(baseUrl)
                 .apiKey(ModelConfig.requireCredential("models.rag-embedding.api-key", apiKey))
                 .embeddingsPath(embeddingsPath)
@@ -95,6 +97,30 @@ public class RagBusinessConfiguration {
                 MetadataMode.NONE,
                 OpenAiEmbeddingOptions.builder().model(model).build(),
                 RetryTemplate.builder().maxAttempts(1).build());
+    }
+
+    /**
+     * Embedding 专用 RestClient —— <b>必须显式指定 JDK request factory</b>。
+     *
+     * <p>裸 {@code RestClient.builder()} 没有 requestFactory，Spring 会按 classpath 落到
+     * reactor-netty。本机实测（VPN 用 fake-ip 劫持 DNS，模型域名解析成 198.18.0.67）：</p>
+     * <ul>
+     *   <li>reactor-netty 对 {@code POST /v2/embeddings} 约 11s 后抛
+     *       {@code io.netty.handler.timeout.ReadTimeoutException}，索引每次
+     *       {@code batchesWritten=0}、{@code state=DEGRADED}；</li>
+     *   <li>同一端点、同一凭据，JDK HttpClient 481ms 返回 200（768 维向量）；</li>
+     *   <li>聊天链路本来就显式用 {@code ClientHttpRequestFactoryBuilder.jdk()}。</li>
+     * </ul>
+     * <p>所以这里与聊天链路对齐，而不是把 index 失败误判成"模型不可用"。
+     * 读超时取 60s：一次批量 16 条 embedding 正常约 1s，留足冷启动余量。</p>
+     */
+    private RestClient.Builder embeddingRestClientBuilder() {
+        ClientHttpRequestFactorySettings settings = ClientHttpRequestFactorySettings.defaults()
+                .withConnectTimeout(Duration.ofSeconds(10))
+                .withReadTimeout(Duration.ofSeconds(60));
+        return RestClient.builder()
+                .requestFactory(ClientHttpRequestFactoryBuilder.jdk().build(settings))
+                .observationRegistry(embeddingObservations());
     }
 
     private ObservationRegistry embeddingObservations() {

@@ -32,6 +32,8 @@ public final class NativeTurnRoster {
     private final String sessionSalt = UUID.randomUUID().toString();
     private final ArrayDeque<Entry> entries = new ArrayDeque<>();
     private Instant floor;
+    /** Optional settlement sink (Settled-Turn Push); registered once by the owning application. */
+    private java.util.function.Consumer<Settled> settlementListener;
 
     public NativeTurnRoster(String system, String producer, String token) {
         this(system, producer, token, Clock.systemUTC());
@@ -45,12 +47,39 @@ public final class NativeTurnRoster {
         authorization = token.length() >= 32 ? bytes(AUTH_PREFIX + token) : null;
     }
 
+    /**
+     * Registers the settlement sink. Called once per owning process; a later call replaces the
+     * previous sink so a restart or test can rebind without accumulating listeners.
+     */
+    public synchronized void onSettled(java.util.function.Consumer<Settled> listener) {
+        this.settlementListener = listener;
+    }
+
     public enum Outcome { SUCCESS, FAILURE, CANCELLED }
     public enum Inference { NOT_ENTERED, ENTERED, CONTEXT_LIMIT_FAILURE }
 
     public interface Ticket {
         void finish(Outcome outcome);
+
+        /**
+         * The closed facts of this turn, or {@code null} before {@link #finish} runs.
+         *
+         * <p>Settled-Turn Push reads exactly these values: the admission instant on the server
+         * clock (a turn that crosses a bucket boundary still lands in the bucket it was admitted
+         * in), the technical outcome and the post-retry inference state.</p>
+         */
+        default Settled settlement() { return null; }
     }
+
+    /**
+     * One closed turn as the owner observed it.
+     *
+     * <p>{@code run} keeps the opaque surrogate used by the reverse-read roster; {@code sourceSessionId}
+     * is the real in-process session id, needed only by the outbound settled-turn push so a closed
+     * turn correlates with the same session's business events. It never enters a roster snapshot.</p>
+     */
+    public record Settled(Run run, String sourceSessionId, Instant admittedAt, Instant settledAt,
+                          Outcome outcome, Inference inference) { }
 
     /** Invoke once at the same owner boundary that increments AGT-001. */
     public synchronized Ticket admitted(String sessionId) {
@@ -77,7 +106,7 @@ public final class NativeTurnRoster {
         // Only an opaque surrogate for the session leaves the bank process.
         String opaqueSession = UUID.nameUUIDFromBytes(bytes(sessionSalt + sessionId)).toString();
         var run = new Run(system, producer, opaqueSession, UUID.randomUUID().toString());
-        var entry = new Entry(new Admission(run, now), executionId);
+        var entry = new Entry(new Admission(run, now), executionId, sessionId);
         if (executionId != null && IN_FLIGHT.putIfAbsent(executionId, entry) != null) {
             // Keep the technical start and terminal, but do not assert inference identity.
             entry.inference = null;
@@ -124,13 +153,15 @@ public final class NativeTurnRoster {
     private final class Entry implements Ticket {
         private final Admission admission;
         private final String executionId;
+        private final String sourceSessionId;
         private Terminal terminal;
         private Inference inference;
         private long modelSequence;
 
-        private Entry(Admission admission, String executionId) {
+        private Entry(Admission admission, String executionId, String sourceSessionId) {
             this.admission = admission;
             this.executionId = executionId;
+            this.sourceSessionId = sourceSessionId;
             this.inference = executionId == null ? null : Inference.NOT_ENTERED;
         }
 
@@ -152,12 +183,32 @@ public final class NativeTurnRoster {
         }
 
         @Override public void finish(Outcome outcome) {
+            Settled settled;
             synchronized (NativeTurnRoster.this) {
                 if (terminal != null) return;
                 Inference observed = inference == Inference.CONTEXT_LIMIT_FAILURE && outcome != Outcome.FAILURE
                         ? Inference.ENTERED : inference;
-                terminal = new Terminal(admission.run(), clock.instant(), outcome, observed);
+                Instant settledAt = clock.instant();
+                terminal = new Terminal(admission.run(), settledAt, outcome, observed);
+                settled = new Settled(admission.run(), sourceSessionId, admission.at(), settledAt,
+                        outcome, observed);
                 removeLookup();
+            }
+            java.util.function.Consumer<Settled> listener = settlementListener;
+            if (listener != null) {
+                try {
+                    listener.accept(settled);
+                } catch (RuntimeException ignored) {
+                    // Telemetry must never replace the business outcome.
+                }
+            }
+        }
+
+        @Override public Settled settlement() {
+            synchronized (NativeTurnRoster.this) {
+                if (terminal == null) return null;
+                return new Settled(admission.run(), sourceSessionId, admission.at(), terminal.at(),
+                        terminal.outcome(), terminal.inference());
             }
         }
     }

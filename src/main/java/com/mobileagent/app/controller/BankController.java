@@ -365,6 +365,10 @@ public class BankController {
                                         ? "chitchat" : terminalOutcome;
                         String reason = unsupported ? "OUT_OF_SCOPE" : terminalReasonRef.get();
                         admittedQuestion.thenAccept(admitted -> {
+                            // 业务终态（含 chitchat/fallback 语义）仍由这里写；技术闭合三元组由
+                            // AnswerPresentedPublisher#publishSettledTurn 另写一行，且平台业务口径
+                            // （BUS-002/003、QLT-027）按 source='settled-turn-push' 显式排除，
+                            // 因此同一轮不会在任何分母里被计两次。
                             if (admitted) answerPresentedPublisher.publishTerminalOutcome(wireIdentity, userId, result, reason);
                         });
                     }

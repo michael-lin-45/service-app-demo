@@ -13,6 +13,59 @@ class NativeTurnRosterTest {
     private static final String TOKEN = "test-key-with-at-least-thirty-two-characters";
 
     @Test
+    void settlementCarriesTheAdmissionInstantAndTheNormalizedInferenceState() {
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(BOOT);
+        var owner = new NativeTurnRoster("system", "producer", TOKEN, clock);
+        java.util.List<NativeTurnRoster.Settled> settled = new java.util.ArrayList<>();
+        owner.onSettled(settled::add);
+
+        when(clock.instant()).thenReturn(BOOT.plusSeconds(70));
+        var recovered = owner.admitted("session", "recovered");
+        var markLimit = NativeTurnRoster.modelEntered("recovered");
+        markLimit.run();
+        NativeTurnRoster.modelEntered("recovered");
+        when(clock.instant()).thenReturn(BOOT.plusSeconds(84));
+        recovered.finish(NativeTurnRoster.Outcome.SUCCESS);
+
+        // 重试恢复：CONTEXT_LIMIT_FAILURE 归一回 ENTERED，闭环事实里不留误报。
+        assertThat(recovered.settlement())
+                .isEqualTo(new NativeTurnRoster.Settled(settled.get(0).run(), "session",
+                        BOOT.plusSeconds(70), BOOT.plusSeconds(84),
+                        NativeTurnRoster.Outcome.SUCCESS, NativeTurnRoster.Inference.ENTERED));
+        assertThat(settled).hasSize(1);
+        assertThat(settled.get(0).admittedAt()).isEqualTo(BOOT.plusSeconds(70));
+        assertThat(settled.get(0).inference()).isEqualTo(NativeTurnRoster.Inference.ENTERED);
+        assertThat(settled.get(0).run().acceptedRunId()).isNotBlank();
+        assertThat(settled.get(0).run().system()).isEqualTo("system");
+    }
+
+    @Test
+    void aSecondFinishNeverEmitsASecondSettlement() {
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(BOOT);
+        var owner = new NativeTurnRoster("system", "producer", TOKEN, clock);
+        java.util.List<NativeTurnRoster.Settled> settled = new java.util.ArrayList<>();
+        owner.onSettled(settled::add);
+
+        var ticket = owner.admitted("session", "once");
+        ticket.finish(NativeTurnRoster.Outcome.CANCELLED);
+        ticket.finish(NativeTurnRoster.Outcome.CANCELLED);
+
+        assertThat(settled).hasSize(1);
+        assertThat(ticket.settlement().outcome()).isEqualTo(NativeTurnRoster.Outcome.CANCELLED);
+        assertThat(ticket.settlement().inference()).isEqualTo(NativeTurnRoster.Inference.NOT_ENTERED);
+    }
+
+    @Test
+    void anUnfinishedTicketHasNoSettlementYet() {
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(BOOT);
+        var owner = new NativeTurnRoster("system", "producer", TOKEN, clock);
+        assertThat(owner.admitted("session", "open").settlement()).isNull();
+    }
+
+    @Test
     void aRetryClearsItsEarlierContextLimitAndARecoveredTurnIsNotAFailure() {
         Clock clock = mock(Clock.class);
         when(clock.instant()).thenReturn(BOOT);

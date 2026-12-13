@@ -2,6 +2,7 @@ package com.mobileagent.app.observability;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.observability.config.ObservabilityProperties;
+import com.mobilebank.cohort.NativeTurnRoster;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -131,6 +132,95 @@ public class AnswerPresentedPublisher {
         if (reason != null) event.put("outcomeReason", reason);
         send(event);
     }
+
+    /**
+     * Settled-Turn Push (WP-6): one closed turn, sent exactly once at the technical terminal.
+     *
+     * <p>Carries the closure triple {@code (admitted_at, technical_outcome, inference_status)} so
+     * RUN-016 / AGT-002 read the platform database instead of pulling this process's memory. A
+     * replay after a restart is harmless: the platform keys it on {@code (systemKey, producer, turnId)}.</p>
+     */
+    public CompletableFuture<Boolean> publishSettledTurn(NativeTurnRoster.Settled settled) {
+        if (!session.isEnabled() || token.isBlank()
+                || session.getBackendUrl() == null || session.getBackendUrl().isBlank()
+                || settled == null || settled.run() == null
+                || settled.sourceSessionId() == null || settled.run().acceptedRunId() == null
+                || settled.admittedAt() == null || settled.inference() == null) {
+            return CompletableFuture.completedFuture(false);
+        }
+        String result = switch (settled.outcome()) {
+            case SUCCESS -> "completed";
+            case CANCELLED -> "cancelled";
+            case FAILURE -> "error";
+        };
+        var event = new LinkedHashMap<String, Object>();
+        event.put("event_id", "settled-" + UUID.nameUUIDFromBytes((settled.run().system() + "\0"
+                + settled.run().producer() + "\0" + settled.run().acceptedRunId())
+                .getBytes(StandardCharsets.UTF_8)));
+        event.put("event_type", "mbank_turn_outcome");
+        event.put("source", "settled-turn-push");
+        event.put("system_key", settled.run().system());
+        event.put("producer", settled.run().producer());
+        event.put("session_id", settled.sourceSessionId());
+        event.put("turn_id", settled.run().acceptedRunId());
+        event.put("result", result);
+        if ("error".equals(result)) event.put("outcome_reason", "UPSTREAM_ERROR");
+        event.put("admitted_at", settled.admittedAt().toString());
+        event.put("technical_outcome", settled.outcome().name());
+        event.put("inference_status", settled.inference().name());
+        event.put("channel", "app");
+        event.put("ts", settled.settledAt() == null ? Instant.now().toString() : settled.settledAt().toString());
+        return send(event);
+    }
+
+    private static final java.util.Set<String> PLACEHOLDER_USERS =
+            java.util.Set.of("unknown", "未采集");
+
+    /**
+     * BFF proxy (WP-1): a browser interaction arriving through {@code POST /api/bank/track}.
+     *
+     * <p>System, producer and source are overwritten here — the platform trusts this machine
+     * channel, so a client-supplied identity must never survive the hop. A placeholder
+     * {@code userId} ({@code unknown} / {@code 未采集}) is dropped rather than stored.</p>
+     */
+    public CompletableFuture<Boolean> forwardTrustedBrowserEvent(Map<String, Object> payload, String userId) {
+        if (!session.isEnabled() || token.isBlank()
+                || session.getBackendUrl() == null || session.getBackendUrl().isBlank()
+                || payload == null) {
+            return CompletableFuture.completedFuture(false);
+        }
+        var event = new LinkedHashMap<String, Object>(payload);
+        event.remove("systemKey");
+        event.remove("system_key");
+        event.remove("producer");
+        event.put("system_key", SYSTEM_KEY);
+        event.put("producer", TRUSTED_PRODUCER);
+        event.put("source", "bff");
+        event.put("channel", payload.getOrDefault("channel", "app"));
+        if (event.get("event_id") == null && event.get("eventId") == null) {
+            event.put("event_id", "bff-" + UUID.randomUUID());
+        }
+        removePlaceholderUser(event);
+        if (userId == null || userId.isBlank()) {
+            event.remove("user_id");
+        } else {
+            event.put("user_id", userId);
+        }
+        return send(event);
+    }
+
+    private static void removePlaceholderUser(Map<String, Object> event) {
+        for (String key : new String[]{"user_id", "userId"}) {
+            Object value = event.get(key);
+            if (value instanceof String text
+                    && PLACEHOLDER_USERS.contains(text.trim().toLowerCase(java.util.Locale.ROOT))) {
+                event.remove(key);
+            }
+        }
+    }
+
+    /** The producer this stack owns; the platform resolves it back to {@code mbank-demo}. */
+    static final String TRUSTED_PRODUCER = "mobile-ai-bank-agent";
 
     private CompletableFuture<Boolean> send(Map<String, Object> event) {
         try {

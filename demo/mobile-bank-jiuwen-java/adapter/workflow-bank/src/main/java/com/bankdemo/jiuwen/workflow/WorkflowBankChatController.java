@@ -760,6 +760,9 @@ public class WorkflowBankChatController {
                                                 ? "UNABLE_TO_ANSWER" : null;
                                 String outcome = reason != null ? "fallback"
                                         : "CHAT".equals(result.intent()) ? "chitchat" : "completed";
+                                // 业务终态（outcome/reason）由本行写；技术闭合三元组由
+                                // WorkflowSettledTurnPush 另写一行，平台业务口径按 source 排除，
+                                // 因此不会在同一分母里被计两次。
                                 publishDemoOutcome(admittedQuestion.get(), sid, wire.turnId(), clientUserId, outcome, reason);
                                 Map<String, Object> chunk = event("CHUNK", result.intent(), result.summary(), null, null);
                                 if (!result.cards().isEmpty()) {

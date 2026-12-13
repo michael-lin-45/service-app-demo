@@ -99,9 +99,16 @@ models:
   # RAG 文本嵌入模型 - 理财解读知识检索（设计 v1.1 §4.1）
   # 默认复用理财解读的兼容模式 BASE_URL 与 API Key，可用 RAG_EMBEDDING_* 独立覆盖
   rag-embedding:
-    base-url: ${RAG_EMBEDDING_BASE_URL:https://maas-api.cn-huabei-1.xf-yun.com}   # Embedding API地址
+    base-url: ${RAG_EMBEDDING_BASE_URL:https://maas-api.cn-huabei-1.xf-yun.com}   # Embedding API地址（只到 host）
     api-key: ${RAG_EMBEDDING_API_KEY:}      # Embedding API密钥
     model: ${RAG_EMBEDDING_MODEL:xop3qwen8bembedding}                # Embedding 模型名称
+    # ★ 路径必须与 base-url 的供应商配套，且 base-url 只能到 host。
+    #   讯飞 MaaS 的 embedding 端点是 /v2/embeddings；代码默认的 /v1/embeddings 在该网关上
+    #   会挂起不返回（实测：带 key 请求 /v1/embeddings 读超时，/v2/embeddings 正常返回 768 维向量），
+    #   表现就是「RAG 索引永远建不完 / 知识入口一直降级」。
+    #   把完整路径塞进 base-url 也不行：Spring AI 会把 embeddings-path 再拼一次，
+    #   得到 /v2/embeddings/v1/embeddings。详见 RagBusinessConfiguration 的注释。
+    embeddings-path: ${RAG_EMBEDDING_PATH:/v2/embeddings}
   http:
     # 保持 Netty 直连解析。系统解析器可能把阿里云模型地址送进本机代理。
     system-dns: ${MODELS_HTTP_SYSTEM_DNS:false}
