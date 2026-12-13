@@ -13,6 +13,13 @@
 > source for either metric. See
 > `docs/plans/2026-12-12-AI洞察整体重构与受信任BFF事件打通改造清单.md` (WP-6) and the platform query
 > `observability/backend/src/main/java/com/observability/metrics/SettledTurnCohortQuery.java`.
+>
+> **Admission is decoupled from the reverse-read token (2026-12-13, commit `dfd8b4b`).** A blank or
+> short `BANK_NATIVE_TURN_READ_TOKEN` no longer disables `admitted()` / settlement — the outbound
+> Settled-Turn Push authorizes with each stack's own ingest credential instead. The token now guards
+> only the legacy `GET /internal/v1/native-turn-roster` endpoint (absent/short token ⇒ 404 there).
+> Before this fix, both stacks silently emitted zero closed turns in real runs whenever the token
+> was unconfigured, which kept AGT-002 at `NO_DATA` (E2E-04, 2026-12-13).
 
 The bank process records each run where it accepts the APP turn and settles it at the producer's technical terminal. The observability backend reads the admitted runs and their terminal states in an authenticated snapshot. A run belongs to the five-minute bucket in which it was admitted, even when its terminal occurs later.
 
