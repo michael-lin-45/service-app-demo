@@ -87,7 +87,10 @@ public final class NativeTurnRoster {
     }
 
     public synchronized Ticket admitted(String sessionId, String executionId) {
-        if (authorization == null) return DISABLED;
+        // Admission is NOT gated on the reverse-read token: since Settled-Turn Push (WP-6)
+        // the roster's product is the outbound closed-turn push, whose authorization lives
+        // with the publisher (OBS_INGEST_TOKEN), not with the legacy reverse-read endpoint.
+        // A blank/short token only disables GET /internal/v1/native-turn-roster below.
         Instant now = clock.instant();
         if (entries.size() == RETAINED) {
             Entry evicted = entries.removeFirst();

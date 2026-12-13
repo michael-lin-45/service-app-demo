@@ -119,6 +119,27 @@ class NativeTurnRosterTest {
         });
     }
 
+    @Test
+    void aBlankReadTokenNoLongerBlocksAdmissionOrSettlementPush() {
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(BOOT);
+        // WP-6 之后准入不再依赖反向读 token：闭合推送的鉴权在 publisher 侧（OBS_INGEST_TOKEN）。
+        var owner = new NativeTurnRoster("system", "producer", "", clock);
+        java.util.List<NativeTurnRoster.Settled> settled = new java.util.ArrayList<>();
+        owner.onSettled(settled::add);
+
+        var ticket = owner.admitted("session", "push-without-read-token");
+        assertThat(ticket).isNotSameAs(NativeTurnRoster.DISABLED);
+        ticket.finish(NativeTurnRoster.Outcome.SUCCESS);
+
+        assertThat(settled).hasSize(1);
+        assertThat(settled.get(0).outcome()).isEqualTo(NativeTurnRoster.Outcome.SUCCESS);
+        assertThat(settled.get(0).run().system()).isEqualTo("system");
+        // 反向读端点不受影响：无有效凭据仍然 404。
+        assertThat(owner.read(null, "system", "producer", BOOT, BOOT.plusSeconds(1))
+                .getStatusCode().value()).isEqualTo(404);
+    }
+
     private static org.springframework.http.ResponseEntity<NativeTurnRoster.Snapshot> read(
             NativeTurnRoster owner, Instant from, Instant to) {
         return owner.read("Bearer " + TOKEN, "system", "producer", from, to);
