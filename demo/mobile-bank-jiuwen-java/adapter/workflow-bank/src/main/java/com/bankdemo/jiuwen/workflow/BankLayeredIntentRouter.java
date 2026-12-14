@@ -298,7 +298,9 @@ final class BankLayeredIntentRouter {
         }
         messages.add(new UserMessage(input));
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(callTimeoutMillis);
-        int attempts = "L1-LLM2".equals(layer) ? 2 : 1;
+        // L0 一次；两个 L1 层都允许一次畸形 JSON 重试（2026-12-14：context 层原先 1 次，
+        // 模型偶发非 JSON 输出会把购买槽位答复直接打成"工作流执行失败"）。
+        int attempts = layer.startsWith("L1") ? 2 : 1;
         for (int attempt = 1; attempt <= attempts; attempt++) {
             try { return invokeAttempt(messages, layer, attempt, deadline); }
             catch (EmptyOrdinaryResponse empty) { if (attempt == attempts) throw empty; }

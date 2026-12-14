@@ -1163,11 +1163,25 @@ public class WorkflowBankChatController {
         String sid = request.sessionId();
         var context = layeredContexts.getOrDefault(sid, new BankLayeredIntentRouter.Context(null, null, null, List.of()));
         PurchaseSession pendingPurchase = purchaseSessions.get(sid);
-        var decision = layeredRouter.route(message, context);
+        boolean requestsHandoff = WorkflowHandoffIntent.requestsHandoff(message);
+        // 购买会话进行中且本轮能确定性判定为槽位答复时，路由模型抖动（超时/畸形 JSON）不再让
+        // 整轮"工作流执行失败"：落回确定性槽位处理——executePurchase 自带产品/金额/账户三重
+        // 校验，isCancel 兜底取消语义；非槽位答复的失败照旧上抛。
+        BankLayeredIntentRouter.Decision decision;
+        try {
+            decision = layeredRouter.route(message, context);
+        } catch (RuntimeException routingFailure) {
+            if (pendingPurchase != null && !requestsHandoff && isPendingPurchaseReply(message, pendingPurchase)) {
+                decision = new BankLayeredIntentRouter.Decision("WEALTH",
+                        BankLayeredIntentRouter.ContextDecision.FOLLOW,
+                        new BankLayeredIntentRouter.Intent("WEALTH_PURCHASE", message));
+            } else {
+                throw routingFailure;
+            }
+        }
         Execution result;
         String rewritten = decision.intent().rewrittenInput();
         String intentName = decision.intent().name();
-        boolean requestsHandoff = WorkflowHandoffIntent.requestsHandoff(message);
         boolean nonRequestServiceMention = !requestsHandoff && WorkflowHandoffIntent.mentionsService(message);
         boolean preservePurchase = pendingPurchase != null && nonRequestServiceMention;
         boolean pendingPurchaseReply = !requestsHandoff && pendingPurchase != null
