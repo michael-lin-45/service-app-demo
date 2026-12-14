@@ -309,6 +309,12 @@ public class ObsChatModel implements ChatModel {
             recordError(e, failureRecorded);
             if (span != null) {
                 setSpanAttribute(span, "error.type", e.getClass().getSimpleName());
+                // 原始 provider 错误补齐（通用契约 error.http_status / error.message）：
+                // 沿 cause 链找 HTTP 语义异常（Spring AI NonTransientAiException / RestClient /
+                // WebClient），把状态码与描述写进 span，trace 页才能还原 429/401 等直接原因。
+                String[] providerError = providerErrorOf(e);
+                if (providerError[0] != null) setSpanAttribute(span, "error.http_status", providerError[0]);
+                if (providerError[1] != null) setSpanAttribute(span, "error.message", providerError[1]);
                 span.setStatus(StatusCode.ERROR);
                 // 托管(held)模式: 此处【不】结束 span，交由调用方 commitIntent(fallback 识别结果) 结束并回填 intent。
                 // 若此处提前 end，commitIntent 检测到 recording=false 会变成 no-op，
@@ -753,6 +759,41 @@ public class ObsChatModel implements ChatModel {
         if (agentName != null && !agentName.isBlank()) builder.tag("agent.name", agentName);
         if (intent != null && !intent.isBlank()) builder.tag("intent", intent);
         return builder;
+    }
+
+    private static final int PROVIDER_ERROR_MAX = 512;
+    private static final java.util.regex.Pattern PROVIDER_SPRING_AI_ERROR =
+            java.util.regex.Pattern.compile("^(\\d{3}) - (.*)$", java.util.regex.Pattern.DOTALL);
+
+    /**
+     * 从异常 cause 链提取原始 provider 错误码与描述（通用契约，最多下探 12 层）：
+     * RestClientResponseException / WebClientResponseException → 状态码 + 响应体；
+     * NonTransientAiException → Spring AI 标准 "{code} - {body}" 消息。无 HTTP 语义时返回空。
+     */
+    static String[] providerErrorOf(Throwable failure) {
+        String status = null;
+        String message = null;
+        Throwable t = failure;
+        for (int depth = 0; t != null && depth < 12; depth++, t = t.getCause()) {
+            if (t instanceof org.springframework.web.client.RestClientResponseException http) {
+                status = String.valueOf(http.getStatusCode().value());
+                message = http.getResponseBodyAsString();
+                break;
+            }
+            if (t instanceof org.springframework.web.reactive.function.client.WebClientResponseException http) {
+                status = String.valueOf(http.getStatusCode().value());
+                message = http.getResponseBodyAsString();
+                break;
+            }
+            if (t instanceof org.springframework.ai.retry.NonTransientAiException ai && ai.getMessage() != null) {
+                var m = PROVIDER_SPRING_AI_ERROR.matcher(ai.getMessage());
+                if (m.matches()) { status = m.group(1); message = m.group(2); break; }
+            }
+        }
+        if (message != null && message.length() > PROVIDER_ERROR_MAX) {
+            message = message.substring(0, PROVIDER_ERROR_MAX) + "…（截断）";
+        }
+        return new String[] { status, message == null || message.isBlank() ? null : message };
     }
 
     /**
