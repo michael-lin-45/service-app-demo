@@ -9,6 +9,9 @@ import io.opentelemetry.sdk.metrics.data.HistogramPointData;
 import io.opentelemetry.sdk.metrics.data.MetricData;
 import io.opentelemetry.sdk.resources.Resource;
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -121,6 +124,52 @@ class SharedProductKnowledgeStageMetricsTest {
         }
     }
 
+    @Test
+    void splitsSharedLookupIntoRetrieveAndRerankStageSpansWithRealDurations() throws Exception {
+        var exporter = InMemorySpanExporter.create();
+        var tracerProvider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build();
+        try (var fixture = new Fixture(200, HIT, BOTH_STAGES, true, tracerProvider.get("rag-stage-span-test"))) {
+            fixture.lookup();
+            var spans = exporter.getFinishedSpanItems();
+            var retrieve = spans.stream().filter(s -> s.getName().equals("RAG:retrieve")).findFirst().orElseThrow();
+            var rerank = spans.stream().filter(s -> s.getName().equals("RAG:rerank")).findFirst().orElseThrow();
+            var parent = spans.stream().filter(s -> s.getName().equals("http.client.shared_product_knowledge"))
+                    .findFirst().orElseThrow();
+            assertEquals(125_500_000L, retrieve.getEndEpochNanos() - retrieve.getStartEpochNanos());
+            assertEquals(425_000L, rerank.getEndEpochNanos() - rerank.getStartEpochNanos());
+            assertEquals(parent.getSpanId(), retrieve.getParentSpanId());
+            assertEquals(parent.getSpanId(), rerank.getParentSpanId());
+            assertNull(parent.getAttributes().get(AttributeKey.stringKey("ai.span.kind")));
+            assertNull(parent.getAttributes().get(AttributeKey.stringKey("rag.retriever")));
+            assertEquals(io.opentelemetry.api.trace.StatusCode.OK, retrieve.getStatus().getStatusCode());
+            assertEquals(io.opentelemetry.api.trace.StatusCode.OK, rerank.getStatus().getStatusCode());
+            assertEquals("simple", retrieve.getAttributes().get(AttributeKey.stringKey("rag.retriever")));
+            assertEquals("8", retrieve.getAttributes().get(AttributeKey.stringKey("rag.top_k")));
+            assertEquals("3", rerank.getAttributes().get(AttributeKey.stringKey("rag.top_k")));
+            assertEquals("8", rerank.getAttributes().get(AttributeKey.stringKey("rag.candidate_count")));
+        } finally {
+            tracerProvider.close();
+            exporter.close();
+        }
+    }
+
+    @Test
+    void keepsCompositeRagSpanWhenStageHeadersAreUnavailable() throws Exception {
+        var exporter = InMemorySpanExporter.create();
+        var tracerProvider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build();
+        try (var fixture = new Fixture(503, EMPTY, Map.of(), true, tracerProvider.get("rag-stage-span-test"))) {
+            fixture.lookup();
+            var spans = exporter.getFinishedSpanItems();
+            var parent = spans.stream().filter(s -> s.getName().equals("RAG:shared_product_knowledge"))
+                    .findFirst().orElseThrow();
+            assertEquals("RAG", parent.getAttributes().get(AttributeKey.stringKey("ai.span.kind")));
+            assertFalse(spans.stream().anyMatch(s -> s.getName().startsWith("RAG:retrieve") || s.getName().startsWith("RAG:rerank")));
+        } finally {
+            tracerProvider.close();
+            exporter.close();
+        }
+    }
+
     private static void assertNoStagePoints(Fixture fixture) {
         assertFalse(fixture.hasMetric(WorkflowLifecycleMeters.RUN_006_METRIC));
         assertFalse(fixture.hasMetric(WorkflowLifecycleMeters.RUN_007_METRIC));
@@ -159,8 +208,15 @@ class SharedProductKnowledgeStageMetricsTest {
                 .build();
         private final HttpServer server;
         private final WorkflowLifecycleMeters meters;
+        private final io.opentelemetry.api.trace.Tracer tracer;
 
         private Fixture(int status, String body, Map<String, List<String>> headers, boolean enabled) throws Exception {
+            this(status, body, headers, enabled, OpenTelemetry.noop().getTracer("rag-stage-test"));
+        }
+
+        private Fixture(int status, String body, Map<String, List<String>> headers, boolean enabled,
+                        io.opentelemetry.api.trace.Tracer tracer) throws Exception {
+            this.tracer = tracer;
             meters = WorkflowLifecycleMeters.create(provider.get("rag-stage-test"), () -> enabled);
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/internal/bank/product-knowledge", exchange -> {
@@ -180,7 +236,7 @@ class SharedProductKnowledgeStageMetricsTest {
             String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/internal/bank/product-knowledge";
             var clock = new AtomicLong(1);
             var client = SharedProductKnowledgeClient.configured(endpoint, "T".repeat(32),
-                    OpenTelemetry.noop().getTracer("rag-stage-test"), () -> meters, () -> clock.getAndAdd(902_000_000));
+                    tracer, () -> meters, () -> clock.getAndAdd(902_000_000));
             return client.lookup(PRODUCT, "test question");
         }
 

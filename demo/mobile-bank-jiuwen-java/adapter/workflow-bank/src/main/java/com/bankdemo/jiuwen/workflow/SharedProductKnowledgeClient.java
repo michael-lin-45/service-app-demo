@@ -8,9 +8,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -143,9 +145,11 @@ final class SharedProductKnowledgeClient {
     }
 
     Knowledge lookup(String productName, String question) {
-        var span = tracer.spanBuilder("RAG:shared_product_knowledge")
-                .setSpanKind(io.opentelemetry.api.trace.SpanKind.CLIENT).setAttribute("ai.span.kind", "RAG")
-                .setAttribute("agent.layer", "L2").setAttribute("rag.retriever", "shared_product_knowledge")
+        // 这个 span 只描述 HTTP lookup 本身；真正的 RAG 阶段（RAG:retrieve / RAG:rerank）
+        // 由下方 recordStageSpans 按共享 RAG 阶段头里的真实耗时补成子 span，与 Spring AI 侧同名。
+        var span = tracer.spanBuilder("http.client.shared_product_knowledge")
+                .setSpanKind(io.opentelemetry.api.trace.SpanKind.CLIENT)
+                .setAttribute("agent.layer", "L2")
                 .setAttribute("server.address", endpoint.getHost()).setAttribute("server.port", endpoint.getPort()).startSpan();
         long startedNanos = nanoTime.getAsLong();
         try (var scope = span.makeCurrent()) {
@@ -167,11 +171,20 @@ final class SharedProductKnowledgeClient {
             } else {
                 span.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
             }
+            var stages = lookup.stages();
+            if (stages == null || (stages.retrieval() == null && stages.rerank() == null)) {
+                // 无阶段头（传输失败/旧版共享 RAG）：退回组合对象，避免失败的 RAG 调用从调用明细消失。
+                span.updateName("RAG:shared_product_knowledge");
+                span.setAttribute("ai.span.kind", "RAG");
+                span.setAttribute("rag.retriever", "shared_product_knowledge");
+            } else {
+                recordStageSpans(stages);
+            }
             if (meters != null) {
-                meters.recordRagLookup(elapsedNanos, result.retrievalOutcome(), lookup.stages());
-                if (lookup.stages() != null) {
+                meters.recordRagLookup(elapsedNanos, result.retrievalOutcome(), stages);
+                if (stages != null) {
                     try {
-                        meters.recordRagStages(lookup.stages());
+                        meters.recordRagStages(stages);
                     } catch (RuntimeException error) {
                         LOG.warn("Failed to record shared RAG stages: errorType={}",
                                 error.getClass().getSimpleName());
@@ -180,6 +193,48 @@ final class SharedProductKnowledgeClient {
             }
             return result;
         } finally { span.end(); }
+    }
+
+    /**
+     * 把共享 RAG 阶段头里的真实阶段耗时落成与 Spring AI 同名的子 span。
+     * 时长取服务端实测值；绝对位置按「rerank 收尾贴近响应到达时刻」顺序回推，
+     * 不伪造未观测到的时长，只用于让调用明细与链路视图呈现同一组 RAG 阶段对象。
+     */
+    private void recordStageSpans(SharedRagStageTimings stages) {
+        var retrieval = stages.retrieval();
+        var rerank = stages.rerank();
+        Instant now = Instant.now();
+        long cursor = now.getEpochSecond() * 1_000_000_000L + now.getNano();
+        if (rerank != null) {
+            long duration = Math.max(0L, rerank.nanos());
+            long start = cursor - duration;
+            var span = tracer.spanBuilder("RAG:rerank")
+                    .setSpanKind(io.opentelemetry.api.trace.SpanKind.INTERNAL)
+                    .setStartTimestamp(start, TimeUnit.NANOSECONDS)
+                    .setAttribute("agent.layer", "L2")
+                    .setAttribute("rag.reranker", rerank.model())
+                    .setAttribute("rag.top_k", Integer.toString(rerank.topK()))
+                    .setAttribute("rag.candidate_count", Integer.toString(rerank.candidateCount()))
+                    .startSpan();
+            span.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
+            span.end(cursor, TimeUnit.NANOSECONDS);
+            cursor = start;
+        }
+        if (retrieval != null) {
+            long duration = Math.max(0L, retrieval.nanos());
+            long start = cursor - duration;
+            var span = tracer.spanBuilder("RAG:retrieve")
+                    .setSpanKind(io.opentelemetry.api.trace.SpanKind.INTERNAL)
+                    .setStartTimestamp(start, TimeUnit.NANOSECONDS)
+                    .setAttribute("agent.layer", "L2")
+                    .setAttribute("rag.retriever", retrieval.store())
+                    .setAttribute("rag.collection", retrieval.index())
+                    .setAttribute("rag.index", retrieval.index())
+                    .setAttribute("rag.top_k", Integer.toString(retrieval.topK()))
+                    .startSpan();
+            span.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
+            span.end(cursor, TimeUnit.NANOSECONDS);
+        }
     }
 
     private LookupResult lookupActual(String productName, String question, WorkflowLifecycleMeters meters) {
