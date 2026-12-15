@@ -79,7 +79,8 @@ final class WorkflowGenAiOwner implements AutoCloseable {
         this.lifecycleMeters=Objects.requireNonNull(lifecycleMeters,"lifecycleMeters");
     }
     private static java.time.Duration understandingBudget(Environment e,String role){
-        long ms=e.getProperty("bank.provider-stream-message."+role+"-budget-ms",Long.class,30000L);
+        long defaultMs="transfer".equals(role)?40000L:30000L;
+        long ms=e.getProperty("bank.provider-stream-message."+role+"-budget-ms",Long.class,defaultMs);
         if(ms<1||ms>180000)throw new IllegalArgumentException("UNDERSTANDING_ROLE_BUDGET_INVALID");return java.time.Duration.ofMillis(ms);
     }
 
