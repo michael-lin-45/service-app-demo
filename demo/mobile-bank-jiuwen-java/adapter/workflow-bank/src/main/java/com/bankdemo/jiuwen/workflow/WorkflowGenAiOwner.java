@@ -116,8 +116,12 @@ final class WorkflowGenAiOwner implements AutoCloseable {
     Model observe(Model original) {
         Objects.requireNonNull(original, "original");
         if(closed.get())return original;
-        Model metered = streamEnabled ? new StreamingModel(original) : NativeModelMeterObservation.actualProvider(original, meterRecorder());
-        return new ModelFailureBoundary(metered);
+        if (streamEnabled) {
+            // 保留 StreamingModel 作为外层，确保 ProviderStreamOptIn 类型判断与 WorkflowFirstOutput.target.model == this 生效，
+            // 否则所有流式调用都会静默退化为非流式导致 Jiuwen 侧 RUN-004 (TTFT) 缺失。
+            return new StreamingModel(original);
+        }
+        return new ModelFailureBoundary(NativeModelMeterObservation.actualProvider(original, meterRecorder()));
     }
 
     /** Records a provider failure when the caller did not already open a WorkflowModelObservation. */
@@ -179,6 +183,22 @@ final class WorkflowGenAiOwner implements AutoCloseable {
         StreamingModel(Model original){super(original);this.original=original;}
         public java.time.Duration understandingBudget(String role){return switch(role){case "TRANSFER"->transferBudget;case "WEALTH_FILTER"->wealthBudget;default->throw new IllegalArgumentException("UNDERSTANDING_ROLE_REQUIRED");};}
         @Override public java.util.concurrent.CompletionStage<com.openjiuwen.core.foundation.llm.schema.AssistantMessage> invoke(
+                java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,com.openjiuwen.core.foundation.llm.ModelInvokeOptions options){
+            boolean owned = WorkflowModelObservation.currentFailureClaim() != null;
+            if (!owned) {
+                recordBoundaryStarted(original);
+            }
+            var stage = invokeStreaming(messages, options);
+            if (!owned) {
+                return stage.whenComplete((result, failure) -> {
+                    if (failure != null) {
+                        recordBoundaryFailed(original, failure);
+                    }
+                });
+            }
+            return stage;
+        }
+        private java.util.concurrent.CompletionStage<com.openjiuwen.core.foundation.llm.schema.AssistantMessage> invokeStreaming(
                 java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,com.openjiuwen.core.foundation.llm.ModelInvokeOptions options){
             var target=WorkflowFirstOutput.current();
             if(target==null||target.model!=this)

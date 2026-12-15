@@ -131,7 +131,6 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
     private final AtomicLong peakTurns = new AtomicLong();
     private final Object gaugeLock = new Object();
     private final ConcurrentHashMap<String, Attributes> modelAttrsCache = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Attributes> ragDurationAttrsCache = new ConcurrentHashMap<>();
     private ObservableLongGauge runConcurrencyGauge;
     private volatile boolean closed;
 
@@ -314,18 +313,25 @@ final class WorkflowLifecycleMeters implements AutoCloseable {
         }
     }
 
-    void recordRagLookup(long elapsedNanos, String retrievalOutcome, int candidateCount) {
+    void recordRagLookup(long elapsedNanos, String retrievalOutcome, SharedRagStageTimings stages) {
         if (!isActive()) {
             return;
         }
-        String normalizedCount = Integer.toString(Math.max(0, candidateCount));
-        Attributes durationAttrs = ragDurationAttrsCache.computeIfAbsent(normalizedCount, count -> Attributes.of(
-                AI_METRIC_ID, "RUN-008",
-                AI_METRIC_KIND, "timer",
-                TOP_K, "1",
-                CANDIDATE_COUNT, count));
+        // RUN-008 的 top_k / candidate_count 必须来自共享 RAG 阶段头里真实的重排参数；
+        // 拿不到阶段头（旧版本/传输失败）时宁可不打这两个标签，也不拿最终引用条数冒充。
+        var durationAttrs = Attributes.builder()
+                .put(AI_METRIC_ID, "RUN-008")
+                .put(AI_METRIC_KIND, "timer");
+        var rerank = stages == null ? null : stages.rerank();
+        var retrieval = stages == null ? null : stages.retrieval();
+        if (rerank != null) {
+            durationAttrs.put(TOP_K, Integer.toString(rerank.topK()));
+            durationAttrs.put(CANDIDATE_COUNT, Integer.toString(rerank.candidateCount()));
+        } else if (retrieval != null) {
+            durationAttrs.put(TOP_K, Integer.toString(retrieval.topK()));
+        }
         double elapsedMs = Math.max(0d, elapsedNanos / 1_000_000d);
-        ragRetrievalDuration.record(elapsedMs, durationAttrs);
+        ragRetrievalDuration.record(elapsedMs, durationAttrs.build());
         double hit = "HIT".equals(retrievalOutcome) ? 1.0d : 0.0d;
         ragRetrievalHitRate.record(hit, RAG_HIT_RATE_ATTRS);
         String depOutcome = "ERROR".equals(retrievalOutcome) ? "error" : "success";

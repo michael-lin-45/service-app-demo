@@ -108,6 +108,7 @@ public class ObsDocumentRetriever implements DocumentRetriever {
                     RagConstants.TAG_RETRIEVER, this.retrieverName);
 
             if (span != null) {
+                span.setStatus(StatusCode.OK);
                 span.end();
                 ended = true;
             }

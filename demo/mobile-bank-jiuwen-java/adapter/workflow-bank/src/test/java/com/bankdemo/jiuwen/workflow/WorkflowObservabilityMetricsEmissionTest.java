@@ -439,16 +439,13 @@ class WorkflowObservabilityMetricsEmissionTest {
             assertEquals(4L, durationPoints.stream().mapToLong(HistogramPointData::getCount).sum());
             assertEquals(50.0d, durationPoints.stream().mapToDouble(HistogramPointData::getSum).sum(), 0.01d);
 
-            HistogramPointData hitDuration = durationPoints.stream()
-                    .filter(p -> "1".equals(p.getAttributes().get(CANDIDATE_COUNT)))
-                    .findFirst().orElseThrow();
+            assertEquals(1, durationPoints.size());
+            HistogramPointData durationPoint = durationPoints.get(0);
             assertEquals(Attributes.of(
                     AI_METRIC_ID, "RUN-008",
-                    AI_METRIC_KIND, "timer",
-                    TOP_K, "1",
-                    CANDIDATE_COUNT, "1"),
-                    hitDuration.getAttributes());
-            assertEquals(25.0d, hitDuration.getSum(), 0.01d); // 1 HIT (count=1) + 1 FALLBACK_HIT (count=1) = 2 * 12.5 ms
+                    AI_METRIC_KIND, "timer"),
+                    durationPoint.getAttributes());
+            assertEquals(50.0d, durationPoint.getSum(), 0.01d); // 4 attempts * 12.5 ms; no stage headers -> no fake top_k
 
             MetricData hitRate = findMetric(metrics, "deepflux.rag.retrieval.hit_rate");
             assertEquals("1", hitRate.getUnit());

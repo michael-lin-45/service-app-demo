@@ -11,6 +11,7 @@ import com.mobileagent.app.rag.ReRanker;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
@@ -94,6 +95,18 @@ class RagSpanObservabilityTest {
         runRetrievalAndRerank();
 
         assertThat(names()).contains(RagConstants.SPAN_RETRIEVE, RagConstants.SPAN_RERANK);
+    }
+
+    @Test
+    @DisplayName("TRC-001 检索与精排成功的 Span 状态必须为 OK（供调用明细计成功结果）")
+    void ragSpansRecordOkStatusOnSuccess() {
+        runRetrievalAndRerank();
+
+        for (String name : List.of(RagConstants.SPAN_RETRIEVE, RagConstants.SPAN_RERANK)) {
+            assertThat(named(name).getStatus().getStatusCode())
+                    .as("%s 成功路径必须显式置 OK，否则聚合层只能看到 UNSET=结果未记录", name)
+                    .isEqualTo(StatusCode.OK);
+        }
     }
 
     @Test

@@ -12,6 +12,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -63,6 +65,12 @@ public class HttpSessionEventTransport implements SessionEventTransport {
 
     @Override
     public DeliveryResult send(SessionEvent event) throws Exception {
+        try (Scope ignored = Context.root().makeCurrent()) {
+            return sendDetached(event);
+        }
+    }
+
+    private DeliveryResult sendDetached(SessionEvent event) throws Exception {
         String body = objectMapper.writeValueAsString(event);
         long startMs = System.currentTimeMillis();
         HttpURLConnection conn = (HttpURLConnection) new URL(ingestUrl).openConnection();

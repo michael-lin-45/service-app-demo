@@ -13,6 +13,8 @@ import java.util.UUID;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobilebank.cohort.NativeTurnRoster;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -98,16 +100,18 @@ public class WorkflowSettledTurnPush {
                     .POST(HttpRequest.BodyPublishers.ofString(
                             json.writeValueAsString(event), StandardCharsets.UTF_8))
                     .build();
-            http.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                    .thenAccept(response -> {
-                        if (response.statusCode() != 200) {
-                            LOG.debug("Settled turn rejected by platform, HTTP {}", response.statusCode());
-                        }
-                    })
-                    .exceptionally(failure -> {
-                        LOG.debug("Settled turn delivery failed: {}", failure.getClass().getSimpleName());
-                        return null;
-                    });
+            try (Scope ignored = Context.root().makeCurrent()) {
+                http.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                        .thenAccept(response -> {
+                            if (response.statusCode() != 200) {
+                                LOG.debug("Settled turn rejected by platform, HTTP {}", response.statusCode());
+                            }
+                        })
+                        .exceptionally(failure -> {
+                            LOG.debug("Settled turn delivery failed: {}", failure.getClass().getSimpleName());
+                            return null;
+                        });
+            }
         } catch (Exception invalid) {
             LOG.debug("Settled turn could not be prepared: {}", invalid.getClass().getSimpleName());
         }

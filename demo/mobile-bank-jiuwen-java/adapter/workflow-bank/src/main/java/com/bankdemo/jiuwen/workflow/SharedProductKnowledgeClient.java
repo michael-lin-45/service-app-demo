@@ -153,6 +153,7 @@ final class SharedProductKnowledgeClient {
             var lookup = lookupActual(productName, question, meters);
             long elapsedNanos = Math.max(0L, nanoTime.getAsLong() - startedNanos);
             if (lookup == null) {
+                span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
                 return null;
             }
             var result = lookup.knowledge();
@@ -161,9 +162,13 @@ final class SharedProductKnowledgeClient {
             span.setAttribute("rag.business.outcome", result.businessOutcome());
             span.setAttribute("rag.reference.count", refCount);
             if (result.knowledgeVersion() != null) span.setAttribute("rag.knowledge.version", result.knowledgeVersion());
-            if ("ERROR".equals(result.retrievalOutcome())) span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
+            if ("ERROR".equals(result.retrievalOutcome())) {
+                span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
+            } else {
+                span.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
+            }
             if (meters != null) {
-                meters.recordRagLookup(elapsedNanos, result.retrievalOutcome(), refCount);
+                meters.recordRagLookup(elapsedNanos, result.retrievalOutcome(), lookup.stages());
                 if (lookup.stages() != null) {
                     try {
                         meters.recordRagStages(lookup.stages());

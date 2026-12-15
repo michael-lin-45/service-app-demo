@@ -57,7 +57,7 @@ class SharedProductKnowledgeStageMetricsTest {
                     "ai.metric.id", "RUN-007", "ai.metric.kind", "timer",
                     "rerank_model", "local-product-metadata-v1", "top_k", "3", "candidate_count", "8");
             assertPoint(fixture.metric(WorkflowLifecycleMeters.RUN_008_METRIC), 902,
-                    "ai.metric.id", "RUN-008", "ai.metric.kind", "timer", "top_k", "1", "candidate_count", "1");
+                    "ai.metric.id", "RUN-008", "ai.metric.kind", "timer", "top_k", "3", "candidate_count", "8");
             assertEquals(1d, onlyPoint(fixture.metric(WorkflowLifecycleMeters.RAG_HIT_RATE_METRIC)).getSum());
         }
     }
@@ -69,6 +69,8 @@ class SharedProductKnowledgeStageMetricsTest {
             assertEquals("EMPTY", fixture.lookup().retrievalOutcome());
             assertEquals(1, onlyPoint(fixture.metric(WorkflowLifecycleMeters.RUN_006_METRIC)).getCount());
             assertFalse(fixture.hasMetric(WorkflowLifecycleMeters.RUN_007_METRIC));
+            assertPoint(fixture.metric(WorkflowLifecycleMeters.RUN_008_METRIC), 902,
+                    "ai.metric.id", "RUN-008", "ai.metric.kind", "timer", "top_k", "8");
             assertEquals(0d, onlyPoint(fixture.metric(WorkflowLifecycleMeters.RAG_HIT_RATE_METRIC)).getSum());
         }
     }
@@ -82,6 +84,8 @@ class SharedProductKnowledgeStageMetricsTest {
                 assertEquals("v1", fixture.requestedVersion.get());
                 assertNoStagePoints(fixture);
                 assertEquals(1, onlyPoint(fixture.metric(WorkflowLifecycleMeters.RUN_008_METRIC)).getCount());
+                assertPoint(fixture.metric(WorkflowLifecycleMeters.RUN_008_METRIC), 902,
+                        "ai.metric.id", "RUN-008", "ai.metric.kind", "timer");
             }
         }
     }

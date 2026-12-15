@@ -3,6 +3,8 @@ package com.mobileagent.app.observability;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.observability.config.ObservabilityProperties;
 import com.mobilebank.cohort.NativeTurnRoster;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -231,7 +233,9 @@ public class AnswerPresentedPublisher {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(event)))
                     .build();
-            return client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).handle(this::receipt);
+            try (Scope ignored = Context.root().makeCurrent()) {
+                return client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).handle(this::receipt);
+            }
         } catch (Exception failure) {
             log.debug("Could not prepare bank business event: {}", failure.getClass().getSimpleName());
             return CompletableFuture.completedFuture(false);

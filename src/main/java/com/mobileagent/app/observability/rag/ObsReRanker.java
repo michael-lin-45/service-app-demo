@@ -106,6 +106,7 @@ public class ObsReRanker implements ReRanker {
                     RagConstants.TAG_RERANKER, this.rerankerName);
 
             if (span != null) {
+                span.setStatus(StatusCode.OK);
                 span.end();
                 ended = true;
             }
