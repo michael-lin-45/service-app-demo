@@ -1,15 +1,7 @@
 #!/usr/bin/env bash
 # /opt/bank/rebuild-app-v2.sh — 只重编译**主应用**并替换 jar + 重启 bank-app
 #
-# ── 为什么需要 v2（v1 = /opt/bank/rebuild-app.sh 的缺陷）─────────────────────
-#   pom 把构建输出改到 tmp/test/maven-targets/<module>/target-<时间戳>/，
-#   而 v1 用 `ls -dt "$SRC"/target*/mobile-ai-demo-*.jar` ⇒ 只会命中 0914 遗留的
-#   **旧布局**目录，于是把一个新构建**静默降级**成陈旧 jar。redeploy.sh v3.2 的
-#   注释里已记录同款事故：「0915 实测：把 12:06 的新 app jar 降级成 0914 的旧 jar」。
-#   v1 的兜底 `find "$SRC" -maxdepth 2` 也够不到真实输出路径（depth=4）⇒ 兜底同样失效。
-#   ⇒ v2 采用与 redeploy.sh v3.2 **逐字相同**的 find_jar()：只在真实输出根按 mtime
-#     取最新；找不到就大声告警并退回全树搜索，**绝不静默用旧构建**。
-#   另：v2 在换 jar 前后都打 sha256，若新旧一致会 WARN（防"改了没生效"被静默吞掉）。
+# 从标准 target 读取当次构建产物，并在替换前后计算 SHA256。
 #
 # ── 与 redeploy.sh 的分工 ──────────────────────────────────────────────────
 #   redeploy.sh = 全套（git pull + build app + build obs + schema 迁移 + restart）。
@@ -26,19 +18,6 @@ DO_RESTART=1
 [ "${1:-}" = "--no-restart" ] && DO_RESTART=0
 
 [ -f /root/.m2/settings.xml ] || { mkdir -p /root/.m2; cp -f /home/appuser/.m2/settings.xml /root/.m2/settings.xml; }
-
-# ── 与 redeploy.sh v3.2 同款（勿"优化"成 ls -dt target*/）──────────────────
-find_jar() {   # $1 = find 的 -name 模式；stdout = 最新 jar 路径（可能为空）
-  local out
-  out=$(find "$SRC/tmp/test/maven-targets" -type f -name "$1" ! -name '*.original' \
-             -printf '%T@\t%p\n' 2>/dev/null | sort -rn | head -1 | cut -f2-)
-  if [ -z "$out" ]; then
-    echo "  WARN 在 $SRC/tmp/test/maven-targets 未找到 $1，退回全树搜索（可能命中旧布局残留！）" >&2
-    out=$(find "$SRC" -type f -name "$1" ! -name '*.original' \
-               -printf '%T@\t%p\n' 2>/dev/null | sort -rn | head -1 | cut -f2-)
-  fi
-  printf '%s' "$out"
-}
 
 echo "=== [1/6] 构建前事实（可追溯） ==="
 cd "$SRC"
@@ -62,8 +41,8 @@ fi
 
 echo "=== [4/6] 构建主应用 ==="
 cd "$SRC"; mvn $SKIP clean package
-J=$(find_jar 'mobile-ai-demo-*.jar')
-[ -n "$J" ] || { echo "ERR: app jar missing（真实输出根与全树都没找到）"; exit 3; }
+J="$SRC/target/mobile-ai-demo-0.0.1-SNAPSHOT.jar"
+[ -f "$J" ] || { echo "ERR: app jar missing: $J" >&2; exit 3; }
 echo "  新构建产物 = $J"
 ls -l --time-style=full-iso "$J"
 NEWSUM=$(sha256sum "$J" | cut -c1-16)

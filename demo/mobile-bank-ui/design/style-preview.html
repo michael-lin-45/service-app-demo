@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>AI 手机银行 · 三种视觉风格对照</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background:#DDE1E7;
+    font-family:"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    padding:40px 44px 56px;
+    display:flex; gap:40px; align-items:flex-start;
+  }
+  .col { display:flex; flex-direction:column; align-items:center; gap:16px; }
+  .col-label { text-align:center; }
+  .col-label .n {
+    display:inline-block; font:600 11px/1 Consolas,monospace;
+    letter-spacing:.14em; color:#fff; background:#2E3A4D;
+    padding:5px 9px; border-radius:3px; margin-bottom:8px;
+  }
+  .col-label .t { font-size:16px; font-weight:700; color:#131A24; letter-spacing:-.01em; }
+  .col-label .d { font-size:11.5px; color:#5C6675; margin-top:4px; line-height:1.5; }
+
+  /* ================= 手机外壳 ================= */
+  .phone {
+    width:360px; height:820px; border-radius:40px; background:#0E1116;
+    padding:9px; box-shadow:0 24px 56px -18px rgba(15,23,42,.42), 0 8px 20px -8px rgba(15,23,42,.28);
+    position:relative; flex-shrink:0;
+  }
+  .screen {
+    width:100%; height:100%; border-radius:32px; overflow:hidden;
+    position:relative; display:flex; flex-direction:column;
+  }
+  .notch {
+    position:absolute; top:9px; left:50%; transform:translateX(-50%);
+    width:74px; height:21px; background:#0E1116; border-radius:0 0 13px 13px; z-index:20;
+  }
+  .sb {
+    height:40px; display:flex; align-items:center; justify-content:space-between;
+    padding:0 22px 0 24px; font-size:12.5px; font-weight:600; flex-shrink:0;
+  }
+
+  /* ================= 通用内容 ================= */
+  .stream { flex:1; overflow:hidden; padding:13px 14px 6px; display:flex; flex-direction:column; gap:8px; }
+  .bub { font-size:13px; line-height:1.6; padding:8px 12px; max-width:84%; }
+  .bub.user { align-self:flex-end; }
+  .bub.ai { align-self:flex-start; }
+  .pcard { padding:12px 13px; }
+  .pc-top { display:flex; align-items:center; gap:8px; }
+  .pc-icon { width:26px; height:26px; border-radius:7px; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:700; flex-shrink:0; }
+  .pc-name { font-size:13.5px; font-weight:650; letter-spacing:-.01em; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .badge { font-size:9.5px; font-weight:600; padding:2.5px 6px; white-space:nowrap; flex-shrink:0; }
+  .pc-metrics { display:flex; margin-top:10px; }
+  .m .v { font-size:19px; font-weight:750; letter-spacing:-.03em; line-height:1.1; }
+  .m .v .u { font-size:11px; font-weight:600; margin-left:1px; }
+  .m .k { font-size:9.5px; margin-top:3px; }
+  .pc-foot { display:flex; align-items:center; gap:6px; margin-top:10px; }
+  .tags { display:flex; gap:5px; flex:1; flex-wrap:wrap; }
+  .tags span { font-size:9.5px; padding:2px 6px; }
+  .buy { font-size:11.5px; font-weight:650; padding:6px 14px; border:0; cursor:default; flex-shrink:0; }
+  .actrow { display:flex; gap:7px; margin-top:1px; }
+  .actrow button { flex:1; font-size:11.5px; padding:9px 0; border:0; cursor:default; }
+  .composer { flex-shrink:0; padding:9px 13px 16px; display:flex; gap:8px; align-items:center; }
+  .composer .field { flex:1; font-size:12px; padding:10px 13px; }
+  .composer .send { font-size:12px; font-weight:650; padding:10px 15px; border:0; }
+
+  /* 资产卡（三风格共用结构） */
+  .asset { flex-shrink:0; position:relative; overflow:hidden; }
+  .asset .k { font-size:10px; letter-spacing:.06em; }
+  .asset .v { font-size:26px; font-weight:750; letter-spacing:-.035em; line-height:1.1; margin-top:4px; }
+  .asset .r { display:flex; margin-top:10px; font-size:9.5px; }
+  .asset .r b { display:block; font-size:12.5px; font-weight:700; margin-top:2px; }
+
+  /* ============================================================
+     A · 精致金融蓝
+     ============================================================ */
+  .a .screen { background:#F5F6F8; }
+  .a .sb { color:#0D1B2A; background:#F5F6F8; }
+  .a .hdr { padding:2px 20px 12px; background:#F5F6F8; border-bottom:1px solid #E7EAF0; }
+  .a .hdr .t { font-size:15px; font-weight:700; color:#0D1B2A; letter-spacing:-.01em; }
+  .a .hdr .s { font-size:10.5px; color:#7A879C; margin-top:2px; letter-spacing:.02em; }
+  .a .asset {
+    margin:12px 14px 0; padding:14px 15px; border-radius:14px;
+    background:linear-gradient(118deg,#0E2A4F 0%,#1246A8 58%,#2A62C4 100%); color:#fff;
+  }
+  .a .asset::after { content:""; position:absolute; right:-40px; top:-58px; width:150px; height:150px; border-radius:50%; background:rgba(255,255,255,.075); }
+  .a .asset .k { opacity:.62; }
+  .a .asset .v { font-family:Consolas,"JetBrains Mono",monospace; }
+  .a .asset .r { gap:22px; }
+  .a .asset .r b { font-family:Consolas,monospace; }
+  .a .asset .r i { font-style:normal; opacity:.6; }
+  .a .bub.user { background:#1246A8; color:#fff; border-radius:13px 13px 4px 13px; }
+  .a .bub.ai { background:#fff; color:#1C2733; border-radius:13px 13px 13px 4px; border:1px solid #E7EAF0; border-left:3px solid #1246A8; padding-left:11px; }
+  .a .bub.ai b { color:#1246A8; font-weight:700; }
+  .a .pcard { background:#fff; border:1px solid #E7EAF0; border-radius:14px; box-shadow:0 1px 2px rgba(13,27,42,.045); }
+  .a .pc-icon { background:#EEF2FA; color:#1246A8; }
+  .a .pc-name { color:#0D1B2A; }
+  .a .badge { background:#F0F4FB; color:#51617C; border-radius:3px; }
+  .a .m { flex:1; }
+  .a .m + .m { padding-left:10px; margin-left:10px; border-left:1px solid #EDF0F5; }
+  .a .m .v { color:#0D1B2A; font-family:Consolas,"JetBrains Mono",monospace; }
+  .a .m .k { color:#8B97A8; }
+  .a .tags span { background:#F4F6F9; color:#6B7789; border-radius:3px; }
+  .a .buy { background:#1246A8; color:#fff; border-radius:8px; }
+  .a .actrow .p { background:#1246A8; color:#fff; border-radius:9px; font-weight:650; }
+  .a .actrow .s { background:#fff; color:#1246A8; border:1px solid #C9D6EE; border-radius:9px; font-weight:600; }
+  .a .composer { background:#fff; border-top:1px solid #E7EAF0; }
+  .a .composer .field { background:#F2F4F7; color:#9AA5B5; border-radius:10px; }
+  .a .composer .send { background:#1246A8; color:#fff; border-radius:10px; }
+
+  /* ============================================================
+     B · 支付宝式卡片流
+     ============================================================ */
+  .b .screen { background:#F4F5F7; }
+  .b .sb { color:#fff; background:#1677FF; }
+  .b .hdr { padding:6px 18px 40px; background:linear-gradient(135deg,#1677FF 0%,#4E8DFF 55%,#7B61FF 100%); position:relative; }
+  .b .hdr .t { font-size:17px; font-weight:750; color:#fff; letter-spacing:-.01em; }
+  .b .hdr .s { font-size:11px; color:rgba(255,255,255,.82); margin-top:3px; }
+  .b .hdr::after { content:""; position:absolute; left:-30px; bottom:-46px; width:130px; height:130px; border-radius:50%; background:rgba(255,255,255,.10); }
+  .b .asset {
+    margin:-32px 14px 0; padding:15px 16px; border-radius:20px; z-index:2;
+    background:linear-gradient(135deg,#FF9A3D 0%,#FF7A00 100%); color:#fff;
+    box-shadow:0 8px 22px -6px rgba(255,122,0,.44);
+  }
+  .b .asset::after { content:""; position:absolute; right:-28px; top:-44px; width:118px; height:118px; border-radius:50%; background:rgba(255,255,255,.14); }
+  .b .asset .k { opacity:.88; }
+  .b .asset .r { gap:22px; }
+  .b .asset .r i { font-style:normal; opacity:.8; }
+  .b .stream { margin-top:0; padding-top:11px; }
+  .b .bub.user { background:linear-gradient(135deg,#1677FF,#4E8DFF); color:#fff; border-radius:18px 18px 6px 18px; box-shadow:0 4px 14px -2px rgba(22,119,255,.34); }
+  .b .bub.ai { background:#fff; color:#22262E; border-radius:18px 18px 18px 6px; box-shadow:0 2px 10px rgba(20,40,80,.06); }
+  .b .bub.ai b { color:#1677FF; font-weight:700; }
+  .b .pcard { background:#fff; border-radius:18px; box-shadow:0 5px 18px -7px rgba(20,40,80,.16), 0 1px 3px rgba(20,40,80,.05); }
+  .b .pc-icon { width:30px; height:30px; border-radius:10px; background:linear-gradient(135deg,#FF9A3D,#FF7A00); color:#fff; }
+  .b .pcard + .pcard .pc-icon { background:linear-gradient(135deg,#4E8DFF,#1677FF); }
+  .b .pc-name { color:#14181F; font-size:14px; font-weight:700; }
+  .b .badge { background:#EEF4FF; color:#1677FF; border-radius:6px; }
+  .b .m { flex:1; }
+  .b .m .v { color:#FF7A00; font-size:21px; font-weight:800; }
+  .b .m .k { color:#959CA8; }
+  .b .tags span { background:#F3F5F8; color:#69727F; border-radius:5px; }
+  .b .buy { background:linear-gradient(135deg,#FF9A3D,#FF7A00); color:#fff; border-radius:999px; padding:6.5px 16px; box-shadow:0 3px 9px -2px rgba(255,122,0,.44); }
+  .b .actrow .p { background:linear-gradient(135deg,#1677FF,#4E8DFF); color:#fff; border-radius:999px; font-weight:700; box-shadow:0 4px 12px -3px rgba(22,119,255,.44); }
+  .b .actrow .s { background:#fff; color:#1677FF; border-radius:999px; font-weight:650; box-shadow:0 2px 8px rgba(20,40,80,.08); }
+  .b .composer { background:#fff; }
+  .b .composer .field { background:#F2F4F7; color:#9AA3B0; border-radius:999px; }
+  .b .composer .send { background:linear-gradient(135deg,#1677FF,#4E8DFF); color:#fff; border-radius:999px; box-shadow:0 3px 10px -2px rgba(22,119,255,.4); }
+
+  /* ============================================================
+     C · 极简黑白单点色
+     ============================================================ */
+  .c .screen { background:#FFFFFF; }
+  .c .sb { color:#111; background:#fff; }
+  .c .hdr { padding:0 22px 15px; border-bottom:1px solid #EFEFEF; }
+  .c .hdr .t { font-size:19px; font-weight:600; color:#111; letter-spacing:-.02em; }
+  .c .hdr .s { font-size:9.5px; color:#9A9A9A; margin-top:4px; letter-spacing:.16em; text-transform:uppercase; }
+  .c .asset { margin:16px 22px 0; padding:0 0 14px; border-bottom:1px solid #EFEFEF; color:#111; }
+  .c .asset .k { color:#9A9A9A; letter-spacing:.1em; text-transform:uppercase; font-size:9.5px; }
+  .c .asset .v { font-family:Georgia,"Songti SC",SimSun,serif; font-size:32px; font-weight:400; letter-spacing:-.02em; }
+  .c .asset .r { gap:26px; border-top:1px solid #F4F4F4; padding-top:10px; margin-top:12px; }
+  .c .asset .r i { font-style:normal; color:#9A9A9A; letter-spacing:.06em; }
+  .c .asset .r b { font-family:Georgia,"Songti SC",SimSun,serif; font-weight:400; color:#111; }
+  .c .stream { padding:16px 22px 6px; gap:0; }
+  .c .bub.user {
+    background:#111111; color:#ffffff; border-radius:2px; max-width:76%;
+    padding:9px 13px; margin-bottom:16px;
+  }
+  .c .bub.ai { border-left:2px solid #00A870; border-radius:0; padding:0 0 0 12px; color:#3A3A3A; max-width:100%; font-size:12.5px; margin-bottom:14px; }
+  .c .bub.ai b { color:#00A870; font-weight:700; }
+  .c .pcard { border:0; border-top:1px solid #EFEFEF; border-radius:0; padding:13px 0 14px; background:transparent; }
+  .c .pc-icon { display:none; }
+  .c .pc-name { font-size:14px; font-weight:600; color:#111; letter-spacing:-.01em; }
+  .c .badge { background:transparent; color:#8A8A8A; border:1px solid #E4E4E4; border-radius:2px; font-weight:500; }
+  .c .pc-metrics { margin-top:12px; }
+  .c .m { flex:1; }
+  .c .m .v { font-family:Georgia,"Songti SC",SimSun,serif; font-size:23px; font-weight:400; color:#111; line-height:1; }
+  .c .m .v .u { font-size:11px; }
+  .c .m .k { font-size:9.5px; color:#9A9A9A; margin-top:5px; letter-spacing:.04em; }
+  .c .pc-foot { margin-top:12px; }
+  .c .tags span { background:transparent; border:1px solid #EAEAEA; color:#7A7A7A; border-radius:2px; }
+  .c .buy { background:#111; color:#fff; border-radius:2px; padding:6.5px 16px; letter-spacing:.02em; }
+  .c .actrow { margin-top:18px; gap:0; border-top:1px solid #111; border-bottom:1px solid #EFEFEF; }
+  .c .actrow .p { background:#00A870; color:#fff; border-radius:0; font-weight:600; padding:11px 0; }
+  .c .actrow .s { background:transparent; color:#111; border-radius:0; font-weight:500; padding:11px 0; border-left:1px solid #EFEFEF; }
+  .c .composer { border-top:1px solid #EFEFEF; padding:10px 22px 17px; }
+  .c .composer .field { background:#F5F5F5; color:#9A9A9A; border-radius:2px; }
+  .c .composer .send { background:#111; color:#fff; border-radius:2px; }
+</style>
+</head>
+<body>
+
+<!-- ==================== A ==================== -->
+<div class="col">
+  <div class="col-label">
+    <div class="n">STYLE A</div>
+    <div class="t">精致金融蓝</div>
+    <div class="d">深墨蓝 + 极细描边 + 等宽数字<br>稳重 · 可信 · 机构感</div>
+  </div>
+  <div class="phone a">
+    <div class="notch"></div>
+    <div class="screen">
+      <div class="sb"><span>9:41</span><span>5G ▮▮▮ 86%</span></div>
+      <div class="hdr">
+        <div class="t">AI 银行助手</div>
+        <div class="s">稳健配置 · 已匹配 3 款</div>
+      </div>
+      <div class="asset">
+        <div class="k">总资产（元）</div>
+        <div class="v">328,650.00</div>
+        <div class="r">
+          <div><i>可用</i><b>78,650</b></div>
+          <div><i>持仓</i><b>250,000</b></div>
+          <div><i>3月净收</i><b>+19,470</b></div>
+        </div>
+      </div>
+      <div class="stream">
+        <div class="bub user">推荐一些稳健的理财产品</div>
+        <div class="bub ai">根据您的风险偏好<b>（稳健）</b>，为您挑选了 3 款匹配产品：</div>
+
+        <div class="pcard">
+          <div class="pc-top">
+            <div class="pc-icon">稳</div>
+            <div class="pc-name">稳利宝稳健版</div>
+            <span class="badge">R2 中低风险</span>
+          </div>
+          <div class="pc-metrics">
+            <div class="m"><div class="v">3.50<span class="u">%</span></div><div class="k">近7日年化</div></div>
+            <div class="m"><div class="v">灵活</div><div class="k">申赎期限</div></div>
+            <div class="m"><div class="v">1万<span class="u">起</span></div><div class="k">起购金额</div></div>
+          </div>
+          <div class="pc-foot">
+            <div class="tags"><span>国债</span><span>金融债</span></div>
+            <button class="buy">买入</button>
+          </div>
+        </div>
+
+        <div class="pcard">
+          <div class="pc-top">
+            <div class="pc-icon">汇</div>
+            <div class="pc-name">汇添富稳健债券</div>
+            <span class="badge">R2 中低风险</span>
+          </div>
+          <div class="pc-metrics">
+            <div class="m"><div class="v">3.80<span class="u">%</span></div><div class="k">近1年年化</div></div>
+            <div class="m"><div class="v">3个月</div><div class="k">锁定期限</div></div>
+            <div class="m"><div class="v">1000<span class="u">起</span></div><div class="k">起购金额</div></div>
+          </div>
+          <div class="pc-foot">
+            <div class="tags"><span>债券80%</span><span>股票20%</span></div>
+            <button class="buy">买入</button>
+          </div>
+        </div>
+
+        <div class="actrow">
+          <button class="p">让 AI 帮我配置组合</button>
+          <button class="s">对比这 3 款</button>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="field">和 AI 银行助手聊聊…</div>
+        <button class="send">发送</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== B ==================== -->
+<div class="col">
+  <div class="col-label">
+    <div class="n">STYLE B</div>
+    <div class="t">支付宝式卡片流</div>
+    <div class="d">大圆角 + 渐变头图 + 功能色分区<br>活泼 · 亲切 · 上手快</div>
+  </div>
+  <div class="phone b">
+    <div class="notch"></div>
+    <div class="screen">
+      <div class="sb"><span>9:41</span><span>5G ▮▮▮ 86%</span></div>
+      <div class="hdr">
+        <div class="t">AI 银行助手</div>
+        <div class="s">稳健配置 · 已匹配 3 款</div>
+      </div>
+      <div class="asset">
+        <div class="k">总资产（元）</div>
+        <div class="v">328,650.00</div>
+        <div class="r">
+          <div><i>可用</i><b>78,650</b></div>
+          <div><i>持仓</i><b>250,000</b></div>
+          <div><i>3月净收</i><b>+19,470</b></div>
+        </div>
+      </div>
+      <div class="stream">
+        <div class="bub user">推荐一些稳健的理财产品</div>
+        <div class="bub ai">根据您的风险偏好<b>（稳健）</b>，为您挑选了 3 款匹配产品：</div>
+
+        <div class="pcard">
+          <div class="pc-top">
+            <div class="pc-icon">稳</div>
+            <div class="pc-name">稳利宝稳健版</div>
+            <span class="badge">R2 中低风险</span>
+          </div>
+          <div class="pc-metrics">
+            <div class="m"><div class="v">3.50<span class="u">%</span></div><div class="k">近7日年化</div></div>
+            <div class="m"><div class="v">灵活</div><div class="k">申赎期限</div></div>
+            <div class="m"><div class="v">1万<span class="u">起</span></div><div class="k">起购金额</div></div>
+          </div>
+          <div class="pc-foot">
+            <div class="tags"><span>国债</span><span>金融债</span></div>
+            <button class="buy">买入</button>
+          </div>
+        </div>
+
+        <div class="pcard">
+          <div class="pc-top">
+            <div class="pc-icon">汇</div>
+            <div class="pc-name">汇添富稳健债券</div>
+            <span class="badge">R2 中低风险</span>
+          </div>
+          <div class="pc-metrics">
+            <div class="m"><div class="v">3.80<span class="u">%</span></div><div class="k">近1年年化</div></div>
+            <div class="m"><div class="v">3个月</div><div class="k">锁定期限</div></div>
+            <div class="m"><div class="v">1000<span class="u">起</span></div><div class="k">起购金额</div></div>
+          </div>
+          <div class="pc-foot">
+            <div class="tags"><span>债券80%</span><span>股票20%</span></div>
+            <button class="buy">买入</button>
+          </div>
+        </div>
+
+        <div class="actrow">
+          <button class="p">让 AI 帮我配置组合</button>
+          <button class="s">对比这 3 款</button>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="field">和 AI 银行助手聊聊…</div>
+        <button class="send">发送</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== C ==================== -->
+<div class="col">
+  <div class="col-label">
+    <div class="n">STYLE C</div>
+    <div class="t">极简黑白 · 单点色</div>
+    <div class="d">纯白 + 直角 + 衬线数字<br>冷静 · 高级 · 设计感强</div>
+  </div>
+  <div class="phone c">
+    <div class="notch"></div>
+    <div class="screen">
+      <div class="sb"><span>9:41</span><span>5G ▮▮▮ 86%</span></div>
+      <div class="hdr">
+        <div class="t">AI 银行助手</div>
+        <div class="s">Steady Portfolio · 3 Matches</div>
+      </div>
+      <div class="asset">
+        <div class="k">Total Assets</div>
+        <div class="v">328,650.00</div>
+        <div class="r">
+          <div><i>可用</i><b>78,650</b></div>
+          <div><i>持仓</i><b>250,000</b></div>
+          <div><i>3月净收</i><b>+19,470</b></div>
+        </div>
+      </div>
+      <div class="stream">
+        <div class="bub user">推荐一些稳健的理财产品</div>
+        <div class="bub ai">根据您的风险偏好<b>（稳健）</b>，为您挑选了 3 款匹配产品：</div>
+
+        <div class="pcard">
+          <div class="pc-top">
+            <div class="pc-name">稳利宝稳健版</div>
+            <span class="badge">R2 中低风险</span>
+          </div>
+          <div class="pc-metrics">
+            <div class="m"><div class="v">3.50<span class="u">%</span></div><div class="k">近7日年化</div></div>
+            <div class="m"><div class="v">灵活</div><div class="k">申赎期限</div></div>
+            <div class="m"><div class="v">1万<span class="u">起</span></div><div class="k">起购金额</div></div>
+          </div>
+          <div class="pc-foot">
+            <div class="tags"><span>国债</span><span>金融债</span></div>
+            <button class="buy">买入</button>
+          </div>
+        </div>
+
+        <div class="pcard">
+          <div class="pc-top">
+            <div class="pc-name">汇添富稳健债券</div>
+            <span class="badge">R2 中低风险</span>
+          </div>
+          <div class="pc-metrics">
+            <div class="m"><div class="v">3.80<span class="u">%</span></div><div class="k">近1年年化</div></div>
+            <div class="m"><div class="v">3个月</div><div class="k">锁定期限</div></div>
+            <div class="m"><div class="v">1000<span class="u">起</span></div><div class="k">起购金额</div></div>
+          </div>
+          <div class="pc-foot">
+            <div class="tags"><span>债券80%</span><span>股票20%</span></div>
+            <button class="buy">买入</button>
+          </div>
+        </div>
+
+        <div class="actrow">
+          <button class="p">让 AI 帮我配置组合</button>
+          <button class="s">对比这 3 款</button>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="field">和 AI 银行助手聊聊…</div>
+        <button class="send">发送</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>

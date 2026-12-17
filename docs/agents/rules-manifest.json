@@ -28,7 +28,7 @@
     "docs/agents/src/03-terminal.md": "8ae1f6719044e4b728f1f01953b1515a8fa19f599fa6931a91c846a94acbde0c",
     "docs/agents/src/04-context7.md": "67dfb3e41c0a8b82a314c1d9144b782739830e54d5bd01988016856b8be1b03e",
     "docs/agents/src/05-shell-escaping.md": "cc0a5c58c35e5687c7be47a133e092b8b8b33105a7438214f9be67c828b159dd",
-    "docs/agents/src/06-obs-project.md": "31d0b0196b1ae1a0626704e01f687f3a968b021f71e976b1fa15464c160a445a",
+    "docs/agents/src/06-obs-project.md": "4e8d2e3733f7f43f41e6f219fe8aaae650f0ad2756e0fa79950a233af03dcee8",
     "docs/agents/src/07-signoff-hardstop.md": "0a3bbf2adbe00ed5dfd10d1feff3844fdb8eac14b3c36b07ddd5b27617f06bab",
     "docs/agents/src/08-skill-routing.md": "19ee4c72386b0475276ec846a8f9146b5a766b92262503d11fa55f2446c79c3a",
     "docs/agents/src/09-efficiency.md": "63b35c80f2961db002a36980bc88a896252411a36ade54447b20075f208b42b3",
@@ -51,7 +51,7 @@
       "03-terminal.md": "8ae1f6719044e4b728f1f01953b1515a8fa19f599fa6931a91c846a94acbde0c",
       "04-context7.md": "67dfb3e41c0a8b82a314c1d9144b782739830e54d5bd01988016856b8be1b03e",
       "05-shell-escaping.md": "cc0a5c58c35e5687c7be47a133e092b8b8b33105a7438214f9be67c828b159dd",
-      "06-obs-project.md": "31d0b0196b1ae1a0626704e01f687f3a968b021f71e976b1fa15464c160a445a",
+      "06-obs-project.md": "4e8d2e3733f7f43f41e6f219fe8aaae650f0ad2756e0fa79950a233af03dcee8",
       "07-signoff-hardstop.md": "0a3bbf2adbe00ed5dfd10d1feff3844fdb8eac14b3c36b07ddd5b27617f06bab",
       "08-skill-routing.md": "19ee4c72386b0475276ec846a8f9146b5a766b92262503d11fa55f2446c79c3a",
       "09-efficiency.md": "63b35c80f2961db002a36980bc88a896252411a36ade54447b20075f208b42b3",
@@ -62,7 +62,7 @@
   },
   "profile": "obs",
   "rule_version": "2026-11-05.r2",
-  "source_sha256": "a883c54a449174b17eb6c62f1b931db66f378c6e11b73772e0a02145f14645d2",
+  "source_sha256": "91c89f0c9662f80a4cbbcf288d8a07bc79ee81841ce3d2c4757b21f490a689c9",
   "target_dependencies": {
     ".codebuddy/rules/core.md": [],
     ".codebuddy/rules/project-obs.md": [

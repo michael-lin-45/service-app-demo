@@ -12,7 +12,7 @@ final class UiSourceRepository {
 
     static final String UI_PREFIX = "../mobile-ai-bank-ui/";
 
-    private static final String[] FALLBACK_ROOTS = {"../mobile-ai-bank-ui", "../ui-i18n"};
+    private static final String[] FALLBACK_ROOTS = {"demo/mobile-bank-ui", "../mobile-ai-bank-ui", "../ui-i18n"};
 
     private UiSourceRepository() {
     }

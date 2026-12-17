@@ -12,9 +12,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MetricCatalogGeneratorParityTest {
 
     @Test
+    void consumerCatalogMustMatchThePlatformAuthorityByteForByte() throws Exception {
+        assertThat(Files.readAllBytes(Path.of("src/main/resources/observability/metric-catalog-v1.yaml")))
+                .isEqualTo(Files.readAllBytes(Path.of("observability/backend/src/main/resources/observability/metric-catalog-v1.yaml")));
+    }
+
+    @Test
     void generatedCatalogProjectsImplementationEvidenceForAvailableAndWaitingMetrics() throws Exception {
         String yaml = Files.readString(
-                Path.of("src/main/resources/observability/metric-catalog-v1.yaml"),
+                Path.of("observability/backend/src/main/resources/observability/metric-catalog-v1.yaml"),
                 StandardCharsets.UTF_8);
 
         assertThat(yaml).contains("catalog_version: \"2026-12-12.1\"");
@@ -77,7 +83,7 @@ class MetricCatalogGeneratorParityTest {
                     // Git may check out CRLF on Windows; compare every YAML character
                     // while treating only platform line endings as equivalent.
                     .isEqualToNormalizingNewlines(Files.readString(
-                            Path.of("src/main/resources/observability/metric-catalog-v1.yaml"),
+                            Path.of("observability/backend/src/main/resources/observability/metric-catalog-v1.yaml"),
                             StandardCharsets.UTF_8));
         } finally {
             // The Java source launcher can briefly retain a Windows file handle after exit.

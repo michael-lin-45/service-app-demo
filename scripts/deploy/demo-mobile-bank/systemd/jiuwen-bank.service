@@ -1,0 +1,17 @@
+[Unit]
+Description=Mobile Bank Demo jiuwen-bank
+After=network-online.target spring-bank.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bankdemo
+WorkingDirectory=/opt/mobile-bank-demo/current
+EnvironmentFile=/opt/mobile-bank-demo/config/bank-demo.env
+ExecStart=/opt/mobile-bank-demo/current/bin/run-jiuwen-bank.sh
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

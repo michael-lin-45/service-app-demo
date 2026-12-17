@@ -1,0 +1,145 @@
+#Requires -Version 7.0
+[CmdletBinding()]
+param(
+  [switch]$StageOnly,
+  [switch]$SkipJavaBuild,
+  [switch]$UiOnly,
+  [string]$SpringJar,
+  [string]$JiuwenJar,
+  [string]$JiuwenMavenRepo,
+  [string]$AccountSeedDb,
+  [string]$OtelJavaAgent,
+  [string]$OutputRoot
+)
+$ErrorActionPreference = 'Stop'
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
+$ui = Join-Path $repo 'demo/mobile-bank-ui'
+$jiuwen = Join-Path $repo 'demo/mobile-bank-jiuwen-java'
+if (-not $OutputRoot) { $OutputRoot = Join-Path $repo ('tmp/run/bank-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')) }
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
+$stage = Join-Path $OutputRoot 'stage'
+if (Test-Path -LiteralPath $stage) { throw "Refusing to overwrite stage: $stage" }
+New-Item -ItemType Directory -Path $stage | Out-Null
+
+function Assert-FatJar([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing bank Fat JAR: $Path" }
+  $zip = [IO.Compression.ZipFile]::OpenRead($Path)
+  try {
+    if (-not ($zip.Entries | Where-Object FullName -Like 'BOOT-INF/lib/*.jar' | Select-Object -First 1)) {
+      throw "Not a Spring Boot Fat JAR: $Path"
+    }
+  } finally { $zip.Dispose() }
+}
+
+$springBuilt = $false
+$jiuwenBuilt = $false
+if (-not $UiOnly) {
+  if (-not $SpringJar) {
+    $SpringJar = Join-Path $repo 'target/mobile-ai-demo-0.0.1-SNAPSHOT.jar'
+    if (-not $SkipJavaBuild) {
+      Push-Location $repo
+      try {
+        & ./mvnw.cmd clean package '-DskipTests'
+        if ($LASTEXITCODE -ne 0) { throw "Spring bank clean package failed (exit=$LASTEXITCODE)." }
+        $springBuilt = $true
+      } finally { Pop-Location }
+    }
+  }
+  $revision = ([xml](Get-Content -LiteralPath (Join-Path $jiuwen 'adapter/pom.xml') -Raw)).project.properties.revision
+  $jarRelative = "adapter/workflow-bank/target/workflow-bank-$revision.jar"
+  if (-not $JiuwenJar) {
+    if ($SkipJavaBuild) { $JiuwenJar = Join-Path $jiuwen $jarRelative }
+    else {
+      if (-not $JiuwenMavenRepo) { throw 'Supply -JiuwenMavenRepo for private Jiuwen dependencies, or provide -JiuwenJar.' }
+      $JiuwenMavenRepo = (Resolve-Path -LiteralPath $JiuwenMavenRepo).Path
+      $source = Join-Path $OutputRoot 'build/source/demo/mobile-bank-jiuwen-java'
+      foreach ($entry in @('adapter','upstream/bank-intent-acceptance-demo')) {
+        & robocopy.exe (Join-Path $jiuwen $entry) (Join-Path $source $entry) /E /XD target .git /XF .env '*.local.*' /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "Jiuwen source copy failed (exit=$LASTEXITCODE)." }
+      }
+      $shared = Join-Path $OutputRoot 'build/source/shared'
+      New-Item -ItemType Directory -Force -Path $shared | Out-Null
+      Copy-Item -LiteralPath (Join-Path $repo 'shared/native-turn-cohort') -Destination $shared -Recurse
+      $mvnArgs = @('-B','-o','-f',(Join-Path $source 'adapter/pom.xml'),
+        "-Dmaven.repo.local=$JiuwenMavenRepo",'-Daether.enhancedLocalRepository.trackingFilename=_none.repositories',
+        'clean','package','-DskipTests')
+      & (Get-Command mvn.cmd -ErrorAction Stop).Source @mvnArgs
+      if ($LASTEXITCODE -ne 0) { throw "Jiuwen bank clean package failed (exit=$LASTEXITCODE)." }
+      $JiuwenJar = Join-Path $source $jarRelative
+      $jiuwenBuilt = $true
+    }
+  }
+  foreach ($jar in @($SpringJar,$JiuwenJar)) { Assert-FatJar ([IO.Path]::GetFullPath($jar)) }
+  if (-not $AccountSeedDb) { $AccountSeedDb = Join-Path $repo 'scripts/wealth/db/customer_risk.db' }
+  if (-not $OtelJavaAgent) { $OtelJavaAgent = Join-Path $repo 'observability/opentelemetry-javaagent.jar' }
+  foreach ($entry in @('setup-bank-demo.sh','bin','env','nginx','portal','systemd')) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination $stage -Recurse
+  }
+  Copy-Item -LiteralPath $SpringJar -Destination (Join-Path $stage 'spring-bank.jar')
+  Copy-Item -LiteralPath $JiuwenJar -Destination (Join-Path $stage 'workflow-bank.jar')
+  Copy-Item -LiteralPath $AccountSeedDb -Destination (Join-Path $stage 'demo-customer.sqlite')
+  Copy-Item -LiteralPath $OtelJavaAgent -Destination (Join-Path $stage 'opentelemetry-javaagent.jar')
+  # Copy tracked bank-side skill inputs only. Local databases and environments remain workspace data.
+  $bankFiles = & git -C $repo -c core.quotePath=false ls-files -- skills scripts
+  if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate tracked bank runtime resources.' }
+  foreach ($relative in $bankFiles) {
+    if ($relative -notmatch '^skills/|^scripts/(bank|wealth|transfer|balance|account|payment|kkc|risk|agents?)/|^scripts/[^/]+\.py$') { continue }
+    if ($relative -match '(^|/)(\.env[^/]*|.*\.local(\..*)?|[^/]+\.(db|sqlite|sqlite3|key|pem))$') { continue }
+    $destination = Join-Path $stage $relative
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repo $relative) -Destination $destination
+  }
+}
+
+$npm = (Get-Command npm.cmd -ErrorAction Stop).Source
+$names = @('VITE_BASE','VITE_API_PATH','VITE_TRACK_PATH','VITE_OBS_BASE')
+$previous = @{}
+foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name) }
+Push-Location $ui
+try {
+  if (-not (Test-Path -LiteralPath 'node_modules/.bin/vite.cmd')) {
+    & $npm ci --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "Bank UI npm ci failed (exit=$LASTEXITCODE)." }
+  }
+  foreach ($mode in @('spring','jiuwen')) {
+    $prefix = if ($mode -eq 'spring') { '/api/bank' } else { '/api/jiuwen/workflow-bank' }
+    $env:VITE_BASE = "/$mode/"
+    $env:VITE_API_PATH = "$prefix/chat"
+    $env:VITE_TRACK_PATH = "$prefix/track"
+    $env:VITE_OBS_BASE = '/obs-api'
+    $out = Join-Path $stage "ui-$mode"
+    & $npm run build -- --outDir $out
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $out 'index.html'))) {
+      throw "Bank UI $mode build failed (exit=$LASTEXITCODE)."
+    }
+  }
+} finally {
+  foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name,$previous[$name]) }
+  Pop-Location
+}
+Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object Extension -In '.sh','.service','.conf','.example' | ForEach-Object {
+  $unix = [IO.File]::ReadAllText($_.FullName).Replace([string][char]13 + [char]10, [string][char]10)
+  [IO.File]::WriteAllText($_.FullName, $unix)
+}
+$artifacts = [ordered]@{}
+foreach ($file in (Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName)) {
+  $relative = [IO.Path]::GetRelativePath($stage, $file.FullName).Replace('\','/')
+  $artifacts[$relative] = [ordered]@{
+    path = $relative
+    sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    built = switch ($relative) {
+      'spring-bank.jar' { $springBuilt }
+      'workflow-bank.jar' { $jiuwenBuilt }
+      default { $relative.StartsWith('ui-') }
+    }
+  }
+}
+[ordered]@{ generatedAt = [DateTime]::UtcNow.ToString('o'); uiOnly = [bool]$UiOnly; artifacts = $artifacts } |
+  ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'stage-manifest.json') -Encoding utf8
+$artifacts.Values | ForEach-Object { '{0}  {1}' -f $_.sha256,$_.path } |
+  Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS') -Encoding ascii
+Write-Output "Stage: $stage"
+if (-not $StageOnly) {
+  & tar.exe -czf (Join-Path $OutputRoot 'mobile-bank-demo.tar.gz') -C $stage .
+  if ($LASTEXITCODE -ne 0) { throw "Bank archive failed (exit=$LASTEXITCODE)." }
+}

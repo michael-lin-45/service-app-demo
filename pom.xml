@@ -28,12 +28,8 @@
 		<opentelemetry-logback.version>2.12.0-alpha</opentelemetry-logback.version>
 		<!-- Provider-backed integration coverage is opt-in via -Pexternal-tests. -->
 		<surefire.excludedGroups>external</surefire.excludedGroups>
-		<!-- 每次构建输出到 tmp/test/maven-targets 下的时间戳目录，避免测试产物
-		     挤占仓库根目录；时间戳仍保证每次构建/重启都使用独立目录。 -->
-		<maven.build.timestamp.format>yyyyMMdd-HHmmss</maven.build.timestamp.format>
-		<!-- 1008 参数化：构建输出目录。默认值＝原时间戳目录（逐字不变）；
-		     迭代期可 -Dobservability.build.dir=<固定目录> 复用同一目录以启用增量编译。 -->
-		<observability.build.dir>${project.basedir}/tmp/test/maven-targets/root/target-${maven.build.timestamp}</observability.build.dir>
+		<!-- 设计 86：默认标准 target，可显式覆盖以隔离构建。 -->
+		<observability.build.dir>${project.basedir}/target</observability.build.dir>
 	</properties>
 
 	<dependencyManagement>

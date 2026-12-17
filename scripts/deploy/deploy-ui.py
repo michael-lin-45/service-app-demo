@@ -7,10 +7,10 @@
 用法
 ----
     # 本地先构建
-    npm --prefix D:/GitHub/mobile-ai-bank-ui run build
+    npm --prefix demo/mobile-bank-ui run build
 
     python scripts/deploy/deploy-ui.py --plan-only     # 本地列出文件及哈希
-    python scripts/deploy/deploy-ui.py                 # 使用独立 UI 仓的 dist
+    python scripts/deploy/deploy-ui.py                 # 使用仓内 UI 子工程的 dist
     python scripts/deploy/deploy-ui.py --dist D:/path/to/dist
     python scripts/deploy/deploy-ui.py --dry-run       # 只校验上传，不切换
 
@@ -51,11 +51,7 @@ def _load_srv():
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-UI_CHECKOUT = next(
-    (parent / "mobile-ai-bank-ui" for parent in REPO_ROOT.parents
-     if (parent / "mobile-ai-bank-ui" / "package.json").is_file()),
-    REPO_ROOT.parent / "mobile-ai-bank-ui",
-)
+UI_CHECKOUT = REPO_ROOT / "demo" / "mobile-bank-ui"
 DEFAULT_DIST = str(UI_CHECKOUT / "dist")
 DEFAULT_REMOTE = "/opt/bank/ui"
 REMOTE_TMP = "/tmp/ui-new"
@@ -71,7 +67,7 @@ def collect(dist):
     items = []
     index = os.path.join(dist, "index.html")
     if not os.path.isfile(index):
-        raise SystemExit("找不到 %s —— 请先在独立 UI 仓执行 npm run build，或用 --dist 指定制品" % index)
+        raise SystemExit("找不到 %s —— 请先在仓内 UI 子工程执行 npm run build，或用 --dist 指定制品" % index)
     items.append(("index.html", index))
     for root, _dirs, files in os.walk(dist):
         for name in sorted(files):
