@@ -125,6 +125,56 @@ class WorkflowRoutingRetryTest {
         verify(model, times(1)).invoke(any(List.class));
     }
 
+    @Test void transientSocketTimeoutRetriesOnceWhenBudgetRemainsAndRecordsReason() throws Exception {
+        Model model = mock(Model.class);
+        when(model.invoke(any(List.class))).thenReturn(
+                CompletableFuture.failedFuture(new IllegalStateException("wrapped",
+                        new java.net.SocketTimeoutException("Read timed out"))),
+                CompletableFuture.completedFuture(AssistantMessage.builder().content(VALID).build()));
+        try (var exporter = InMemorySpanExporter.create(); var traces = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+            var router = new BankLayeredIntentRouter(layer -> model, traces.get("retry-test"),
+                    Map.of("WEALTH", Set.of("基金")), Map.of("WEALTH", Set.of("WEALTH_INTERPRET")),
+                    Map.of(), 15_000L);
+            assertEquals("WEALTH_INTERPRET", router.route("基金519066怎么样？", EMPTY).intent().name());
+            verify(model, times(2)).invoke(any(List.class));
+            var attempts = exporter.getFinishedSpanItems().stream()
+                    .filter(s -> s.getName().equals("layered-routing.model")).toList();
+            assertEquals(2, attempts.size());
+            assertEquals("TRANSPORT_TIMEOUT",
+                    attempts.get(1).getAttributes().get(AttributeKey.stringKey("routing.retry.reason")));
+        }
+    }
+
+    @Test void modelFactoryAssignsTieredHeaderWaitBudgetPerLayer() {
+        var env = new StandardEnvironment();
+        env.getPropertySources().addFirst(new MapPropertySource("tiers", Map.of(
+                "models.intent.base-url", "http://127.0.0.1:18080/v1",
+                "models.intent.api-key", "test-key",
+                "models.intent.model", "intent-model",
+                "models.chat.base-url", "http://127.0.0.1:18080/v1",
+                "models.chat.api-key", "test-key",
+                "models.chat.model", "chat-model",
+                "models.wealth-interpret.base-url", "http://127.0.0.1:18080/v1",
+                "models.wealth-interpret.api-key", "test-key",
+                "models.wealth-interpret.model", "interpret-model")));
+        var routingCfg = WorkflowModelFactory.routing(env, "intent", "u", "k", "m", x -> x).get().getModelClientConfig();
+        var chatCfg = WorkflowModelFactory.routing(env, "chat", "u", "k", "m", x -> x).get().getModelClientConfig();
+        var productCfg = WorkflowModelFactory.productRole(env, "wealth-interpret", "u", "k", "m", x -> x).get().getModelClientConfig();
+        var generalCfg = WorkflowModelFactory.configured("http://127.0.0.1:18080/v1", "test-key", "gen-model", x -> x).get().getModelClientConfig();
+
+        assertEquals(10.0, routingCfg.getConnectTimeoutSeconds());
+        assertEquals(600.0, routingCfg.getStreamIdleSeconds());
+        assertEquals(45.0, routingCfg.getTimeout());
+        assertTrue(routingCfg.isTimeoutExplicit());
+        assertEquals(0, routingCfg.getMaxRetries());
+
+        assertEquals(65.0, chatCfg.getTimeout());
+        assertEquals(65.0, productCfg.getTimeout());
+        assertEquals(0, productCfg.getMaxRetries());
+        assertEquals(90.0, generalCfg.getTimeout());
+    }
+
     @Test void historyRetainsItsMessageRolesAndTheCurrentUserIsSentExactlyOnce() {
         Model model = mock(Model.class);
         when(model.invoke(any(List.class))).thenReturn(CompletableFuture.completedFuture(

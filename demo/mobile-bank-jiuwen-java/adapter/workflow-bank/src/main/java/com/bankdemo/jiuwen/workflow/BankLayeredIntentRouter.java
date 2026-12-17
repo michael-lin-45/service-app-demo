@@ -36,6 +36,8 @@ final class BankLayeredIntentRouter {
         Intent { candidates = List.copyOf(candidates); }
     }
     record Decision(String domain, ContextDecision contextDecision, Intent intent) { }
+    static final long DEFAULT_CALL_TIMEOUT_MILLIS = 95_000L;
+    private static final long MIN_RETRY_REMAINING_NANOS = TimeUnit.SECONDS.toNanos(5);
     private static final ObjectMapper JSON = new ObjectMapper();
     private final Function<String, Model> models;
     private final long callTimeoutMillis;
@@ -60,7 +62,7 @@ final class BankLayeredIntentRouter {
 
     BankLayeredIntentRouter(Function<String, Model> models, Tracer tracer, Map<String, Set<String>> domainKeywords,
                             Map<String, Set<String>> domainIntents, Map<String, String> intentDescriptions) {
-        this(models, tracer, domainKeywords, domainIntents, intentDescriptions, 35_000L);
+        this(models, tracer, domainKeywords, domainIntents, intentDescriptions, DEFAULT_CALL_TIMEOUT_MILLIS);
     }
 
     BankLayeredIntentRouter(Function<String, Model> models, Tracer tracer, Map<String, Set<String>> domainKeywords,
@@ -298,27 +300,53 @@ final class BankLayeredIntentRouter {
         }
         messages.add(new UserMessage(input));
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(callTimeoutMillis);
-        // L0 一次；两个 L1 层都允许一次畸形 JSON 重试（2026-12-14：context 层原先 1 次，
-        // 模型偶发非 JSON 输出会把购买槽位答复直接打成"工作流执行失败"）。
-        int attempts = layer.startsWith("L1") ? 2 : 1;
-        for (int attempt = 1; attempt <= attempts; attempt++) {
-            try { return invokeAttempt(messages, layer, attempt, deadline); }
-            catch (EmptyOrdinaryResponse empty) { if (attempt == attempts) throw empty; }
-            catch (IllegalStateException failure) {
+        // 畸形 JSON / 空响应只允许 L1 重试 1 次；瞬时 SocketTimeoutException 在剩余预算充足时允许 L0/L1 各重试 1 次。
+        int semanticAttempts = layer.startsWith("L1") ? 2 : 1;
+        int attempt = 1;
+        String retryReason = null;
+        boolean transportRetried = false;
+        while (true) {
+            try { return invokeAttempt(messages, layer, attempt, retryReason, deadline); }
+            catch (EmptyOrdinaryResponse empty) {
+                if (attempt >= semanticAttempts) throw empty;
+                retryReason = "EMPTY_CONTENT";
+                attempt++;
+            } catch (IllegalStateException failure) {
                 boolean malformed = failure.getCause() instanceof IllegalArgumentException iae
                         && ("MALFORMED_JSON".equals(iae.getMessage()) || "NOT_OBJECT".equals(iae.getMessage()));
-                if (!malformed || attempt == attempts) throw failure;
-                messages = new ArrayList<>(messages);
-                messages.add(new UserMessage("上一次输出不是合法 JSON。请严格只输出一个合法 JSON 对象，不要包含任何【】、说明文字或 Markdown 之外的前缀。"));
+                if (malformed && attempt < semanticAttempts) {
+                    retryReason = "MALFORMED_JSON";
+                    attempt++;
+                    messages = new ArrayList<>(messages);
+                    messages.add(new UserMessage("上一次输出不是合法 JSON。请严格只输出一个合法 JSON 对象，不要包含任何【】、说明文字或 Markdown 之外的前缀。"));
+                    continue;
+                }
+                if (!transportRetried && isTransportReadTimeout(failure)
+                        && (deadline - System.nanoTime()) > MIN_RETRY_REMAINING_NANOS) {
+                    transportRetried = true;
+                    retryReason = "TRANSPORT_TIMEOUT";
+                    attempt++;
+                    continue;
+                }
+                throw failure;
             }
         }
-        throw new IllegalStateException("ROUTING_ATTEMPT_BOUND_BROKEN");
     }
 
-    private JsonNode invokeAttempt(List<BaseMessage> messages, String layer, int attempt, long deadline) {
+    private static boolean isTransportReadTimeout(Throwable failure) {
+        Throwable cursor = failure;
+        int depth = 0;
+        while (cursor != null && depth++ < 16) {
+            if (cursor instanceof java.net.SocketTimeoutException) return true;
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
+    private JsonNode invokeAttempt(List<BaseMessage> messages, String layer, int attempt, String retryReason, long deadline) {
         var span = tracer.spanBuilder("layered-routing.model").setAttribute("gen_ai.operation.name", "chat")
                 .setAttribute("agent.layer", layer).setAttribute("routing.model.attempt", attempt).startSpan();
-        if (attempt > 1) span.setAttribute("routing.retry.reason", "EMPTY_CONTENT");
+        if (attempt > 1 && retryReason != null) span.setAttribute("routing.retry.reason", retryReason);
         java.util.concurrent.CompletableFuture<AssistantMessage> pending = null;
         com.openjiuwen.core.foundation.llm.Model model = null;
         try (var scope = span.makeCurrent()) {

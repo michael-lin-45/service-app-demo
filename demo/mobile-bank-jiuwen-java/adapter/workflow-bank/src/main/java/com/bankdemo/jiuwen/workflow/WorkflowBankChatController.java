@@ -978,12 +978,14 @@ public class WorkflowBankChatController {
         }
         layeredModelBindings = Map.copyOf(roleBindings);
         this.chatModelSupplier = resolveChatModelSupplier(environment);
+        long routingTimeoutMs = environment.getProperty("models.routing.call-timeout-ms", Long.class,
+                BankLayeredIntentRouter.DEFAULT_CALL_TIMEOUT_MILLIS);
         layeredRouter = new BankLayeredIntentRouter(layer -> roleModels.get(switch (layer) {
             case "L0" -> "domain";
             case "L1-LLM1" -> "context";
             default -> "intent";
         }).get(), tracer, configuration.keywords,
-                configuration.intents, configuration.intentDescriptions,35_000L,role->sessionEntry(role,null));
+                configuration.intents, configuration.intentDescriptions, routingTimeoutMs, role -> sessionEntry(role, null));
         transferL2 = new TransferL2Service(agentHost, pipeline, compiler);
         wealthFilterL2 = new WealthFilterL2Service(agentHost, pipeline, compiler);
     }
@@ -2316,7 +2318,7 @@ public class WorkflowBankChatController {
             var model = java.util.Objects.requireNonNull(supplier.get(), "chatModel");
             WorkflowModelObservation.request(span, model, messages);
             try {
-            var response = ProductModelCall.invoke(model, messages, java.time.Duration.ofSeconds(30));
+            var response = ProductModelCall.invoke(model, messages, java.time.Duration.ofSeconds(60));
             WorkflowModelObservation.response(span, response);
             String reply = response == null || response.getContentAsString() == null
                     ? "" : response.getContentAsString().strip();
