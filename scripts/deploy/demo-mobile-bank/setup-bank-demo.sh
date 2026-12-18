@@ -2,12 +2,24 @@
 set -euo pipefail
 stage="$(cd -- "$(dirname -- "$0")" && pwd)"
 root=/opt/mobile-bank-demo
-[[ "$(id -u)" == 0 ]]
+check_only=false
+if [[ $# == 1 && "${1:-}" == --check ]]; then check_only=true; elif [[ $# != 0 ]]; then
+  echo "Usage: sudo bash setup-bank-demo.sh [--check]" >&2
+  exit 2
+fi
+for command in java nginx systemctl python3 curl sha256sum; do
+  command -v "$command" >/dev/null || { echo "Missing deployment dependency: $command" >&2; exit 2; }
+done
 (cd "$stage" && sha256sum -c SHA256SUMS)
 for f in spring-bank.jar workflow-bank.jar demo-customer.sqlite opentelemetry-javaagent.jar; do
   [[ -f "$stage/$f" ]] || { echo "Missing deployable bank artifact: $f" >&2; exit 2; }
 done
-for command in java nginx systemctl python3 curl; do command -v "$command" >/dev/null; done
+systemctl show --property=SystemState --value >/dev/null
+if $check_only; then
+  echo "Bank bundle and host prerequisites verified."
+  exit 0
+fi
+[[ "$(id -u)" == 0 ]] || { echo 'Root is required to install the services.' >&2; exit 2; }
 
 id bankdemo >/dev/null 2>&1 || useradd --system --home-dir "$root" --shell /sbin/nologin bankdemo
 group="$(id -gn bankdemo)"
