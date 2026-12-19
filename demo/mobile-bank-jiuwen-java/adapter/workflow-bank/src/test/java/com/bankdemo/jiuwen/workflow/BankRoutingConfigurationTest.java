@@ -36,9 +36,9 @@ class BankRoutingConfigurationTest {
     @Test void actualBankRegistryExcludesSkillOnlyAnalysisFromBillL1Candidates() throws Exception {
         var environment = new StandardEnvironment();
         var loader = new org.springframework.boot.env.YamlPropertySourceLoader();
-        var registry = java.nio.file.Path.of("src/main/resources/application.yml");
+        var registry = java.nio.file.Path.of("config/bank-routing-registry.yml");
         if (!java.nio.file.Files.isRegularFile(registry)) {
-            registry = java.nio.file.Path.of("../../../../src/main/resources/application.yml");
+            registry = java.nio.file.Path.of("../../../../config/bank-routing-registry.yml");
         }
         for (var source : loader.load("shared-bank", new org.springframework.core.io.FileSystemResource(registry)))
             environment.getPropertySources().addFirst(source);
