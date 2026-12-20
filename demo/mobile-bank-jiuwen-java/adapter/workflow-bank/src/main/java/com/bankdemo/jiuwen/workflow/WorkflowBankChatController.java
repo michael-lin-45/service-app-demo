@@ -369,6 +369,8 @@ public class WorkflowBankChatController {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("event_id", "ap-" + answerId);
         body.put("event_type", "mbank_answer_presented");
+        body.put("system_key", WorkflowBankApplication.SYSTEM_KEY);
+        body.put("producer", WorkflowBankApplication.PRODUCER);
         body.put("session_id", sessionId);
         body.put("turn_id", effectiveTurnId);
         body.put("answer_id", answerId);
