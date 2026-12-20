@@ -16,8 +16,8 @@ from typing import Any
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SEED_PATH = PROJECT_ROOT / "src/main/resources/db/demo-product-catalog-2026-11-25-v1.json"
-SCHEMA_PATH = PROJECT_ROOT / "src/main/resources/db/demo-product-catalog-v1.sql"
+SEED_PATH = PROJECT_ROOT / "demo/mobile-bank-spring-ai/src/main/resources/db/demo-product-catalog-2026-11-25-v1.json"
+SCHEMA_PATH = PROJECT_ROOT / "demo/mobile-bank-spring-ai/src/main/resources/db/demo-product-catalog-v1.sql"
 REQUIRED_SOURCE_TABLES = {"customer_account", "fund_product"}
 
 

@@ -34,12 +34,12 @@ ACCEPTED_CODES = set()
 
 
 def catalog_codes():
-    catalog = Path(__file__).resolve().parents[2] / 'src/main/java/com/mobileagent/app/i18n/ProductEnglishCatalog.java'
+    catalog = Path(__file__).resolve().parents[2] / 'demo/mobile-bank-spring-ai/src/main/java/com/mobileagent/app/i18n/ProductEnglishCatalog.java'
     return set(re.findall(r'^\s*([A-Z0-9]+(?:-[A-Z0-9]+)*)=', catalog.read_text(encoding='utf-8'), re.M))
 
 
 def chinese_names():
-    catalog = Path(__file__).resolve().parents[2] / 'src/main/java/com/mobileagent/app/mock/ProductCatalog.java'
+    catalog = Path(__file__).resolve().parents[2] / 'demo/mobile-bank-spring-ai/src/main/java/com/mobileagent/app/mock/ProductCatalog.java'
     return {name: code for code, name in re.findall(
         r'p\("([A-Z0-9-]+)",\s*"([^"]+)"', catalog.read_text(encoding='utf-8'))}
 

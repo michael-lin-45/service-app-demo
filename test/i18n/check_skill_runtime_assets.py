@@ -12,9 +12,9 @@ def main():
     parser.add_argument('--sandbox', type=Path)
     args = parser.parse_args()
     rows, failures = [], []
-    documents = (list((ROOT / 'skills').rglob('SKILL.md'))
-                 + list((ROOT / 'src/main/java/com/mobileagent/app/tools').glob('*.java'))
-                 + list((ROOT / 'src/main/resources/prompts').glob('*.md')))
+    documents = (list((ROOT / 'demo/mobile-bank-spring-ai/skills').rglob('SKILL.md'))
+                 + list((ROOT / 'demo/mobile-bank-spring-ai/src/main/java/com/mobileagent/app/tools').glob('*.java'))
+                 + list((ROOT / 'demo/mobile-bank-spring-ai/src/main/resources/prompts').glob('*.md')))
     for skill in sorted(documents):
         text = skill.read_text(encoding='utf-8')
         for reference in sorted(set(re.findall(r'python(?:3)?\s+(scripts/[^\s"\']+?\.py)', text))):

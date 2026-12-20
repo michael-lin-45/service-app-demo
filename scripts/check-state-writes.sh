@@ -4,7 +4,7 @@
 # Run manually or in CI: bash scripts/check-state-writes.sh
 # Exit 0 = clean, Exit 1 = violations found
 
-VIOLATIONS=$(grep -rn '\.put(OrchestrationStateKeys\.' src/main/java/ --include="*.java" \
+VIOLATIONS=$(grep -rn '\.put(OrchestrationStateKeys\.' "$(dirname "$0")/../demo/mobile-bank-spring-ai/src/main/java/" --include="*.java" \
   | grep -v 'OrchestrationStateWriter.java' \
   | grep -v 'OrchestrationGraphConfig.java.*strategies\.put')
 

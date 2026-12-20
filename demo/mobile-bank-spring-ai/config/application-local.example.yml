@@ -1,0 +1,65 @@
+# ============================================================================
+# 模型配置模板（**可入库**，不含任何真实密钥）
+# ----------------------------------------------------------------------------
+# 用法：复制为 application-local.yml，把 YOUR_API_KEY_HERE 换成真实 key。
+#   config/application-local.yml 已被 .gitignore 排除，本模板不会。
+#
+# 生效方式：src/main/resources/application.yml 中
+#   spring.config.import: "optional:file:./config/application-local.yml"
+# 属性优先级：
+#   环境变量（DOMAIN_API_KEY / DOMAIN_BASE_URL / DOMAIN_MODEL …）
+#     > application-local.yml
+#       > src/main/resources/application.yml 的默认值
+#
+# 每个槽三个键：
+#   api-key    必填
+#   base-url   可选；不写继承默认
+#   model      可选；不写继承默认
+#
+# ★ base-url 不要带 /v1：OpenAiApi 自己拼 /v1/chat/completions，重复会 404。
+# ============================================================================
+
+models:
+  # L0 领域路由
+  domain:
+    api-key: YOUR_API_KEY_HERE
+    # base-url: https://ws-xxxxxxxx.cn-beijing.maas.aliyuncs.com/compatible-mode
+    # model: qwen3.7-plus
+
+  # L1 上下文路由（FOLLOW / SWITCH / RESUME）
+  context:
+    api-key: YOUR_API_KEY_HERE
+    # model: qwen3.6-35b-a3b
+
+  # L1 意图路由 + 改写
+  intent:
+    api-key: YOUR_API_KEY_HERE
+
+  # L2 参数提取
+  param-extract:
+    api-key: YOUR_API_KEY_HERE
+
+  # 闲聊
+  chat:
+    api-key: YOUR_API_KEY_HERE
+
+  # 理财产品解读（流式）
+  wealth-interpret:
+    api-key: YOUR_API_KEY_HERE
+    # model: qwen3.6-27b
+
+  # 理财购买确认
+  wealth-purchase:
+    api-key: YOUR_API_KEY_HERE
+
+  # 编排规划
+  orch-planner:
+    api-key: YOUR_API_KEY_HERE
+
+  # 编排 Agent
+  orch:
+    api-key: YOUR_API_KEY_HERE
+
+  # 任务拆解
+  decompose:
+    api-key: YOUR_API_KEY_HERE

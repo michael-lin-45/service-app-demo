@@ -6,7 +6,7 @@ import unittest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-CATALOG = ROOT/'src/main/resources/observability/metric-catalog-v1.yaml'
+CATALOG = ROOT/'demo/mobile-bank-spring-ai/src/main/resources/observability/metric-catalog-v1.yaml'
 BASELINE = ROOT/'docs/tests/observability/evidence/jiuwen-r37-gm01-catalog-review-1031/allocation-baseline.json'
 
 

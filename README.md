@@ -7,7 +7,7 @@
 | 组件 | 功能与代码入口 |
 | --- | --- |
 | 手机银行前端 | 对话、账户与业务卡片、办理确认及中英文界面。由独立的 [mobile-ai-bank-ui](https://github.com/michael-lin-45/mobile-ai-bank-ui/tree/dev-obs) 仓维护。 |
-| 手机银行业务后端 | 支持账户与余额查询、交易查询、模拟转账，以及理财推荐、解读和购买演示。支持多轮追问、确认与取消。Spring AI 后端在 [仓库根工程](pom.xml)，OpenJiuwen Java 后端有独立的 [运行入口](demo/mobile-bank-jiuwen-java/README.md)。不同运行时的场景覆盖以各自入口和验收记录为准。 |
+| 手机银行业务后端 | 支持账户与余额查询、交易查询、模拟转账，以及理财推荐、解读和购买演示。支持多轮追问、确认与取消。Spring AI 后端在 [Spring AI 子工程](demo/mobile-bank-spring-ai/README.md)，OpenJiuwen Java 后端有独立的 [运行入口](demo/mobile-bank-jiuwen-java/README.md)。不同运行时的场景覆盖以各自入口和验收记录为准。 |
 | 可观测平台 | 提供会话回放、Trace 树和瀑布、日志、调用与 Token 用量、指标目录及趋势、告警和可配置的 AI 洞察。后台支持用户角色和系统级可见范围。见 [平台后端](observability/backend/README.md) 和 [平台前端](observability/frontend/)。 |
 | 遥测采集与查询 | 银行服务将 Trace、日志、指标和会话事件发往观测平台。Collector 负责接收和转发，Prometheus 提供热指标查询，H2 存储平台账号、会话、Trace 和指标事实。见 [Collector](observability/otel-collector/README.md) 和 [Prometheus](observability/prometheus/README.md)。 |
 

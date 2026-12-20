@@ -13,6 +13,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
+$spring = Join-Path $repo 'demo/mobile-bank-spring-ai'
 $ui = Join-Path $repo 'demo/mobile-bank-ui'
 $jiuwen = Join-Path $repo 'demo/mobile-bank-jiuwen-java'
 if (-not $OutputRoot) { $OutputRoot = Join-Path $repo ('tmp/run/bank-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')) }
@@ -35,10 +36,12 @@ $springBuilt = $false
 $jiuwenBuilt = $false
 if (-not $UiOnly) {
   if (-not $SpringJar) {
-    $SpringJar = Join-Path $repo 'target/mobile-ai-demo-0.0.1-SNAPSHOT.jar'
+    $SpringJar = Join-Path $spring 'target/mobile-ai-demo-0.0.1-SNAPSHOT.jar'
     if (-not $SkipJavaBuild) {
-      Push-Location $repo
+      Push-Location $spring
       try {
+        & ./mvnw.cmd -f mobile-bank-memory-starter/pom.xml clean install '-DskipTests'
+        if ($LASTEXITCODE -ne 0) { throw "Spring memory starter build failed (exit=$LASTEXITCODE)." }
         & ./mvnw.cmd clean package '-DskipTests'
         if ($LASTEXITCODE -ne 0) { throw "Spring bank clean package failed (exit=$LASTEXITCODE)." }
         $springBuilt = $true
@@ -81,16 +84,17 @@ if (-not $UiOnly) {
   Copy-Item -LiteralPath $OtelJavaAgent -Destination (Join-Path $stage 'opentelemetry-javaagent.jar')
   $stageConfig = Join-Path $stage 'config'
   New-Item -ItemType Directory -Path $stageConfig | Out-Null
-  Copy-Item -LiteralPath (Join-Path $repo 'config/bank-routing-registry.yml') -Destination $stageConfig
+  Copy-Item -LiteralPath (Join-Path $spring 'config/bank-routing-registry.yml') -Destination $stageConfig
   # Copy tracked bank-side skill inputs only. Local databases and environments remain workspace data.
-  $bankFiles = & git -C $repo -c core.quotePath=false ls-files -- skills scripts
+  $bankFiles = & git -C $repo -c core.quotePath=false ls-files -- demo/mobile-bank-spring-ai/skills scripts/wealth scripts/seed/market_insight.py scripts/market_insight.py
   if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate tracked bank runtime resources.' }
-  foreach ($relative in $bankFiles) {
-    if ($relative -notmatch '^skills/|^scripts/(bank|wealth|transfer|balance|account|payment|kkc|risk|agents?)/|^scripts/[^/]+\.py$') { continue }
-    if ($relative -match '(^|/)(\.env[^/]*|.*\.local(\..*)?|[^/]+\.(db|sqlite|sqlite3|key|pem))$') { continue }
+  foreach ($sourceFile in $bankFiles) {
+    $relative = $sourceFile -replace '^demo/mobile-bank-spring-ai/', ''
+    if ($relative -notmatch '^skills/|^scripts/(bank|wealth|transfer|balance|account|payment|kkc|risk|agents?)/|^scripts/(seed/)?market_insight\.py$') { continue }
+    if ($relative -match '(^|/)(\.env[^/]*|.*\.local(\..*)?|[^/]+\.(db|db\.bak-.*|sqlite|sqlite3|key|pem))$') { continue }
     $destination = Join-Path $stage $relative
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
-    Copy-Item -LiteralPath (Join-Path $repo $relative) -Destination $destination
+    Copy-Item -LiteralPath (Join-Path $repo $sourceFile) -Destination $destination
   }
 }
 

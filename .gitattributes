@@ -1,4 +1,5 @@
 /mvnw text eol=lf
+/demo/mobile-bank-spring-ai/mvnw text eol=lf
 *.cmd text eol=crlf
 
 # ★ 0916 补：`.sh` 必须强制 LF。

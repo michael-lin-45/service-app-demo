@@ -38,7 +38,7 @@ class BankRoutingConfigurationTest {
         var loader = new org.springframework.boot.env.YamlPropertySourceLoader();
         var registry = java.nio.file.Path.of("config/bank-routing-registry.yml");
         if (!java.nio.file.Files.isRegularFile(registry)) {
-            registry = java.nio.file.Path.of("../../../../config/bank-routing-registry.yml");
+            registry = java.nio.file.Path.of("../../../mobile-bank-spring-ai/config/bank-routing-registry.yml");
         }
         for (var source : loader.load("shared-bank", new org.springframework.core.io.FileSystemResource(registry)))
             environment.getPropertySources().addFirst(source);

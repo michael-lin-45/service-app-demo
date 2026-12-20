@@ -5,3 +5,11 @@
 目标机应具备 Java 17、Nginx、systemd、Bash、Python 3 和 curl。复制完整 stage 后，可先执行 `bash setup-bank-demo.sh --check` 校验依赖与制品。安装时执行 `sudo bash setup-bank-demo.sh`。首次安装后编辑 `/opt/mobile-bank-demo/config/bank-demo.env` 并重新运行安装器以渲染网关。随后运行 `sudo /opt/mobile-bank-demo/current/bin/bank-ctl.sh restart`。控制器独立体检两个银行后端和静态页面，停止操作保留共享 Nginx。
 
 异机时以 `OBS_BACKEND_URL` 指向平台 Nginx 入口，Collector 的 HTTP 和 gRPC 端点分别通过 `OTEL_EXPORTER_OTLP_ENDPOINT` 与 `BANK_OTLP_GRPC_ENDPOINT` 设置。填写配套摄入凭据。银行网关只转发四条受控的 `/obs-api/` 请求。未配置平台时，银行网关的观测请求返回 503，银行路由仍可用。同机时使用回环平台地址，并用平台的 subpath 模式挂载 `/obs/`。银行 SQLite 与业务运行文件在 `/opt/mobile-bank-demo/data/`。
+
+## WP-6 迁移与联调
+
+Spring 的 Maven、技能和路由均从 [银行模块](../../../demo/mobile-bank-spring-ai/README.md) 读取。先安装模块内的记忆组件，再从仓库根打包。仅下沉银行配置，平台显示模板与指标字典仍归平台。打包器仅复制所需运行脚本，私有 application-local.yml、真实数据库和开发目录不得随源码入包。旧根 target 不再作为候选。
+
+本机手工栈使用 pwsh -File scripts/observability/restart-jiuwen-manual-stack.ps1 -WorkflowBank -Action preflight -CandidateManifest <清单路径>。通过后将 preflight 换成 start 或 restart。stop 按当前工作树的 PID、启动时间及路径校验归属。清单记录 sourceCommit、phoneCommit、仓内 phoneSource、toolsRoot、localInputRoot 和 artifacts。platform、spring、jiuwen、bankStage、modelConfig 提供 path 和 sha256，三套 UI 提供 path 和 files。localInputRoot 仅用于定位受控的 config/application-local.yml。缺少冻结输入时明确失败。新库须通过环境提供引导管理员，专用联调库显式开启演示种子。
+
+同机多实例为每个工作树设置独立 OBS_STACK_PORT_OFFSET。启停时使用相同偏移，网关 upstream 与健康检查同步。标准栈另设 OBS_STACK_LOG_DIR、OBS_STACK_DATA_DIR。标准栈 -StartAgent 可配 -AgentJar、-AgentWorkingDirectory、-AgentLocalConfig。工作目录需包含银行 config、skills、scripts，账户与会话库只使用隔离副本。

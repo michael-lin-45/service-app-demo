@@ -569,7 +569,7 @@ def build(args):
     auxiliary = {str(fixture):sha(fixture.read_bytes()), str(copied):sha(copied.read_bytes())}
     # The actual A1 POM imports this one canonical source relative to the repository root.
     # Keep that layout inside our snapshot instead of resolving outside the owned evidence.
-    handoff = Path(__file__).resolve().parents[2]/'src/main/java/com/mobileagent/app/observability/HandoffKeyword.java'
+    handoff = Path(__file__).resolve().parents[2]/'demo/mobile-bank-spring-ai/src/main/java/com/mobileagent/app/observability/HandoffKeyword.java'
     handoff_copy = source_root/'src/main/java/com/mobileagent/app/observability/HandoffKeyword.java'
     handoff_copy.parent.mkdir(parents=True); shutil.copyfile(handoff, handoff_copy)
     auxiliary.update({str(handoff):sha(handoff.read_bytes()), str(handoff_copy):sha(handoff_copy.read_bytes())})

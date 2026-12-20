@@ -62,7 +62,7 @@ def main():
     folder.mkdir(parents=True, exist_ok=False)
     sandbox = folder / 'sandbox'
     for name in ['scripts/wealth', 'skills', 'src/main/resources']:
-        shutil.copytree(ROOT / name, sandbox / name,
+        shutil.copytree((ROOT if name.startswith("scripts/") else ROOT / "demo/mobile-bank-spring-ai") / name, sandbox / name,
                         ignore=shutil.ignore_patterns('*.db', '*.db-*', '*.pyc', '__pycache__'))
     market_script = sandbox / 'scripts/seed/market_insight.py'
     market_script.parent.mkdir(parents=True, exist_ok=True)
@@ -103,7 +103,7 @@ def main():
     argv = [shutil.which('java'), '-Xmx512m', '-Dfile.encoding=UTF-8', '-Dapp.project-root=' + str(sandbox), '-jar', str(jar),
             '--server.address=127.0.0.1', '--server.port=0',
             '--spring.config.import=optional:file:' + local.as_posix(),
-            '--spring.config.additional-location=file:' + (ROOT / 'src/main/resources/application.yml').as_posix(),
+            '--spring.config.additional-location=file:' + (ROOT / 'demo/mobile-bank-spring-ai/src/main/resources/application.yml').as_posix(),
             '--memory.sqlite.url=jdbc:sqlite:' + (folder / 'memory.db').as_posix(),
             '--observability.session.enabled=true', '--observability.session.poll-interval-ms=' + ('200' if args.obs_backend else '3600000'),
             '--observability.session.backend-url=' + (args.obs_backend or ('http://127.0.0.1:' + str(telemetry.server_port))),
@@ -143,7 +143,7 @@ def main():
               for p in (sandbox / name).rglob('*') if p.is_file() and '.db' not in p.name and '__pycache__' not in p.parts]
     inputs.extend([market_script, market_alias])
     source = {'runtime_model_overrides': overrides, 'jar': str(jar), 'jar_sha256': hashlib.sha256(jar.read_bytes()).hexdigest(),
-              'application_yml_sha256': hashlib.sha256((ROOT / 'src/main/resources/application.yml').read_bytes()).hexdigest(),
+              'application_yml_sha256': hashlib.sha256((ROOT / 'demo/mobile-bank-spring-ai/src/main/resources/application.yml').read_bytes()).hexdigest(),
               'credential_source': 'ignored config/application-local.yml; values omitted', 'argv': argv,
               'inputs': [{'path': str(p.relative_to(sandbox)), 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()} for p in inputs],
               'layer': 'real isolated Graph/model and local seeded scripts; ' + ('owned Collector/session upstream' if args.obs_backend and args.otlp_endpoint else 'no telemetry acceptance'),

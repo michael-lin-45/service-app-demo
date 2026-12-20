@@ -124,9 +124,9 @@ def main():
     log_path = folder / 'bank-redacted.log'
     repo = Path(__file__).resolve().parents[2]
     config_hashes = {name: sha256_file(repo / name) for name in [
-        'src/main/java/com/mobileagent/app/config/ModelConfig.java',
-        'src/main/java/com/mobileagent/app/config/ModelThinkingProperties.java',
-        'src/main/resources/application.yml']}
+        'demo/mobile-bank-spring-ai/src/main/java/com/mobileagent/app/config/ModelConfig.java',
+        'demo/mobile-bank-spring-ai/src/main/java/com/mobileagent/app/config/ModelThinkingProperties.java',
+        'demo/mobile-bank-spring-ai/src/main/resources/application.yml']}
 
     batch = {'batch_id': uuid.uuid4().hex, 'started_at': datetime.now().astimezone().isoformat(),
              'port': ready['port'], 'bank_jar': bank_source['jar'],

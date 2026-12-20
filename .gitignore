@@ -340,3 +340,12 @@ observability/backend/db.json
 /demo/mobile-bank-ui/.env
 /demo/mobile-bank-ui/.env.*.local
 /demo/mobile-bank-ui/*.tsbuildinfo
+
+# Spring bank local overrides and generated work files
+/demo/mobile-bank-spring-ai/config/application-local*.yml
+!/demo/mobile-bank-spring-ai/config/application-local.example.yml
+/demo/mobile-bank-spring-ai/config/snapshots/
+/demo/mobile-bank-spring-ai/data/
+/demo/mobile-bank-spring-ai/tmp/
+/demo/mobile-bank-spring-ai/src/main/resources/application--*.yml
+/demo/mobile-bank-spring-ai/src/main/resources/application - *.yml

@@ -60,7 +60,7 @@ function Start-JiuwenIsolatedFixture([string]$Executable, [string[]]$Arguments, 
 function Get-LocalModelApiKey {
   # 单点凭据：生成侧 key 只存在 config/application-local.yml（gitignore），env 文件不再复制一份。
   $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-  $local = Join-Path $root 'config/application-local.yml'
+  $local = if ($env:BANK_LOCAL_CONFIG) { $env:BANK_LOCAL_CONFIG } elseif (Test-Path (Join-Path $root 'demo/mobile-bank-spring-ai/config/application-local.yml')) { Join-Path $root 'demo/mobile-bank-spring-ai/config/application-local.yml' } else { Join-Path $root 'config/application-local.yml' }
   if (!(Test-Path -LiteralPath $local)) { return '' }
   foreach ($line in (Get-Content -LiteralPath $local)) {
     if ($line -match '^\s+api-key:\s*(.+?)\s*$') { return ($Matches[1].Trim().Trim("'").Trim('"')) }

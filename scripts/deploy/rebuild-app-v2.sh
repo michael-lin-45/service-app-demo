@@ -20,7 +20,8 @@ DO_RESTART=1
 [ -f /root/.m2/settings.xml ] || { mkdir -p /root/.m2; cp -f /home/appuser/.m2/settings.xml /root/.m2/settings.xml; }
 
 echo "=== [1/6] 构建前事实（可追溯） ==="
-cd "$SRC"
+BANK="$SRC/demo/mobile-bank-spring-ai"
+cd "$BANK"
 git log -1 --format='  HEAD = %h %ad %s' --date=iso
 echo "  git status 非空行数 = $(git status --porcelain | wc -l)"
 echo "  --- 源码 application.yml 的 model 行 ---"
@@ -33,15 +34,15 @@ echo "=== [2/6] 源码树属主修正（mvn 需写 target*） ==="
 chown -R root:root "$SRC" 2>/dev/null || true
 
 echo "=== [3/6] 依赖模块 install（仅当存在） ==="
-if [ -d "$SRC/mobile-bank-memory-starter" ]; then
-  cd "$SRC/mobile-bank-memory-starter"; mvn $SKIP install
+if [ -d "$BANK/mobile-bank-memory-starter" ]; then
+  cd "$BANK/mobile-bank-memory-starter"; mvn $SKIP install
 else
   echo "  <无 mobile-bank-memory-starter，跳过>"
 fi
 
 echo "=== [4/6] 构建主应用 ==="
-cd "$SRC"; mvn $SKIP clean package
-J="$SRC/target/mobile-ai-demo-0.0.1-SNAPSHOT.jar"
+cd "$BANK"; mvn $SKIP clean package
+J="$BANK/target/mobile-ai-demo-0.0.1-SNAPSHOT.jar"
 [ -f "$J" ] || { echo "ERR: app jar missing: $J" >&2; exit 3; }
 echo "  新构建产物 = $J"
 ls -l --time-style=full-iso "$J"
@@ -51,7 +52,7 @@ if [ "$NEWSUM" = "$OLDSUM" ]; then
   echo "  ★ WARN 新旧 jar 内容完全相同 —— 源码改动可能没进构建，务必核对！"
 fi
 # 反陈旧闸门：产物 mtime 必须晚于源码 application.yml 的 mtime
-if [ "$J" -ot "$SRC/src/main/resources/application.yml" ]; then
+if [ "$J" -ot "$BANK/src/main/resources/application.yml" ]; then
   echo "  ★ ERR 构建产物比 application.yml 还旧 ⇒ 用的是陈旧构建，拒绝部署"; exit 4
 fi
 
@@ -79,7 +80,7 @@ echo "=== [4.5/6] 脚本根目录 + 技能目录 + 风险库就位（jar 旁必�
 #   注：本次未改 Java/yml（保持最小改动面），软链一处即覆盖上述 4 个使用点。
 APP_DIR=$(dirname "$A")
 SRC_SCRIPTS="$SRC/scripts"
-SRC_SKILLS="$SRC/skills"
+SRC_SKILLS="$BANK/skills"
 if [ -d "$SRC_SCRIPTS" ]; then
   if [ -L "$APP_DIR/scripts" ]; then
     echo "  已存在软链：$APP_DIR/scripts -> $(readlink "$APP_DIR/scripts")"

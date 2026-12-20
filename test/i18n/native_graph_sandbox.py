@@ -21,7 +21,7 @@ OUT.mkdir(parents=True,exist_ok=False)
 SANDBOX=OUT/'sandbox'
 assert SANDBOX.resolve().is_relative_to((ROOT/'tmp/test').resolve())
 for sub in ['scripts/wealth','skills','src/main/resources']:
- source=ROOT/sub; target=SANDBOX/sub
+ source=(ROOT if sub.startswith('scripts/') else ROOT/'demo/mobile-bank-spring-ai')/sub; target=SANDBOX/sub
  if target.exists(): raise RuntimeError('Refusing to reuse an existing native test sandbox')
  shutil.copytree(source,target,ignore=shutil.ignore_patterns('*.db','*.db-*','__pycache__','*.pyc'))
 spec=importlib.util.spec_from_file_location('native_init',SANDBOX/'scripts/wealth/db/init_db.py')
@@ -54,15 +54,15 @@ memory=OUT/'memory.db'
 argv=[shutil.which('java'),'-Dfile.encoding=UTF-8','-Dapp.project-root='+str(SANDBOX),'-jar',str(jar),
  '--models.http.system-dns='+str(args.system_dns).lower(),'--server.address=127.0.0.1','--server.port=0',
  '--spring.config.import=optional:file:'+local.as_posix(),
- '--spring.config.additional-location=file:'+(ROOT/'src/main/resources/application.yml').as_posix(),
+ '--spring.config.additional-location=file:'+(ROOT/'demo/mobile-bank-spring-ai/src/main/resources/application.yml').as_posix(),
  '--memory.sqlite.url=jdbc:sqlite:'+memory.as_posix(),
  '--observability.session.enabled=true','--observability.session.poll-interval-ms=3600000','--observability.session.backend-url=http://127.0.0.1:'+str(reject_server.server_port),'--observability.payload.enabled=false',
  '--management.otlp.metrics.export.enabled=false',
  '--logging.level.root=INFO','--logging.level.com.mobileagent=INFO',
  '--logging.level.org.springframework.web.client=OFF','--logging.level.org.springframework.web.reactive.function.client=OFF']
 (OUT/'source.json').write_text(json.dumps({'jar':str(jar),'jar_sha256':hashlib.sha256(jar.read_bytes()).hexdigest(),
- 'application_yml_sha256':hashlib.sha256((ROOT/'src/main/resources/application.yml').read_bytes()).hexdigest(),
- 'skill_sha256':{p.relative_to(ROOT).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in (ROOT/'skills').rglob('SKILL.md')},
+ 'application_yml_sha256':hashlib.sha256((ROOT/'demo/mobile-bank-spring-ai/src/main/resources/application.yml').read_bytes()).hexdigest(),
+ 'skill_sha256':{p.relative_to(ROOT).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in (ROOT/'demo/mobile-bank-spring-ai/skills').rglob('SKILL.md')},
  'credential_source':'ignored config/application-local.yml; values omitted','argv':argv,
  'layer':'real bank Graph/model test; telemetry export is outside this isolated run'},ensure_ascii=False,indent=2),encoding='utf-8')
 probe_dir=ROOT/'test/i18n/python-observer'
