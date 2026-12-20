@@ -329,7 +329,6 @@ function SuggestionPrompt({
     const emit = () => {
       if (sent) return
       sent = true
-      trackSuggestionImpression(sessionId, viewKey, suggestionId, exposureId, position)
       impression.current = submitSuggestionImpression(sessionId, { suggestionId, exposureId })
     }
 
