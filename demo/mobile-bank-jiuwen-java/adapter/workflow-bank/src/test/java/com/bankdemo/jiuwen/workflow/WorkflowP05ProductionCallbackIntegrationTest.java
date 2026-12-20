@@ -38,6 +38,20 @@ class WorkflowP05ProductionCallbackIntegrationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
+    void solutionExtensionsMatchTheFrozenBankClasspath() throws Exception {
+        assertLockedSdk(classJar("com.openjiuwen.agents.intent.api.IntentSuite"), "agent-core-ext-intent-suite-");
+        assertLockedSdk(classJar("com.openjiuwen.agents.toolguardrail.audit.GuardrailDecision"),
+                "agent-core-ext-tool-guardrail-");
+        assertLockedSdk(classJar("com.openjiuwen.service.spec.ext.skill.SkillDirectoryBridge"),
+                "agent-service-spec-ext-");
+    }
+
+    private static Path classJar(String name) throws Exception {
+        return Path.of(Class.forName(name, false, WorkflowP05ProductionCallbackIntegrationTest.class.getClassLoader())
+                .getProtectionDomain().getCodeSource().getLocation().toURI());
+    }
+
+    @Test
     void localCoreHttpCompletionRunsThroughChatRootAndWritesCorrelatedJournal() throws Exception {
         String evidenceDirectory = System.getProperty("p05.production.evidence");
         Path evidence = evidenceDirectory == null ? temp : Path.of(evidenceDirectory);
@@ -244,7 +258,7 @@ class WorkflowP05ProductionCallbackIntegrationTest {
 
     private static void assertLockedSdk(Path jar, String artifactPrefix) throws Exception {
         Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
-        Path lock = module.resolve("../owned-sdk/bank-java-rt015-1219/source.lock.json").normalize();
+        Path lock = module.resolve("../owned-sdk/bank-java-solution020-1220/source.lock.json").normalize();
         String name = jar.getFileName().toString();
         assertThat(name).startsWith(artifactPrefix);
         String expected = null;
