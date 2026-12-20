@@ -41,6 +41,7 @@ logs/
 !test/observability/fixtures/legacy-preprofile-92afed9/OtlpParserService.java.txt
 !docs/**/*.txt
 *.ps1
+!observability/deploy/build-obs-bundle.ps1
 # Maintained PowerShell source directories; scratch scripts remain ignored.
 !/scripts/**/*.ps1
 !/test/**/*.ps1
