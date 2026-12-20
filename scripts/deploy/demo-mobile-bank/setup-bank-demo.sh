@@ -11,7 +11,7 @@ for command in java nginx systemctl python3 curl sha256sum; do
   command -v "$command" >/dev/null || { echo "Missing deployment dependency: $command" >&2; exit 2; }
 done
 (cd "$stage" && sha256sum -c SHA256SUMS)
-for f in spring-bank.jar workflow-bank.jar demo-customer.sqlite opentelemetry-javaagent.jar; do
+for f in spring-bank.jar workflow-bank.jar demo-customer.sqlite opentelemetry-javaagent.jar config/bank-routing-registry.yml; do
   [[ -f "$stage/$f" ]] || { echo "Missing deployable bank artifact: $f" >&2; exit 2; }
 done
 systemctl show --property=SystemState --value >/dev/null

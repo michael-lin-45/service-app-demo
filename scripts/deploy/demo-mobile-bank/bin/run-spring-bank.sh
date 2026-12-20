@@ -10,6 +10,10 @@ if [ -f "$ENV_FILE" ]; then
 fi
 
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+export BANK_INTERACTION_KEY_ID="${SPRING_BANK_INTERACTION_KEY_ID:-${BANK_INTERACTION_KEY_ID:-}}"
+export BANK_INTERACTION_KEY="${SPRING_BANK_INTERACTION_KEY:-${BANK_INTERACTION_KEY:-}}"
+export BANK_CLIENT_TIMING_KEY_ID="${SPRING_BANK_CLIENT_TIMING_KEY_ID:-${BANK_CLIENT_TIMING_KEY_ID:-}}"
+export BANK_CLIENT_TIMING_KEY="${SPRING_BANK_CLIENT_TIMING_KEY:-${BANK_CLIENT_TIMING_KEY:-}}"
 platform="${OBS_BACKEND_URL:-}"
 platform="${platform%/}"
 collector="${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
@@ -77,6 +81,7 @@ if [ "${BANK_REDIS_ENABLED:-false}" != "true" ]; then
     --management.health.redis.enabled=false
   )
 fi
+EXTRA_ARGS+=(--spring.config.additional-location=file:/opt/mobile-bank-demo/current/config/bank-routing-registry.yml)
 if [ -f /opt/mobile-bank-demo/config/application-local.yml ]; then
   EXTRA_ARGS+=(--spring.config.import=optional:file:/opt/mobile-bank-demo/config/application-local.yml)
 fi

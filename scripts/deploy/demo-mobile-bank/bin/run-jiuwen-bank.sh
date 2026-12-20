@@ -10,6 +10,10 @@ if [ -f "$ENV_FILE" ]; then
 fi
 
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+export BANK_INTERACTION_KEY_ID="${JIUWEN_BANK_INTERACTION_KEY_ID:-${BANK_INTERACTION_KEY_ID:-}}"
+export BANK_INTERACTION_KEY="${JIUWEN_BANK_INTERACTION_KEY:-${BANK_INTERACTION_KEY:-}}"
+export BANK_CLIENT_TIMING_KEY_ID="${JIUWEN_BANK_CLIENT_TIMING_KEY_ID:-${BANK_CLIENT_TIMING_KEY_ID:-}}"
+export BANK_CLIENT_TIMING_KEY="${JIUWEN_BANK_CLIENT_TIMING_KEY:-${BANK_CLIENT_TIMING_KEY:-}}"
 platform="${OBS_BACKEND_URL:-}"
 platform="${platform%/}"
 collector="${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
@@ -81,7 +85,7 @@ if [[ -n "$platform" ]]; then platform_enabled=true; fi
 BANK_SYSTEM=mobile-bank-jiuwen-java
 BANK_PRODUCER=mobile-bank-jiuwen-java-workflow
 
-EXTRA_CFG="optional:file:/opt/mobile-bank-demo/config/"
+EXTRA_CFG="file:/opt/mobile-bank-demo/current/config/bank-routing-registry.yml,optional:file:/opt/mobile-bank-demo/config/"
 
 cd /opt/mobile-bank-demo/current
 # shellcheck disable=SC2086
