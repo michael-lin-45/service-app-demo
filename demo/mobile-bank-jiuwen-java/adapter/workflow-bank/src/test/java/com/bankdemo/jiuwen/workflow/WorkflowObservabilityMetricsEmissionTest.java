@@ -287,10 +287,8 @@ class WorkflowObservabilityMetricsEmissionTest {
 
             // 2. HTTP 500 provider error
             mode.set(1);
-            try {
-                observed.invoke(List.of(new UserMessage("fail"))).toCompletableFuture().join();
-            } catch (RuntimeException expected) {
-            }
+            org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class,
+                    () -> observed.invoke(List.of(new UserMessage("fail"))).toCompletableFuture().join());
 
             // 3. Empty string response
             mode.set(2);

@@ -79,6 +79,9 @@ if (-not $UiOnly) {
   Copy-Item -LiteralPath $JiuwenJar -Destination (Join-Path $stage 'workflow-bank.jar')
   Copy-Item -LiteralPath $AccountSeedDb -Destination (Join-Path $stage 'demo-customer.sqlite')
   Copy-Item -LiteralPath $OtelJavaAgent -Destination (Join-Path $stage 'opentelemetry-javaagent.jar')
+  $stageConfig = Join-Path $stage 'config'
+  New-Item -ItemType Directory -Path $stageConfig | Out-Null
+  Copy-Item -LiteralPath (Join-Path $repo 'config/bank-routing-registry.yml') -Destination $stageConfig
   # Copy tracked bank-side skill inputs only. Local databases and environments remain workspace data.
   $bankFiles = & git -C $repo -c core.quotePath=false ls-files -- skills scripts
   if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate tracked bank runtime resources.' }

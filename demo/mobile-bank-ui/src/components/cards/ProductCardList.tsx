@@ -141,6 +141,7 @@ export function ProductCardList({
               type="button"
               onClick={() => {
                 if (soldOut) return
+                trackBoundProduct(p.interaction, 'clicked')
                 if (tracking && ids) trackResultCardClick(tracking.sessionId, tracking.turnId, tracking.searchId, ids.cardId, ids.exposureId, cardType, 'open')
                 onSend?.(PRODUCT_ACTIONS.interpret(p.name), undefined, p.code)
               }}

@@ -212,10 +212,14 @@ class WorkflowGenAiFactoryTest {
             AtomicReference<WorkflowGenAiOwner> owner = new AtomicReference<>();
             var factory = WorkflowModelFactory.configured(f.base, "unused-fixture-key", "workflow-fixture-model",
                     model -> owner.get() == null ? model : owner.get().observe(model));
-            assertFalse(factory.get() instanceof NativeModelMeterObservation);
+            Model unobserved = factory.get();
+            assertEquals("factory body", invoke(unobserved).getContentAsString());
+            assertTrue(f.owner.modelObservations().isEmpty());
             owner.set(f.owner);
-            assertTrue(factory.get() instanceof NativeModelMeterObservation);
-            assertEquals("factory body", invoke(factory.get()).getContentAsString());
+            Model observed = factory.get();
+            org.junit.jupiter.api.Assertions.assertNotSame(unobserved, observed);
+            assertEquals("factory body", invoke(observed).getContentAsString());
+            assertEquals(2, f.providerCalls.get());
             assertTrue(f.flush());
             assertEquals(1, f.lastPoint().getCount());
         }

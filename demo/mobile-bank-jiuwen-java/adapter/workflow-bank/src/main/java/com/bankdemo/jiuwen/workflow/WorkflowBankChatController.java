@@ -2681,6 +2681,13 @@ public class WorkflowBankChatController {
     private static String renderPayload(Map<?, ?> payload) {
         Object recommendations = payload.get("recommendations");
         if (recommendations instanceof List<?> rows) {
+            if ("WAITING_SOURCE".equals(payload.get("status"))) {
+                String message = payload.get("message") instanceof String notice && !notice.isBlank()
+                        ? notice : "共享理财产品来源当前不可用，暂不提供推荐。";
+                String reason = payload.get("errorCode") instanceof String code && !code.isBlank()
+                        ? "，" + code : "";
+                return message + "（WAITING_SOURCE" + reason + "）";
+            }
             // 前端产品卡要求 `- 名称（代码）: 年化收益X%, 风险标签[, 期限][, 起购X元 币种]`。
             // 与 legacy 侧 MockBankingService.wealthFilter 夹具分支同一行格式（双栈同一套展示）。
             StringBuilder out = new StringBuilder();

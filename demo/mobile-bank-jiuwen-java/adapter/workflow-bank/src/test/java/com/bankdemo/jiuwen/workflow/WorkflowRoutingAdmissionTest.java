@@ -22,10 +22,10 @@ class WorkflowRoutingAdmissionTest {
    };
    var raw=new Model(client,ModelClientConfig.builder().clientProvider("openai").apiBase("http://unused").apiKey("fixture").maxRetries(0).build(),ModelRequestConfig.builder().modelName("routing-fixture").build());
    var router=new BankLayeredIntentRouter(()->owner.observe(raw),provider.get("fixture"),Map.of("BANK",Set.of("bank")),Map.of("BANK",Set.of("TRANSFER")));
-   var method=BankLayeredIntentRouter.class.getDeclaredMethod("invokeAttempt",List.class,String.class,int.class,long.class);method.setAccessible(true);
+   var method=BankLayeredIntentRouter.class.getDeclaredMethod("invokeAttempt",List.class,String.class,int.class,String.class,long.class);method.setAccessible(true);
    var root=provider.get("fixture").spanBuilder("root").startSpan();var p=new TrustedExecution.P05RequestContext("route-fixture",UUID.randomUUID().toString(),UUID.randomUUID().toString(),root.getSpanContext().getTraceId());
    try(var scope=root.makeCurrent();var request=TrustedExecution.bindP05Request(p)){
-    assertNull(TrustedExecution.currentAgent());var json=(com.fasterxml.jackson.databind.JsonNode)method.invoke(router,List.of(new UserMessage("fixture")),"L0",1,System.nanoTime()+TimeUnit.SECONDS.toNanos(2));assertEquals("BANK",json.path("domain").asText());
+    assertNull(TrustedExecution.currentAgent());var json=(com.fasterxml.jackson.databind.JsonNode)method.invoke(router,List.of(new UserMessage("fixture")),"L0",1,null,System.nanoTime()+TimeUnit.SECONDS.toNanos(2));assertEquals("BANK",json.path("domain").asText());
    }finally{root.end();}
    var span=exporter.getFinishedSpanItems().stream().filter(s->s.getName().equals("layered-routing.model")).findFirst().orElseThrow();
    assertEquals(9,span.getAttributes().asMap().keySet().stream().filter(k->k.getKey().startsWith("bank.model.")).count());

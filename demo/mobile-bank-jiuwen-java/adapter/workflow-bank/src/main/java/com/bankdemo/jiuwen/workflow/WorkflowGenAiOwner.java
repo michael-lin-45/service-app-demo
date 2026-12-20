@@ -138,15 +138,7 @@ final class WorkflowGenAiOwner implements AutoCloseable {
         public java.util.concurrent.CompletionStage<com.openjiuwen.core.foundation.llm.schema.AssistantMessage> invoke(
                 java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,
                 com.openjiuwen.core.foundation.llm.ModelInvokeOptions options) {
-            boolean owned = WorkflowModelObservation.currentFailureClaim() != null;
-            if (!owned) {
-                recordBoundaryStarted(delegate);
-            }
-            return delegate.invoke(messages, options).whenComplete((result, failure) -> {
-                if (failure != null && !owned) {
-                    recordBoundaryFailed(delegate, failure);
-                }
-            });
+            return invokeAtBoundary(delegate, () -> delegate.invoke(messages, options));
         }
 
         @Override
@@ -154,6 +146,22 @@ final class WorkflowGenAiOwner implements AutoCloseable {
                 java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,
                 com.openjiuwen.core.foundation.llm.ModelInvokeOptions options) {
             return delegate.stream(messages, options);
+        }
+    }
+
+    private java.util.concurrent.CompletionStage<com.openjiuwen.core.foundation.llm.schema.AssistantMessage> invokeAtBoundary(
+            Model model, Supplier<java.util.concurrent.CompletionStage<com.openjiuwen.core.foundation.llm.schema.AssistantMessage>> invoke) {
+        if (WorkflowModelObservation.currentFailureClaim() != null) {
+            return invoke.get();
+        }
+        recordBoundaryStarted(model);
+        try {
+            return invoke.get().whenComplete((result, failure) -> {
+                if (failure != null) recordBoundaryFailed(model, failure);
+            });
+        } catch (RuntimeException failure) {
+            recordBoundaryFailed(model, failure);
+            throw failure;
         }
     }
 
@@ -185,19 +193,7 @@ final class WorkflowGenAiOwner implements AutoCloseable {
         public java.time.Duration understandingBudget(String role){return switch(role){case "TRANSFER"->transferBudget;case "WEALTH_FILTER"->wealthBudget;default->throw new IllegalArgumentException("UNDERSTANDING_ROLE_REQUIRED");};}
         @Override public java.util.concurrent.CompletionStage<com.openjiuwen.core.foundation.llm.schema.AssistantMessage> invoke(
                 java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,com.openjiuwen.core.foundation.llm.ModelInvokeOptions options){
-            boolean owned = WorkflowModelObservation.currentFailureClaim() != null;
-            if (!owned) {
-                recordBoundaryStarted(original);
-            }
-            var stage = invokeStreaming(messages, options);
-            if (!owned) {
-                return stage.whenComplete((result, failure) -> {
-                    if (failure != null) {
-                        recordBoundaryFailed(original, failure);
-                    }
-                });
-            }
-            return stage;
+            return invokeAtBoundary(original, () -> invokeStreaming(messages, options));
         }
         private java.util.concurrent.CompletionStage<com.openjiuwen.core.foundation.llm.schema.AssistantMessage> invokeStreaming(
                 java.util.List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages,com.openjiuwen.core.foundation.llm.ModelInvokeOptions options){

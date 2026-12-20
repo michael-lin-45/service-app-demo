@@ -44,7 +44,7 @@ class WorkflowScenarioParityTest {
 
     @Test
     void purchaseTail1234RestatementCompletesWithSkillSpanAndKeepsGuards() throws Exception {
-        try (var exporter = InMemorySpanExporter.create();
+        try (var source = purchaseSource(); var exporter = InMemorySpanExporter.create();
              var provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
             var controller = agentController(provider.get("test"));
             controller.setTracerForTest(provider.get("test"));
@@ -69,7 +69,8 @@ class WorkflowScenarioParityTest {
                 String sid = "purchase-1234";
                 Object askAccount = executeRequest(controller, "我要购买汇添富稳健债券，金额10000元",
                         request(sid, provider.get("test")), List.of("HTF-WJ"));
-                assertThat(component(askAccount, "question")).contains("尾号****1234 储蓄卡");
+                assertThat(component(askAccount, "question")).as("purchase response: %s", component(askAccount, "summary"))
+                        .contains("尾号****1234 储蓄卡");
 
                 Object askConfirm = executeRequest(controller, "尾号****1234 储蓄卡",
                         request(sid, provider.get("test")), List.of());
@@ -79,7 +80,8 @@ class WorkflowScenarioParityTest {
                 Object receipt = executeRequest(controller, "汇添富稳健债券，购买10000元，扣款账户尾号1234",
                         request(sid, provider.get("test")), List.of());
                 assertThat(component(receipt, "question")).isNull();
-                assertThat(component(receipt, "summary")).contains("汇添富稳健债券", "10000", "尾号****1234 储蓄卡", "WP-", "ACCEPTED");
+                assertThat(component(receipt, "summary")).contains("汇添富稳健债券", "10000", "尾号****1234 储蓄卡", "ACCEPTED")
+                        .matches("(?s).*订单编号：ORD-[0-9a-f]{8}.*");
 
                 SpanData skillSpan = exporter.getFinishedSpanItems().stream()
                         .filter(span -> "fund_purchase_confirmation".equals(
@@ -108,14 +110,15 @@ class WorkflowScenarioParityTest {
         assertThat(BankWorkflowComponents.matchAccount("12345")).isNull();
         assertThat(BankWorkflowComponents.matchAccount("ACC_OTHER_01")).isNull();
 
-        try (var provider = SdkTracerProvider.builder().build()) {
+        try (var source = purchaseSource(); var provider = SdkTracerProvider.builder().build()) {
             var controller = deterministicController();
             try {
                 // Wrong product / wrong amount / wrong account guards remain enforced in legacy path too.
                 String sid = "purchase-guards";
                 Object askAccount = executeLegacyRequest(controller, "我要购买汇添富稳健债券，金额10000元",
                         request(sid, provider.get("test")), List.of("HTF-WJ"));
-                assertThat(component(askAccount, "question")).contains("请选择扣款账户");
+                assertThat(component(askAccount, "question")).as("purchase response: %s", component(askAccount, "summary"))
+                        .contains("请选择扣款账户");
 
                 // Selecting via "扣款账户尾号1234" should match ACC_SHEN_01 instead of throwing UNSUPPORTED_ACCOUNT.
                 Object askConfirm = executeLegacyRequest(controller, "扣款账户尾号1234",
@@ -124,16 +127,16 @@ class WorkflowScenarioParityTest {
 
                 Object wrongAmount = executeLegacyRequest(controller, "汇添富稳健债券，购买5000元，扣款账户尾号1234",
                         request(sid, provider.get("test")), List.of());
-                assertThat(component(wrongAmount, "summary")).contains("不一致").doesNotContain("WP-");
+                assertThat(component(wrongAmount, "summary")).contains("不一致").doesNotContain("ORD-");
 
                 Object wrongAccount = executeLegacyRequest(controller, "汇添富稳健债券，购买10000元，扣款账户尾号9999",
                         request(sid, provider.get("test")), List.of());
-                assertThat(component(wrongAccount, "summary")).contains("不一致").doesNotContain("WP-");
+                assertThat(component(wrongAccount, "summary")).contains("不一致").doesNotContain("ORD-");
 
                 Object wrongProduct = executeLegacyRequest(controller, "稳利宝稳健版，购买10000元，扣款账户尾号1234",
                         request(sid, provider.get("test")), List.of());
                 assertThat(component(wrongProduct, "question")).contains("请确认以下交易信息");
-                assertThat(component(wrongProduct, "summary")).doesNotContain("WP-");
+                assertThat(component(wrongProduct, "summary")).doesNotContain("ORD-");
             } finally {
                 closeResources(controller);
             }
@@ -441,6 +444,46 @@ class WorkflowScenarioParityTest {
         } finally {
             closeResources(controller);
         }
+    }
+
+    private AutoCloseable purchaseSource() throws Exception {
+        Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        while (root != null && !java.nio.file.Files.isRegularFile(root.resolve(FundPurchaseSkill.SCRIPT))) {
+            root = root.getParent();
+        }
+        assertThat(root).as("shared fund purchase script root").isNotNull();
+        Path db = AccountTestDatabase.seed(dataDir, "20500.00");
+        String customer = AccountTruthProvider.DEMO_CUSTOMER_ID;
+        for (String sql : List.of(
+                "CREATE TABLE customer (customer_id TEXT, kyc_passed INTEGER, aml_passed INTEGER,"
+                        + " agreements_signed INTEGER, customer_category TEXT)",
+                "INSERT INTO customer VALUES ('" + customer + "', 1, 1, 1, 'NATURAL_RETAIL')",
+                "CREATE TABLE customer_risk_assessment (customer_id TEXT, assessment_status TEXT, risk_level TEXT, expires_at TEXT)",
+                "INSERT INTO customer_risk_assessment VALUES ('" + customer + "', 'valid', 'C3', '2099-12-31')",
+                "CREATE TABLE fund_product (fund_code TEXT, fund_name TEXT, fund_short_name TEXT, fund_type TEXT,"
+                        + " risk_level TEXT, is_on_sale INTEGER, sales_status TEXT, min_amount REAL, max_amount REAL, fee_rate REAL, nav REAL)",
+                "INSERT INTO fund_product VALUES ('HTF-WJ', '汇添富稳健债券', '汇添富稳健', 'BOND',"
+                        + " 'R2', 1, 'ON_SALE', 100.00, 50000.00, 0.005, 1.12)",
+                "INSERT INTO fund_product VALUES ('WLB-WJ', '稳利宝稳健版', '稳利宝稳健', 'BOND',"
+                        + " 'R2', 1, 'ON_SALE', 100.00, 50000.00, 0.005, 1.12)",
+                "CREATE TABLE suitability_rule (customer_risk_level TEXT, fund_risk_level TEXT, result TEXT)",
+                "INSERT INTO suitability_rule VALUES ('C3', 'R2', 'matched')")) {
+            AccountTestDatabase.execute(db, sql);
+        }
+        String previousRoot = System.setProperty("app.project-root", root.toString());
+        String previousDb = System.getProperty(AccountTruthProvider.DB_PROPERTY);
+        String previousCustomer = System.setProperty(AccountTruthProvider.CUSTOMER_PROPERTY, customer);
+        AccountTestDatabase.install(db);
+        return () -> {
+            restoreProperty("app.project-root", previousRoot);
+            restoreProperty(AccountTruthProvider.DB_PROPERTY, previousDb);
+            restoreProperty(AccountTruthProvider.CUSTOMER_PROPERTY, previousCustomer);
+        };
+    }
+
+    private static void restoreProperty(String name, String previous) {
+        if (previous == null) System.clearProperty(name);
+        else System.setProperty(name, previous);
     }
 
     private WorkflowBankChatController agentController(Tracer ignored) throws Exception {

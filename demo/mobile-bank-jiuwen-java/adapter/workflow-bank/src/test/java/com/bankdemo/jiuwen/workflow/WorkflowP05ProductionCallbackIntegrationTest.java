@@ -38,6 +38,20 @@ class WorkflowP05ProductionCallbackIntegrationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
+    void solutionExtensionsMatchTheFrozenBankClasspath() throws Exception {
+        assertLockedSdk(classJar("com.openjiuwen.agents.intent.api.IntentSuite"), "agent-core-ext-intent-suite-");
+        assertLockedSdk(classJar("com.openjiuwen.agents.toolguardrail.audit.GuardrailDecision"),
+                "agent-core-ext-tool-guardrail-");
+        assertLockedSdk(classJar("com.openjiuwen.service.spec.ext.skill.SkillDirectoryBridge"),
+                "agent-service-spec-ext-");
+    }
+
+    private static Path classJar(String name) throws Exception {
+        return Path.of(Class.forName(name, false, WorkflowP05ProductionCallbackIntegrationTest.class.getClassLoader())
+                .getProtectionDomain().getCodeSource().getLocation().toURI());
+    }
+
+    @Test
     void localCoreHttpCompletionRunsThroughChatRootAndWritesCorrelatedJournal() throws Exception {
         String evidenceDirectory = System.getProperty("p05.production.evidence");
         Path evidence = evidenceDirectory == null ? temp : Path.of(evidenceDirectory);
@@ -194,14 +208,11 @@ class WorkflowP05ProductionCallbackIntegrationTest {
             Class<?> identityClass = Class.forName(
                     "com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputExecutionIdentity");
             Path extJar = Path.of(identityClass.getProtectionDomain().getCodeSource().getLocation().toURI());
-            assertThat(extJar.getFileName().toString()).isEqualTo(
-                    "agent-service-adapters-agentcore-ext-0.1.3-bank-session-recommendation-20261130-01.jar");
-            assertThat(sha256(extJar)).isEqualTo("14BA25371ADB8F1857E38E1CA901D6BA225D9946815807C2109DB1DC834C5178");
+            assertLockedSdk(extJar, "agent-service-adapters-agentcore-ext-");
             assertArtifactFingerprint(extJar);
             Class<?> coreClient = Class.forName("com.openjiuwen.core.foundation.llm.modelclients.OpenAIModelClient");
             Path coreJar = Path.of(coreClient.getProtectionDomain().getCodeSource().getLocation().toURI());
-            assertThat(coreJar.getFileName().toString()).isEqualTo(
-                    "agent-core-java-0.1.18-bank-compat-20261130-01.jar");
+            assertLockedSdk(coreJar, "agent-core-java-");
             assertArtifactFingerprint(coreJar);
             Class<?> meterClass = Class.forName("com.bankdemo.jiuwen.result.meter.GenAiModelMeter");
             Path genAiJar = Path.of(meterClass.getProtectionDomain().getCodeSource().getLocation().toURI());
@@ -210,8 +221,7 @@ class WorkflowP05ProductionCallbackIntegrationTest {
             assertArtifactFingerprint(genAiJar);
             Class<?> requestDto = Class.forName("com.openjiuwen.service.spec.dto.ServeRequest");
             Path specJar = Path.of(requestDto.getProtectionDomain().getCodeSource().getLocation().toURI());
-            assertThat(specJar.getFileName().toString()).isEqualTo(
-                    "agent-service-spec-0.1.5-bank-compat-20261130-01.jar");
+            assertLockedSdk(specJar, "agent-service-spec-0.1.5-");
             assertArtifactFingerprint(specJar);
 
             bank.shutdownTracer();
@@ -244,6 +254,22 @@ class WorkflowP05ProductionCallbackIntegrationTest {
             AccountTestDatabase.clear();
             peer.stop(0);
         }
+    }
+
+    private static void assertLockedSdk(Path jar, String artifactPrefix) throws Exception {
+        Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
+        Path lock = module.resolve("../owned-sdk/bank-java-solution020-1220/source.lock.json").normalize();
+        String name = jar.getFileName().toString();
+        assertThat(name).startsWith(artifactPrefix);
+        String expected = null;
+        for (JsonNode artifact : JSON.readTree(lock.toFile()).path("bank").path("embedded")) {
+            if (name.equals(artifact.path("name").asText())) {
+                expected = artifact.path("sha256").asText();
+                break;
+            }
+        }
+        assertThat(expected).as("release lock entry for %s", name).matches("[0-9a-f]{64}");
+        assertThat(sha256(jar)).isEqualToIgnoringCase(expected);
     }
 
     private static void assertArtifactFingerprint(Path jar) throws Exception {

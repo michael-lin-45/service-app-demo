@@ -62,9 +62,9 @@ class WorkflowAgentHostTest {
             assertThat(result.runs()).hasSize(2).extracting(WorkflowBankHandler.Result::planId)
                     .containsExactlyInAnyOrder(BankWorkflowPlans.BALANCE, BankWorkflowPlans.WEALTH);
             // 余额取 DB 真源：断言 provider 实际值，并挡住被作废的常量、已下线的总资产段与模型编造数字。
-            assertThat(result.summary()).contains(expected, "WAITING_SOURCE",
-                    "SHARED_PRODUCT_SOURCE_NOT_CONFIGURED", "DEMO")
-                    .doesNotContain("999999", "R3", "328650.00", "总资产");
+            assertThat(result.summary()).contains(expected, "共享理财产品来源当前不可用", "WAITING_SOURCE",
+                    "SHARED_PRODUCT_SOURCE_NOT_CONFIGURED")
+                    .doesNotContain("999999", "R3", "328650.00", "总资产", "暂无符合条件的产品");
             assertThat(runs).hasSize(3); // two top-level runs plus the real wealth child
         }
     }
