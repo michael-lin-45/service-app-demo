@@ -49,6 +49,8 @@ public class AnswerPresentedPublisher {
         var event = new LinkedHashMap<String, Object>();
         event.put("event_id", "ap-" + UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)));
         event.put("event_type", "mbank_answer_presented");
+        event.put("system_key", SYSTEM_KEY);
+        event.put("producer", TRUSTED_PRODUCER);
         event.put("source", SYSTEM_KEY);
         event.put("session_id", turn.sessionId());
         event.put("turn_id", turn.turnId());

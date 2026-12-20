@@ -65,7 +65,7 @@ class BankTrackControllerTest {
 
         var response = controller.track(body("mbank_suggestion_click", "user_042")).join();
 
-        assertThat(response.getStatusCode().value()).isEqualTo(204);
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
         verify(publisher).forwardTrustedBrowserEvent(any(), org.mockito.ArgumentMatchers.eq("user_042"));
     }
 

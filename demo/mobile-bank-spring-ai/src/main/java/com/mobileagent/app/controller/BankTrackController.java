@@ -99,7 +99,7 @@ public class BankTrackController {
         payload.put("ts", java.time.Instant.now().toString());
         return publisher.forwardTrustedBrowserEvent(payload, userId)
                 .thenApply(accepted -> accepted
-                        ? ResponseEntity.noContent().build()
+                        ? ResponseEntity.ok().build()
                         : ResponseEntity.status(503).build());
     }
 

@@ -49,6 +49,8 @@ class AnswerPresentedPublisherTest {
             var body = json.readTree(result.body());
             assertEquals("mbank_answer_presented", body.path("event_type").asText());
             assertEquals("mbank-demo", body.path("source").asText());
+            assertEquals("mbank-demo", body.path("system_key").asText());
+            assertEquals("mobile-ai-bank-agent", body.path("producer").asText());
             assertEquals("accepted-session", body.path("session_id").asText());
             assertEquals("accepted-turn", body.path("turn_id").asText());
             assertEquals(body.path("turn_id"), body.path("answer_id"));
