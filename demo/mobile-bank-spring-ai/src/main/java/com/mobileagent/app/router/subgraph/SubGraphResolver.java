@@ -2,6 +2,8 @@ package com.mobileagent.app.router.subgraph;
 
 import com.mobileagent.app.data.RoutingResolution;
 import com.mobileagent.app.data.RoutingResult;
+import com.mobileagent.app.i18n.TurnContext;
+import com.mobileagent.app.rag.adapter.SharedProductCatalogReader;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.Message;
@@ -26,11 +28,19 @@ public class SubGraphResolver {
 
     private final SubGraphRouter subGraphRouter;
     private final SubGraphRegistry subGraphRegistry;
+    private final SharedProductCatalogReader products;
 
     public SubGraphResolver(SubGraphRouter subGraphRouter,
                                SubGraphRegistry subGraphRegistry) {
+        this(subGraphRouter, subGraphRegistry, new SharedProductCatalogReader());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SubGraphResolver(SubGraphRouter subGraphRouter, SubGraphRegistry subGraphRegistry,
+                            SharedProductCatalogReader products) {
         this.subGraphRouter = subGraphRouter;
         this.subGraphRegistry = subGraphRegistry;
+        this.products = products;
     }
 
     private static final String DEFAULT_INTENTION_TEMPLATE = "prompts/l1-intention.st";
@@ -97,6 +107,10 @@ public class SubGraphResolver {
         String rewrittenInput = IntentRewriteSanitizer.usableRewritten(phase2.getRewrittenInput(), userInput);
         boolean recoveredFromUnknown = false;
         if (effectiveIntent == null || "UNKNOWN".equalsIgnoreCase(effectiveIntent)) {
+            if (subGraphRegistry.hasIntent("WEALTH_INTERPRET") && isProductCardExplanation(userInput)) {
+                log.info("[SubGraphResolver] Recovered UNKNOWN from matching product card identity");
+                return RoutingResolution.resolved("WEALTH_INTERPRET", userInput, "SWITCH");
+            }
             String guessed = subGraphRegistry.guessIntentFromInput(userInput);
             // 注册合法性校验：确定性补偿只允许落到已注册意图/已知组/Skill-only 意图，
             // 不把关键词猜测直接当成可执行意图。
@@ -155,6 +169,21 @@ public class SubGraphResolver {
 
         // RESUME由executeRoute根据suspendedAgents状态决定，本层统一输出SWITCH
         return RoutingResolution.resolved(effectiveIntent, rewrittenInput, "SWITCH");
+    }
+
+    // Only recover the read-only action emitted by ProductCardList. A code alone is
+    // insufficient: purchases also carry a code, and free text can contain several intents.
+    private boolean isProductCardExplanation(String input) {
+        String code = TurnContext.productCode();
+        if (code == null || TurnContext.productCodes().size() > 1 || input == null
+                || !(input.startsWith("解读一下") || input.startsWith("Explain "))) {
+            return false;
+        }
+        return products.findByCodeOrName(code)
+                .filter(product -> product.code().equals(code))
+                .filter(product -> input.equals("解读一下" + product.name())
+                        || input.equals("Explain " + product.name() + "."))
+                .isPresent();
     }
 
     private RoutingResolution triggerDisambiguation(String groupId, RoutingResult phase2) {

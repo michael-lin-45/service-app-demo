@@ -8,7 +8,7 @@ import java.util.Set;
 
 /** L2 wealth filtering; the caller owns L0/L1 routing and request identity. */
 final class WealthFilterL2Service {
-    enum Decision { INPUT, CANCEL }
+    enum Decision { INPUT, FOLLOW, CANCEL }
     enum Status { ASK_CLARIFY, COMPLETED, CANCELLED }
     record Reply(Status status, String text, java.util.List<Map<String,Object>> cards) {
         Reply(Status status, String text) { this(status,text,java.util.List.of()); }
@@ -25,11 +25,15 @@ final class WealthFilterL2Service {
         L2ExecutionSource.workflowService(request);
         String sid=request.sessionId();
         if (decision==Decision.CANCEL) { pendingQueries.remove(sid); return new Reply(Status.CANCELLED,"已取消本次理财筛选。"); }
-        if (decision!=Decision.INPUT) throw new IllegalArgumentException("WEALTH_DECISION_INVALID");
-        String previous=pendingQueries.get(sid);
-        var extracted=host.understandWealth(rewrittenInput,request);
+        if (decision!=Decision.INPUT && decision!=Decision.FOLLOW) throw new IllegalArgumentException("WEALTH_DECISION_INVALID");
+        // Only a reply to our own pending question can fill a server-issued type slot.
+        // New questions and free-form follow-ups still require real model extraction.
+        String previous=decision==Decision.FOLLOW ? pendingQueries.get(sid) : null;
+        if (decision==Decision.INPUT) pendingQueries.remove(sid);
         String direct=previous==null ? null : directType(rewrittenInput);
-        if (!extracted.hasFilter() && direct==null) {
+        var extracted=direct==null ? host.understandWealth(rewrittenInput,request)
+                : new WealthModelUnderstanding.Result(null,direct,null,null);
+        if (!extracted.hasFilter()) {
             if (extracted.question()==null || extracted.question().isBlank()) throw new IllegalStateException("WEALTH_MODEL_QUESTION_MISSING");
             if (previous==null) pendingQueries.put(sid,rewrittenInput);
             return new Reply(Status.ASK_CLARIFY,extracted.question(),productTypeCards());
@@ -37,7 +41,7 @@ final class WealthFilterL2Service {
         String query=previous==null ? rewrittenInput : previous;
         Map<String,Object> filters=Map.of("query",query,
                 "risk",extracted.risk()==null ? "稳健" : extracted.risk(),
-                "productType",extracted.productType()!=null ? extracted.productType() : direct==null ? "全部" : direct,
+                "productType",extracted.productType()==null ? "全部" : extracted.productType(),
                 "focusArea",extracted.focusArea()==null ? "全部" : extracted.focusArea());
         var result=pipeline.handle(compiler,BankWorkflowPlans.require(BankWorkflowPlans.WEALTH),filters,request);
         if (result.output()==null || result.output().getState()!=WorkflowExecutionState.COMPLETED)

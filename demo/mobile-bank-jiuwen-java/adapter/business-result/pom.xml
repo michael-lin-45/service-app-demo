@@ -154,7 +154,7 @@
                     <configuration>
                         <outputDirectory>${project.build.directory}/generated-sources/handoff-keyword</outputDirectory>
                         <resources><resource>
-                            <directory>${project.basedir}/../../../../src/main/java</directory>
+                            <directory>${project.basedir}/../../../mobile-bank-spring-ai/src/main/java</directory>
                             <filtering>false</filtering>
                             <includes><include>com/mobileagent/app/observability/HandoffKeyword.java</include></includes>
                         </resource></resources>

@@ -119,7 +119,7 @@
         <resources>
             <resource><directory>src/main/resources</directory></resource>
             <resource>
-                <directory>${project.basedir}/../../../../src/main/resources</directory>
+                <directory>${project.basedir}/../../../mobile-bank-spring-ai/src/main/resources</directory>
                 <includes><include>prompts/l1-intention-rules.st</include><include>prompts/l0-domain-rules.st</include></includes>
             </resource>
         </resources>

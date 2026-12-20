@@ -81,7 +81,7 @@ class IndependentL2ServicesTest {
     @Test void wealthChoiceRunsParentAndCatalogChildWithSuppliedFixtureTool() throws Exception {
         var host=host(); var req=request("w2");
         when(host.understandWealth("看看有什么理财产品",req)).thenReturn(new WealthModelUnderstanding.Result(null,null,null,"您想了解哪方面的产品？"));
-        when(host.understandWealth("基金",req)).thenReturn(new WealthModelUnderstanding.Result(null,"基金",null,null));
+        when(host.understandWealth("理财",req)).thenThrow(new IllegalStateException("unexpected second extraction"));
         var published=new java.util.ArrayList<String>();
         try (var pipeline=new WorkflowBankPipeline(temp.resolve("wealth-choice.db"),
                 new GraphPublisher((path,body)-> { if(path.endsWith("graph-runs")) published.add(new String(body, java.nio.charset.StandardCharsets.UTF_8)); return GraphReplies.reply(path,body,200); },"bank","owner"),WorkflowBankSessions::newSession)) {
@@ -96,9 +96,29 @@ class IndependentL2ServicesTest {
                             java.util.Map.of("product","测试产品","risk","R2","annualRate","2.8%")))), BankWorkflowPlans::require);
             var l2=new WealthFilterL2Service(host,pipeline,fixtureCompiler);
             assertEquals(WealthFilterL2Service.Status.ASK_CLARIFY,l2.handle("看看有什么理财产品",WealthFilterL2Service.Decision.INPUT,req).status());
-            assertEquals(WealthFilterL2Service.Status.COMPLETED,l2.handle("基金",WealthFilterL2Service.Decision.INPUT,req).status());
+            assertEquals(WealthFilterL2Service.Status.COMPLETED,l2.handle("理财",WealthFilterL2Service.Decision.FOLLOW,req).status());
+            verify(host,never()).understandWealth("理财", req);
+            assertThrows(IllegalStateException.class, () -> l2.handle("理财",WealthFilterL2Service.Decision.FOLLOW,req));
             assertTrue(published.stream().anyMatch(body -> body.contains("bank.wealth.recommend.v1")));
             assertTrue(published.stream().anyMatch(body -> body.contains("bank.wealth.catalog.v1")));
+        }
+    }
+    @Test void onlyExactChoicesInTheSamePendingSessionSkipExtraction() throws Exception {
+        var host=host();
+        var first=request("choice-a");
+        var other=request("choice-b");
+        when(host.understandWealth(anyString(),any())).thenReturn(
+                new WealthModelUnderstanding.Result(null,null,null,"请选择类型"));
+        try (var pipeline=pipeline("choice.db")) {
+            var l2=new WealthFilterL2Service(host,pipeline,compiler());
+            l2.handle("看看有什么理财产品",WealthFilterL2Service.Decision.INPUT,first);
+            l2.handle("基金",WealthFilterL2Service.Decision.FOLLOW,other);
+            verify(host).understandWealth("基金",other);
+            l2.handle("我想看看稳健的基金",WealthFilterL2Service.Decision.FOLLOW,first);
+            verify(host).understandWealth("我想看看稳健的基金",first);
+            l2.handle("取消",WealthFilterL2Service.Decision.CANCEL,first);
+            l2.handle("基金",WealthFilterL2Service.Decision.FOLLOW,first);
+            verify(host).understandWealth("基金",first);
         }
     }
 }

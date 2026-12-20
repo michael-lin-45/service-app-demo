@@ -32,6 +32,23 @@ function Assert-FatJar([string]$Path) {
   } finally { $zip.Dispose() }
 }
 
+$routingResources = @('prompts/l0-domain-rules.st','prompts/l1-intention-rules.st')
+function Assert-RoutingResources([string]$Path) {
+  $zip = [IO.Compression.ZipFile]::OpenRead([IO.Path]::GetFullPath($Path))
+  try {
+    foreach ($relative in $routingResources) {
+      $entry = $zip.GetEntry("BOOT-INF/classes/$relative")
+      if (!$entry) { throw "Missing bank routing resource $relative in $Path" }
+      $reader = [IO.StreamReader]::new($entry.Open())
+      try { $actual = $reader.ReadToEnd() } finally { $reader.Dispose() }
+      $expected = [IO.File]::ReadAllText((Join-Path $spring "src/main/resources/$relative"))
+      if (!$expected.Trim() -or $actual.Replace("`r`n","`n") -cne $expected.Replace("`r`n","`n")) {
+        throw "Bank routing resource differs from source: $relative in $Path"
+      }
+    }
+  } finally { $zip.Dispose() }
+}
+
 $springBuilt = $false
 $jiuwenBuilt = $false
 if (-not $UiOnly) {
@@ -63,6 +80,12 @@ if (-not $UiOnly) {
       $shared = Join-Path $OutputRoot 'build/source/shared'
       New-Item -ItemType Directory -Force -Path $shared | Out-Null
       Copy-Item -LiteralPath (Join-Path $repo 'shared/native-turn-cohort') -Destination $shared -Recurse
+      # The isolated reactor needs the same routing templates as the Spring bank.
+      $springCopy = Join-Path $OutputRoot 'build/source/demo/mobile-bank-spring-ai/src/main/resources/prompts'
+      New-Item -ItemType Directory -Path $springCopy -Force | Out-Null
+      foreach ($relative in $routingResources) {
+        Copy-Item -LiteralPath (Join-Path $spring "src/main/resources/$relative") -Destination $springCopy
+      }
       $mvnArgs = @('-B','-o','-f',(Join-Path $source 'adapter/pom.xml'),
         "-Dmaven.repo.local=$JiuwenMavenRepo",'-Daether.enhancedLocalRepository.trackingFilename=_none.repositories',
         'clean','package','-DskipTests')
@@ -73,6 +96,7 @@ if (-not $UiOnly) {
     }
   }
   foreach ($jar in @($SpringJar,$JiuwenJar)) { Assert-FatJar ([IO.Path]::GetFullPath($jar)) }
+  foreach ($jar in @($SpringJar,$JiuwenJar)) { Assert-RoutingResources $jar }
   if (-not $AccountSeedDb) { $AccountSeedDb = Join-Path $repo 'scripts/wealth/db/customer_risk.db' }
   if (-not $OtelJavaAgent) { $OtelJavaAgent = Join-Path $repo 'observability/opentelemetry-javaagent.jar' }
   foreach ($entry in @('setup-bank-demo.sh','bin','env','nginx','portal','systemd')) {

@@ -1304,8 +1304,13 @@ public class WorkflowBankChatController {
                         TransferL2Service.Status.ASK_AMOUNT, TransferL2Service.Status.ASK_CONFIRM).contains(reply.status());
                 return new Execution(intent, reply.text(), "mock_transfer", reply.cards(), waiting ? reply.text() : null);
             }
-            var reply = wealthFilterL2.handle(rewritten, cancel ? WealthFilterL2Service.Decision.CANCEL
-                    : WealthFilterL2Service.Decision.INPUT, observedRequest);
+            var action = switch (decision.contextDecision()) {
+                case CANCEL -> WealthFilterL2Service.Decision.CANCEL;
+                case FOLLOW -> WealthFilterL2Service.Decision.FOLLOW;
+                case SWITCH -> WealthFilterL2Service.Decision.INPUT;
+            };
+            var reply = wealthFilterL2.handle(action == WealthFilterL2Service.Decision.INPUT
+                    ? rewritten : original, action, observedRequest);
             span.setAttribute("business.outcome", reply.status().name());
             return new Execution(intent, reply.text(), "recommend_wealth", reply.cards(),
                     reply.status() == WealthFilterL2Service.Status.ASK_CLARIFY ? reply.text() : null);
