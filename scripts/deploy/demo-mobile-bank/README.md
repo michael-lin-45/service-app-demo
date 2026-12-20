@@ -13,3 +13,5 @@ Spring 的 Maven、技能和路由均从 [银行模块](../../../demo/mobile-ban
 本机手工栈使用 pwsh -File scripts/observability/restart-jiuwen-manual-stack.ps1 -WorkflowBank -Action preflight -CandidateManifest <清单路径>。通过后将 preflight 换成 start 或 restart。stop 按当前工作树的 PID、启动时间及路径校验归属。清单记录 sourceCommit、phoneCommit、仓内 phoneSource、toolsRoot、localInputRoot 和 artifacts。platform、spring、jiuwen、bankStage、modelConfig 提供 path 和 sha256，三套 UI 提供 path 和 files。localInputRoot 仅用于定位受控的 config/application-local.yml。缺少冻结输入时明确失败。新库须通过环境提供引导管理员，专用联调库显式开启演示种子。
 
 同机多实例为每个工作树设置独立 OBS_STACK_PORT_OFFSET。启停时使用相同偏移，网关 upstream 与健康检查同步。标准栈另设 OBS_STACK_LOG_DIR、OBS_STACK_DATA_DIR。标准栈 -StartAgent 可配 -AgentJar、-AgentWorkingDirectory、-AgentLocalConfig。工作目录需包含银行 config、skills、scripts，账户与会话库只使用隔离副本。
+
+源码构建 Workflow Bank 时，打包器按下沉后的相对路径将 Spring 模块的两份路由模板放入临时构建目录。源码和预构建两种模式均检查两套银行 JAR 的 prompts/l0-domain-rules.st 和 prompts/l1-intention-rules.st。缺失或与当前源码字节不一致时，须从同一版本重建对应银行包。
