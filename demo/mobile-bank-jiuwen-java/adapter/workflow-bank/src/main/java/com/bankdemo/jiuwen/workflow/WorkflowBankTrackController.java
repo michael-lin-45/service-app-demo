@@ -112,12 +112,9 @@ public class WorkflowBankTrackController {
                     .build();
             CompletableFuture<ResponseEntity<Void>> delivered =
                     http.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                            .thenApply(response -> {
-                                if (response.statusCode() == 200) {
-                                    return ResponseEntity.<Void>noContent().build();
-                                }
-                                return ResponseEntity.<Void>status(503).build();
-                            });
+                            .thenApply(response -> accepted(response)
+                                    ? ResponseEntity.<Void>ok().build()
+                                    : ResponseEntity.<Void>status(503).build());
             return delivered.exceptionally(failure -> {
                 LOG.debug("BFF business event delivery failed: {}",
                         failure.getClass().getSimpleName());
@@ -125,6 +122,15 @@ public class WorkflowBankTrackController {
             });
         } catch (Exception invalid) {
             return CompletableFuture.completedFuture(ResponseEntity.status(400).build());
+        }
+    }
+
+    private boolean accepted(HttpResponse<String> response) {
+        if (response.statusCode() != 200) return false;
+        try {
+            return json.readTree(response.body()).path("code").asInt(-1) == 0;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            return false;
         }
     }
 
