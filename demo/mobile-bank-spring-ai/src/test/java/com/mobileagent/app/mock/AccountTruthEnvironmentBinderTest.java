@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
@@ -95,17 +96,25 @@ class AccountTruthEnvironmentBinderTest {
     }
 
     @Test
-    void noConfigurationFallsBackToAutoDiscovery() {
+    @org.junit.jupiter.api.parallel.ResourceLock(org.junit.jupiter.api.parallel.Resources.SYSTEM_PROPERTIES)
+    void noConfigurationFallsBackToAutoDiscovery() throws Exception {
         StandardEnvironment environment = new StandardEnvironment();
         environment.getPropertySources().remove("systemProperties");
         environment.getPropertySources().remove("systemEnvironment");
 
         new AccountTruthEnvironmentBinder(environment);
 
-        AccountTruthProvider.ResolvedLocation location = AccountTruthProvider.resolveLocation();
-        assertThat(location.source()).isEqualTo(AccountTruthProvider.PathSource.AUTO_DISCOVERED);
-        assertThat(location.origin()).isEqualTo(AccountTruthProvider.ORIGIN_AUTO_DISCOVERY);
-        System.out.println("[verified] auto-discovery origin=" + location.origin() + " db=" + location.path());
+        Path db = AccountTruthFixture.create(Files.createDirectories(tempDir.resolve("scripts/wealth/db")));
+        Path module = Files.createDirectories(tempDir.resolve("demo/mobile-bank-spring-ai"));
+        String original = System.setProperty("user.dir", module.toString());
+        try {
+            AccountTruthProvider.ResolvedLocation location = AccountTruthProvider.resolveLocation();
+            assertThat(location.path()).isEqualTo(db);
+            assertThat(location.source()).isEqualTo(AccountTruthProvider.PathSource.AUTO_DISCOVERED);
+            assertThat(location.origin()).isEqualTo(AccountTruthProvider.ORIGIN_AUTO_DISCOVERY);
+        } finally {
+            System.setProperty("user.dir", original);
+        }
     }
 
     @Test

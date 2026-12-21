@@ -78,7 +78,9 @@ class BankTimeoutHttpTest {
         assertThat(response.body()).contains("ERROR","TIMEOUT",expected).doesNotContain("controlled completion","COMPLETE");
         if(accept.equals("text/event-stream"))assertThat(response.body()).contains("[DONE]","\"terminal\":true");
         assertThat(fixture.models.get()-before).isEqualTo(expectedModels);assertThat(fixture.bodies).hasValue(0);
-        assertThat(mockingDetails(bridge).getInvocations().stream().filter(i -> i.getMethod().getName().equals("reportFrozenSession"))
-                .map(i -> i.getArguments()[8]).toList()).containsExactly("ERROR");
+        // The HTTP response can arrive before the server finishes the terminal callback.
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(3)).untilAsserted(() ->
+                assertThat(mockingDetails(bridge).getInvocations().stream().filter(i -> i.getMethod().getName().equals("reportFrozenSession"))
+                        .map(i -> i.getArguments()[8]).toList()).containsExactly("ERROR"));
     }
 }
