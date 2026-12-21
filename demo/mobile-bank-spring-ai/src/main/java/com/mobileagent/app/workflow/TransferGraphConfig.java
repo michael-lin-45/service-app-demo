@@ -7,11 +7,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mobileagent.app.i18n.Messages;
 import com.mobileagent.app.memory.SubGraphCheckpointSaverConfig;
 import com.mobileagent.app.i18n.TurnContext;
+import com.mobileagent.app.observability.AgentSpanContext;
 import com.mobileagent.app.observability.trace.GraphDefinitionRegistry;
 import com.mobileagent.app.memory.MemorySessionStateStoreAdapter;
 import com.mobileagent.app.banking.BankingPort;
 import com.mobileagent.app.mock.MockBankingService;
 import com.mobileagent.app.router.registry.SubGraphRegistry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -25,9 +28,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import static com.alibaba.cloud.ai.graph.GraphLifecycleListener.EXECUTION_ID_KEY;
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
-import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
+import static com.alibaba.cloud.ai.graph.action.AsyncEdgeActionWithConfig.edge_async;
 import static com.mobileagent.app.execution.CancellableNode.node_async;
 
 /**
@@ -44,6 +48,8 @@ import static com.mobileagent.app.execution.CancellableNode.node_async;
 public class TransferGraphConfig extends AbstractGraphConfig {
 
     private static final String CONFIRMED = "transfer.confirmed";
+    private static final String CONFIRMATION_ENTRY = TransferGraphConfig.class.getName() + ".confirmationEntry";
+    private static final String CONFIRMED_ROUTE = TransferGraphConfig.class.getName() + ".confirmedRoute";
 
     private final BankingPort mockBankingService;
     private final SubGraphRegistry subGraphRegistry;
@@ -93,20 +99,23 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         ));
         addCancelEdge(paramEdges);
 
+        var askConfirmation = askNode("askConfirm", this::askConfirmLogic);
         StateGraph graph = new StateGraph(createKeyStrategyFactory())
                 .addNode("extractParams", node_async(this::extractParamsNode))
                 .addNode("paramRouter", node_async(this::paramRouterNode))
                 .addNode("askReceiver", askNode("askReceiver", this::askReceiverLogic))
                 .addNode("askAmount", askNode("askAmount", this::askAmountLogic))
-                .addNode("askConfirm", askNode("askConfirm", this::askConfirmLogic))
-                .addNode("executeTransfer", node_async(this::executeTransferNode))
+                .addNode("askConfirm", (state, config) -> {
+                    rememberConfirmationEntry(state, config);
+                    return askConfirmation.apply(state, config);
+                })
+                .addNode("executeTransfer", (state, config) ->
+                        node_async(current -> executeTransferNode(current, config)).apply(state, config))
                 .addEdge(START, "extractParams")
                 .addEdge("extractParams", "paramRouter")
                 .addConditionalEdges("paramRouter", createCancelAwareRouter(), paramEdges)
-                .addConditionalEdges("askConfirm", edge_async(state -> {
-                    if (isCancelled(state)) return "CANCEL";
-                    return Boolean.TRUE.equals(state.value(CONFIRMED).orElse(false)) ? "CONFIRM" : "REVIEW";
-                }), Map.of("CANCEL", "cancelExecution", "CONFIRM", "executeTransfer", "REVIEW", "paramRouter"))
+                .addConditionalEdges("askConfirm", edge_async(this::selectConfirmationRoute),
+                        Map.of("CANCEL", "cancelExecution", "CONFIRM", "executeTransfer", "REVIEW", "paramRouter"))
                 .addEdge("executeTransfer", END);
 
         addCancelNode(graph);
@@ -274,6 +283,93 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         };
     }
 
+    private String selectConfirmationRoute(OverAllState state, RunnableConfig config) {
+        String route;
+        if (isCancelled(state)) {
+            route = "CANCEL";
+        } else {
+            route = Boolean.TRUE.equals(state.value(CONFIRMED).orElse(false)) ? "CONFIRM" : "REVIEW";
+        }
+        observeGraphRuntime(state, "route_selected", "askConfirm", route);
+        Object entry = config.context().remove(CONFIRMATION_ENTRY);
+        if ("CONFIRM".equals(route) && entry instanceof RecordedNode source
+                && source.runId().equals(runId(state))) {
+            config.context().put(CONFIRMED_ROUTE, source);
+        }
+        return route;
+    }
+
+    private void rememberConfirmationEntry(OverAllState state, RunnableConfig config) {
+        // RunnableConfig.context belongs to the runtime, away from business state and checkpoints.
+        config.context().remove(CONFIRMATION_ENTRY);
+        config.context().remove(CONFIRMED_ROUTE);
+        var source = recordedNode(state, "askConfirm");
+        if (source != null) {
+            config.context().put(CONFIRMATION_ENTRY, source);
+        }
+    }
+
+    private void observeConfirmationEdge(OverAllState state, RunnableConfig config) {
+        Object confirmed = config.context().remove(CONFIRMED_ROUTE);
+        var target = recordedNode(state, "executeTransfer");
+        if (!(confirmed instanceof RecordedNode source) || target == null
+                || !source.runId().equals(target.runId())
+                || !source.span().getTraceId().equals(target.span().getTraceId())
+                || source.span().getSpanId().equals(target.span().getSpanId())) {
+            return;
+        }
+        log.atDebug()
+                .setMessage("TransferGraph confirmation edge observed")
+                .addKeyValue("graph.id", getGraphName())
+                .addKeyValue("graph.run.id", source.runId())
+                .addKeyValue("trace.id", source.span().getTraceId())
+                .addKeyValue("from.node.id", "askConfirm")
+                .addKeyValue("from.span.id", source.span().getSpanId())
+                .addKeyValue("to.node.id", "executeTransfer")
+                .addKeyValue("to.span.id", target.span().getSpanId())
+                .log();
+    }
+
+    private RecordedNode recordedNode(OverAllState state, String nodeId) {
+        var context = AgentSpanContext.get();
+        if (!log.isDebugEnabled() || context == null || !"L2".equals(context.getAgentLayer())
+                || !nodeId.equals(context.getAgentName())) {
+            return null;
+        }
+        // The installed graph listener makes the current node span active before its action.
+        var span = Span.current();
+        String runId = runId(state);
+        return runId != null && span.isRecording() && span.getSpanContext().isValid()
+                ? new RecordedNode(runId, span.getSpanContext()) : null;
+    }
+
+    private record RecordedNode(String runId, SpanContext span) {
+    }
+
+    private static String runId(OverAllState state) {
+        Object value = state.value(EXECUTION_ID_KEY).orElse(null);
+        return value instanceof String runId && !runId.isBlank() ? runId : null;
+    }
+
+    private void observeGraphRuntime(OverAllState state, String stage, String nodeId, String route) {
+        // The SDK stamps each invocation, including a resume, with its own execution ID.
+        // A conditional choice and an action entry are separate observations.
+        String runId = runId(state);
+        if (runId == null) {
+            return;
+        }
+        var event = log.atDebug()
+                .setMessage("TransferGraph runtime observation")
+                .addKeyValue("graph.id", getGraphName())
+                .addKeyValue("graph.run.id", runId)
+                .addKeyValue("stage", stage)
+                .addKeyValue("graph.node.id", nodeId);
+        if (route != null) {
+            event.addKeyValue("route", route);
+        }
+        event.log();
+    }
+
     private BigDecimal transferAmount(OverAllState state) {
         Object raw = state.value("transfer.amount").orElse(null);
         if (raw == null) return null;
@@ -284,13 +380,15 @@ public class TransferGraphConfig extends AbstractGraphConfig {
         }
     }
 
-    private Map<String, Object> executeTransferNode(OverAllState state) {
+    private Map<String, Object> executeTransferNode(OverAllState state, RunnableConfig config) {
         String receiver = getStringValue(state, "transfer.receiver");
         BigDecimal amount = transferAmount(state);
         if (!Boolean.TRUE.equals(state.value(CONFIRMED).orElse(false)) || isCancelled(state)
                 || receiver == null || receiver.isBlank() || amount == null || amount.signum() <= 0) {
             throw new IllegalStateException("Transfer execution requires an explicit confirmation and valid details");
         }
+        observeGraphRuntime(state, "execute_entered", "executeTransfer", null);
+        observeConfirmationEdge(state, config);
         String purpose = getStringValue(state, "transfer.purpose");
 
         log.info("[TransferGraph.executeTransfer] receiver={}, amount={}, purpose={}", receiver, amount, purpose);

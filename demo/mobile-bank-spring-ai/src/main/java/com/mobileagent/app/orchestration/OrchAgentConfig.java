@@ -64,12 +64,7 @@ public class OrchAgentConfig {
 
     // ===== Helper Beans =====
 
-    @Bean
-    public ProgressTraceHook progressTraceHook() {
-        return new ProgressTraceHook();
-    }
-
-    /** 共享引用 — L2GraphTool 通过此引用读取编排图 OverAllState 中的 pending L2 threadId */
+    /** 状态读取器 — L2GraphTool 通过 ToolContext 读取编排图 OverAllState 中的 pending L2 threadId */
     @Bean
     public AtomicReference<CompiledGraph> orchestrationGraphRef() {
         return new AtomicReference<>();
@@ -174,7 +169,6 @@ public class OrchAgentConfig {
             SubGraphProperties routingProps,
             @Qualifier("orchModel") ChatModel chatModel,
             ApplicationContext applicationContext,
-            ProgressTraceHook progressTraceHook,
             OrchestrationStateAccessor stateAccessor,
             com.mobileagent.app.execution.GraphExecutionEngine graphExecutionEngine,
             StepResultSinkRegistry sinkRegistry,
@@ -299,8 +293,9 @@ public class OrchAgentConfig {
                 }
 
                 // 4. 构建 hooks 列表
+                // ReactAgent 初始化图时会写入 Hook 的 agentName，跨域共享会覆盖先前的身份。
                 List<Hook> agentHooks = new ArrayList<>();
-                agentHooks.add(progressTraceHook);
+                agentHooks.add(new ProgressTraceHook());
                 agentHooks.add(new WaitingUserHook());  // BEFORE_MODEL: 检测 WAITING_USER → jump_to=end → 终止 ReactAgent 死循环
 
                 if (hasSkills) {

@@ -23,6 +23,49 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.any;
 
 class DomainAgentLocaleTest {
+    @org.junit.jupiter.api.Test
+    void eachConfiguredAgentReportsItsOwnNameAfterAllAgentsAreBuilt() throws Exception {
+        var config = new OrchAgentConfig();
+        var properties = new OrchestrationProperties();
+        var names = List.of("wealth_agent", "transfer_agent");
+        properties.setAgents(names.stream().map(name -> {
+            var def = new OrchestrationProperties.AgentDefinition();
+            def.setName(name);
+            def.setDomain(name.startsWith("wealth") ? "WEALTH" : "TRANSFER");
+            def.setInstruction("Controlled instruction");
+            def.setOutputKey("answer");
+            def.setToolBeans(List.of("controlledTool"));
+            return def;
+        }).toList());
+        var context = mock(ApplicationContext.class);
+        var tool = mock(ToolCallback.class);
+        when(tool.getToolDefinition()).thenReturn(DefaultToolDefinition.builder().name("controlledTool")
+                .description("Controlled unused tool").inputSchema("{}").build());
+        when(context.getBean("controlledTool", ToolCallback.class)).thenReturn(tool);
+        var model = mock(ChatModel.class);
+        when(model.call(any(Prompt.class))).thenAnswer(call ->
+                new ChatResponse(List.of(new Generation(new AssistantMessage("controlled answer")))));
+        var agents = config.domainAgents(properties, new SubGraphProperties(), model, context,
+                mock(OrchestrationStateAccessor.class), mock(GraphExecutionEngine.class),
+                mock(StepResultSinkRegistry.class), new HashMap<>(), mock(StepTypeResolver.class));
+        assertThat(agents.keySet()).containsAll(names);
+        // The SDK assigns hook names lazily when initializing the graph.
+        for (String name : names) {
+            agents.get(name).call("Controlled input", RunnableConfig.builder().threadId(name)
+                    .addMetadata("_stream_", false).build());
+        }
+        var checks = names.stream().map(name -> java.util.concurrent.CompletableFuture.runAsync(() -> {
+            var hooks = (List<?>) org.springframework.test.util.ReflectionTestUtils.getField(agents.get(name), "hooks");
+            var hook = hooks.stream().filter(com.mobileagent.app.orchestration.hook.ProgressTraceHook.class::isInstance)
+                    .map(com.mobileagent.app.orchestration.hook.ProgressTraceHook.class::cast).findFirst().orElseThrow();
+            var state = hook.beforeAgent(mock(com.alibaba.cloud.ai.graph.OverAllState.class),
+                    RunnableConfig.builder().build()).join();
+            assertThat(state).containsEntry(com.mobileagent.app.orchestration.model.OrchestrationStateKeys.AGENT_NAME, name);
+        })).toList();
+        checks.forEach(java.util.concurrent.CompletableFuture::join);
+    }
+
+
     @ParameterizedTest
     @CsvSource({"wealth_agent,en-US,true,call", "wealth_agent,zh-CN,false,call", "transfer_agent,en-US,false,call",
             "wealth_agent,en-US,true,node", "wealth_agent,zh-CN,false,node", "transfer_agent,en-US,false,node"})
@@ -41,7 +84,7 @@ class DomainAgentLocaleTest {
             return new ChatResponse(List.of(new Generation(new AssistantMessage("controlled answer"))));});
         var config = new OrchAgentConfig();
         var agents = config.domainAgents(properties,new SubGraphProperties(),model,context,
-                config.progressTraceHook(),mock(OrchestrationStateAccessor.class),mock(GraphExecutionEngine.class),
+                mock(OrchestrationStateAccessor.class),mock(GraphExecutionEngine.class),
                 mock(StepResultSinkRegistry.class),new HashMap<>(),mock(StepTypeResolver.class));
         var frozen=new TurnContext.Frozen("domain-"+name+"-"+locale,locale,null);
         try {
@@ -79,7 +122,7 @@ class DomainAgentLocaleTest {
         var context=mock(ApplicationContext.class);when(context.getBean("controlledTool",ToolCallback.class)).thenReturn(tool);
         definition.setToolBeans(List.of("controlledTool"));
         var factory=new OrchAgentConfig();
-        var agent=factory.domainAgents(properties,new SubGraphProperties(),model,context,factory.progressTraceHook(),mock(OrchestrationStateAccessor.class),mock(GraphExecutionEngine.class),mock(StepResultSinkRegistry.class),new HashMap<>(),mock(StepTypeResolver.class)).get("chat_agent");
+        var agent=factory.domainAgents(properties,new SubGraphProperties(),model,context,mock(OrchestrationStateAccessor.class),mock(GraphExecutionEngine.class),mock(StepResultSinkRegistry.class),new HashMap<>(),mock(StepTypeResolver.class)).get("chat_agent");
         for(String locale:List.of("zh-CN","en-US","zh-CN")) {
             var frozen=new TurnContext.Frozen("active-"+locale,locale,null);
             agent.call(locale.equals("en-US")?"中文原始问题":"English raw question",RunnableConfig.builder().threadId(UUID.randomUUID().toString()).addMetadata(CancellableNode.TURN_METADATA,frozen).addMetadata("_stream_",false).build());

@@ -87,8 +87,10 @@ public class RagRetrievalConfiguration {
      *
      * <p>异步的原因：48 篇文档的嵌入是网络往返，放在启动主线程会拖长就绪时间；
      * 而这段窗口内业务照常可用 —— 查询侧看到"索引未就绪"就走受控回退，不阻塞用户。
+     * {@code rag.index-bootstrap-enabled=false} 仅关闭启动时提交，不影响检索相关 Bean 的装配。
      */
     @Bean
+    @ConditionalOnProperty(prefix = "rag", name = "index-bootstrap-enabled", havingValue = "true", matchIfMissing = true)
     public ApplicationListener<ApplicationReadyEvent> ragIndexBootstrapListener(
             SimpleVectorStoreIndexManager ragIndexManager) {
         return event -> {
