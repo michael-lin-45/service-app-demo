@@ -18,7 +18,7 @@ from jiuwen_restricted_recovery import require, frozen_event_payloads, body_obse
 from jiuwen_sdk_terminal_store_fault import validate_stream_diagnostic
 from jiuwen_sdk_terminal_store_http import current_journal, wire_call
 from jiuwen_shadow_first_create import argfile, dependency_snapshot, normalize_classpath, strict_json
-from jiuwen_terminal_enqueue_fault import validate_trace, validate_at_fault, validate_final, validate_source_receipts
+from jiuwen_terminal_enqueue_fault import validate_current_results, validate_trace, validate_at_fault, validate_final, validate_source_receipts
 from jiuwen_terminal_response_fault import require_qualified_inputs, terminal_frame
 
 CASES = ('before-query','before-stream','after-query','after-stream',
@@ -26,12 +26,6 @@ CASES = ('before-query','before-stream','after-query','after-stream',
 MODULE = Path('demo/mobile-bank-jiuwen-java/adapter/business-result')
 CARRIER = 'src/test/java/bankjoint/testsupport/BankJointRecoveryProcess.java'
 HELPER = 'test/observability/fixtures/OwnedTerminalEnqueueFault.java'
-JDK17_APP_SKIPS = {
-    ('com.openjiuwen.service.app.autoconfigure.A2AExecutionResourcesCapacityTest',name)
-    for name in ('virtualCapacityDoesNotDependOnPlatformPoolSize(int)[1]',
-                 'virtualCapacityDoesNotDependOnPlatformPoolSize(int)[2]',
-                 'virtualExecutorAllowsAdmissionLimitAbovePlatformPoolSize',
-                 'virtualExecutorsStartTasksBeyondPlatformPoolSize')}
 
 
 def save(path, value): build.write(path, value)
@@ -55,30 +49,17 @@ def current_build_inputs(args, lock, current):
             and build.sha(installed)==artifact['installed']['sha256']==artifact['artifact']['sha256']
             and lock['jars'].get(installed.resolve().relative_to(args.repository.resolve()).as_posix())==build.sha(installed),
             'ENQUEUE_CURRENT_APP_ARTIFACT')
-    require(app['actual']['actual_exit']==0 and app['sourceStable'] and app['originStable'] and app['parentStable']
-            and not app['actual']['cleanupErrors'] and not app['actual']['ownedStillRunning']
-            and app['xml'] and all(not (r['failures'] or r['errors']) for r in app['xml']),
-            'ENQUEUE_CURRENT_APP_FULL')
-    # Existing Java-21 virtual-thread cases remain SKIP under this Java-17 closure.
-    # They never count as PASS, and a new/missing skip cannot silently replace them.
-    require({(r['suite'],name) for r in app['xml'] for name in r['skipCases']}==JDK17_APP_SKIPS,
-            'ENQUEUE_CURRENT_APP_SKIP_DRIFT')
-    command=app['actual']['command']
-    require('clean' in command and 'install' in command and 'service/agent-service-app/pom.xml' in command
-            and not any(x.startswith('-Dtest=') for x in command),'ENQUEUE_CURRENT_APP_NOT_FULL')
-    require(bank['complete'] and bank['sourceStable'] and bank['dependenciesStable'] and bank['dependencySourcesStable']
-            and actual['actual_exit']==0 and not actual['cleanupErrors'] and not actual['ownedStillRunning']
-            and all(v['status']=='PASS' for v in bank['cases'].values()) and len(bank['cases'])==6,
-            'ENQUEUE_CURRENT_BANK_MATRIX')
+    validate_current_results(app, bank, actual)
     require(Path(q['module']).resolve()==args.module.resolve(),'ENQUEUE_CURRENT_MODULE')
     expected=strict_json((args.module.parent/'source-before.json').read_bytes())
     require(current==expected==build.source_manifest(args.module),'ENQUEUE_CURRENT_SOURCE_DRIFT')
     main=q['mainClassSha256']
     from jiuwen_bank_sdk_durable_push import hashes
-    require(main=={n:d for n,d in hashes(args.module/'target/classes').items() if n.endswith('.class')},'ENQUEUE_CURRENT_MAIN_CLASS_DRIFT')
+    require(main and main=={n:d for n,d in hashes(args.module/'target/classes').items() if n.endswith('.class')},'ENQUEUE_CURRENT_MAIN_CLASS_DRIFT')
     xml=args.module/'target/surefire-reports/TEST-com.bankdemo.jiuwen.result.BankSdkConfirmationDeliveryTest.xml'
     reports=list((args.module/'target/surefire-reports').glob('TEST-*.xml'))
-    require(reports and all(not any(build.inspect_report('bank',p)[k] for k in ('failures','errors','skipped')) for p in reports),
+    checked = [build.inspect_report('bank', p) for p in reports]
+    require(xml in reports and all(r['tests'] > 0 and not (r['failures'] or r['errors'] or r['skipped']) for r in checked),
             'ENQUEUE_CURRENT_BANK_XML')
     props={p.get('name'):p.get('value') for p in ET.parse(xml).getroot().find('properties')}
     cp=normalize_classpath(props.get('surefire.test.class.path') or props['java.class.path'],args.module)
