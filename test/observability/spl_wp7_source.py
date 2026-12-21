@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
+from io import BytesIO
 
 ROOT = Path(__file__).resolve().parents[2]
 ADAPTER = ROOT / "demo/mobile-bank-jiuwen-java/adapter"
@@ -69,7 +70,21 @@ def main():
             key = "BOOT-INF/lib/business-result-" + revision + ".jar"
             out.writestr(key, app.read(key) + b"drift")
         rejected(bad, receipt, "Not the reactor artifact")
-    print(f"PASS {len(actual)} embedded artifacts, four rejection cases, no preinstalled bank JARs")
+        # An unrelated dependency name must not bypass the acceptance-only class guard.
+        trace_filter = "com/openjiuwen/example/bankintent/runtime/A2aAuthObservationFilter.class"
+        with ZipFile(bad, "w") as out:
+            out.writestr("BOOT-INF/classes/" + trace_filter, b"forbidden")
+        rejected(bad, receipt, "Acceptance-only")
+        payload = BytesIO()
+        with ZipFile(payload, "w") as dep:
+            dep.writestr(trace_filter, b"forbidden")
+        with ZipFile(bad, "w") as out:
+            out.writestr("BOOT-INF/lib/unrelated.jar", payload.getvalue())
+        rejected(bad, receipt, "Acceptance-only")
+        with ZipFile(bad, "w") as out:
+            out.writestr("BOOT-INF/classes/application-feat043-mtls.yml", b"fixture")
+        rejected(bad, receipt, "Acceptance-only")
+    print(f"PASS {len(actual)} embedded artifacts, seven rejection cases, no preinstalled bank JARs")
 
 
 if __name__ == "__main__":

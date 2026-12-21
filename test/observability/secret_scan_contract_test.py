@@ -122,6 +122,42 @@ class SecretScanContractTest(unittest.TestCase):
                 self.assertEqual(secret_scan.scan_bytes(payload, FAKE), [],
                                  f'误报会把真命中淹没：{payload!r}')
 
+    def test_placeholder_never_hides_another_field_or_address(self):
+        value = b"live" + b"Value789Z"
+        for label in (b"example", b"placeholder", b"dummy", b"masked", b"<tag>", b"***", b"todo"):
+            for sample in (label + b" password=" + value, b"token=" + value + b"  # " + label):
+                hits = secret_scan.scan_bytes(sample, FAKE)
+                self.assertTrue(hits, "A neighboring marker suppressed a credential")
+                self.assertTrue(all(value.decode() not in h.preview for h in hits))
+        for rule in ("ipv4-private-or-cgnat", "ipv4-public-literal", "private-key",
+                     "session-cookie", "storage-state", "basic", "bearer"):
+            with self.subTest(rule=rule):
+                hits = secret_scan.scan_bytes(b"example " + POSITIVE[rule], FAKE)
+                self.assertIn(rule, {h.rule for h in hits})
+
+    def test_same_rule_after_mask_and_nonempty_defaults(self):
+        field = b"password="
+        value = b"live" + b"Value789Z"
+        for separator in (b" ", b";", b",", b"\n"):
+            hits = secret_scan.scan_bytes(field + b"********" + separator + field + value, FAKE)
+            self.assertEqual([h.rule for h in hits], ["password-assignment"])
+        for raw in (b"example" + value, b"$" + b"{NAME:-" + value + b"}",
+                    b"$" + b"{NAME}" + value, value + b"***", b"***" + value):
+            self.assertTrue(secret_scan.scan_bytes(field + raw, FAKE))
+        for raw in (b"$" + b"{NAME}", b"$" + b"{NAME:}", b"<masked>", b"********"):
+            self.assertFalse(secret_scan.scan_bytes(field + raw, FAKE))
+
+    def test_masked_auth_scheme_cannot_hide_next_header(self):
+        prefix = b"Authorization: Bearer " + b"{{token}}"
+        self.assertFalse(secret_scan.scan_bytes(prefix, FAKE))
+        quoted = b'Authorization: Bearer ' + b'$' + b'{AUTH_VALUE}' + b'\\"'
+        self.assertFalse(secret_scan.scan_bytes(quoted, FAKE))
+        self.assertTrue(secret_scan.scan_bytes(quoted + b' ' + POSITIVE['bearer'], FAKE))
+        for sample in (prefix + b", " + POSITIVE["bearer"], POSITIVE["bearer"] + b" " + prefix):
+            hits = secret_scan.scan_bytes(sample, FAKE)
+            self.assertIn("authorization-header", {h.rule for h in hits})
+            self.assertIn("bearer", {h.rule for h in hits})
+
     def test_findings_never_reproduce_the_secret(self):
         hits = [h for h in secret_scan.scan_bytes(POSITIVE["bearer"], FAKE)
                 if h.rule == "bearer"]

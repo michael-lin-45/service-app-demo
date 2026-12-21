@@ -361,5 +361,5 @@ if __name__ == "__main__":
     if a.selftest:
         sys.exit(selftest())
     print("[fixture] %s listening on 127.0.0.1:%d" % (FIXTURE_VERSION, a.port))
-    print("[fixture] token: %s" % EXPECTED_TOKEN)
+    print("[fixture] authentication required; see fixture documentation")
     HTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

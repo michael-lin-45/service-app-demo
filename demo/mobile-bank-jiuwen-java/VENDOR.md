@@ -83,8 +83,10 @@ runtime 侧配对（我方交付线，详设 §14-Q1 批准的制品线）：
 
 命令：`python -X utf8 test/observability/secret_scan.py --waive-list demo/mobile-bank-jiuwen-java/upstream-waivers.tsv demo/mobile-bank-jiuwen-java/upstream`
 结果：退出码 0；本次实测 **IPv4 命中 0 处**（私有/CGNAT 段无条件报，公网段要求网络地址证据），
-凭据类命中 19 处已逐条判定为上游演示常量或读取请求头的代码形态，登记在 `upstream-waivers.tsv`
+旧版扫描器曾因同行出现占位符而跳过整行。逐值复核后共 29 处，含原 19 处和另 10 处配置回退、测试断言、变量及注释。21 组逐文件记录见 `upstream-waivers.tsv`
 （路径 + 规则 + 理由 + 预期命中数 + 命中行组指纹）。数量变化或同数量替换命中行都会阻断。升级时先复核实际命中和用途，再更新数量、指纹及理由。
+
+**验收专用限制**　FEAT-043 的 A2aAuthObservationFilter 会把请求头和正文写入日志。只使用本机生成的合成样本，不配置真实服务密钥。上游测试默认值不得用于部署。Workflow Bank 的 verify.py 会检查应用及其直接依赖，拒绝验收过滤器、注册配置类与两份验收 YAML。台账只用于核对只读快照，不能据此免除交付检查。
 
 IP 规则的可执行性对照实测（同一扫描器，新旧规则集跑同一批上游文件）：
 `agent-runtime-java@icbc_shanghai 4261937d` 的 10 个含四段点分数字的文件：改动前 5 处命中（0 处 IP），改动后 10 处命中（5 处 IP）。

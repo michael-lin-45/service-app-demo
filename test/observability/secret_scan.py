@@ -51,12 +51,39 @@ RULES: list[tuple[str, re.Pattern[bytes]]] = [
     ("bootstrap-env", re.compile(rb"OBS_[A-Z_]*(?:PASSWORD|TOKEN|SECRET)[A-Z_]*\s*=\s*[^\s]{4,}")),
 ]
 
-# 明确排除的形态：占位符、掩码、文档里的示例、测试里显式的假值。
-BENIGN = re.compile(
-    rb"(?:\*{3,}|x{6,}|REDACTED|MASKED|<[^>]{1,40}>|\$\{[^}]{1,60}\}"
-    rb"|example|placeholder|your[-_]|\{\{|changeme|dummy|fake|todo)",
-    re.I,
+# 只认可值本身完整的占位写法。不能因同行有注释、HTML 标签或另一个掩码就跳过整行。
+# 带非空默认值的变量仍须复核。同一规则每行保留首个未掩码命中，沿用台账计数口径。
+_VALUE_START = re.compile(rb"""[=:]\s*["']?""")
+_PLACEHOLDER = re.compile(
+    rb"""(?:\*{3,}|x{6,}|REDACTED|MASKED|<(?:REDACTED|MASKED|TOKEN|PASSWORD|SECRET|API[_-]?KEY)>"""
+    rb"""|\$\{[A-Za-z_][A-Za-z0-9_.-]*:?\}|\{\{[A-Za-z_][A-Za-z0-9_.-]*\}\}"""
+    rb"""|your[-_](?:password(?:-here)?|api[-_]key|chat-api-key|reranker-key|token|secret))"""
+    rb"""(?=$|\\["']|[\s,;'"`])""", re.I,
 )
+_SCHEME = re.compile(rb"(?:Bearer|Basic)[ \t]+", re.I)
+
+
+def _first_unmasked(line: bytes, rule: str, pattern: re.Pattern[bytes]) -> re.Match[bytes] | None:
+    if rule not in ("password-assignment", "token-assignment", "bootstrap-env",
+                    "session-cookie", "xsrf-cookie", "authorization-header"):
+        return pattern.search(line)
+    pos = 0
+    while match := pattern.search(line, pos):
+        separator = _VALUE_START.search(line, match.start(), match.end())
+        if not separator:
+            return match
+        start = separator.end()
+        if rule == "authorization-header":
+            scheme = _SCHEME.match(line, start)
+            if scheme:
+                start = scheme.end()
+        placeholder = _PLACEHOLDER.match(line, start)
+        if not placeholder:
+            return match
+        # 正则有时会连同分号后的赋值一起消费；从占位结束位置继续。
+        pos = placeholder.end()
+    return None
+
 
 # --- IPv4 形态规则（P-09 / BL-2：`79 §3.2-1` 要求快照同时扫明文凭据与内网/公网 IP）-----
 #
@@ -159,11 +186,9 @@ def mask(raw: bytes, label: str | None = None) -> str:
 def scan_bytes(data: bytes, path: Path) -> list[Finding]:
     findings: list[Finding] = []
     for index, line in enumerate(data.splitlines(), start=1):
-        if BENIGN.search(line):
-            continue
         code_sha = hashlib.sha256(line.strip()).hexdigest()[:16]
         for rule, pattern in RULES:
-            match = pattern.search(line)
+            match = _first_unmasked(line, rule, pattern)
             if match:
                 findings.append(Finding(path, index, rule, mask(match.group(0)), code_sha))
         for rule, raw in _ipv4_hits(line):

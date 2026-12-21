@@ -1,19 +1,25 @@
 # 上游快照的逐条豁免台账（详设 79 §3.2-1 的判据落地件，配套 test/observability/secret_scan.py --waive-list）
 # 格式：路径glob <TAB> 规则 <TAB> 判定理由 <TAB> 预期命中数 <TAB> 命中行组指纹
 # 规矩：理由不许空；本次实到命中数与本列不等即阻断（升级快照多出一条真凭据就是靠这一列发现）。
-# 判定方式：逐条打印"值形态"（字母数字折成 #）核对，全部为上游演示常量或读取请求头的代码，
-#          0 处 sk-/JWT/PEM 本体形态，0 处 IPv4。判据复跑命令见 README「入库前扫描」。
-*upstream/bank-intent-acceptance-demo/balance-agent-runtime/src/main/resources/application-feat043.yml	password-assignment	上游 feat043 本机 mTLS 演示的 keystore 口令，值形态为 feat043-demo-xxxx 固定演示串，非任何真实环境凭据	1	ccba972de5b7b261
+# 只用于本地只读上游快照。涉及请求头的验收代码严禁用于真实凭据或部署。
+*upstream/bank-intent-acceptance-demo/acceptance-tests/src/test/java/com/openjiuwen/example/bankintent/acceptance/Feat043A2aSecurityAcceptanceTest.java	authorization-header	测试拼接 "Bearer " + 常量的断言代码，非常量以外的真凭据	1	7fd6d9f3746e7664
+*upstream/bank-intent-acceptance-demo/acceptance-tests/src/test/java/com/openjiuwen/example/bankintent/acceptance/Feat043A2aSecurityAcceptanceTest.java	token-assignment	值形态 a2a-demo-token，A2A 鉴权验收用例的固定测试令牌	1	8dd34a3c3534d218
+*upstream/bank-intent-acceptance-demo/acceptance-tests/src/test/java/com/openjiuwen/example/bankintent/acceptance/Feat043OutboundAuthAcceptanceTest.java	authorization-header	授权标记缺失时的验收断言，仅匹配期望字符串。	1	1e292ce18fff1ebc
+*upstream/bank-intent-acceptance-demo/acceptance-tests/src/test/java/com/openjiuwen/example/bankintent/acceptance/Feat043PushNotificationCallbackAcceptanceTest.java	authorization-header	回调验收注释中的格式示例及 AtomicReference 声明，均无登录值。	2	8020b103681b34b1
+*upstream/bank-intent-acceptance-demo/acceptance-tests/src/test/java/com/openjiuwen/example/bankintent/acceptance/support/TlsMaterialGenerator.java	password-assignment	测试自建 TLS 材料的演示口令常量，仓库内自洽使用，不落任何真实环境	1	4e31892e19524daf
 *upstream/bank-intent-acceptance-demo/balance-agent-runtime/src/main/resources/application-feat043-mtls.yml	password-assignment	同上，mTLS 版配置的 keystore 口令演示值	1	d3e1730951124d66
+*upstream/bank-intent-acceptance-demo/balance-agent-runtime/src/main/resources/application-feat043.yml	password-assignment	上游 feat043 本机 mTLS 演示的 keystore 口令，值形态为 feat043-demo-xxxx 固定演示串，非任何真实环境凭据	1	ccba972de5b7b261
+*upstream/bank-intent-acceptance-demo/bank-demo-common/src/main/java/com/openjiuwen/example/bankintent/runtime/A2aAuthObservationFilter.java	authorization-header	读取请求头、空值判断与日志格式。验收会记录真实报文，仅限合成请求；银行制品禁止该类。	3	c70622793b67e7f2
 *upstream/bank-intent-acceptance-demo/general-assistant-agent-runtime/src/main/resources/application-feat043.yml	password-assignment	同上，通用助手侧演示口令	1	ccba972de5b7b261
-*upstream/bank-intent-acceptance-demo/intent-agent-runtime/src/main/resources/application-feat043.yml	password-assignment	同上，意图侧 5 处 keystore/truststore 与 Redis 演示口令，值形态一致	5	5d38cdb580e38553
+*upstream/bank-intent-acceptance-demo/intent-agent-runtime/src/main/java/com/openjiuwen/example/bankintent/intent/runtime/IntentAgentApplication.java	token-assignment	只读演示入口的外部认证配置及演示回退值，生产银行不编译此入口。	1	36919e82b039fe60
+*upstream/bank-intent-acceptance-demo/intent-agent-runtime/src/main/resources/application-feat043.yml	password-assignment	FEAT-043 验收专用 TLS 材料配置及其回退值，银行制品校验拒绝该配置。	6	870d180f95ac78d9
 *upstream/bank-intent-acceptance-demo/transfer-agent-runtime/src/main/resources/application-feat043.yml	password-assignment	同上，转账侧演示口令	1	ccba972de5b7b261
 *upstream/bank-intent-acceptance-demo/wealth-advisor-agent-runtime/src/main/resources/application-feat043.yml	password-assignment	同上，投顾侧演示口令	1	ccba972de5b7b261
 *upstream/bank-intent-acceptance-demo/wealth-purchase-agent-runtime/src/main/resources/application-feat043.yml	password-assignment	同上，购买侧演示口令	1	ccba972de5b7b261
-*upstream/bank-intent-acceptance-demo/acceptance-tests/src/test/java/com/openjiuwen/example/bankintent/acceptance/support/TlsMaterialGenerator.java	password-assignment	测试自建 TLS 材料的演示口令常量，仓库内自洽使用，不落任何真实环境	1	4e31892e19524daf
-*upstream/fast-intent-versatile-routing-demo/src/test/java/com/openjiuwen/example/fastintent/HttpVersatileIntentWorkflowClientTest.java	password-assignment	值形态为 "changeit".toUpperCase()，Java 默认 cacerts 口令的测试用法	1	49a1aa6a86844145
-*upstream/bank-intent-acceptance-demo/bank-demo-common/src/main/java/com/openjiuwen/example/bankintent/runtime/A2aAuthObservationFilter.java	authorization-header	代码形态：request.getHeader("Authorization") 与日志模板里的占位，不含凭据本体	2	095d8614dbf8de71
-*upstream/bank-intent-acceptance-demo/acceptance-tests/src/test/java/com/openjiuwen/example/bankintent/acceptance/Feat043A2aSecurityAcceptanceTest.java	authorization-header	测试拼接 "Bearer " + 常量的断言代码，非常量以外的真凭据	1	7fd6d9f3746e7664
 *upstream/fast-intent-versatile-routing-demo/src/main/java/com/openjiuwen/example/fastintent/matcher/HttpVersatileIntentWorkflowClient.java	authorization-header	出站请求设置头名的代码形态（值来自配置注入）	1	08a9613a3c15e4a8
-*upstream/bank-intent-acceptance-demo/acceptance-tests/src/test/java/com/openjiuwen/example/bankintent/acceptance/Feat043A2aSecurityAcceptanceTest.java	token-assignment	值形态 a2a-demo-token，A2A 鉴权验收用例的固定测试令牌	1	8dd34a3c3534d218
+*upstream/fast-intent-versatile-routing-demo/src/test/java/com/openjiuwen/example/fastintent/FastIntentDemoPropertiesTest.java	token-assignment	Fast Intent 属性绑定测试专用合成键，与线上配置隔离。	1	c51a5e6d88d2bc1a
+*upstream/fast-intent-versatile-routing-demo/src/test/java/com/openjiuwen/example/fastintent/HttpVersatileIntentWorkflowClientTest.java	authorization-header	HTTP 测试收集请求头所用的引用容器声明。	1	c12704b1f8922b88
+*upstream/fast-intent-versatile-routing-demo/src/test/java/com/openjiuwen/example/fastintent/HttpVersatileIntentWorkflowClientTest.java	password-assignment	值形态为 "changeit".toUpperCase()，Java 默认 cacerts 口令的测试用法	1	49a1aa6a86844145
 *upstream/fast-intent-versatile-routing-demo/src/test/java/com/openjiuwen/example/fastintent/HttpVersatileIntentWorkflowClientTest.java	token-assignment	值形态为测试私有属性 + 断言，非凭据	1	ba790700fc99a5d7
+*upstream/fast-intent-versatile-routing-demo/src/test/java/com/openjiuwen/example/fastintent/VersatileMatcherTest.java	authorization-header	匹配器单测收集请求头所用的引用容器声明。	1	c12704b1f8922b88
+*upstream/versatile-controller-handoff-demo/src/main/resources/application-gateway.yml	token-assignment	独立 versatile 参考网关的测试默认值，不能用于真实接入；不在银行部署路径。	1	b97b31a1d78b0c71
