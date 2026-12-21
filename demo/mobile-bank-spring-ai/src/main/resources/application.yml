@@ -99,7 +99,7 @@ models:
     api-key: ${DECOMPOSE_API_KEY:}                # 拆解模型API密钥
     model: ${DECOMPOSE_MODEL:sensenova-6.8-flash-lite}                                       # 拆解模型名称
   # RAG 文本嵌入模型 - 理财解读知识检索（设计 v1.1 §4.1）
-  # 默认复用理财解读的兼容模式 BASE_URL 与 API Key，可用 RAG_EMBEDDING_* 独立覆盖
+  # 讯飞向量和精排共用凭据，独立于 SenseNova 对话模型。
   rag-embedding:
     base-url: ${RAG_EMBEDDING_BASE_URL:https://maas-api.cn-huabei-1.xf-yun.com}   # Embedding API地址（只到 host）
     api-key: ${RAG_EMBEDDING_API_KEY:}      # Embedding API密钥
@@ -111,6 +111,10 @@ models:
     #   把完整路径塞进 base-url 也不行：Spring AI 会把 embeddings-path 再拼一次，
     #   得到 /v2/embeddings/v1/embeddings。详见 RagBusinessConfiguration 的注释。
     embeddings-path: ${RAG_EMBEDDING_PATH:/v2/embeddings}
+  rag-rerank:
+    url: ${RAG_RERANK_URL:https://maas-api.cn-huabei-1.xf-yun.com/v2/rerank}
+    model: ${RAG_RERANK_MODEL:xop3qwen8breranker}
+    api-key: ${RAG_RERANK_API_KEY:${models.rag-embedding.api-key}}
   http:
     # 保持 Netty 直连解析。系统解析器可能把阿里云模型地址送进本机代理。
     system-dns: ${MODELS_HTTP_SYSTEM_DNS:false}

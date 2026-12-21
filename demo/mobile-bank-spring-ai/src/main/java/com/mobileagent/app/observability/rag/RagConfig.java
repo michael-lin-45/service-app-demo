@@ -5,7 +5,7 @@ import com.mobileagent.app.rag.RagConstants;
 import com.mobileagent.app.rag.RagOutcomeRecorder;
 import com.mobileagent.app.rag.RagPipeline;
 import com.mobileagent.app.rag.ReRanker;
-import com.mobileagent.app.rag.adapter.LocalProductMetadataReRanker;
+import com.mobileagent.app.rag.adapter.XfyunReRanker;
 import com.mobileagent.app.rag.adapter.SimpleVectorStoreDocumentRetriever;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -97,9 +97,6 @@ public class RagConfig {
      */
     static final String BUSINESS_RETRIEVER_NAME = "simple";
 
-    /** RUN-007 受控标签 {@code rerank_model} 的取值（设计 §7.1）。 */
-    static final String BUSINESS_RERANKER_NAME = "local-product-metadata-v1";
-
     /**
      * 业务检索器：{@code SimpleVectorStoreDocumentRetriever} 套 {@link ObsDocumentRetriever}。
      *
@@ -124,18 +121,17 @@ public class RagConfig {
         return obs;
     }
 
-    /** 业务精排器：{@code LocalProductMetadataReRanker} 套 {@link ObsReRanker}。 */
+    /** RUN-007 与 Trace 采用实际调用的模型 ID。 */
     @Bean("businessRagReRanker")
     @ConditionalOnProperty(prefix = "rag", name = "enabled", havingValue = "true", matchIfMissing = true)
-    public ReRanker businessRagReRanker(LocalProductMetadataReRanker ragProductMetadataReRanker,
+    public ReRanker businessRagReRanker(XfyunReRanker reranker,
                                         RagMetrics ragMetrics,
                                         @Value("${rag.index-name:demo-product-catalog-v1}") String indexName) {
-        ObsReRanker obs = new ObsReRanker(ragProductMetadataReRanker, ragMetrics,
-                BUSINESS_RERANKER_NAME,
-                RagObservationLabels.of(indexName, BUSINESS_RERANKER_NAME),
-                RagConstants.DEFAULT_AGENT_LAYER, "LocalProductMetadataReRanker");
+        ObsReRanker obs = new ObsReRanker(reranker, ragMetrics,
+                reranker.model(), RagObservationLabels.of(indexName, reranker.model()),
+                RagConstants.DEFAULT_AGENT_LAYER, "XfyunReRanker");
         log.info("[RagConfig] businessRagReRanker built: {} wrapped by ObsReRanker, collection={}",
-                ragProductMetadataReRanker.getClass().getSimpleName(), indexName);
+                reranker.model(), indexName);
         return obs;
     }
 }

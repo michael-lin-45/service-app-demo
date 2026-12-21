@@ -63,3 +63,10 @@ models:
   # 任务拆解
   decompose:
     api-key: YOUR_API_KEY_HERE
+
+  rag-embedding:
+    api-key: ${RAG_EMBEDDING_API_KEY:}
+  rag-rerank:
+    url: ${RAG_RERANK_URL:https://maas-api.cn-huabei-1.xf-yun.com/v2/rerank}
+    model: ${RAG_RERANK_MODEL:xop3qwen8breranker}
+    api-key: ${RAG_RERANK_API_KEY:${models.rag-embedding.api-key}}

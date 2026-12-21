@@ -6,7 +6,9 @@ import com.mobileagent.app.rag.RagKnowledgeService;
 import com.mobileagent.app.rag.RagOutcomeRecorder;
 import com.mobileagent.app.rag.RagPipeline;
 import com.mobileagent.app.rag.ReRanker;
-import com.mobileagent.app.rag.adapter.LocalProductMetadataReRanker;
+import com.mobileagent.app.config.ModelConfig;
+import com.mobileagent.app.rag.adapter.XfyunReRanker;
+import org.springframework.beans.factory.annotation.Value;
 import com.mobileagent.app.rag.adapter.ProductCatalogDocumentSource;
 import com.mobileagent.app.rag.adapter.ProductCatalogRagKnowledgeService;
 import com.mobileagent.app.rag.adapter.SharedProductCatalogReader;
@@ -110,10 +112,12 @@ public class RagRetrievalConfiguration {
                 ragProperties.getIndexName(), productCatalogDocumentSource);
     }
 
-    /** 本地元数据精排器（真实实现，未装饰）。 */
     @Bean
-    public LocalProductMetadataReRanker ragProductMetadataReRanker() {
-        return new LocalProductMetadataReRanker();
+    public XfyunReRanker ragProductReRanker(
+            @Value("${models.rag-rerank.url}") String url,
+            @Value("${models.rag-rerank.model}") String model,
+            @Value("${models.rag-rerank.api-key}") String apiKey) {
+        return new XfyunReRanker(url, model, ModelConfig.requireCredential("models.rag-rerank.api-key", apiKey));
     }
 
     /**
