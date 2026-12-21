@@ -52,6 +52,7 @@ def release(root):
 
 
 def validate(root, side):
+    require(side in ('platform', 'bank'), 'unknown contract side')
     base = root / DOCS if side == 'platform' else root / 'demo/mobile-bank-spring-ai' / RES
     pin = json.loads((base / PIN).read_text(encoding='utf8'))
     require(set(pin) == set(VERSIONS) | {'sha256'} and all(pin[k] == v for k, v in VERSIONS.items()),

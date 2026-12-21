@@ -1,0 +1,5 @@
+# Locked for the credit-mall carrier. The adapter imports these only when a process
+# actually builds the LangGraph app. Contract tests do not install them.
+langchain-core==1.6.4
+langsmith==0.13.0
+langgraph==1.2.9

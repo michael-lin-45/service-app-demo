@@ -1,0 +1,49 @@
+[
+  {
+    "id": "A-langchain",
+    "framework": "LangChain/LangGraph",
+    "goal": "分支、Send、恢复及 Runnable",
+    "prerequisites": "Python 3.11+ / pytest / PyYAML，安装下列锁中的精确版本；单端使用干净导出，J 使用受控输入",
+    "tests": [
+      "demo/credit-mall-langchain/tests/test_graph.py"
+    ],
+    "fixtures": [
+      "A:demo/credit-mall-langchain/requirements.lock",
+      "A:demo/credit-mall-langchain/chain_app.py",
+      "A:demo/credit-mall-langchain/graph_app.py"
+    ],
+    "positive": "兑换恢复保留两路更新",
+    "negative": "积分不足只推荐，无比较结果",
+    "owner": "service-app-demo",
+    "spec": "docs/specs/observability/design/58-LangChain与LangGraph业务系统适配-开发详细设计-0922.md",
+    "replaces": "5f8779b test_live_langgraph / test_contracts 业务断言",
+    "evidence": "docs/tests/observability/WP-10.2-边界回归与交接-1221.md",
+    "maintainer": "商城应用",
+    "command": "python test/split/suite.py run A-langchain"
+  },
+  {
+    "id": "A-dify",
+    "framework": "Dify",
+    "goal": "DSL、网关、Compose 及只读 SQL",
+    "prerequisites": "Python 3.11+ / pytest / PyYAML，安装下列锁中的精确版本；单端使用干净导出，J 使用受控输入",
+    "tests": [
+      "demo/credit-mall-dify/tests/test_compose_lock.py",
+      "demo/credit-mall-dify/tests/test_demo_assets.py"
+    ],
+    "fixtures": [
+      "A:demo/credit-mall-dify/chatflow.yml",
+      "A:demo/credit-mall-dify/gateway_stub.py",
+      "A:demo/credit-mall-dify/docker-compose.dify.yml",
+      "A:demo/credit-mall-dify/initdb/10-readonly.sql",
+      "A:demo/credit-mall-dify/.env.lighthouse.example"
+    ],
+    "positive": "CE 1.17.1、迁移、采样",
+    "negative": "悬边、浮动镜像、写授权失败",
+    "owner": "service-app-demo",
+    "spec": "docs/specs/observability/design/74-Dify业务系统适配-开发详细设计-1003.md",
+    "replaces": "5f8779b test_demo_assets 与 test_g_d0_version_lock 资产断言",
+    "evidence": "docs/tests/observability/WP-10.2-边界回归与交接-1221.md",
+    "maintainer": "商城应用",
+    "command": "python test/split/suite.py run A-dify"
+  }
+]
