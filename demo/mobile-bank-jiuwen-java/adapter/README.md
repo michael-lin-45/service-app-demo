@@ -2,7 +2,7 @@
 
 现役 Workflow Bank 按 [WP-7 源码构建说明](owned-sdk/wp7/README.md) 操作。聚合入口为本目录 pom.xml。bank-tools 只读取上游 BankTools.java，genai-metrics、business-result、workflow-bank 在同次 Maven 构建中打包。不要单独构建 workflow-bank/pom.xml 或向缓存安装旧的 business-result。
 
-[早期 Root 服务](legacy-root/README.md) 与下文的历史兼容载体不属于 WP-7 现役入口。旧交付清单只用于追溯。现役双栈不能混用旧版 SDK、旧银行 JAR 或手工补入的 class。
+[早期 Root 服务](../../../docs/source-reference.md)（原仓 `demo/mobile-bank-jiuwen-java/adapter/legacy-root/README.md`） 与下文的历史兼容载体不属于 WP-7 现役入口。旧交付清单只用于追溯。现役双栈不能混用旧版 SDK、旧银行 JAR 或手工补入的 class。
 
 ## 历史兼容载体
 

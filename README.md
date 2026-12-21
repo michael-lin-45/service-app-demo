@@ -1,6 +1,10 @@
 # service-app-demo
 
-本仓维护 [Spring AI](demo/mobile-bank-spring-ai/pom.xml)、[Jiuwen Java](demo/mobile-bank-jiuwen-java/adapter/pom.xml)、[手机银行 UI](demo/mobile-bank-ui/package.json)、[LangChain 商城](demo/credit-mall-langchain/README.md)和 [Dify 商城](demo/credit-mall-dify/README.md)。
+本仓维护 [Spring AI](demo/mobile-bank-spring-ai/pom.xml)、[Jiuwen Java（Workflow Bank）](demo/mobile-bank-jiuwen-java/adapter/pom.xml)、[手机银行 UI](demo/mobile-bank-ui/package.json)、[LangChain 商城](demo/credit-mall-langchain/README.md)和 [Dify 商城](demo/credit-mall-dify/README.md)。
+
+## Jiuwen Java 与 Workflow Bank
+
+打包模式 `jiuwen` 启动 [Workflow Bank](demo/mobile-bank-jiuwen-java/adapter/README.md)，交付文件为 `workflow-bank.jar`。`dual` 同时提供它和 Spring AI。Workflow Bank 是银行应用，底层使用 [OpenJiuwen Core、Runtime、Solution 与银行补丁](demo/mobile-bank-jiuwen-java/adapter/owned-sdk/wp7/README.md)。核对 Maven 测试时分别看 `genai-metrics`、`business-result` 和 `workflow-bank` 三个模块。早期 Root 服务与 FAST 兼容验收另计。
 
 ## 独立验证
 
