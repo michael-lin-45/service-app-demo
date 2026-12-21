@@ -24,6 +24,10 @@ python -B -X utf8 test/observability/spl_wp9_modes.py tmp/run/release
 
 异机时以 `OBS_BACKEND_URL` 指向平台 Nginx 入口，Collector 的 HTTP 和 gRPC 端点分别通过 `OTEL_EXPORTER_OTLP_ENDPOINT` 与 `BANK_OTLP_GRPC_ENDPOINT` 设置。填写配套摄入凭据。银行网关只转发四条受控的 `/obs-api/` 请求。未配置平台时，银行网关的观测请求返回 503，银行路由仍可用。同机时使用回环平台地址，并用平台的 subpath 模式挂载 `/obs/`。银行 SQLite 与业务运行文件在 `/opt/mobile-bank-demo/data/`。
 
+## Spring 私有配置边界
+
+启动器从 current/config/bank-routing-registry.yml 加载随包路由。存在 /opt/mobile-bank-demo/config/application-local.yml 时，单独导入该文件。不要把 /opt/mobile-bank-demo/config/ 整个目录追加到 spring.config.additional-location，否则同目录的 application.yml 也会参与加载，格式错误可令服务在配置准备阶段退出。发布包不携带私有配置。升级验证时分别测试文件缺省、显式覆盖和同目录存在无关文件的场景。
+
 ## 已有实例升级与重启
 
 两栈从 current/demo-customer.sqlite 读取随版本交付的理财目录。账户和交易继续使用 data/sqlite/demo-customer.sqlite。升级时保留旧账户库，勿用新种子覆盖。即使旧库没有目录表，也应能从新包加载产品。回滚版本时一并核对目录版本。
