@@ -9,8 +9,12 @@ class RecommendationSourceCardsTest {
         return Map.of("errCode", 0, "data", Map.of("status", status, "source", source, "recommendations", List.of(row)));
     }
     @Test void actualNormalizationAndFormattingCarryTheSameCatalogIdentity() {
+        checkProductSource("MockBankingService.wealthFilter+SharedProductCatalogReader");
+        checkProductSource(LocalProductServices.RECOMMENDATION_SOURCE);
+    }
+    private void checkProductSource(String source) {
         var row = Map.<String,Object>of("code", "HTF-WJ", "name", "product", "riskLevel", "R2", "purchaseCapability", "PURCHASABLE", "buyEnabled", true);
-        var raw = envelope(row, "COMPLETED", "MockBankingService.wealthFilter+SharedProductCatalogReader");
+        var raw = envelope(row, "COMPLETED", source);
         Object normalized = new BankWorkflowComponents("normalize_products").invoke(Map.of("raw", raw), (com.openjiuwen.core.session.NodeSessionApi) null, null);
         Object filtered = new BankWorkflowComponents("filter_risk").invoke(Map.of("catalog", normalized, "risk", "R2"), (com.openjiuwen.core.session.NodeSessionApi) null, null);
         Object formatted = new BankWorkflowComponents("format_products").invoke(Map.of("filtered", filtered), (com.openjiuwen.core.session.NodeSessionApi) null, null);

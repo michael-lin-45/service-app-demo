@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 release = Path(sys.argv[1])
-mode = (release / "bank-mode").read_text().strip()
+mode = (release / "bank-mode").read_text(encoding="utf-8").strip()
 if mode not in {"spring", "jiuwen", "dual"}:
     raise SystemExit("Unknown bank mode")
 backend = os.environ.get("OBS_BACKEND_URL", "").rstrip("/")
@@ -18,13 +18,13 @@ if portal != "/obs/" and not re.fullmatch(valid_origin + r"/?", portal):
     raise SystemExit("OBS_PORTAL_URL must be /obs/ or an HTTP(S) origin")
 name_servers = []
 resolver_file = Path("/etc/resolv.conf")
-for line in (resolver_file.read_text().splitlines() if resolver_file.is_file() else []):
+for line in (resolver_file.read_text(encoding="utf-8").splitlines() if resolver_file.is_file() else []):
     columns = line.split()
     if len(columns) >= 2 and columns[0] == "nameserver":
         ip = ipaddress.ip_address(columns[1])
         name_servers.append(f"[{ip}]" if ip.version == 6 else str(ip))
 resolver = "resolver " + " ".join(name_servers) + " valid=30s;" if name_servers else ""
-site = (release / "nginx/bank-demo-site.conf").read_text()
+site = (release / "nginx/bank-demo-site.conf").read_text(encoding="utf-8")
 # Only render routes for installed services. Single-stack accounts never depend on Referer.
 if mode != "dual":
     inactive = "spring" if mode == "jiuwen" else "jiuwen"
@@ -51,8 +51,8 @@ for route in routes:
     else:
         action = "return 503;"
     site = site.replace(f"@OBS_PROXY:{route}@", action)
-(release / "bank-demo-site.rendered.conf").write_text(site)
-page = (release / "portal/index.html").read_text()
+(release / "bank-demo-site.rendered.conf").write_text(site, encoding="utf-8")
+page = (release / "portal/index.html").read_text(encoding="utf-8")
 if mode != "dual":
     page = "".join(line for line in page.splitlines(keepends=True) if f'href="/{inactive}/"' not in line)
-(release / "portal/index.html").write_text(page.replace("@OBS_PORTAL_URL@", html.escape(portal, quote=True)))
+(release / "portal/index.html").write_text(page.replace("@OBS_PORTAL_URL@", html.escape(portal, quote=True)), encoding="utf-8")

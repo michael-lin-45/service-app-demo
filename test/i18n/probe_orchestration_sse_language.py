@@ -41,7 +41,7 @@ def main():
     args = parser.parse_args()
     folder = args.run_dir.resolve(strict=True)
     ready = json.loads((folder / 'ready.json').read_text())
-    catalog_path = Path(__file__).resolve().parents[2] / 'demo/mobile-bank-spring-ai/src/main/java/com/mobileagent/app/i18n/ProductEnglishCatalog.java'
+    catalog_path = Path(__file__).resolve().parents[2] / 'demo/shared/bank-products/src/main/java/com/mobileagent/app/i18n/ProductEnglishCatalog.java'
     catalog_source = catalog_path.read_text(encoding='utf-8')
     known_codes = re.findall(r'^\s*([A-Z0-9]+(?:-[A-Z0-9]+)*)=', catalog_source, re.M)
     assert len(known_codes) == 49, 'Frozen product catalog precondition changed'

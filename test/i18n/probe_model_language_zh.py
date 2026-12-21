@@ -34,7 +34,7 @@ ACCEPTED_CODES = set()
 
 
 def catalog_codes():
-    catalog = Path(__file__).resolve().parents[2] / 'demo/mobile-bank-spring-ai/src/main/java/com/mobileagent/app/i18n/ProductEnglishCatalog.java'
+    catalog = Path(__file__).resolve().parents[2] / 'demo/shared/bank-products/src/main/java/com/mobileagent/app/i18n/ProductEnglishCatalog.java'
     return set(re.findall(r'^\s*([A-Z0-9]+(?:-[A-Z0-9]+)*)=', catalog.read_text(encoding='utf-8'), re.M))
 
 

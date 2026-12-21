@@ -82,7 +82,8 @@ final class WorkflowReadonlyCards {
                 || !"0".equals(String.valueOf(envelope.get("errCode")))
                 || !(envelope.get("data") instanceof Map<?, ?> data)
                 || !"COMPLETED".equals(data.get("status"))
-                || !"MockBankingService.wealthFilter+SharedProductCatalogReader".equals(data.get("source"))
+                || !("MockBankingService.wealthFilter+SharedProductCatalogReader".equals(data.get("source"))
+                    || LocalProductServices.RECOMMENDATION_SOURCE.equals(data.get("source")))
                 || !(data.get("recommendations") instanceof List<?> source)) return List.of();
         var cards = products(source);
         if (cards.isEmpty()) return cards;

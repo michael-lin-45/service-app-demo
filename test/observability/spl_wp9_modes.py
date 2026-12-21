@@ -1,0 +1,60 @@
+"""Validate the three bank releases, including rendered single-stack routing."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+
+def check(stage, mode):
+    manifest = json.loads((stage / 'stage-manifest.json').read_text(encoding='utf-8-sig'))
+    assert (stage / 'bank-mode').read_text(encoding='utf8').strip() == mode == manifest['mode']
+    for name, meta in manifest['artifacts'].items():
+        with (stage / name).open('rb') as src:
+            assert hashlib.file_digest(src, 'sha256').hexdigest() == meta['sha256'], name
+    assert not list(stage.rglob('application-local.yml'))
+    # This suite exercises the builder's default, newly seeded demonstration accounts.
+    with sqlite3.connect((stage / 'demo-customer.sqlite').resolve().as_uri() + '?mode=ro', uri=True) as db:
+        assert db.execute("SELECT assessment_status,risk_level FROM customer_risk_assessment WHERE customer_id='沈砚'").fetchone() == ('valid', '稳健')
+        assert db.execute("SELECT count(*) FROM customer_risk_assessment WHERE assessment_status='missing'").fetchone()[0] == 4
+    assert (stage / 'opentelemetry-javaagent.jar').exists() == (mode != 'jiuwen')
+    with tempfile.TemporaryDirectory() as temp:
+        target = Path(temp)
+        for folder in ['portal', 'nginx']:
+            shutil.copytree(stage / folder, target / folder)
+        shutil.copyfile(stage / 'bank-mode', target / 'bank-mode')
+        subprocess.run([sys.executable, '-B', str(stage / 'render-bank.py'), temp], check=True,
+                       env={**os.environ, 'OBS_BACKEND_URL': 'http://localhost:9090', 'OBS_PORTAL_URL': ''})
+        site = (target / 'bank-demo-site.rendered.conf').read_text(encoding='utf8')
+        page = (target / 'portal/index.html').read_text(encoding='utf8')
+        assert '@OBS_' not in site and '@BANK_' not in site and '@OBS_' not in page
+        assert site.count('proxy_pass $bank_platform_origin/') == 4
+        for side, jar, port in [('spring', 'spring-bank.jar', 18085), ('jiuwen', 'workflow-bank.jar', 18090)]:
+            enabled = mode in ('dual', side)
+            for path in (jar, f'ui-{side}/index.html', f'systemd/{side}-bank.service', f'bin/run-{side}-bank.sh'):
+                assert (stage / path).exists() == enabled, (mode, path)
+            assert (f'href="/{side}/"' in page) == enabled
+            assert (f'location ^~ /{side}/' in site) == enabled
+            assert (f'127.0.0.1:{port}' in site) == enabled
+            if enabled:
+                launch = (stage / f'bin/run-{side}-bank.sh').read_text(encoding='utf8')
+                assert 'SHARED_RAG' not in launch
+                if side == 'jiuwen':
+                    assert '18085' not in launch and '--workflow.bank.products.local=true' in launch
+                with zipfile.ZipFile(stage / jar) as z:
+                    assert any(n.endswith('/ProductSelection.class') for n in z.namelist())
+                    assert any(n.endswith('/XfyunReRanker.class') for n in z.namelist())
+                    assert not any(n.endswith('application-local.yml') for n in z.namelist())
+        if mode != 'dual':
+            assert '$bank_demo_accounts' not in site and 'location = /api/bank/accounts' in site
+        print('PASS', mode, len(manifest['artifacts']))
+
+
+if __name__ == '__main__':
+    for name in ('spring', 'jiuwen', 'dual'):
+        check(Path(sys.argv[1]) / name / 'stage', name)

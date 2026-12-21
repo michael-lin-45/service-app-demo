@@ -34,6 +34,7 @@ final class LocalProductServices {
     private final int topK;
     private final double minScore;
     private final String index;
+    static final String RECOMMENDATION_SOURCE = "ProductSelection+SharedProductCatalogReader";
     private final AtomicBoolean indexing = new AtomicBoolean();
 
     LocalProductServices(Environment config) {
@@ -41,9 +42,9 @@ final class LocalProductServices {
         docs = new ProductCatalogDocumentSource(catalog);
         String key = config.getProperty("models.rag-embedding.api-key", config.getProperty("RAG_EMBEDDING_API_KEY", ""));
         vectors = new XfyunVectorRetriever(docs,
-                config.getProperty("models.rag-embedding.base-url", "https://maas-api.cn-huabei-1.xf-yun.com"),
-                config.getProperty("models.rag-embedding.embeddings-path", "/v2/embeddings"),
-                config.getProperty("models.rag-embedding.model", "xop3qwen8bembedding"), key);
+                config.getProperty("models.rag-embedding.base-url", config.getProperty("RAG_EMBEDDING_BASE_URL", "https://maas-api.cn-huabei-1.xf-yun.com")),
+                config.getProperty("models.rag-embedding.embeddings-path", config.getProperty("RAG_EMBEDDING_PATH", "/v2/embeddings")),
+                config.getProperty("models.rag-embedding.model", config.getProperty("RAG_EMBEDDING_MODEL", "xop3qwen8bembedding")), key);
         ranker = new XfyunReRanker(config.getProperty("models.rag-rerank.url",
                 config.getProperty("RAG_RERANK_URL", "https://maas-api.cn-huabei-1.xf-yun.com/v2/rerank")),
                 config.getProperty("models.rag-rerank.model", config.getProperty("RAG_RERANK_MODEL", "xop3qwen8breranker")),
@@ -90,7 +91,7 @@ final class LocalProductServices {
             row.put("buyEnabled", capability == ProductCatalog.PurchaseCapability.PURCHASABLE);
             rows.add(row);
         }
-        return Map.of("status", rows.isEmpty() ? "EMPTY" : "COMPLETED", "source", "ProductSelection+SharedProductCatalogReader",
+        return Map.of("status", rows.isEmpty() ? "EMPTY" : "COMPLETED", "source", RECOMMENDATION_SOURCE,
                 "catalogVersion", snapshot.version(), "recommendations", rows);
     }
 
