@@ -183,7 +183,9 @@ def run_pytest(paths):
         with open(os.devnull):
             pass
     except PermissionError:
-        capture = ['-s']
+        import tempfile
+        log = tempfile.TemporaryDirectory()
+        capture = ['-s', '--log-file', str(Path(log.name) / 'pytest.log')]
     code = pytest.main([*capture, '-q', '-p', 'no:cacheprovider', '--import-mode=importlib', *paths], plugins=[results])
     require(code == 0, f'pytest exit {code} (5 = empty collection)')
     require(results.passed > 0 and not results.skipped, f'empty or skipped: {results.skipped}')
