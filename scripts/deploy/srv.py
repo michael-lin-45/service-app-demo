@@ -3,6 +3,8 @@
 
 用途：在本地脚本里执行远端命令，免去每次手拼 ssh 参数。
 
+部署前设置 OBS_HOST 为目标主机或 user@host。未指定时拒绝执行 SSH 和 SCP。
+
 命令行：
     python scripts/deploy/srv.py "systemctl is-active bank-app"
     python scripts/deploy/srv.py --sudo "cat /etc/nginx/sites-available/bank-demo"
@@ -28,8 +30,7 @@ import shutil
 import subprocess
 import sys
 
-# ── 连接目标（可用环境变量覆盖）────────────────────────────────
-HOST = os.environ.get("OBS_HOST", "ubuntu@43.142.41.32")
+# 连接目标必须由本次部署显式指定。
 KEY = os.environ.get("OBS_SSH_KEY", os.path.expanduser("~/.ssh/lighthouse_new"))
 
 OPTS = [
@@ -67,6 +68,13 @@ SSH = _find_binary("ssh")
 SCP = _find_binary("scp")
 
 
+def _deployment_host():
+    host = os.environ.get("OBS_HOST", "").strip()
+    if not host or host.startswith("-") or any(ch.isspace() for ch in host):
+        raise ValueError("请设置 OBS_HOST 为单个 SSH 主机名或 user@host")
+    return host
+
+
 def ssh(cmd, sudo=False, timeout=600):
     """在云端执行命令，返回 CompletedProcess（stdout/stderr/returncode）。
 
@@ -75,7 +83,7 @@ def ssh(cmd, sudo=False, timeout=600):
     """
     if sudo:
         cmd = "sudo -n bash -lc " + "'" + cmd.replace("'", "'\\''") + "'"
-    return subprocess.run([SSH] + OPTS + [HOST, cmd],
+    return subprocess.run([SSH] + OPTS + [_deployment_host(), cmd],
                           capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=timeout)
 
@@ -88,7 +96,7 @@ def scp_upload(local, remote, timeout=1800):
     """
     env = dict(os.environ)
     env.setdefault("MSYS_NO_PATHCONV", "1")
-    return subprocess.run([SCP, "-q"] + OPTS + [local, "%s:%s" % (HOST, remote)],
+    return subprocess.run([SCP, "-q"] + OPTS + [local, "%s:%s" % (_deployment_host(), remote)],
                           capture_output=True, text=True,
                           encoding="utf-8", errors="replace", env=env, timeout=timeout)
 
