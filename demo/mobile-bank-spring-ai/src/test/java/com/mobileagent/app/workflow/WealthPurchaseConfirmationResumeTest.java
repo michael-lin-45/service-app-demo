@@ -752,7 +752,7 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(purchase.tool().call("2", call.context())).contains(SKILL_PREVIEW);
         assertThat(call.updates()).containsEntry(OrchestrationStateKeys.ORCH_STATUS, "WAITING_USER");
         assertThat(checkpointValue("fundPurchase.accountId")).isEqualTo("account-1234");
-        assertThat(actions()).containsExactly("get_prerequisites", "resolve_fund", "eligibility_batch",
+        assertThat(actions()).containsExactly("get_demo_customer", "resolve_fund", "get_sale_facts",
                 "list_accounts", "assembly_build");
     }
 
@@ -979,7 +979,7 @@ class WealthPurchaseConfirmationResumeTest {
         assertThat(checkpointValue("fundPurchase.previewContent").toString()).contains(ACCOUNT);
         assertThat(checkpointValue("fundPurchase.fundName")).isEqualTo(FUND);
         assertThat(checkpointValue("fundPurchase.fundCode")).isEqualTo("HTF-WJ");
-        assertThat(actions()).containsExactly("get_prerequisites", "resolve_fund", "eligibility_batch",
+        assertThat(actions()).containsExactly("get_demo_customer", "resolve_fund", "get_sale_facts",
                 "list_accounts", "assembly_build");
         scriptCalls.clear();
         return output;
@@ -1049,16 +1049,13 @@ class WealthPurchaseConfirmationResumeTest {
             return ScriptExecutor.ScriptResult.error("TIMEOUT", "injected upstream timeout");
         }
         return switch (action) {
-            case "get_prerequisites" -> ScriptExecutor.ScriptResult.success(Map.of(
-                    "riskAssessmentStatus", "valid", "customerRiskLevel", "R3", "customerCategory", "NORMAL",
+            case "get_demo_customer" -> ScriptExecutor.ScriptResult.success(Map.of(
+                    "customerCategory", "NORMAL",
                     "kycPassed", true, "amlPassed", true, "agreementsSigned", true), Map.of());
             case "resolve_fund" -> ScriptExecutor.ScriptResult.success(
                     Map.of("matches", 1, "fundType", "PUBLIC"), Map.of(
                             "fundPurchase.resolveMatches", 1, "fundPurchase.fundType", "PUBLIC",
                             "fundPurchase.fundCode", "HTF-WJ", "fundPurchase.fundName", FUND));
-            case "eligibility_batch" -> ScriptExecutor.ScriptResult.success(
-                    Map.of("isOnSale", true, "suitabilityResult", "matched"),
-                    Map.of("fundPurchase.suitabilityResult", "matched"));
             case "list_accounts" -> {
                 String otherTail = duplicateLastFour ? "1234" : "5678";
                 String accounts = """

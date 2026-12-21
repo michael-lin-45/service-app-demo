@@ -89,6 +89,8 @@ final class WorkflowAgentHost {
     TransferModelUnderstanding.Result understandTransfer(String message, String stage,
             WorkflowRequestContext request) throws Exception {
         var understanding = new TransferModelUnderstanding(models, tracer, request);
+        // Core serializes tool exceptions. Retain only the timeout classification for this invocation.
+        var timeout = new java.util.concurrent.atomic.AtomicBoolean();
         var metricRequest = com.bankdemo.jiuwen.result.meter.TrustedExecution.currentP05Request();
         var card = ToolCard.builder().id("understand_bank_request").name("understand_bank_request")
                 .description("Use a real model to understand bank intent and transfer parameters")
@@ -108,11 +110,21 @@ final class WorkflowAgentHost {
                 out.put("amountPresent", result.amountPresent());
                 out.put("question", result.question() == null ? "" : result.question());
                 return out;
-            } catch (Exception failure) { throw new Failure("TRANSFER_UNDERSTANDING_FAILED"); }
+            } catch (Exception failure) {
+                if (TransferModelUnderstanding.isTimeout(failure)) timeout.set(true);
+                throw new Failure("TRANSFER_UNDERSTANDING_FAILED");
+            }
         });
         var graph = new WorkflowPlanCompiler(name -> tool);
-        var run = pipeline.handle(graph, UNDERSTAND_PLAN,
-                Map.of("message", message, "stage", stage == null ? "NONE" : stage), request);
+        WorkflowBankHandler.Result run;
+        try {
+            run = pipeline.handle(graph, UNDERSTAND_PLAN,
+                    Map.of("message", message, "stage", stage == null ? "NONE" : stage), request);
+        } catch (Exception failure) {
+            if (timeout.get()) throw new TransferUnderstandingTimeout(failure);
+            throw failure;
+        }
+        if (timeout.get()) throw new TransferUnderstandingTimeout(null);
         if (run.output() == null || run.output().getState() != com.openjiuwen.core.workflow.WorkflowExecutionState.COMPLETED)
             throw new Failure("TRANSFER_UNDERSTANDING_FAILED");
         Object value = run.output().getResult();
@@ -131,6 +143,10 @@ final class WorkflowAgentHost {
 
     record Result(String summary, List<WorkflowBankHandler.Result> runs) {
         Result { runs = List.copyOf(runs); }
+    }
+
+    static final class TransferUnderstandingTimeout extends RuntimeException {
+        TransferUnderstandingTimeout(Throwable cause) { super("TRANSFER_UNDERSTANDING_TIMEOUT", cause); }
     }
 
     static final class Failure extends RuntimeException {

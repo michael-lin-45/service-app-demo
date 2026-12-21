@@ -40,8 +40,8 @@ def check(stage, mode):
         assert not expected, list(expected)
     # This suite exercises the builder's default, newly seeded demonstration accounts.
     with sqlite3.connect((stage / 'demo-customer.sqlite').resolve().as_uri() + '?mode=ro', uri=True) as db:
-        assert db.execute("SELECT assessment_status,risk_level FROM customer_risk_assessment WHERE customer_id='沈砚'").fetchone() == ('valid', '稳健')
-        assert db.execute("SELECT count(*) FROM customer_risk_assessment WHERE assessment_status='missing'").fetchone()[0] == 4
+        assert db.execute("SELECT assessment_status,risk_level FROM customer_risk_assessment WHERE customer_id='沈砚'").fetchone() == ('missing', None)
+        assert db.execute("SELECT count(*) FROM customer_risk_assessment WHERE assessment_status='missing'").fetchone()[0] == 5
     assert (stage / 'opentelemetry-javaagent.jar').exists() == (mode != 'jiuwen')
     with tempfile.TemporaryDirectory() as temp:
         target = Path(temp)

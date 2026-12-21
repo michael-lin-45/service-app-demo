@@ -1,9 +1,9 @@
 ---
 name: eligibility
-description: Resolve the fund, check purchase prerequisites, and assess customer eligibility and product suitability.
+description: Resolve the fund, check purchase prerequisites, and verify customer eligibility and product availability.
 ---
 
-# Fund Resolution and Suitability
+# Fund Resolution and Purchase Eligibility
 
 ## Your role
 
@@ -11,7 +11,7 @@ Call one tool at each step in the specified order. Use its result to proceed, as
 
 Collect the facts. The gate decides whether the checks pass.
 
-The preceding `riskCheckNode` ensures that the risk assessment is complete. This skill does not administer the questionnaire.
+Demo purchases do not collect or read a risk assessment. Do not claim a suitability decision.
 
 ## Available tools
 
@@ -55,25 +55,13 @@ execute_script_stateful(command="python scripts/wealth/FUND_PURCHASE/fund_purcha
 ### Step 3 — Check purchase prerequisites
 
 ```
-execute_script_stateful(command="python scripts/wealth/FUND_PURCHASE/fund_purchase.py --action get_prerequisites --customer-id {customerId}")
+execute_script_stateful(command="python scripts/wealth/FUND_PURCHASE/fund_purchase.py --action get_demo_customer --customer-id {customerId}")
 ```
 
 - `agreementsSigned=false`: output “Please sign the fund trading agreement in mobile banking before purchasing” and stop.
 - `customerCategory=RESTRICTED`: output “Your customer category has restrictions. Please visit a branch for assistance” and stop.
-- `riskAssessmentStatus=valid`: proceed to step 4.
-- Any other `riskAssessmentStatus`: output “Your risk assessment status is invalid. Please complete a risk assessment first” and stop.
-
-### Step 4 — Assess suitability
-
-```
-execute_script_stateful(command="python scripts/wealth/FUND_PURCHASE/fund_purchase.py --action evaluate_suitability --customer-id {customerId} --fund-code {fundCode}")
-```
-
-- `result=matched`: output “The fund passed the suitability check. You can continue with the purchase.”
-- `result=mismatched`: output “This fund's risk level exceeds your risk tolerance. You cannot continue with the purchase.”
-- `result=unknown`: output “We couldn't assess suitability. Please try again later or contact customer service.”
-
-This is the last step. Output the result and stop without calling any other tool.
+- If `kycPassed` or `amlPassed` is false, explain that the purchase is unavailable and stop.
+- After all checks pass, proceed to amount and account selection without repeating tool calls.
 
 ## Rules
 

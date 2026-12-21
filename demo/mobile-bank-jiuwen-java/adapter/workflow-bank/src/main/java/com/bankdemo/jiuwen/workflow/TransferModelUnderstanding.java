@@ -29,6 +29,12 @@ final class TransferModelUnderstanding {
                 + "已有收款人而缺金额时只问金额，例如‘转账金额是多少？’；均齐全时为 null。"
                 + "阶段 ASK_AMOUNT 表示已取得收款人；ASK_RECIPIENT 表示尚未取得收款人。不要推断缺失信息。"
                 + "阶段：" + (stage == null ? "NONE" : stage) + "。用户输入：" + message;
+        if ("ASK_AMOUNT".equals(stage) && TransferL2Service.isAmountForm(message)) {
+            // The card has both fields. Ask only for independent extraction, never a follow-up or a decision.
+            prompt = "仅提取本轮转账表单中的收款人和人民币金额。不要推理或解释。只输出一个 JSON 对象，"
+                    + "字段 intent（TRANSFER 或 OTHER）、recipient（姓名原文）、amount（数字字符串）、"
+                    + "amountPresent（布尔值）、question（null）。表单：" + message;
+        }
         var span = tracer == null ? null : tracer.startUnderstandingModel("transfer", request);
         com.openjiuwen.core.foundation.llm.schema.AssistantMessage reply;
         com.openjiuwen.core.foundation.llm.Model model = null;
@@ -44,7 +50,10 @@ final class TransferModelUnderstanding {
             if (span != null) span.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
         } catch (Exception | Error failure) {
             WorkflowModelObservation.error(model, failure);
-            if (span != null) span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
+            if (span != null) {
+                if (isTimeout(failure)) span.setAttribute("error.type", "TRANSFER_UNDERSTANDING_TIMEOUT");
+                span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
+            }
             throw failure;
         } finally { if (span != null) span.end(); }
         String raw = reply.getContentAsString();
@@ -65,6 +74,17 @@ final class TransferModelUnderstanding {
         String question = text(node.get("question"));
         if (question != null && (question.isBlank() || question.length() > 200)) throw new IllegalStateException("TRANSFER_MODEL_INVALID_QUESTION");
         return new Result(intent, recipient, amount, node.path("amountPresent").asBoolean(), question);
+    }
+
+    static boolean isTimeout(Throwable failure) {
+        for (int i = 0; failure != null && i < 12; i++, failure = failure.getCause()) {
+            if (failure instanceof java.util.concurrent.TimeoutException
+                    || failure instanceof java.net.SocketTimeoutException
+                    || failure instanceof java.net.http.HttpTimeoutException
+                    || (failure instanceof IllegalStateException
+                        && "MODEL_ROLE_BUDGET_EXPIRED".equals(failure.getMessage()))) return true;
+        }
+        return false;
     }
 
     private static String text(JsonNode node) {

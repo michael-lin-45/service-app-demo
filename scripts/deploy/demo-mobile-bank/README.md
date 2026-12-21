@@ -18,7 +18,7 @@ python -B -X utf8 test/observability/spl_wp9_modes.py tmp/run/release
 
 每次使用新的输出目录。完整交付物为 `stage/` 和 `mobile-bank-demo.tar.gz`。加 `-StageOnly` 跳过归档，加 `-UiOnly` 仅生成所选页面和摘要。单栈包只安装对应的银行服务、页面和启动脚本。双栈复用同样的两个 JAR。可观测平台另行部署。Docker 镜像留至部署阶段。
 
-未指定 `-AccountSeedDb` 时构建新的 49 项产品演示库。脚本仅对新建库的虚拟客户沈砚调用 `calculate_risk_score`，生成有效期 365 天的稳健样例，支持 HTF-WJ 模拟购买。其他客户保留未评估状态。指定的已有种子及目标机已有数据库不做补写。出现风险评估缺失或到期时，购买仍会拒绝提交。
+未指定 `-AccountSeedDb` 时构建新的 49 项产品演示库。5 个演示客户均保留初始未评估状态，不预填问卷，不补写既有账户库。两栈仅在模拟购买路径使用 `get_demo_customer` 和 `get_sale_facts`，保留客户资格、产品可售、金额、账户、余额、确认与模拟授权检查。产品风险等级继续展示，客户风险问卷及适当性匹配不参与演示购买。升级时同时部署 Java 包和购买脚本。
 
 目标机应具备 Java 17、Nginx、systemd、Bash、Python 3 和 curl。复制完整 stage 后，可先执行 `bash setup-bank-demo.sh --check` 校验依赖与制品。安装时执行 `sudo bash setup-bank-demo.sh`。首次安装后编辑 `/opt/mobile-bank-demo/config/bank-demo.env` 并重新运行安装器以渲染网关。随后运行 `sudo /opt/mobile-bank-demo/current/bin/bank-ctl.sh restart`。控制器只检查本次安装的银行后端和静态页面，停止操作保留共享 Nginx。
 

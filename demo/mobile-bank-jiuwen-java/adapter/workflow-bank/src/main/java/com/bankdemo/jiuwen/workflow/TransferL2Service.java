@@ -127,7 +127,15 @@ final class TransferL2Service {
             throw new IllegalStateException("TRANSFER_AMOUNT_SUBMISSION_NOT_READY");
         }
 
-        var understood = host.understandTransfer(input, state.status.name(), request);
+        TransferModelUnderstanding.Result understood;
+        try {
+            understood = host.understandTransfer(input, state.status.name(), request);
+        } catch (WorkflowAgentHost.TransferUnderstandingTimeout timeout) {
+            // Keep ASK_AMOUNT. The old form is disabled on submit, so supply a fresh one.
+            // No draft amount, confirmation or tool call until a new turn passes the same checks.
+            return new Reply(Status.ASK_AMOUNT, "金额核对超时，本次未转账。请重新提交金额，或回复“取消”。",
+                    amountCards(state.recipient));
+        }
         if (!"TRANSFER".equals(understood.intent()) || !submission.recipient().equals(understood.recipient())
                 || !understood.amountPresent() || !submission.amount().equals(positiveAmount(understood.amount()))) {
             throw new IllegalStateException("TRANSFER_AMOUNT_MODEL_MISMATCH");
@@ -192,6 +200,10 @@ final class TransferL2Service {
                 "subtitle", "请核对收款人和转账金额，再确认或取消此笔转账。",
                 "fields", fields, "actions", actions, "source", "server", "absorbsQuestion", true);
         return new Reply(Status.ASK_CONFIRM, question, List.of(card));
+    }
+
+    static boolean isAmountForm(String input) {
+        return submission(input) != null;
     }
 
     private static Submission submission(String input) {

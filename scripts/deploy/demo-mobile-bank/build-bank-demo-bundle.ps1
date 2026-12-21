@@ -126,15 +126,6 @@ if (-not $UiOnly) {
     $AccountSeedDb = Join-Path $OutputRoot 'demo-customer.sqlite'
     & python -X utf8 (Join-Path $repo 'scripts/wealth/db/init_db.py') --output $fixture
     if ($LASTEXITCODE) { throw 'Cannot create account fixture.' }
-    # Only newly generated Demo fixtures get a sample assessment. Never edit a supplied seed.
-    $previousDb = $env:WORKFLOW_BANK_ACCOUNT_DB
-    try {
-      $env:WORKFLOW_BANK_ACCOUNT_DB = (Resolve-Path -LiteralPath $fixture).ProviderPath
-      $result = & python -B -X utf8 (Join-Path $repo 'scripts/wealth/FUND_PURCHASE/fund_purchase.py') --action calculate_risk_score --customer-id 沈砚 --age-range 30-45 --income-stability 稳定 --investment-exp 有限 --loss-tolerance 10%以下
-      if ($LASTEXITCODE -or !($result | ConvertFrom-Json).success) { throw 'Cannot create the demo risk assessment.' }
-    } finally {
-      $env:WORKFLOW_BANK_ACCOUNT_DB = $previousDb
-    }
     & python -X utf8 (Join-Path $repo 'scripts/wealth/seed_demo_product_catalog_candidate.py') --source-db $fixture --candidate-db $AccountSeedDb
     if ($LASTEXITCODE) { throw 'Cannot seed product catalog.' }
   }

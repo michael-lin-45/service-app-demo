@@ -11,7 +11,7 @@ import java.util.Map;
  *
  * <p>被以下场景复用（design doc §5.4）：
  * <ul>
- *   <li>{@link WealthPurchaseGraphConfig} — 基金购买流程内嵌（riskCheckNode 检测缺失后触发）</li>
+ *   <li>模拟购买不再接入本问卷，客户可以单独发起评估。</li>
  *   <li>{@link RiskAssessmentGraphConfig} — 独立风险评估意图（WEALTH_RISK_ASSESSMENT）</li>
  *   <li>未来保险购买等场景</li>
  * </ul>

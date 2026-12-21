@@ -57,20 +57,19 @@ import static com.mobileagent.app.execution.CancellableNode.node_async;
  * <ul>
  *   <li>eligibility/assembly/verification 全部改为确定性节点（消除 LLM 调用）</li>
  *   <li>只有 confirmationSkill 保留 ReactAgent（复述完整性判断需要 NLU）</li>
- *   <li>风险评估前置门（独立于 Skill，§5）</li>
+ *   <li>演示购买保留客户资格和产品可售检查，不发起风评</li>
  *   <li>auth/submit 确定性（LLM 不接触凭证）</li>
  * </ul>
  *
  * <h3>节点流程</h3>
  * <pre>
  * START → extractParams → paramRouter → askFundName
- *   → riskCheckNode → GATE_RISK_CHECK（风险评估前置门）
+ *   → customerCheckNode（KYC、AML、协议、客户类别）
  *       valid → resolveFundNode → GATE_FUND_RESOLVE
  *           SINGLE → batchEligibilityNode → GATE_ELIGIBILITY
  *           MULTI → askFundChoice → batchEligibilityNode
  *           NONE → askFundNameRetry → resolveFundNode
- *       missing → askRiskWillingness → [risk assessment] → riskCheckNode
- *   → GATE_ELIGIBILITY(matched) → amountRouter
+ *   → GATE_ELIGIBILITY(on sale) → amountRouter
  *       HAS_AMOUNT → listAccountsNode → GATE_ACCOUNTS
  *       NO_AMOUNT → askAmount → listAccountsNode
  *   → GATE_ACCOUNTS
@@ -218,22 +217,15 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         strategies.put("fundPurchase.kycPassed", new ReplaceStrategy());
         strategies.put("fundPurchase.amlPassed", new ReplaceStrategy());
         strategies.put("fundPurchase.agreementsSigned", new ReplaceStrategy());
-        strategies.put("fundPurchase.riskAssessmentStatus", new ReplaceStrategy());
-        strategies.put("fundPurchase.customerRiskLevel", new ReplaceStrategy());
         strategies.put("fundPurchase.customerCategory", new ReplaceStrategy());
-        strategies.put("fundPurchase.suitabilityResult", new ReplaceStrategy());
         strategies.put("fundPurchase.resolveMatches", new ReplaceStrategy());
         strategies.put("fundPurchase.resolveCandidates", new ReplaceStrategy());
         // 目录已知但不在购买表的产品（股票/保险/黄金等）→ 受控终态，不再进入"重输基金名"循环
         strategies.put("fundPurchase.unsupportedProduct", new ReplaceStrategy());
         // 稳定的拒绝原因码（NOT_FOUND / DISPLAY_ONLY / NOT_SUPPORTED_ONLINE / OFF_SALE /
-        // NEED_CHOICE / BELOW_MIN / SUITABILITY_MISMATCH / LOOKUP_FAILED），供前端与报告区分状态。
+        // NEED_CHOICE / BELOW_MIN / LOOKUP_FAILED），供前端与报告区分状态。
         // 词表与 Jiuwen 购买语义对齐；本栈多出的失败态（金额规则、KYC/AML、风控、授权、提交等）单列，不静默改名。
         strategies.put("fundPurchase.rejectCode", new ReplaceStrategy());
-        strategies.put("risk.ageRange", new ReplaceStrategy());
-        strategies.put("risk.incomeStability", new ReplaceStrategy());
-        strategies.put("risk.investmentExperience", new ReplaceStrategy());
-        strategies.put("risk.lossTolerance", new ReplaceStrategy());
         strategies.put("fundPurchase.accountId", new ReplaceStrategy());
         strategies.put("fundPurchase.accountLabel", new ReplaceStrategy());
         strategies.put("fundPurchase.debitAccount", new ReplaceStrategy());
@@ -290,7 +282,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         // --- paramRouter 边 ---
         Map<String, String> paramEdges = new HashMap<>(Map.of(
                 "ASK_FUND_NAME", "askFundName",
-                "ALL_GOOD", "riskCheckNode"));
+                "ALL_GOOD", "customerCheckNode"));
         addCancelEdge(paramEdges);
 
         // --- 构建图 ---
@@ -299,15 +291,8 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 .addNode("extractParams", node_async(this::extractParamsNode))
                 .addNode("paramRouter", node_async(this::paramRouterNode))
                 .addNode("askFundName", askNode("askFundName", this::askFundNameLogic))
-                // 风险评估前置门
-                .addNode("riskCheckNode", node_async(this::riskCheckNode))
-                .addNode("askRiskWillingness", askNode("askRiskWillingness", this::askRiskWillingnessLogic))
-                .addNode("askRiskQ1", askNode("askRiskQ1", s -> RiskAssessmentSubgraphBuilder.askRiskQuestion(s, RiskAssessmentSubgraphBuilder.KEY_AGE_RANGE, RiskAssessmentSubgraphBuilder.Q2_INCOME)))
-                .addNode("askRiskQ2", askNode("askRiskQ2", s -> RiskAssessmentSubgraphBuilder.askRiskQuestion(s, RiskAssessmentSubgraphBuilder.KEY_INCOME, RiskAssessmentSubgraphBuilder.Q3_EXP)))
-                .addNode("askRiskQ3", askNode("askRiskQ3", s -> RiskAssessmentSubgraphBuilder.askRiskQuestion(s, RiskAssessmentSubgraphBuilder.KEY_EXP, RiskAssessmentSubgraphBuilder.Q4_LOSS)))
-                .addNode("askRiskQ4", askNode("askRiskQ4", s -> RiskAssessmentSubgraphBuilder.askRiskQuestion(s, RiskAssessmentSubgraphBuilder.KEY_LOSS, null)))
-                .addNode("riskScoringNode", node_async(this::riskScoringNode))
-                .addNode("declineNode", node_async(this::declineNodeLogic))
+                // 客户资格检查
+                .addNode("customerCheckNode", node_async(this::customerCheckNode))
                 // 确定性管道：基金解析 + 准入评估
                 .addNode("resolveFundNode", node_async(this::resolveFundNode))
                 .addNode("askFundChoice", askNode("askFundChoice", this::askFundChoiceLogic))
@@ -339,12 +324,6 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 // 固定边
                 .addEdge(START, "extractParams")
                 .addEdge("extractParams", "paramRouter")
-                .addEdge("askRiskQ1", "askRiskQ2")
-                .addEdge("askRiskQ2", "askRiskQ3")
-                .addEdge("askRiskQ3", "askRiskQ4")
-                .addEdge("askRiskQ4", "riskScoringNode")
-                .addEdge("riskScoringNode", "riskCheckNode")
-                .addEdge("declineNode", END)
                 .addEdge("askFundChoice", "batchEligibilityNode")
                 .addEdge("askFundNameRetry", "resolveFundNode")
                 .addEdge("askAmount", "listAccountsNode")
@@ -364,27 +343,12 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         // paramRouter
         graph.addConditionalEdges("paramRouter", createCancelAwareRouter(), paramEdges);
 
-        // GATE_RISK_CHECK
-        graph.addConditionalEdges("riskCheckNode",
+        graph.addConditionalEdges("customerCheckNode",
                 edge_async(state -> {
                     String output = getStringValue(state, "_outputContent");
-                    if (output != null && !output.isEmpty()) return "PREREQS_FAIL";
-                    String risk = getStringValue(state, "fundPurchase.riskAssessmentStatus");
-                    return "valid".equals(risk) ? "VALID" : "NEEDS_RISK";
+                    return output == null || output.isEmpty() ? "ELIGIBLE" : "FAIL";
                 }),
-                Map.of("VALID", "resolveFundNode", "NEEDS_RISK", "askRiskWillingness", "PREREQS_FAIL", "fail_node"));
-
-        // GATE_WILLINGNESS
-        graph.addConditionalEdges("askRiskWillingness",
-                edge_async(state -> {
-                    String input = getLatestInput(state);
-                    if (input == null || input.isEmpty()) return "WAIT";
-                    String lower = input.toLowerCase().trim();
-                    if (lower.contains("不") || lower.contains("算") || lower.contains("取消") || lower.contains("skip"))
-                        return "NO";
-                    return "YES";
-                }),
-                Map.of("YES", "askRiskQ1", "NO", "declineNode", "WAIT", END));
+                Map.of("ELIGIBLE", "resolveFundNode", "FAIL", "fail_node"));
 
         // GATE_FUND_RESOLVE
         graph.addConditionalEdges("resolveFundNode",
@@ -411,10 +375,9 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 edge_async(state -> {
                     String output = getStringValue(state, "_outputContent");
                     if (output != null && !output.isEmpty()) return "FAIL";
-                    String suit = getStringValue(state, "fundPurchase.suitabilityResult");
-                    return "matched".equals(suit) ? "MATCHED" : "FAIL";
+                    return "ON_SALE";
                 }),
-                Map.of("MATCHED", "amountRouter", "FAIL", "fail_node"));
+                Map.of("ON_SALE", "amountRouter", "FAIL", "fail_node"));
 
         // amountRouter
         graph.addConditionalEdges("amountRouter",
@@ -516,17 +479,15 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         return askExtractLogic(state, "fundPurchase.fundName", "fundName");
     }
 
-    // ==================== 风险评估前置门 ====================
+    // ==================== 客户资格检查 ====================
 
-    private Map<String, Object> riskCheckNode(OverAllState state) {
+    private Map<String, Object> customerCheckNode(OverAllState state) {
         long start = System.currentTimeMillis();
         String customerId = customerIdOrFallback(state);
         ScriptExecutor.ScriptResult result = scriptExecutor.execute(SCRIPT,
-                "--action", "get_prerequisites", "--customer-id", customerId);
+                "--action", "get_demo_customer", "--customer-id", customerId);
         Map<String, Object> updates = new HashMap<>();
         if (result.isSuccess()) {
-            updates.put("fundPurchase.riskAssessmentStatus", result.getString("riskAssessmentStatus"));
-            updates.put("fundPurchase.customerRiskLevel", result.getString("customerRiskLevel"));
             updates.put("fundPurchase.customerCategory", result.getString("customerCategory"));
             updates.put("fundPurchase.kycPassed", result.getBool("kycPassed"));
             updates.put("fundPurchase.amlPassed", result.getBool("amlPassed"));
@@ -543,46 +504,15 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
             } else if ("RESTRICTED".equals(result.getString("customerCategory"))) {
                 updates.put("fundPurchase.rejectCode", "CUSTOMER_RESTRICTED");
                 updates.put("_outputContent", Messages.get("purchase.customerRestricted", locale));
-            } else if (!"valid".equals(result.getString("riskAssessmentStatus"))) {
-                String statusText = Messages.get("missing".equals(result.getString("riskAssessmentStatus"))
-                        ? "purchase.riskMissing" : "purchase.riskExpired", locale);
-                updates.put("fundPurchase.rejectCode", "RISK_ASSESSMENT_REQUIRED");
-                updates.put("_question", Messages.get("purchase.riskPrompt", locale, statusText));
             }
-            log.info("[Timing] riskCheckNode took {}ms (risk={})", System.currentTimeMillis() - start,
-                    result.getString("riskAssessmentStatus"));
         } else {
-            updates.put("fundPurchase.riskAssessmentStatus", "missing");
-            updates.put("fundPurchase.rejectCode", "RISK_ASSESSMENT_LOOKUP_FAILED");
-            updates.put("_question", Messages.get("purchase.riskLookupFailed", turnLocale(state)));
-            // ★ 0916：原来只打 (FAILED)，原因（errCode/errMessage）整段丢弃
-            //   ⇒ 云端「风险评估状态查询失败」查了一整轮才定位到是脚本没跑起来。
-            //   message 走 base64，避开 RedactingLogFilter 的「关键字 + [:|=]」DENY。
-            log.warn("[Timing] riskCheckNode took {}ms (FAILED: errCode={}, errB64={})",
-                    System.currentTimeMillis() - start,
+            updates.put("fundPurchase.rejectCode", "CUSTOMER_LOOKUP_FAILED");
+            updates.put("_outputContent", Messages.get("purchase.eligibilityFailed", turnLocale(state)));
+            log.warn("Customer eligibility lookup failed (errCode={}, errB64={})",
                     result.getErrorCode(), SafeLogPayload.encode(result.getErrorMessage()));
         }
+        log.info("[Timing] customerCheckNode took {}ms", System.currentTimeMillis() - start);
         return updates;
-    }
-
-    private Map<String, Object> askRiskWillingnessLogic(OverAllState state) {
-        return RiskAssessmentSubgraphBuilder.onWillingnessAccepted(state);
-    }
-
-    private Map<String, Object> riskScoringNode(OverAllState state) {
-        String customerId = customerIdOrFallback(state);
-        Map<String, Object> result = RiskAssessmentSubgraphBuilder.scoreRisk(state, scriptExecutor, SCRIPT, customerId);
-        result.put("_question", "");  // 清空风险评估问题文本（用空字符串而非 null，避免 ConcurrentHashMap 问题）
-        return result;
-    }
-
-    private Map<String, Object> declineNodeLogic(OverAllState state) {
-        Map<String, Object> result = new HashMap<>();
-        result.put("_outputContent", Messages.get("purchase.riskDeclined", turnLocale(state)));
-        result.put("_outputType", "TEXT");
-        result.put("_isFinal", true);
-        result.put("_summaryContent", "WEALTH_PURCHASE: declined risk assessment");
-        return result;
     }
 
     // ==================== 确定性管道：基金解析 ====================
@@ -731,7 +661,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         String fundName = getStringValue(state, "fundPurchase.fundName");
         String customerId = customerIdOrFallback(state);
         ScriptExecutor.ScriptResult result = scriptExecutor.execute(SCRIPT,
-                "--action", "eligibility_batch", "--customer-id", customerId,
+                "--action", "get_sale_facts", "--customer-id", customerId,
                 "--fund-code", fundCode != null ? fundCode : "");
         Map<String, Object> updates = new HashMap<>();
         if (result.isSuccess()) {
@@ -742,14 +672,6 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
                 updates.put("fundPurchase.rejectCode", "OFF_SALE");
                 updates.put("_outputContent", Messages.get("purchase.fundNotOnSale", locale, displayName,
                         salesStatusText(result.getString("salesStatus"), locale)));
-            } else if (!"matched".equals(result.getString("suitabilityResult"))) {
-                String suit = result.getString("suitabilityResult");
-                String fundLevel = result.getString("fundLevel");
-                updates.put("fundPurchase.rejectCode", "mismatched".equals(suit) ? "SUITABILITY_MISMATCH" : "SUITABILITY_UNKNOWN");
-                updates.put("_outputContent", "mismatched".equals(suit)
-                        ? Messages.get("purchase.suitabilityMismatch", locale, displayName,
-                                fundLevel != null ? fundLevel : "—")
-                        : Messages.get("purchase.suitabilityUnavailable", locale));
             } else if (purchaseFunnel != null) {
                 String flowId = purchaseFunnel.started(getStringValue(state, "_sessionId"),
                         getStringValue(state, "turn.id"), fundCode);
@@ -760,8 +682,7 @@ public class WealthPurchaseGraphConfig extends AbstractGraphConfig {
         } else {
             updates.put("_outputContent", Messages.get("purchase.eligibilityFailed", turnLocale(state)));
         }
-        log.info("[Timing] batchEligibilityNode took {}ms (suit={})", System.currentTimeMillis() - start,
-                result.isSuccess() ? result.getString("suitabilityResult") : "ERROR");
+        log.info("[Timing] batchEligibilityNode took {}ms", System.currentTimeMillis() - start);
         return updates;
     }
 

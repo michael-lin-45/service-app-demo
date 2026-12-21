@@ -7,6 +7,7 @@
 Actions:
   resolve_fund          解析基金产品（名称/代码 → 详情）
   get_sale_facts        检查可售性
+  get_demo_customer     演示购买只校验客户资格，不读取或补写风评
   get_prerequisites     检查前置条件（KYC/AML/风险评估状态）
   evaluate_suitability  适当性判定
   calculate_risk_score  风险评估评分 + 写入DB
@@ -145,21 +146,38 @@ def get_sale_facts(args):
     )
 
 
-def get_prerequisites(args):
-    """检查前置条件"""
+def get_demo_customer(args):
+    """演示买入不读取风评表，保留真实客户资格检查。"""
     cid = args.customer_id or "沈砚"
     with get_db() as conn:
         cust = conn.execute(
             "SELECT kyc_passed, aml_passed, agreements_signed, customer_category FROM customer WHERE customer_id = ?",
             (cid,)).fetchone()
-        risk = conn.execute(
-            "SELECT assessment_status, risk_level FROM customer_risk_assessment WHERE customer_id = ?",
-            (cid,)).fetchone()
-
     if not cust:
         output_error("CUSTOMER_NOT_FOUND", f"客户 {cid} 不存在")
         return
+    data = {"kycPassed": bool(cust["kyc_passed"]), "amlPassed": bool(cust["aml_passed"]),
+            "agreementsSigned": bool(cust["agreements_signed"]), "customerCategory": cust["customer_category"]}
+    return data
 
+
+def demo_customer(args):
+    data = get_demo_customer(args)
+    if data:
+        output(data, {"fundPurchase.customerId": args.customer_id or "沈砚",
+                      **{f"fundPurchase.{key}": value for key, value in data.items()}})
+
+
+def get_prerequisites(args):
+    """保留完整风评查询供独立评估和原有脚本使用。"""
+    data = get_demo_customer(args)
+    if not data:
+        return
+    cid = args.customer_id or "沈砚"
+    with get_db() as conn:
+        risk = conn.execute(
+            "SELECT assessment_status, risk_level FROM customer_risk_assessment WHERE customer_id = ?",
+            (cid,)).fetchone()
     risk_status = risk["assessment_status"] if risk else "missing"
     risk_level = risk["risk_level"] if risk else None
 
@@ -178,19 +196,9 @@ def get_prerequisites(args):
                     print(f"[WARN] 无法解析风险评估过期时间: {r['expires_at']}, 视为已过期", file=_sys.stderr)
                     risk_status = "expired"
 
-    output(
-        {"kycPassed": bool(cust["kyc_passed"]), "amlPassed": bool(cust["aml_passed"]),
-         "agreementsSigned": bool(cust["agreements_signed"]),
-         "riskAssessmentStatus": risk_status, "customerRiskLevel": risk_level,
-         "customerCategory": cust["customer_category"]},
-        {"fundPurchase.customerId": cid,
-         "fundPurchase.kycPassed": bool(cust["kyc_passed"]),
-         "fundPurchase.amlPassed": bool(cust["aml_passed"]),
-         "fundPurchase.agreementsSigned": bool(cust["agreements_signed"]),
-         "fundPurchase.riskAssessmentStatus": risk_status,
-         "fundPurchase.customerRiskLevel": risk_level,
-         "fundPurchase.customerCategory": cust["customer_category"]}
-    )
+    data.update(riskAssessmentStatus=risk_status, customerRiskLevel=risk_level)
+    output(data, {"fundPurchase.customerId": cid,
+                  **{f"fundPurchase.{key}": value for key, value in data.items()}})
 
 
 def evaluate_suitability(args):
@@ -519,6 +527,7 @@ def assembly_build(args):
 ACTIONS = {
     "resolve_fund": resolve_fund,
     "get_sale_facts": get_sale_facts,
+    "get_demo_customer": demo_customer,
     "get_prerequisites": get_prerequisites,
     "evaluate_suitability": evaluate_suitability,
     "eligibility_batch": eligibility_batch,

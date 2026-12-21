@@ -168,19 +168,14 @@ final class FundPurchaseSkill {
     }
 
     private JsonNode checkEligibility(String code) {
-        var prerequisites = run("get_prerequisites").data();
+        var prerequisites = run("get_demo_customer").data();
         if (!truth(prerequisites, "kycPassed") || !truth(prerequisites, "amlPassed")
-                || !truth(prerequisites, "agreementsSigned")) {
+                || !truth(prerequisites, "agreementsSigned")
+                || "RESTRICTED".equals(prerequisites.path("customerCategory").asText())) {
             throw new Rejected("PURCHASE_CUSTOMER_INELIGIBLE");
         }
-        if (!"valid".equals(prerequisites.path("riskAssessmentStatus").asText())) {
-            throw new Rejected("PURCHASE_RISK_ASSESSMENT_UNAVAILABLE");
-        }
-        var eligibility = run("eligibility_batch", "--fund-code", code).data();
+        var eligibility = run("get_sale_facts", "--fund-code", code).data();
         if (!truth(eligibility, "isOnSale")) throw new Rejected("PURCHASE_FUND_NOT_ON_SALE");
-        if (!"matched".equals(eligibility.path("suitabilityResult").asText())) {
-            throw new Rejected("PURCHASE_SUITABILITY_REJECTED");
-        }
         return eligibility;
     }
 

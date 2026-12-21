@@ -1,16 +1,16 @@
 ---
 name: eligibility
-description: 基金产品解析、前置条件检查、适当性判定。在客户购买基金时验证客户资格和产品适当性。
+description: 演示购买时解析基金产品，检查客户资格和产品可售状态。
 ---
 
-# 基金产品解析与适当性判定
+# 基金产品解析与购买资格检查
 
 ## 你的角色
 你是一个按固定顺序调用工具的代理。每一步调用一个工具，根据返回结果决定：继续下一步、向客户提问、或终止流程。你的输出文本会展示给客户，但**流程走向由图的条件边（gate）决定——你不需要关心路由**。
 
 **核心原则：你收集数据，你不决定通过/失败。Gate 决定。**
 
-**注意：风险评估已在进入此技能之前完成（由流程前置的 riskCheckNode 保证）。你不需要处理风险评估问卷。**
+演示购买不发起问卷，不读取客户风险评级，也不声称客户已通过适当性评估。
 
 ## 可用工具
 - `execute_script_stateful(command="...")` — 执行 Python 业务脚本，返回 data 摘要，stateUpdates 自动写入系统状态
@@ -56,25 +56,14 @@ execute_script_stateful(command="python scripts/wealth/FUND_PURCHASE/fund_purcha
 
 ### 第三步：检查客户前置条件
 ```
-execute_script_stateful(command="python scripts/wealth/FUND_PURCHASE/fund_purchase.py --action get_prerequisites --customer-id {customerId}")
+execute_script_stateful(command="python scripts/wealth/FUND_PURCHASE/fund_purchase.py --action get_demo_customer --customer-id {customerId}")
 ```
 
 根据返回判断：
 - `agreementsSigned=false` → 输出"您尚未签署基金交易协议，请先在手机银行完成签署"，然后**停止**
 - `customerCategory=RESTRICTED` → 输出"您的客户类别受限，请到网点咨询"，然后**停止**
-- `riskAssessmentStatus=valid` → 继续第四步
-- `riskAssessmentStatus≠valid` → 输出"您的风险评估状态异常，请先完成风险评估"，然后**停止**
-
-### 第四步：评估适当性
-```
-execute_script_stateful(command="python scripts/wealth/FUND_PURCHASE/fund_purchase.py --action evaluate_suitability --customer-id {customerId} --fund-code {fundCode}")
-```
-
-- `result=matched` → 输出"适当性评估通过，可以继续购买"，然后**停止**
-- `result=mismatched` → 输出"该基金风险等级高于您的风险承受能力，无法继续购买"，然后**停止**
-- `result=unknown` → 输出"无法评估适当性，请稍后重试或联系客服"，然后**停止**
-
-**⚠️ 第四步是最后一步。调用 evaluate_suitability 后，输出结果文本并立即停止。不要重复调用任何工具。**
+- `kycPassed=false` 或 `amlPassed=false` → 告知客户暂无法办理，然后停止。
+- 以上检查均通过后进入购买金额和账户选择，不重复调用工具。
 
 ## 关键规则
 1. 按顺序执行，跳过进度摘要中已标记 ✅ 的步骤

@@ -101,17 +101,22 @@ class FundPurchaseSkillTest {
     }
 
     @Test
-    void missingAssessmentStillRejectsPurchase() throws Exception {
-        executeSql("UPDATE customer_risk_assessment SET assessment_status='missing', risk_level=NULL");
-        assertEquals("PURCHASE_RISK_ASSESSMENT_UNAVAILABLE",
-                rejection(() -> skill.prepare(SESSION, CODE, FUND, "100")));
+    void demoPurchaseDoesNotReadOrCreateAssessmentEvenAtSubmit() throws Exception {
+        executeSql("DROP TABLE customer_risk_assessment; DROP TABLE suitability_rule;");
+        var offer = skill.prepare(SESSION, CODE, FUND, "100");
+        var preview = skill.preview(offer, offer.select(ACCOUNT_LABEL));
+        assertEquals("COMPLETED", skill.submit(preview, SESSION).get("status"));
+        assertEquals("PURCHASE_PREVIEW_BINDING_INVALID", rejection(() -> skill.submit(preview, SESSION)));
     }
 
     @Test
-    void sameSkillRejectsInvalidAmountSuitabilityAndKyc() throws Exception {
+    void demoStillEnforcesAmountSaleAndCustomerConstraints() throws Exception {
         assertEquals("PURCHASE_AMOUNT_INVALID", rejection(() -> skill.prepare(SESSION, CODE, FUND, "99")));
         executeSql("UPDATE suitability_rule SET result='mismatched'");
-        assertEquals("PURCHASE_SUITABILITY_REJECTED", rejection(() -> skill.prepare(SESSION, CODE, FUND, "100")));
+        assertEquals(FUND, skill.prepare(SESSION, CODE, FUND, "100").product());
+        executeSql("UPDATE fund_product SET is_on_sale=0");
+        assertEquals("PURCHASE_FUND_NOT_ON_SALE", rejection(() -> skill.prepare(SESSION, CODE, FUND, "100")));
+        executeSql("UPDATE fund_product SET is_on_sale=1");
         executeSql("UPDATE customer SET kyc_passed=0");
         assertEquals("PURCHASE_CUSTOMER_INELIGIBLE", rejection(() -> skill.prepare(SESSION, CODE, FUND, "100")));
     }

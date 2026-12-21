@@ -48,7 +48,7 @@ class PurchaseScriptContractTest(unittest.TestCase):
             module.init_db(self.wealth / "db/customer_risk.db")
         self.calls = 0
 
-    def action(self, action, **kwargs):
+    def action(self, action, *, expected_error=None, **kwargs):
         argv = [sys.executable, "-X", "utf8", str(self.wealth / "FUND_PURCHASE/fund_purchase.py"), "--action", action]
         for key, value in kwargs.items():
             argv += ["--" + key.replace("_", "-"), str(value)]
@@ -63,6 +63,11 @@ class PurchaseScriptContractTest(unittest.TestCase):
         (self.evidence / ("%02d-%s.json" % (self.calls, action))).write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
         self.assertEqual(0, result.returncode, result.stderr)
         payload = json.loads(result.stdout)
+        if expected_error:
+            self.assertIs(payload.get("success"), False, payload)
+            self.assertEqual(expected_error, payload["error"]["code"])
+            self.assertNotIn("orderId", payload.get("data", {}))
+            return payload
         self.assertIs(payload.get("success"), True, payload)
         self.assertIsNone(payload.get("error"), payload)
         return payload
@@ -77,6 +82,25 @@ class PurchaseScriptContractTest(unittest.TestCase):
         result = self.action("resolve_fund", fund_code="999999", fund_name="汇添富蓝筹稳健混合")
         self.assertEqual(0, result["data"]["matches"])
         self.assertNotIn("fundPurchase.fundCode", result["stateUpdates"])
+
+    def test_demo_card_amounts_need_no_risk_tables_or_scores(self):
+        with contextlib.closing(sqlite3.connect(self.wealth / "db/customer_risk.db")) as db:
+            db.executescript("DROP TABLE customer_risk_assessment; DROP TABLE suitability_rule;")
+        customer = self.action("get_demo_customer", customer_id="沈砚")
+        self.assertNotIn("riskAssessmentStatus", customer["data"])
+        self.assertTrue(all(customer["data"][k] for k in ("kycPassed", "amlPassed", "agreementsSigned")))
+        fund = self.action("resolve_fund", fund_name="稳利宝稳健版")
+        code = fund["stateUpdates"]["fundPurchase.fundCode"]
+        self.assertEqual("WLB-WJ", code)
+        sale = self.action("get_sale_facts", fund_code=code)
+        self.assertTrue(sale["data"]["isOnSale"])
+        self.assertEqual(10000, sale["data"]["minAmount"])
+        for amount in (10000, 20000, 9900):
+            with self.subTest(amount=amount):
+                preview = self.action("assembly_build", customer_id="沈砚", fund_code=code,
+                                      amount=str(amount), account_id="ACC_SHEN_01")
+                self.assertIs(preview["data"]["passed"], amount >= 10000)
+                self.assertEqual("fundPurchase.previewRef" in preview["stateUpdates"], amount >= 10000)
 
     def test_actual_risk_eligibility_preview_and_native_acceptance_have_fixed_oracles(self):
         with contextlib.closing(sqlite3.connect(self.wealth / "db/customer_risk.db")) as connection:
@@ -107,7 +131,13 @@ class PurchaseScriptContractTest(unittest.TestCase):
                 confirmed = self.action("verify_confirm", confirmed="true")
                 self.assertIs(confirmed["data"]["confirmed"], True)
                 auth = self.action("perform_auth", customer_id="沈砚")
-                submitted = self.action("submit", customer_id="沈砚", confirmation_id=confirmed["data"]["confirmationId"], auth_id=auth["data"]["authId"])
+                self.action("submit", customer_id="沈砚", confirmation_id=confirmed["data"]["confirmationId"],
+                            auth_id=auth["data"]["authId"], expected_error="SUBMIT_BINDING_INVALID")
+                ref = state["fundPurchase.previewRef"]
+                submitted = self.action("submit", customer_id="沈砚", confirmation_id=ref,
+                                        auth_id=auth["data"]["authId"], idempotency_key=ref,
+                                        account_id=state["fundPurchase.debitAccount"])
+                self.assertEqual("ACC_SHEN_01", submitted["data"]["accountId"])
                 self.assertEqual("ACCEPTED", submitted["data"]["orderStatus"])
                 status = self.action("get_order_status", order_id=submitted["data"]["orderId"])
                 self.assertEqual("ACCEPTED", status["data"]["status"])

@@ -98,7 +98,7 @@ public class ScriptExecutor {
             //   命中 (prompt|completion|response|input|output|question|message|content|payload) 就
             //   DENY 整条事件；而 `Cannot run program "python": error=2` 里的 ` error=2` 还会命中
             //   rendered 侧的 CONTENT_LABEL。两者叠加 ⇒ 脚本节点失败时「零日志」，
-            //   只能看到上游 riskCheckNode 的 2~4ms FAILED。
+            //   只能看到上游节点的 2~4ms FAILED。
             //   改为：不传 throwable，报文 base64 上行（base64 无 ':'，'=' 仅在尾部）。
             log.error("[ScriptExecutor] Execution failed: action={}, tookMs={}, errChain={}, provB64={}",
                     action, System.currentTimeMillis() - startTime,

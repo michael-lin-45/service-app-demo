@@ -107,6 +107,28 @@ class TransferConfirmationSubmissionTest {
         }
     }
 
+    @Test void timedOutAmountIsNotConfirmedOrExecutedAndTheSessionCanRetry() throws Exception {
+        try (var f = new Fixture(false)) {
+            f.toAmount();
+            String form = "转账金额：向李小白转账 CNY 500 元";
+            when(f.host.understandTransfer(form, "ASK_AMOUNT", f.request))
+                    .thenThrow(new WorkflowAgentHost.TransferUnderstandingTimeout(null))
+                    .thenReturn(new TransferModelUnderstanding.Result("TRANSFER", "李小白", "500", true, null));
+            var retry = f.send(form);
+            assertEquals(Status.ASK_AMOUNT, retry.status());
+            assertTrue(retry.text().contains("未转账"));
+            assertEquals(form, retry.cards().get(0).get("submitTemplate").toString().replace("{amount}", "500"));
+            verify(f.host, times(1)).understandTransfer(form, "ASK_AMOUNT", f.request);
+            assertThrows(IllegalStateException.class, () -> f.send("确认"));
+            assertThrows(IllegalStateException.class, () -> f.send(form.replace("李小白", "其他")));
+            var preview = f.send(form);
+            assertEquals(Status.ASK_CONFIRM, preview.status());
+            assertEquals(0, f.calls.get());
+            assertEquals(Status.COMPLETED, f.send(action(preview.cards().get(0), 0)).status());
+            assertEquals(1, f.calls.get());
+        }
+    }
+
     @Test void typedAndLegacyAmountsStillRequireSeparateExplicitConfirmation() throws Exception {
         for (String amount : List.of("转账1000元", LEGACY_AMOUNT)) {
             try (var f = new Fixture(false)) {

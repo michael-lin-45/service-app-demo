@@ -1810,8 +1810,6 @@ public class WorkflowBankChatController {
     private Execution purchaseSkillRejection(FundPurchaseSkill.Rejected rejected) {
         return notSubmitted(switch (rejected.getMessage()) {
             case "PURCHASE_CUSTOMER_INELIGIBLE" -> "客户资格或购买协议校验未通过，本次未提交。";
-            case "PURCHASE_RISK_ASSESSMENT_UNAVAILABLE" -> "风险评估缺失或已过期，本次未提交。";
-            case "PURCHASE_SUITABILITY_REJECTED" -> "产品风险与当前风险评估不匹配，本次未提交。";
             case "PURCHASE_FUND_NOT_ON_SALE" -> "产品当前不可购买，本次未提交。";
             case "PURCHASE_FUND_UNRESOLVED" -> "未在当前基金购买目录找到唯一产品，本次未提交。";
             case "PURCHASE_AMOUNT_INVALID" -> "金额不符合基金购买规则，本次未提交。";

@@ -30,6 +30,25 @@ class TransferUnderstandingGraphTest {
             assertTrue(result.hasFilter());
         }
     }
+    @Test void realGraphPreservesOnlyTheCurrentModelTimeoutAcrossTheToolEnvelope() throws Exception {
+        Model model = mock(Model.class, CALLS_REAL_METHODS);
+        doReturn(CompletableFuture.failedFuture(new java.util.concurrent.TimeoutException("STREAM_DEADLINE")),
+                CompletableFuture.failedFuture(new IllegalStateException("invalid model configuration")))
+                .when(model).invoke(org.mockito.ArgumentMatchers.<List<BaseMessage>>any(), any());
+        try (var pipeline = new WorkflowBankPipeline(temp.resolve("timeout.db"),
+                new GraphPublisher((path, body) -> GraphReplies.reply(path, body, 200), "bank", "owner"),
+                WorkflowBankSessions::newSession)) {
+            var host = new WorkflowAgentHost(pipeline, new WorkflowPlanCompiler(BankWorkflowTools::resolve,
+                    BankWorkflowPlans::require), () -> model);
+            String form = "转账金额：向李小白转账 CNY 500 元";
+            assertThrows(WorkflowAgentHost.TransferUnderstandingTimeout.class, () -> host.understandTransfer(
+                    form, "ASK_AMOUNT", new WorkflowRequestContext("bank", "owner", "test-session", "turn1", Context.root())));
+            var failure = assertThrows(Exception.class, () -> host.understandTransfer(
+                    form, "ASK_AMOUNT", new WorkflowRequestContext("bank", "owner", "test-session", "turn2", Context.root())));
+            assertFalse(failure instanceof WorkflowAgentHost.TransferUnderstandingTimeout);
+        }
+    }
+
     @Test void modelOutputReachesGraphResult() throws Exception {
         Model model = mock(Model.class, CALLS_REAL_METHODS);
         doReturn(CompletableFuture.completedFuture(AssistantMessage.builder()
