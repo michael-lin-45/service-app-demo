@@ -12,8 +12,26 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = ROOT / 'test/split'
-PATTERN = re.compile(r'^\|\s*[*\x60]*(TC-SPL-\w+-\d+|TOK-\w\d+|[A-Z0-9]+-(?:D-)?\d+)[*\x60]*\s*\|')
+PATTERN = re.compile(r'^\|\s*[*\x60]*(TOK-\w\d+|[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[A-Z]*\d+)[*\x60]*\s*\|')
 EXPECTED = {'SPL': 36, 'TOK': 63, 'LangChain': 140, 'Dify': 132}
+
+SPECIAL = {
+    'Bank94': (94, 'CAR|SCT|EVT|PRO|FE|GRF|SEC'),
+    'OJ94': (94, 'OJ'),
+    'AIC': (50, 'AIC'),
+    'P161': (26, 'P161'),
+    'N9': (65, 'N9'),
+    'P05': (24, 'P05'),
+    'P06R': (53, 'P06'),
+    'P06L': (10, 'P06'),
+    'P09': (18, 'P09'),
+    'P10': (20, 'P10'),
+    'UTR': (38, 'UTR'),
+    'AC': (66, 'AC'),
+    'OBS-MIG': (25, 'OBS'),
+    'DIAG': (9, 'DIAG'),
+}
+EXPECTED.update({k: v[0] for k, v in SPECIAL.items()})
 
 
 def require(ok, message):
@@ -27,7 +45,7 @@ def file(root, path):
     return p
 
 
-def registry(lane, roots, full=False):
+def registry(lane, roots, full=False, selected=None):
     entries = json.loads(file(roots[lane], f'test/split/{lane}.json').read_text(encoding='utf8'))
     require(entries, 'empty suite registry ' + lane)
     ids = {}
@@ -40,6 +58,8 @@ def registry(lane, roots, full=False):
         ids[name] = row
         require(row['command'] == ('python scripts/split/joint.py --mall' if name in
                 ('J-dify', 'J-langchain') else 'python test/split/suite.py run ' + name), 'bad command ' + name)
+        if selected and name != selected:
+            continue
         if full:
             for key in ('spec', 'evidence'):
                 file(ROOT, row[key])
@@ -52,12 +72,46 @@ def registry(lane, roots, full=False):
             tree = ast.parse(p.read_text(encoding='utf8'), filename=path)
             require(any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and
                         n.name.startswith('test_') for n in ast.walk(tree)), 'empty test file ' + path)
+    if full:
+        expected = {'P': {'P-langchain', 'P-dify'}, 'A': {'A-langchain', 'A-dify'},
+                    'J': {'J-langchain', 'J-dify', 'J-history', 'J-delivery'}}
+        require(expected[lane] <= ids.keys(), 'required suite missing ' + lane)
     return ids
+
+
+def java_cases():
+    with (HERE / 'java.tsv').open(encoding='utf8', newline='') as stream:
+        rows = list(csv.DictReader(stream, delimiter='\t'))
+    ids = set()
+    for row in rows:
+        name = row['id']
+        require(name not in ids and all(row.values()), 'duplicate or incomplete Java case ' + name)
+        ids.add(name)
+        for key in ('spec', 'module', 'evidence'):
+            file(ROOT, row[key])
+        if row['replaces'] != '无':
+            file(ROOT, row['replaces'])
+        cmd = row['command']
+        require(cmd.startswith('mvn.cmd ') and ' -f ' + row['module'] + ' ' in cmd and
+                cmd.endswith(' test'), 'invalid Maven command ' + name)
+        for path in row['entry'].split(';'):
+            test = file(ROOT, path)
+            require('@Test' in test.read_text(encoding='utf8'), 'empty Java test ' + path)
+            if name == 'J-spring':
+                require('-Pplatform-contract' in cmd and 'platform-contract' in
+                        (ROOT / row['module']).read_text(encoding='utf8'), 'missing joint profile')
+            else:
+                require(test.stem in cmd, 'wrong test selector ' + name)
+    require(ids == {'P-spring', 'P-jiuwen', 'P-dify-java', 'P-fact', 'A-spring', 'A-jiuwen',
+                    'J-spring'}, 'incomplete Java suite')
+    print(len(ids), 'Java entries checked')
 
 
 def cases():
     with (HERE / 'cases.tsv').open(encoding='utf8', newline='') as stream:
         rows = list(csv.DictReader(stream, delimiter='\t'))
+    for row in rows:
+        require(all(row.values()) and row['lane'] in ('P', 'A', 'J'), 'incomplete case ' + row.get('id', ''))
     for group, expected in EXPECTED.items():
         batch = [r for r in rows if r['group'] == group]
         require(len(batch) == expected, 'count mismatch ' + group)
@@ -70,6 +124,8 @@ def cases():
         for line, text in enumerate(lines, 1):
             m = PATTERN.match(text)
             if m and (group != 'SPL' or m[1].startswith('TC-SPL-')):
+                if group in SPECIAL and m[1].split('-')[0] not in SPECIAL[group][1].split('|'):
+                    continue
                 actual.setdefault(m[1], []).append(str(line))
         require(set(actual) == ids, 'unmapped IDs ' + str(set(actual) ^ ids))
         for row in batch:
@@ -93,7 +149,7 @@ class Results:
 
 def execute(name, roots):
     lane = name.split('-')[0]
-    entries = registry(lane, roots)
+    entries = registry(lane, roots, selected=name)
     require(name in entries, 'unknown suite ' + name)
     row = entries[name]
     for item in row['fixtures']:
@@ -133,6 +189,7 @@ if __name__ == '__main__':
         for lane in 'PAJ':
             print(*registry(lane, dict.fromkeys('PAJ', ROOT), full=True))
         cases()
+        java_cases()
     else:
         require(args.name and args.name not in ('J-langchain', 'J-dify'), 'select a suite, use joint.py --mall for J')
         lane = args.name.split('-')[0]

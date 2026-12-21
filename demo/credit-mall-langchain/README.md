@@ -17,3 +17,8 @@ The real graph JSON marks conditional edges but does not retain the source `path
 `BANK_LC_ENABLED=false` leaves the business call alone and records nothing.
 
 LC-Q1 through LC-Q4 are not approved. This carrier does not add a catalog id, a RAG node, an OTLP logs choice, or LangGraph Server metrics. Current recorder, session, and topology components have no verified live connection to the platform, so these local tests do not sign off the 140-case LangChain acceptance.
+
+
+## WP-10.2 应用自检
+
+在应用独立导出根使用 `python test/split/suite.py run A-langchain`。依赖和平台侧配套检查见 test/split/A.json。原同仓适配器目录命令只执行平台检查。联合执行器须校验两端后另跑 joint.py --mall。真实实例、外部信号及授权回读单列。

@@ -35,6 +35,14 @@ class MetricImplementationEvidenceContractTest {
             new ClassPathResource("observability/metric-catalog-v1.yaml"));
 
     @Test
+    void run008BindsOnlyTheSharedBankProducer() {
+        String logical = "src/main/java/com/mobileagent/app/rag/RagPipeline.java";
+        assertThat(UiSourceRepository.resolve(logical).toAbsolutePath().normalize())
+                .isEqualTo(Path.of("../../demo/shared/bank-products").resolve(logical).toAbsolutePath().normalize())
+                .isRegularFile();
+    }
+
+    @Test
     void everyCatalogMetricHasStatusAppropriateImplementationEvidence() throws Exception {
         assertThat(EVIDENCE).isRegularFile();
         List<String> lines = Files.readAllLines(EVIDENCE, StandardCharsets.UTF_8);
