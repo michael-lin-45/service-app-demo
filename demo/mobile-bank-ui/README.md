@@ -15,7 +15,7 @@ Git 里没有 `node_modules\`、`dist\`、`.env`，也没有下面三份 `*.loca
 
 ### 2. 安装依赖
 
-在仓库根执行：
+在本仓的 `demo/mobile-bank-ui` 目录执行以下命令。
 
 ```powershell
 npm ci

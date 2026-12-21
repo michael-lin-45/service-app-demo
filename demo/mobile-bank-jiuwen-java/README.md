@@ -1,6 +1,8 @@
 # demo/mobile-bank-jiuwen-java —— Jiuwen 高码银行业务验收载体
 
-**1018现行入口**：快照已整体升级到VENDOR登记的c2b801fac；下方68f历史目录文字不是当前版本。平台原生protobuf接收器已按79 P-130～143在owned库验收，Collector仍是默认业务通道；旧“protobuf未实现”作废，RAG/HITL/真实业务图不因此完成。原手机UI及真实模型链可运行，完整银行94案仍以当前测试台账为准。
+**现役 Workflow Bank** 按 [WP-7 源码构建说明](adapter/owned-sdk/wp7/README.md) 从正式版本源码、受控补丁和本仓扩展构建。下文的历史多服务快照、开发机 Maven 缓存和手工加载扩展方式只用于复现原载体，不能用于现役 Workflow Bank。
+
+**1018 快照记录**：快照已整体升级到VENDOR登记的c2b801fac；下方68f历史目录文字不是当前版本。平台原生protobuf接收器已按79 P-130～143在owned库验收，Collector仍是默认业务通道；旧“protobuf未实现”作废，RAG/HITL/真实业务图不因此完成。原手机UI及真实模型链可运行，完整银行94案仍以当前测试台账为准。
 
 **业务参照实现与可观测验收载体，不是临时样例**（`AGENTS.md` §2.1）。目录名即身份：
 本载体的 `system_key` 就是 `mobile-bank-jiuwen-java`，两者不允许出现第二种写法。
