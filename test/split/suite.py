@@ -102,7 +102,7 @@ def java_cases():
                         (ROOT / row['module']).read_text(encoding='utf8'), 'missing joint profile')
             else:
                 require(test.stem in cmd, 'wrong test selector ' + name)
-    require(ids == {'P-spring', 'P-jiuwen', 'P-dify-java', 'P-fact', 'A-spring', 'A-jiuwen',
+    require(ids == {'P-run005', 'P-spring', 'P-jiuwen', 'P-dify-java', 'P-fact', 'A-spring', 'A-jiuwen',
                     'J-spring'}, 'incomplete Java suite')
     print(len(ids), 'Java entries checked')
 
