@@ -55,4 +55,4 @@ for route in routes:
 page = (release / "portal/index.html").read_text(encoding="utf-8")
 if mode != "dual":
     page = "".join(line for line in page.splitlines(keepends=True) if f'href="/{inactive}/"' not in line)
-(release / "portal/index.html").write_text(page.replace("@OBS_PORTAL_URL@", html.escape(portal, quote=True)), encoding="utf-8")
+(release / "portal/index.html").write_text(re.sub(r'data-obs-portal href="[^"]*"', lambda _: f'data-obs-portal href="{html.escape(portal, quote=True)}"', page), encoding="utf-8")

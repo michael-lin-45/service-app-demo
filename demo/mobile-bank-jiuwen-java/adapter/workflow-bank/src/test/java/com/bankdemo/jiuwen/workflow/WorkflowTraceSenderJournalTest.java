@@ -39,6 +39,19 @@ class WorkflowTraceSenderJournalTest {
     @TempDir
     Path temporary;
 
+    @Test
+    void restartedSenderUsesFreshJournalAndPreservesPreviousEvidence() throws IOException {
+        Path oldJournal = Files.createTempDirectory(temporary, "trace-sender.").resolve("trace-sender.jsonl");
+        new WorkflowTraceSenderJournal(oldJournal, "first", "DEMO");
+        Files.writeString(oldJournal, "first run");
+        org.junit.jupiter.api.Assertions.assertThrows(java.nio.file.FileAlreadyExistsException.class,
+                () -> new WorkflowTraceSenderJournal(oldJournal, "second", "DEMO"));
+        Path nextJournal = Files.createTempDirectory(temporary, "trace-sender.").resolve("trace-sender.jsonl");
+        new WorkflowTraceSenderJournal(nextJournal, "second", "DEMO");
+        assertEquals("first run", Files.readString(oldJournal));
+        assertEquals(0L, Files.size(nextJournal));
+    }
+
     private record Leg(String name, byte[] body, Status status, String outcome, int code, Long rejected, Boolean warning) { }
 
     @Test

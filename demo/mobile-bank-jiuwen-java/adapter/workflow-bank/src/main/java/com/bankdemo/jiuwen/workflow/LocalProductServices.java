@@ -38,7 +38,8 @@ final class LocalProductServices {
     private final AtomicBoolean indexing = new AtomicBoolean();
 
     LocalProductServices(Environment config) {
-        catalog = new SharedProductCatalogReader(Path.of(config.getRequiredProperty("workflow.bank.account.db")));
+        catalog = new SharedProductCatalogReader(Path.of(config.getProperty(
+                SharedProductCatalogReader.DATABASE_PROPERTY, config.getRequiredProperty("workflow.bank.account.db"))));
         docs = new ProductCatalogDocumentSource(catalog);
         String key = config.getProperty("models.rag-embedding.api-key", config.getProperty("RAG_EMBEDDING_API_KEY", ""));
         vectors = new XfyunVectorRetriever(docs,

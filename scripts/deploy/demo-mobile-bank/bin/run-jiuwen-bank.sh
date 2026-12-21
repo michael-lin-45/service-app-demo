@@ -62,11 +62,15 @@ export SPRING_APPLICATION_JSON
 
 export WORKFLOW_BANK_INGEST_TOKEN="${OBS_INGEST_TOKEN:-}"
 export WORKFLOW_BANK_ACCOUNT_DB="$ACCOUNT_DB"
+# Read the active release's catalog without replacing existing customer accounts.
+export WORKFLOW_BANK_PRODUCT_CATALOG_DB=/opt/mobile-bank-demo/current/demo-customer.sqlite
 export WORKFLOW_BANK_ACCOUNT_CUSTOMER="${WORKFLOW_BANK_ACCOUNT_CUSTOMER:-沈砚}"
 export WORKFLOW_BANK_ACCOUNT_DEFAULT_ACCOUNT="${WORKFLOW_BANK_ACCOUNT_DEFAULT_ACCOUNT:-ACC_SHEN_01}"
-export WORKFLOW_BANK_TRACE_SENDER_RUN="kylin-demo"
+# The Java sender creates its journal exclusively. Keep previous runs for drain diagnostics.
+trace_sender_dir="$(mktemp -d /opt/mobile-bank-demo/data/jiuwen-bank/trace-sender.XXXXXXXX)"
+export WORKFLOW_BANK_TRACE_SENDER_RUN="${trace_sender_dir##*/}"
 export WORKFLOW_BANK_TRACE_SENDER_SCOPE="DEMO"
-export WORKFLOW_BANK_TRACE_SENDER_JOURNAL="/opt/mobile-bank-demo/data/jiuwen-bank/trace-sender.jsonl"
+export WORKFLOW_BANK_TRACE_SENDER_JOURNAL="$trace_sender_dir/trace-sender.jsonl"
 export OBS_DEMO_REASONING_PERSIST_RAW=false
 
 metrics_enabled=false
@@ -96,6 +100,7 @@ cd /opt/mobile-bank-demo/current
 export APP_PROJECT_ROOT="$PWD"
 # shellcheck disable=SC2086
 exec java ${JIUWEN_JVM_OPTS:--Xms256m -Xmx768m -Dfile.encoding=UTF-8} \
+  "-Dworkflow.bank.product-catalog.db=$WORKFLOW_BANK_PRODUCT_CATALOG_DB" \
   "-Dworkflow.bank.account.db=$ACCOUNT_DB" \
   "-Dworkflow.bank.purchase.python=$(command -v python3)" \
   -Djava.net.useSystemProxies=false \

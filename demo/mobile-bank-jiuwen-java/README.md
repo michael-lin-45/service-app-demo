@@ -49,6 +49,8 @@ A只起本机回环模型依赖，**不读真实模型凭据**，固定标签ban
 
 ## 4. 启动顺序
 
+FAST 可靠事件与 SSE 验收请先按[私有副本说明](adapter/fast-intent/README.md)注入适配器。下文直接构建 upstream 的步骤用于示例调试。
+
 前置：共用观测栈已 READY（只读检查，不清库、不 restart 共享栈）
 
 ```powershell

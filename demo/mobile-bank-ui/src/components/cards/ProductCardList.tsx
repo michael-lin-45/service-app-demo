@@ -49,14 +49,14 @@ export function ProductCardList({
 
   useEffect(() => {
     const root = rootRef.current
-    if (!root || !tracking) return
+    if (!root) return
     const nodes = Array.from(root.querySelectorAll<HTMLElement>('[data-result-card]'))
     const emit = (node: HTMLElement, visible = true) => {
       const { cardId, exposureId, cardType, position } = node.dataset
-      if (!cardId || !exposureId || !cardType || sentExposureIds.current.has(exposureId)) return
+      // The server binding is independent of the optional search telemetry context.
+      if (visible) trackBoundProduct(products[Number(position)]?.interaction, 'shown')
+      if (!tracking || !cardId || !exposureId || !cardType || sentExposureIds.current.has(exposureId)) return
       sentExposureIds.current.add(exposureId)
-      const product = products[Number(position)]
-      if (visible) trackBoundProduct(product?.interaction, 'shown')
       trackResultCardImpression(
         tracking.sessionId,
         tracking.turnId,

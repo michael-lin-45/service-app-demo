@@ -24,6 +24,14 @@ python -B -X utf8 test/observability/spl_wp9_modes.py tmp/run/release
 
 异机时以 `OBS_BACKEND_URL` 指向平台 Nginx 入口，Collector 的 HTTP 和 gRPC 端点分别通过 `OTEL_EXPORTER_OTLP_ENDPOINT` 与 `BANK_OTLP_GRPC_ENDPOINT` 设置。填写配套摄入凭据。银行网关只转发四条受控的 `/obs-api/` 请求。未配置平台时，银行网关的观测请求返回 503，银行路由仍可用。同机时使用回环平台地址，并用平台的 subpath 模式挂载 `/obs/`。银行 SQLite 与业务运行文件在 `/opt/mobile-bank-demo/data/`。
 
+## 已有实例升级与重启
+
+两栈从 current/demo-customer.sqlite 读取随版本交付的理财目录。账户和交易继续使用 data/sqlite/demo-customer.sqlite。升级时保留旧账户库，勿用新种子覆盖。即使旧库没有目录表，也应能从新包加载产品。回滚版本时一并核对目录版本。
+
+Jiuwen 每次启动在 data/jiuwen-bank 下独占新建 trace-sender.XXXXXXXX 目录。目录名作为运行标识，目录内写 trace-sender.jsonl。旧日志留作排查，启动时不清空，也不自动重放。手工启动时同样要使用新的运行标识和文件路径。
+
+门户模板默认链接 /obs/，需要同源代理挂载该路径。平台独立部署时通过 render-bank.py 渲染实际地址。两栈按 bank-demo.env.example 各自配置交互和客户端时序的签名标识及密钥，并按系统和生产者在平台登记。
+
 ## 模型和交付输入
 
 双栈的 11 个对话及编排角色统一使用 SenseNova。网关为 https://token.sensenova.cn，模型为 sensenova-6.8-flash-lite。网关地址不加 /v1。新装模板只填网关和模型，密钥由运行环境提供。已有部署需核对原 env 文件中 LLM_BASE_URL、LLM_MODEL_NAME 和凭据是否匹配；安装脚本保留原文件。开发环境使用 Spring 模块的 application.yml 与私有 config/application-local.yml，向量检索沿用独立的讯飞端点。不要把私有配置放进交付物。

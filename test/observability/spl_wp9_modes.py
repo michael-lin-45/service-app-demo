@@ -45,6 +45,7 @@ def check(stage, mode):
     assert (stage / 'opentelemetry-javaagent.jar').exists() == (mode != 'jiuwen')
     with tempfile.TemporaryDirectory() as temp:
         target = Path(temp)
+        assert 'data-obs-portal href="/obs/"' in (stage / 'portal/index.html').read_text(encoding='utf8')
         for folder in ['portal', 'nginx']:
             shutil.copytree(stage / folder, target / folder)
         shutil.copyfile(stage / 'bank-mode', target / 'bank-mode')
@@ -53,6 +54,7 @@ def check(stage, mode):
         site = (target / 'bank-demo-site.rendered.conf').read_text(encoding='utf8')
         page = (target / 'portal/index.html').read_text(encoding='utf8')
         assert '@OBS_' not in site and '@BANK_' not in site and '@OBS_' not in page
+        assert 'href="http://localhost:9090/"' in page
         assert site.count('proxy_pass $bank_platform_origin/') == 4
         for side, jar, port in [('spring', 'spring-bank.jar', 18085), ('jiuwen', 'workflow-bank.jar', 18090)]:
             enabled = mode in ('dual', side)
@@ -64,6 +66,13 @@ def check(stage, mode):
             if enabled:
                 launch = (stage / f'bin/run-{side}-bank.sh').read_text(encoding='utf8')
                 assert 'SHARED_RAG' not in launch
+                assert 'WORKFLOW_BANK_PRODUCT_CATALOG_DB=/opt/mobile-bank-demo/current/demo-customer.sqlite' in launch
+                assert 'workflow.bank.product-catalog.db=$WORKFLOW_BANK_PRODUCT_CATALOG_DB' in launch
+                assert 'workflow.bank.account.db=$ACCOUNT_DB' in launch
+                if side == 'jiuwen':
+                    assert 'mktemp -d /opt/mobile-bank-demo/data/jiuwen-bank/trace-sender.XXXXXXXX' in launch
+                    assert 'WORKFLOW_BANK_TRACE_SENDER_JOURNAL="$trace_sender_dir/trace-sender.jsonl"' in launch
+                    assert 'WORKFLOW_BANK_TRACE_SENDER_RUN="${trace_sender_dir##*/}"' in launch
                 if side == 'jiuwen':
                     assert '18085' not in launch and '--workflow.bank.products.local=true' in launch
                 with zipfile.ZipFile(stage / jar) as z:
@@ -77,6 +86,7 @@ def check(stage, mode):
         offline = (target / 'bank-demo-site.rendered.conf').read_text(encoding='utf8')
         assert 'proxy_pass $bank_platform_origin' not in offline and offline.count('return 503;') == 4
         assert 'location = /api/bank/accounts' in offline
+        assert 'data-obs-portal href="/obs/"' in (target / 'portal/index.html').read_text(encoding='utf8')
         print('PASS', mode, len(manifest['artifacts']))
 
 

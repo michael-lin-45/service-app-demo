@@ -55,6 +55,8 @@ export SPRING_APPLICATION_JSON
 
 export APP_PROJECT_ROOT=/opt/mobile-bank-demo/current
 export WORKFLOW_BANK_ACCOUNT_DB="$ACCOUNT_DB"
+# Read the active release's catalog without replacing existing customer accounts.
+export WORKFLOW_BANK_PRODUCT_CATALOG_DB=/opt/mobile-bank-demo/current/demo-customer.sqlite
 export PYTHONDONTWRITEBYTECODE=1
 
 export OTEL_SDK_DISABLED=true
@@ -96,7 +98,7 @@ exec java ${SPRING_JVM_OPTS:--Xms256m -Xmx768m -Dfile.encoding=UTF-8} \
   --server.port=18085 \
   --spring.profiles.active=local \
   "--memory.sqlite.url=jdbc:sqlite:/opt/mobile-bank-demo/data/sqlite/spring-memory.db" \
-  "--workflow.bank.product-catalog.db=$ACCOUNT_DB" \
+  "--workflow.bank.product-catalog.db=$WORKFLOW_BANK_PRODUCT_CATALOG_DB" \
   "--workflow.bank.account.db=$ACCOUNT_DB" \
   --bank.shared-rag.enabled=false \
   --rag.enabled=true \
