@@ -23,13 +23,13 @@ models:
   # L0 领域路由
   domain:
     api-key: YOUR_API_KEY_HERE
-    # base-url: https://ws-xxxxxxxx.cn-beijing.maas.aliyuncs.com/compatible-mode
-    # model: qwen3.7-plus
+    # base-url: https://token.sensenova.cn
+    # model: sensenova-6.8-flash-lite
 
   # L1 上下文路由（FOLLOW / SWITCH / RESUME）
   context:
     api-key: YOUR_API_KEY_HERE
-    # model: qwen3.6-35b-a3b
+    # model: sensenova-6.8-flash-lite
 
   # L1 意图路由 + 改写
   intent:
@@ -46,7 +46,7 @@ models:
   # 理财产品解读（流式）
   wealth-interpret:
     api-key: YOUR_API_KEY_HERE
-    # model: qwen3.6-27b
+    # model: sensenova-6.8-flash-lite
 
   # 理财购买确认
   wealth-purchase:

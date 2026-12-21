@@ -49,6 +49,8 @@ function Assert-RoutingResources([string]$Path) {
   } finally { $zip.Dispose() }
 }
 
+& python (Join-Path $repo 'scripts/split/contract.py') bank | Out-Null
+if ($LASTEXITCODE) { throw 'Bank contract validation failed.' }
 $springBuilt = $false
 $jiuwenBuilt = $false
 if (-not $UiOnly) {
@@ -77,9 +79,9 @@ if (-not $UiOnly) {
         & robocopy.exe (Join-Path $jiuwen $entry) (Join-Path $source $entry) /E /XD target .git legacy-root /XF .env '*.local.*' /NFL /NDL /NJH /NJS /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "Jiuwen source copy failed (exit=$LASTEXITCODE)." }
       }
-      $shared = Join-Path $OutputRoot 'build/source/shared'
+      $shared = Join-Path $OutputRoot 'build/source/demo/shared'
       New-Item -ItemType Directory -Force -Path $shared | Out-Null
-      Copy-Item -LiteralPath (Join-Path $repo 'shared/native-turn-cohort') -Destination $shared -Recurse
+      Copy-Item -LiteralPath (Join-Path $repo 'demo/shared/native-turn-cohort') -Destination $shared -Recurse
       # The isolated reactor needs the same routing templates as the Spring bank.
       $springCopy = Join-Path $OutputRoot 'build/source/demo/mobile-bank-spring-ai/src/main/resources/prompts'
       New-Item -ItemType Directory -Path $springCopy -Force | Out-Null
@@ -107,7 +109,7 @@ if (-not $UiOnly) {
   & python @verifyArgs
   if ($LASTEXITCODE -ne 0) { throw 'Workflow Bank dependency verification failed.' }
   if (-not $AccountSeedDb) { $AccountSeedDb = Join-Path $repo 'scripts/wealth/db/customer_risk.db' }
-  if (-not $OtelJavaAgent) { $OtelJavaAgent = Join-Path $repo 'observability/opentelemetry-javaagent.jar' }
+  if (-not $OtelJavaAgent) { throw 'Supply the validated Java Agent with -OtelJavaAgent.' }
   foreach ($entry in @('setup-bank-demo.sh','bin','env','nginx','portal','systemd')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination $stage -Recurse
   }
@@ -119,9 +121,21 @@ if (-not $UiOnly) {
   New-Item -ItemType Directory -Path $stageConfig | Out-Null
   Copy-Item -LiteralPath (Join-Path $spring 'config/bank-routing-registry.yml') -Destination $stageConfig
   # Copy tracked bank-side skill inputs only. Local databases and environments remain workspace data.
-  $bankFiles = & git -C $repo -c core.quotePath=false ls-files -- demo/mobile-bank-spring-ai/skills scripts/wealth scripts/seed/market_insight.py scripts/market_insight.py
-  if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate tracked bank runtime resources.' }
+  $manifest = Join-Path $repo 'delivery.json'
+  if (Test-Path -LiteralPath $manifest) {
+    $delivery = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json -AsHashtable
+    if ($delivery.owner -ne 'bank' -or $delivery.format -ne 1) { throw 'Expected bank delivery.' }
+    $bankFiles = $delivery.files.Keys
+  } else {
+    $bankFiles = & git -C $repo -c core.quotePath=false ls-files -- demo/mobile-bank-spring-ai/skills scripts/wealth scripts/seed/market_insight.py scripts/market_insight.py
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate tracked bank runtime resources.' }
+  }
   foreach ($sourceFile in $bankFiles) {
+    if ($sourceFile -match '(^|/)\.\.(/|$)|[\\:]') { throw 'Invalid bank input path.' }
+    if ($sourceFile -notmatch '^demo/mobile-bank-spring-ai/skills/|^scripts/wealth/|^scripts/(seed/)?market_insight\.py$') { continue }
+    if ($delivery -and (Get-FileHash -LiteralPath (Join-Path $repo $sourceFile)).Hash -ne $delivery.files[$sourceFile]) {
+      throw "Bank input drift: $sourceFile"
+    }
     $relative = $sourceFile -replace '^demo/mobile-bank-spring-ai/', ''
     if ($relative -notmatch '^skills/|^scripts/(bank|wealth|transfer|balance|account|payment|kkc|risk|agents?)/|^scripts/(seed/)?market_insight\.py$') { continue }
     if ($relative -match '(^|/)(\.env[^/]*|.*\.local(\..*)?|[^/]+\.(db|db\.bak-.*|sqlite|sqlite3|key|pem))$') { continue }

@@ -1,5 +1,6 @@
 package com.mobileagent.app.observability.metrics;
 
+import com.mobileagent.app.observability.PlatformInputs;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -19,10 +20,10 @@ import java.util.zip.ZipFile;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@org.junit.jupiter.api.Tag("platform-contract")
 class MetricWorkbookFormulaContractTest {
 
-    private static final Path WORKBOOK = Path.of(
-            "../../tools", "observability", "AI_Agent可观测指标体系_整合_0830V10_整改版_0910全链路口径同步_公式修复.xlsx");
+    private static final Path WORKBOOK = PlatformInputs.root().resolve(Path.of("tools", "observability", "AI_Agent可观测指标体系_整合_0830V10_整改版_0910全链路口径同步_公式修复.xlsx"));
     private static final List<String> PROJECTION_SHEETS = List.of(
             "指标字典",
             "指标主数据",

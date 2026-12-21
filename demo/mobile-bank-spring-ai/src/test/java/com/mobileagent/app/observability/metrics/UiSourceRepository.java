@@ -26,6 +26,7 @@ final class UiSourceRepository {
     /** Catalog references are stable protocol values, resolved against their owning module. */
     static Path resolve(String reference) {
         if (reference.startsWith(UI_PREFIX)) return root().resolve(reference.substring(UI_PREFIX.length()));
-        return reference.startsWith("src/") ? Path.of(reference) : Path.of("../..").resolve(reference);
+        return reference.startsWith("src/") ? Path.of(reference) : reference.startsWith("demo/") ? Path.of("../..").resolve(reference)
+                : com.mobileagent.app.observability.PlatformInputs.root().resolve(reference);
     }
 }

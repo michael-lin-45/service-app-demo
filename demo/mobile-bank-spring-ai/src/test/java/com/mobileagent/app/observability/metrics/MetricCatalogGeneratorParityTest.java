@@ -1,5 +1,6 @@
 package com.mobileagent.app.observability.metrics;
 
+import com.mobileagent.app.observability.PlatformInputs;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -9,18 +10,19 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@org.junit.jupiter.api.Tag("platform-contract")
 class MetricCatalogGeneratorParityTest {
 
     @Test
     void consumerCatalogMustMatchThePlatformAuthorityByteForByte() throws Exception {
         assertThat(Files.readAllBytes(Path.of("src/main/resources/observability/metric-catalog-v1.yaml")))
-                .isEqualTo(Files.readAllBytes(Path.of("../../observability/backend/src/main/resources/observability/metric-catalog-v1.yaml")));
+                .isEqualTo(Files.readAllBytes(PlatformInputs.root().resolve("observability/backend/src/main/resources/observability/metric-catalog-v1.yaml")));
     }
 
     @Test
     void generatedCatalogProjectsImplementationEvidenceForAvailableAndWaitingMetrics() throws Exception {
         String yaml = Files.readString(
-                Path.of("../../observability/backend/src/main/resources/observability/metric-catalog-v1.yaml"),
+                PlatformInputs.root().resolve("observability/backend/src/main/resources/observability/metric-catalog-v1.yaml"),
                 StandardCharsets.UTF_8);
 
         assertThat(yaml).contains("catalog_version: \"2026-12-12.1\"");
@@ -59,8 +61,9 @@ class MetricCatalogGeneratorParityTest {
                     "tools/observability/MetricCatalogGenerator.java",
                     "tools/observability/AI_Agent可观测指标体系_整合_0830V10_整改版_0910全链路口径同步_公式修复.xlsx",
                     generated.toAbsolutePath().toString())
-                    .directory(Path.of("../..").toFile())
+                    .directory(PlatformInputs.root().toFile())
                     .redirectErrorStream(true);
+            builder.environment().put("BANK_SOURCE_ROOT", Path.of("../..").toAbsolutePath().normalize().toString());
             Path uiRepository = UiSourceRepository.root();
             if (uiRepository != null) {
                 builder.environment().put("BANK_UI_REPO", uiRepository.toString());
@@ -84,7 +87,7 @@ class MetricCatalogGeneratorParityTest {
                     // Git may check out CRLF on Windows; compare every YAML character
                     // while treating only platform line endings as equivalent.
                     .isEqualToNormalizingNewlines(Files.readString(
-                            Path.of("../../observability/backend/src/main/resources/observability/metric-catalog-v1.yaml"),
+                            PlatformInputs.root().resolve("observability/backend/src/main/resources/observability/metric-catalog-v1.yaml"),
                             StandardCharsets.UTF_8));
         } finally {
             // The Java source launcher can briefly retain a Windows file handle after exit.

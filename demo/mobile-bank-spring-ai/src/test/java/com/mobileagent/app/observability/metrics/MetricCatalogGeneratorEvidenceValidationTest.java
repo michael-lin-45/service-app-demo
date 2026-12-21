@@ -1,5 +1,6 @@
 package com.mobileagent.app.observability.metrics;
 
+import com.mobileagent.app.observability.PlatformInputs;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -13,12 +14,11 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@org.junit.jupiter.api.Tag("platform-contract")
 class MetricCatalogGeneratorEvidenceValidationTest {
 
-    private static final Path EVIDENCE = Path.of(
-            "../../tools", "observability", "metric-implementation-evidence.tsv");
-    private static final Path WORKBOOK = Path.of(
-            "../../tools", "observability", "AI_Agent可观测指标体系_整合_0830V10_整改版_0910全链路口径同步_公式修复.xlsx");
+    private static final Path EVIDENCE = PlatformInputs.root().resolve(Path.of("tools", "observability", "metric-implementation-evidence.tsv"));
+    private static final Path WORKBOOK = PlatformInputs.root().resolve(Path.of("tools", "observability", "AI_Agent可观测指标体系_整合_0830V10_整改版_0910全链路口径同步_公式修复.xlsx"));
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("invalidEvidenceScenarios")
@@ -84,8 +84,9 @@ class MetricCatalogGeneratorEvidenceValidationTest {
                 WORKBOOK.toAbsolutePath().toString(),
                 output.toAbsolutePath().toString(),
                 manifest.toAbsolutePath().toString())
-                .directory(Path.of("../..").toFile())
+                .directory(PlatformInputs.root().toFile())
                 .redirectErrorStream(true);
+        builder.environment().put("BANK_SOURCE_ROOT", Path.of("../..").toAbsolutePath().normalize().toString());
         Path uiRepository = UiSourceRepository.root();
         if (uiRepository != null) {
             builder.environment().put("BANK_UI_REPO", uiRepository.toString());

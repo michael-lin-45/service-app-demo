@@ -43,7 +43,7 @@ def release(root):
     require(Path(workbook).name == workbook, 'workbook name')
     data = (root / 'tools/observability' / workbook).read_bytes()
     require(f'source_sha256: "{hashlib.sha256(data).hexdigest()}"' in text, 'workbook differs')
-    require(f"  version: {VERSIONS['openapi']}" in (docs / FILES[0]).read_text(), 'OpenAPI version')
+    require(f"  version: {VERSIONS['openapi']}" in (docs / FILES[0]).read_text(encoding='utf8'), 'OpenAPI version')
     require('oneOf' in json.loads((docs / FILES[1]).read_text(encoding='utf8')), 'event schema')
     matrix = (docs / FILES[3]).read_text(encoding='utf8')
     for component, key in [('metric-catalog','catalog'), ('events-schema','events')]:

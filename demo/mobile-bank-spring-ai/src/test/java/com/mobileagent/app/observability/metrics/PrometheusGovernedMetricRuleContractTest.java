@@ -1,5 +1,6 @@
 package com.mobileagent.app.observability.metrics;
 
+import com.mobileagent.app.observability.PlatformInputs;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -8,10 +9,10 @@ import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@org.junit.jupiter.api.Tag("platform-contract")
 class PrometheusGovernedMetricRuleContractTest {
 
-    private static final Path RULES = Path.of(
-            "../../observability", "prometheus", "recording-rules.yml");
+    private static final Path RULES = PlatformInputs.root().resolve(Path.of("observability", "prometheus", "recording-rules.yml"));
 
     @Test
     void strictDerivedRulesUseAuthoritativeProducedDenominators() throws Exception {

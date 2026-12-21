@@ -1,5 +1,6 @@
 package com.mobileagent.app.observability.metrics;
 
+import com.mobileagent.app.observability.PlatformInputs;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 import org.yaml.snakeyaml.LoaderOptions;
@@ -131,10 +132,11 @@ class MetricCatalogContractTest {
                 .containsExactlyInAnyOrder("USG-014", "USG-015", "RUN-015", "RUN-016", "QLT-013", "QLT-016");
     }
 
+    @org.junit.jupiter.api.Tag("platform-contract")
     @Test
     void waitingSourceMetricsMustNotHavePrematureRecordingRules() throws Exception {
         String rules = Files.readString(
-                Path.of("../../observability", "prometheus", "recording-rules.yml"));
+                PlatformInputs.root().resolve(Path.of("observability", "prometheus", "recording-rules.yml")));
 
         assertThat(rules).contains("metric_id: REL-006");
         catalog.metrics().stream()
@@ -145,10 +147,11 @@ class MetricCatalogContractTest {
                         .doesNotContain("metric_id: " + id));
     }
 
+    @org.junit.jupiter.api.Tag("platform-contract")
     @Test
     void externalHandoffMetricsMustNotHavePrematureRecordingRules() throws Exception {
         String rules = Files.readString(
-                Path.of("../../observability", "prometheus", "recording-rules.yml"));
+                PlatformInputs.root().resolve(Path.of("observability", "prometheus", "recording-rules.yml")));
 
         assertThat(rules)
                 .doesNotContain("\"metric_id\", \"BUS-002\"")
@@ -181,9 +184,10 @@ class MetricCatalogContractTest {
         assertThat(typesByName.values()).allMatch(types -> types.size() == 1);
     }
 
+    @org.junit.jupiter.api.Tag("platform-contract")
     @Test
     void generatedCatalogMustBeBoundToTheExactApprovedWorkbook() throws Exception {
-        Path workbook = Path.of("../../tools", "observability", "AI_Agent可观测指标体系_整合_0830V10_整改版_0910全链路口径同步_公式修复.xlsx");
+        Path workbook = PlatformInputs.root().resolve(Path.of("tools", "observability", "AI_Agent可观测指标体系_整合_0830V10_整改版_0910全链路口径同步_公式修复.xlsx"));
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         String actual = HexFormat.of().formatHex(digest.digest(Files.readAllBytes(workbook)));
         assertThat(actual).isEqualToIgnoringCase(catalog.sourceSha256());

@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
+import com.mobileagent.app.observability.PlatformInputs;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -97,10 +98,11 @@ class ObservabilityConfigurationTest {
                 .isFalse();
     }
 
+    @org.junit.jupiter.api.Tag("platform-contract")
     @Test
     void collectorDemoConfigurationUsesTheSafeAuthoritativePipeline() throws IOException {
         String yaml = Files.readString(
-                Path.of("../../observability", "otel-collector", "config-demo.yaml"),
+                PlatformInputs.root().resolve(Path.of("observability", "otel-collector", "config-demo.yaml")),
                 StandardCharsets.UTF_8);
 
         assertThat(yaml).doesNotContain("tail_sampling");

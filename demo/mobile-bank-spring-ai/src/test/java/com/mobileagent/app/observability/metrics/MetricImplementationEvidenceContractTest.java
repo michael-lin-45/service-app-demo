@@ -1,5 +1,6 @@
 package com.mobileagent.app.observability.metrics;
 
+import com.mobileagent.app.observability.PlatformInputs;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 
@@ -15,10 +16,10 @@ import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@org.junit.jupiter.api.Tag("platform-contract")
 class MetricImplementationEvidenceContractTest {
 
-    private static final Path EVIDENCE = Path.of(
-            "../../tools", "observability", "metric-implementation-evidence.tsv");
+    private static final Path EVIDENCE = PlatformInputs.root().resolve(Path.of("tools", "observability", "metric-implementation-evidence.tsv"));
     private static final List<String> HEADER = List.of(
             "metric_id",
             "implementation_status",
