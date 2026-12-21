@@ -27,7 +27,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
-CATALOG_JAVA = REPO / "src/main/java/com/mobileagent/app/mock/ProductCatalog.java"
+CATALOG_JAVA = REPO / "demo/shared/bank-products/src/main/java/com/mobileagent/app/mock/ProductCatalog.java"
 INTENT_DIR = REPO / "docs/specs/intention/wealth_interpret"
 OUT_DIR = pathlib.Path(__file__).resolve().parent
 
@@ -212,7 +212,7 @@ def main() -> None:
     catalog = parse_catalog()
     (OUT_DIR / "catalog-products.json").write_text(
         json.dumps({
-            "source": "src/main/java/com/mobileagent/app/mock/ProductCatalog.java",
+            "source": "demo/shared/bank-products/src/main/java/com/mobileagent/app/mock/ProductCatalog.java",
             "embedPrefixTemplate": repr(EMBED_PREFIX),
             "note": "embeddedText = 生产侧 MetadataMode.NONE 下 Document 被嵌入的真实字符串",
             "count": len(catalog),

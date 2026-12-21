@@ -286,20 +286,7 @@ public final class AccountTruthProvider {
 
     /** 以文件级只读方式打开库，并叠加 {@code PRAGMA query_only=ON}；写入会以 SQLITE_READONLY 失败。 */
     public static Connection openReadOnly(Path absolutePath) throws SQLException {
-        // xerial 的 open_mode 是 SQLiteOpenMode 位掩码；1 = SQLITE_OPEN_READONLY（文件级只读）。
-        // 实测：该模式下 INSERT 抛 SQLITE_READONLY，SELECT 正常。
-        // 注意：不要用 SQLiteConfig#setOpenMode，本驱动版本会以 SQLITE_MISUSE 打开失败。
-        java.util.Properties properties = new java.util.Properties();
-        properties.setProperty("open_mode", "1");
-        Connection connection = DriverManager.getConnection(
-                "jdbc:sqlite:" + absolutePath.toAbsolutePath().normalize(), properties);
-        try (Statement pragma = connection.createStatement()) {
-            pragma.execute("PRAGMA query_only = ON");
-        } catch (SQLException failed) {
-            connection.close();
-            throw failed;
-        }
-        return connection;
+        return CatalogDatabase.openReadOnly(absolutePath);
     }
 
     /** 读库时刻（ISO-8601 带偏移），供账户列表契约的 {@code asOf} 使用。 */

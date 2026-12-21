@@ -17,13 +17,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Reads recommendation rows from the Spring-owned catalog; it never falls back to the Jiuwen copy. */
+/** Local catalog for independent installations. Explicit HTTP bindings remain available for older deployments. */
 final class SharedProductRecommendationClient {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> PRODUCT_FIELDS = Set.of(
             "code", "name", "riskLevel", "riskLabel", "yieldText", "term", "minInvest", "fee", "assets");
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    private final LocalProductServices local;
     private final URI endpoint;
+
+    static SharedProductRecommendationClient local(LocalProductServices products) {
+        return new SharedProductRecommendationClient(null, null, products);
+    }
     private final String token;
 
     static SharedProductRecommendationClient fromKnowledgeBinding(String knowledgeEndpoint, String token) {
@@ -39,10 +44,11 @@ final class SharedProductRecommendationClient {
         }
         URI recommendationEndpoint = URI.create("http://127.0.0.1:" + uri.getPort()
                 + "/internal/bank/wealth-recommendations");
-        return new SharedProductRecommendationClient(recommendationEndpoint, token);
+        return new SharedProductRecommendationClient(recommendationEndpoint, token, null);
     }
 
-    private SharedProductRecommendationClient(URI endpoint, String token) {
+    private SharedProductRecommendationClient(URI endpoint, String token, LocalProductServices local) {
+        this.local = local;
         this.endpoint = endpoint;
         this.token = token;
     }
@@ -53,6 +59,7 @@ final class SharedProductRecommendationClient {
             return unavailable("INVALID_REQUEST");
         }
         try {
+            if (local != null) return parseRows(local.recommend(body));
             HttpRequest request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(5))
                     .header("Authorization", "Bearer " + token)
                     .header("Content-Type", "application/json")
@@ -99,38 +106,42 @@ final class SharedProductRecommendationClient {
     private static Map<String, Object> parseResponse(String responseBody) {
         try {
             Map<String, Object> response = JSON.readValue(responseBody, new TypeReference<>() { });
-            String status = text(response.get("status"));
-            String source = text(response.get("source"));
-            String catalogVersion = text(response.get("catalogVersion"));
-            Object recommendationValue = response.get("recommendations");
-            if (!Set.of("COMPLETED", "EMPTY").contains(status) || source == null || catalogVersion == null
-                    || !(recommendationValue instanceof List<?> rows)) {
-                return unavailable("INVALID_RESPONSE");
-            }
-            List<Map<String, Object>> recommendations = new ArrayList<>();
-            for (Object row : rows) {
-                Map<String, Object> product = productRow(row);
-                if (product == null) {
-                    return unavailable("INVALID_RESPONSE");
-                }
-                recommendations.add(product);
-            }
-            if ("EMPTY".equals(status) != recommendations.isEmpty()) {
-                return unavailable("INVALID_RESPONSE");
-            }
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("status", status);
-            data.put("source", source);
-            data.put("catalogVersion", catalogVersion);
-            data.put("recommendations", List.copyOf(recommendations));
-            String message = text(response.get("message"));
-            if (message != null) {
-                data.put("message", message);
-            }
-            return envelope(data);
+            return parseRows(response);
         } catch (IOException | RuntimeException invalid) {
             return unavailable("INVALID_RESPONSE");
         }
+    }
+
+    private static Map<String, Object> parseRows(Map<String, Object> response) {
+        String status = text(response.get("status"));
+        String source = text(response.get("source"));
+        String catalogVersion = text(response.get("catalogVersion"));
+        Object recommendationValue = response.get("recommendations");
+        if (!Set.of("COMPLETED", "EMPTY").contains(status) || source == null || catalogVersion == null
+                || !(recommendationValue instanceof List<?> rows)) {
+            return unavailable("INVALID_RESPONSE");
+        }
+        List<Map<String, Object>> recommendations = new ArrayList<>();
+        for (Object row : rows) {
+            Map<String, Object> product = productRow(row);
+            if (product == null) {
+                return unavailable("INVALID_RESPONSE");
+            }
+            recommendations.add(product);
+        }
+        if ("EMPTY".equals(status) != recommendations.isEmpty()) {
+            return unavailable("INVALID_RESPONSE");
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("status", status);
+        data.put("source", source);
+        data.put("catalogVersion", catalogVersion);
+        data.put("recommendations", List.copyOf(recommendations));
+        String message = text(response.get("message"));
+        if (message != null) {
+            data.put("message", message);
+        }
+        return envelope(data);
     }
 
     private static Map<String, Object> productRow(Object value) {

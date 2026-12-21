@@ -21,6 +21,12 @@
     <!-- 依赖版本一律由父 pom dependencyManagement 提供，本文件不写 <version> -->
     <dependencies>
         <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <version>1.18.38</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
             <groupId>com.openjiuwen</groupId>
             <artifactId>agent-core-ext-intent-suite</artifactId>
         </dependency>
@@ -144,7 +150,7 @@
                 <version>3.6.1</version>
                 <executions><execution><id>native-turn-cohort</id><phase>generate-sources</phase>
                     <goals><goal>add-source</goal></goals>
-                    <configuration><sources><source>${project.basedir}/../../../shared/native-turn-cohort/src/main/java</source></sources></configuration>
+                    <configuration><sources><source>${project.basedir}/../../../shared/native-turn-cohort/src/main/java</source><source>${project.basedir}/../../../shared/bank-products/src/main/java</source></sources></configuration>
                 </execution></executions>
             </plugin>
             <plugin>

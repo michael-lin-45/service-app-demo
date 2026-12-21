@@ -2,7 +2,7 @@ package com.mobileagent.app.rag.adapter;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.mobileagent.app.mock.AccountTruthProvider;
+import com.mobileagent.app.mock.CatalogDatabase;
 import com.mobileagent.app.mock.ProductCatalog;
 import com.mobileagent.app.rag.RagEvidenceFormat;
 
@@ -78,7 +78,7 @@ public final class SharedProductCatalogReader implements Supplier<Collection<Pro
             throw new IllegalStateException("configured product catalog database is not a file: " + databasePath);
         }
 
-        try (Connection connection = AccountTruthProvider.openReadOnly(databasePath)) {
+        try (Connection connection = CatalogDatabase.openReadOnly(databasePath)) {
             Release release = readActiveRelease(connection);
             List<ProductCatalog.Product> products = readProducts(connection, release);
             if (products.size() != release.productCount()) {
@@ -101,7 +101,7 @@ public final class SharedProductCatalogReader implements Supplier<Collection<Pro
         if (!Files.isRegularFile(databasePath)) {
             throw new IllegalStateException("configured product catalog database is not a file: " + databasePath);
         }
-        try (Connection connection = AccountTruthProvider.openReadOnly(databasePath)) {
+        try (Connection connection = CatalogDatabase.openReadOnly(databasePath)) {
             return readActiveRelease(connection).version();
         } catch (SQLException failed) {
             throw new IllegalStateException("unable to read configured product catalog release: " + databasePath,

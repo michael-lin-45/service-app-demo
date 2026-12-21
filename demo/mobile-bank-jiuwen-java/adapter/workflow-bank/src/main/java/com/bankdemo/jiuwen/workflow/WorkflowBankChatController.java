@@ -140,6 +140,31 @@ public class WorkflowBankChatController {
         this(ownerRegistered, closureFingerprint, platformBaseUrl, ingestToken, dataDirectory, otlpEndpoint, traceSampleRate, executionMode, modelApiBase, modelApiKey, modelName, p05EvidenceDirectory, sharedRagUrl, sharedRagToken, inputExecutionObservationEnabled, java.util.Optional.empty());
     }
 
+    public WorkflowBankChatController(
+            boolean ownerRegistered,
+            String closureFingerprint,
+            String platformBaseUrl,
+            String ingestToken,
+            String dataDirectory,
+            String otlpEndpoint,
+            double traceSampleRate,
+            String executionMode,
+            String modelApiBase,
+            String modelApiKey,
+            String modelName,
+            String p05EvidenceDirectory,
+            String sharedRagUrl,
+            String sharedRagToken,
+            boolean inputExecutionObservationEnabled,
+            boolean modelEnableThinking,
+            java.util.Optional<WorkflowGenAiOwner> genAiOwner,
+            java.util.Optional<WorkflowBankLocalDemoBusinessMode> localDemoBusinessMode) throws Exception {
+        this(ownerRegistered, closureFingerprint, platformBaseUrl, ingestToken, dataDirectory, otlpEndpoint,
+                traceSampleRate, executionMode, modelApiBase, modelApiKey, modelName, p05EvidenceDirectory,
+                sharedRagUrl, sharedRagToken, inputExecutionObservationEnabled, modelEnableThinking,
+                genAiOwner, localDemoBusinessMode, java.util.Optional.empty());
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     public WorkflowBankChatController(
             @Value("${workflow.bank.owner-registered:false}") boolean ownerRegistered,
@@ -159,7 +184,8 @@ public class WorkflowBankChatController {
             @Value("${workflow.bank.input-execution.observation-enabled:false}") boolean inputExecutionObservationEnabled,
             @Value("${workflow.bank.model.enable-thinking:false}") boolean modelEnableThinking,
             java.util.Optional<WorkflowGenAiOwner> genAiOwner,
-            java.util.Optional<WorkflowBankLocalDemoBusinessMode> localDemoBusinessMode) throws Exception {
+            java.util.Optional<WorkflowBankLocalDemoBusinessMode> localDemoBusinessMode,
+            java.util.Optional<LocalProductServices> localProducts) throws Exception {
         this.localDemoBusinessEnabled = localDemoBusinessMode.isPresent();
         this.genAiOwner = this.localDemoBusinessEnabled ? null : genAiOwner.orElse(null);
         this.inputExecutionObservationEnabled = inputExecutionObservationEnabled;
@@ -185,7 +211,8 @@ public class WorkflowBankChatController {
         this.fixture = P10FixtureSeam.load(accountDb);
         boolean accountDbBound = accountDb != null && !accountDb.isBlank();
         SharedProductRecommendationClient sharedRecommendations =
-                SharedProductRecommendationClient.fromKnowledgeBinding(sharedRagUrl, sharedRagToken);
+                localProducts.map(SharedProductRecommendationClient::local)
+                        .orElseGet(() -> SharedProductRecommendationClient.fromKnowledgeBinding(sharedRagUrl, sharedRagToken));
         String baseUrl = platformBaseUrl == null || platformBaseUrl.isBlank()
                 ? "http://127.0.0.1:9090" : platformBaseUrl;
         String token = ingestToken == null ? "" : ingestToken;
@@ -212,7 +239,10 @@ public class WorkflowBankChatController {
                             ? BankWorkflowBalanceTool.dbBacked(fixture == null ? null : fixture.account())
                             : BankWorkflowPlans.PURCHASE_TOOL.equals(toolName) ? BankWorkflowPurchaseTool.explicitOnly()
                             : BankWorkflowTools.resolve(toolName, sharedRecommendations),
-                    BankWorkflowPlans::require, fixture, SharedProductKnowledgeClient.configured(sharedRagUrl, sharedRagToken, modelTracer), productModel);
+                    BankWorkflowPlans::require, fixture,
+                    localProducts.map(products -> SharedProductKnowledgeClient.local(products, modelTracer))
+                            .orElseGet(() -> SharedProductKnowledgeClient.configured(sharedRagUrl, sharedRagToken, modelTracer)),
+                    productModel);
             createdPipeline = WorkflowBankPipeline.openManaged(baseUrl, token,
                     WorkflowBankApplication.SYSTEM_KEY, WorkflowBankApplication.PRODUCER, createdTracer, data,
                     this.ownerRegistered, !this.localDemoBusinessEnabled);

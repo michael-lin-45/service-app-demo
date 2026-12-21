@@ -20,7 +20,13 @@ final class SharedProductKnowledgeClient {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(SharedProductKnowledgeClient.class);
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    private final LocalProductServices local;
     private final URI endpoint;
+
+    static SharedProductKnowledgeClient local(LocalProductServices services, io.opentelemetry.api.trace.Tracer tracer) {
+        return new SharedProductKnowledgeClient(null, null, tracer, WorkflowLifecycleMeters::activeOrNoop,
+                System::nanoTime, services);
+    }
     private final String token;
     private final io.opentelemetry.api.trace.Tracer tracer;
     private final Supplier<WorkflowLifecycleMeters> lifecycleMeters;
@@ -49,7 +55,7 @@ final class SharedProductKnowledgeClient {
                 || uri.getQuery() != null || uri.getFragment() != null || !token.matches("[A-Za-z0-9_-]{24,}")) {
             throw new IllegalArgumentException("Invalid shared product RAG binding");
         }
-        return new SharedProductKnowledgeClient(uri, token, tracer, lifecycleMeters, nanoTime);
+        return new SharedProductKnowledgeClient(uri, token, tracer, lifecycleMeters, nanoTime, null);
     }
 
     private SharedProductKnowledgeClient(
@@ -57,7 +63,8 @@ final class SharedProductKnowledgeClient {
             String token,
             io.opentelemetry.api.trace.Tracer tracer,
             Supplier<WorkflowLifecycleMeters> lifecycleMeters,
-            LongSupplier nanoTime) {
+            LongSupplier nanoTime, LocalProductServices local) {
+        this.local = local;
         this.endpoint = endpoint;
         this.token = token;
         this.tracer = java.util.Objects.requireNonNull(tracer);
@@ -136,7 +143,7 @@ final class SharedProductKnowledgeClient {
         }
     }
 
-    private record LookupResult(Knowledge knowledge, SharedRagStageTimings stages) { }
+    record LookupResult(Knowledge knowledge, SharedRagStageTimings stages) { }
 
     private static LookupResult error(String productName, String errorType) {
         return new LookupResult(
@@ -144,12 +151,12 @@ final class SharedProductKnowledgeClient {
     }
 
     Knowledge lookup(String productName, String question) {
-        // 这个 span 只描述 HTTP lookup 本身；真正的 RAG 阶段（RAG:retrieve / RAG:rerank）
-        // 由下方 recordStageSpans 按共享 RAG 阶段头里的真实耗时补成子 span，与 Spring AI 侧同名。
-        var span = tracer.spanBuilder("http.client.shared_product_knowledge")
-                .setSpanKind(io.opentelemetry.api.trace.SpanKind.CLIENT)
-                .setAttribute("agent.layer", "L2")
-                .setAttribute("server.address", endpoint.getHost()).setAttribute("server.port", endpoint.getPort()).startSpan();
+        var span = local != null
+                ? tracer.spanBuilder("bank.product_knowledge").setAttribute("agent.layer", "L2").startSpan()
+                : tracer.spanBuilder("http.client.shared_product_knowledge")
+                        .setSpanKind(io.opentelemetry.api.trace.SpanKind.CLIENT)
+                        .setAttribute("agent.layer", "L2")
+                        .setAttribute("server.address", endpoint.getHost()).setAttribute("server.port", endpoint.getPort()).startSpan();
         long startedNanos = nanoTime.getAsLong();
         try (var scope = span.makeCurrent()) {
             WorkflowLifecycleMeters meters = lifecycleMeters.get();
@@ -171,7 +178,9 @@ final class SharedProductKnowledgeClient {
                 span.setStatus(io.opentelemetry.api.trace.StatusCode.OK);
             }
             var stages = lookup.stages();
-            if (stages == null || (stages.retrieval() == null && stages.rerank() == null)) {
+            if (local != null) {
+                span.setAttribute("rag.source", "local");
+            } else if (stages == null || (stages.retrieval() == null && stages.rerank() == null)) {
                 // 无阶段头（传输失败/旧版共享 RAG）：退回组合对象，避免失败的 RAG 调用从调用明细消失。
                 span.updateName("RAG:shared_product_knowledge");
                 span.setAttribute("ai.span.kind", "RAG");
@@ -245,6 +254,14 @@ final class SharedProductKnowledgeClient {
         var expectedProduct = BankProductCatalog.find(requestedName);
         String lookupName = expectedProduct.map(product -> product.name()).orElse(requestedName);
         String expectedProductCode = expectedProduct.map(product -> product.code()).orElse(null);
+        if (local != null) {
+            try {
+                return local.lookup(lookupName, requestedQuestion, tracer);
+            } catch (RuntimeException failure) {
+                LOG.warn("Local product lookup failed: {}", failure.getClass().getSimpleName());
+                return error(lookupName, "RAG_RETRIEVAL_ERROR");
+            }
+        }
         final String requestBody;
         try {
             requestBody = JSON.writeValueAsString(Map.of("productName", lookupName, "question", requestedQuestion));
