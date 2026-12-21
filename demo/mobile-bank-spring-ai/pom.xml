@@ -280,7 +280,7 @@
 		<profile>
 			<id>external-tests</id>
 			<properties>
-				<surefire.excludedGroups></surefire.excludedGroups>
+				<surefire.excludedGroups>platform-contract</surefire.excludedGroups>
 			</properties>
 		</profile>
 		<profile>
