@@ -25,7 +25,7 @@ if [[ -n "$platform" && -z "${OBS_INGEST_TOKEN:-}" ]]; then
   exit 2
 fi
 
-for req in BANK_SHARED_RAG_TOKEN LLM_BASE_URL LLM_API_KEY LLM_MODEL_NAME; do
+for req in LLM_BASE_URL LLM_API_KEY LLM_MODEL_NAME; do
   if [ -z "${!req:-}" ] || [[ "${!req}" == replace-with-* ]] || [[ "${!req}" == https://replace-with-* ]]; then
     echo "ERR: $req 未填写有效值（请编辑 $ENV_FILE）" >&2
     exit 2
@@ -67,20 +67,25 @@ export WORKFLOW_BANK_ACCOUNT_DEFAULT_ACCOUNT="${WORKFLOW_BANK_ACCOUNT_DEFAULT_AC
 export WORKFLOW_BANK_TRACE_SENDER_RUN="kylin-demo"
 export WORKFLOW_BANK_TRACE_SENDER_SCOPE="DEMO"
 export WORKFLOW_BANK_TRACE_SENDER_JOURNAL="/opt/mobile-bank-demo/data/jiuwen-bank/trace-sender.jsonl"
-export WORKFLOW_BANK_SHARED_RAG_URL="http://127.0.0.1:18085/internal/bank/product-knowledge"
-export WORKFLOW_BANK_SHARED_RAG_TOKEN="${BANK_SHARED_RAG_TOKEN}"
 export OBS_DEMO_REASONING_PERSIST_RAW=false
 
 metrics_enabled=false
 metrics_url=
-if [[ -n "$collector" ]]; then
+if [[ -n "$collector" && -n "$platform" ]]; then
   metrics_enabled=true
   metrics_url="$collector/v1/metrics"
   export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT="$collector/v1/logs"
   export OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/protobuf
 fi
 platform_enabled=false
-if [[ -n "$platform" ]]; then platform_enabled=true; fi
+local_demo=true
+if [[ -n "$platform" ]]; then
+  platform_enabled=true
+  local_demo=false
+else
+  grpc=
+  unset WORKFLOW_BANK_INGEST_TOKEN OTEL_EXPORTER_OTLP_ENDPOINT
+fi
 
 BANK_SYSTEM=mobile-bank-jiuwen-java
 BANK_PRODUCER=mobile-bank-jiuwen-java-workflow
@@ -107,16 +112,17 @@ exec java ${JIUWEN_JVM_OPTS:--Xms256m -Xmx768m -Dfile.encoding=UTF-8} \
   "--workflow.bank.closure-fingerprint=$BANK_SHA" \
   --workflow.bank.p05-evidence-dir=/opt/mobile-bank-demo/data/p05 \
   --workflow.bank.execution-mode=agent \
-  --workflow.bank.owner-registered=true \
+  --workflow.bank.products.local=true \
+  "--workflow.bank.owner-registered=$platform_enabled" \
   "--workflow.bank.platform-base-url=$platform" \
   "--workflow.bank.otlp.endpoint=$grpc" \
   --workflow.bank.trace.sample-rate=1.0 \
-  --workflow.bank.input-execution.observation-enabled=true \
-  --workflow.bank.business-result-capture.enabled=true \
-  --bank.business-result.recommendation-v1-enabled=true \
+  "--workflow.bank.input-execution.observation-enabled=$platform_enabled" \
+  "--workflow.bank.business-result-capture.enabled=$platform_enabled" \
+  "--bank.business-result.recommendation-v1-enabled=$platform_enabled" \
   "--workflow.bank.logs.enabled=$metrics_enabled" \
   "--workflow.bank.session-observation.enabled=$platform_enabled" \
-  --workflow.bank.local-demo.business-enabled=false \
+  "--workflow.bank.local-demo.business-enabled=$local_demo" \
   --bank.provider-stream-message.enabled=true \
   '--workflow.bank.model.api-base=${models.chat.base-url}' \
   '--workflow.bank.model.api-key=${models.chat.api-key}' \

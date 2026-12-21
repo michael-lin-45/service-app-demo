@@ -1,6 +1,7 @@
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
+  [ValidateSet('spring','jiuwen','dual')][string]$Mode = 'dual',
   [switch]$StageOnly,
   [switch]$SkipJavaBuild,
   [switch]$UiOnly,
@@ -51,10 +52,12 @@ function Assert-RoutingResources([string]$Path) {
 
 & python (Join-Path $repo 'scripts/split/contract.py') bank | Out-Null
 if ($LASTEXITCODE) { throw 'Bank contract validation failed.' }
+$Mode = $Mode.ToLowerInvariant()
+$modes = if ($Mode -eq 'dual') { @('spring', 'jiuwen') } else { @($Mode) }
 $springBuilt = $false
 $jiuwenBuilt = $false
 if (-not $UiOnly) {
-  if (-not $SpringJar) {
+  if ('spring' -in $modes -and !$SpringJar) {
     $SpringJar = Join-Path $spring 'target/mobile-ai-demo-0.0.1-SNAPSHOT.jar'
     if (-not $SkipJavaBuild) {
       Push-Location $spring
@@ -67,47 +70,57 @@ if (-not $UiOnly) {
       } finally { Pop-Location }
     }
   }
-  $revision = ([xml](Get-Content -LiteralPath (Join-Path $jiuwen 'adapter/pom.xml') -Raw)).project.properties.revision
-  $jarRelative = "adapter/workflow-bank/target/workflow-bank-$revision.jar"
-  if (-not $JiuwenJar) {
-    if ($SkipJavaBuild) { $JiuwenJar = Join-Path $jiuwen $jarRelative }
-    else {
-      if (-not $JiuwenMavenRepo) { throw 'Supply the repository built by owned-sdk/wp7/build.py, or provide -JiuwenJar.' }
-      $JiuwenMavenRepo = (Resolve-Path -LiteralPath $JiuwenMavenRepo).Path
-      $source = Join-Path $OutputRoot 'build/source/demo/mobile-bank-jiuwen-java'
-      foreach ($entry in @('adapter','upstream/bank-intent-acceptance-demo')) {
-        & robocopy.exe (Join-Path $jiuwen $entry) (Join-Path $source $entry) /E /XD target .git legacy-root /XF .env '*.local.*' /NFL /NDL /NJH /NJS /NP | Out-Null
-        if ($LASTEXITCODE -ge 8) { throw "Jiuwen source copy failed (exit=$LASTEXITCODE)." }
-      }
-      $shared = Join-Path $OutputRoot 'build/source/demo/shared'
-      New-Item -ItemType Directory -Force -Path $shared | Out-Null
-      Copy-Item -LiteralPath (Join-Path $repo 'demo/shared/native-turn-cohort') -Destination $shared -Recurse
-      # The isolated reactor needs the same routing templates as the Spring bank.
-      $springCopy = Join-Path $OutputRoot 'build/source/demo/mobile-bank-spring-ai/src/main/resources/prompts'
-      New-Item -ItemType Directory -Path $springCopy -Force | Out-Null
-      foreach ($relative in $routingResources) {
-        Copy-Item -LiteralPath (Join-Path $spring "src/main/resources/$relative") -Destination $springCopy
-      }
-      $keyword = 'src/main/java/com/mobileagent/app/observability/HandoffKeyword.java'
-      $keywordCopy = Join-Path $OutputRoot "build/source/demo/mobile-bank-spring-ai/$keyword"
-      New-Item -ItemType Directory -Force -Path (Split-Path $keywordCopy) | Out-Null
-      Copy-Item -LiteralPath (Join-Path $spring $keyword) -Destination $keywordCopy
-      $mvnArgs = @('-B','-o','-f',(Join-Path $source 'adapter/pom.xml'),
-        "-Dmaven.repo.local=$JiuwenMavenRepo",'-Daether.enhancedLocalRepository.trackingFilename=_none.repositories',
-        'clean','package','-DskipTests')
-      & (Get-Command mvn.cmd -ErrorAction Stop).Source @mvnArgs
-      if ($LASTEXITCODE -ne 0) { throw "Jiuwen bank clean package failed (exit=$LASTEXITCODE)." }
-      $JiuwenJar = Join-Path $source $jarRelative
-      $jiuwenBuilt = $true
-    }
+  if ('spring' -in $modes) {
+    Assert-FatJar ([IO.Path]::GetFullPath($SpringJar))
+    Assert-RoutingResources $SpringJar
+    if (!$OtelJavaAgent) { throw 'Supply the validated Java Agent with -OtelJavaAgent.' }
   }
-  foreach ($jar in @($SpringJar,$JiuwenJar)) { Assert-FatJar ([IO.Path]::GetFullPath($jar)) }
-  foreach ($jar in @($SpringJar,$JiuwenJar)) { Assert-RoutingResources $jar }
-  $verifyArgs = @((Join-Path $jiuwen 'adapter/owned-sdk/wp7/verify.py'), $JiuwenJar)
-  if ($JiuwenMavenRepo) { $verifyArgs += @('--sdk-receipt', (Join-Path $JiuwenMavenRepo 'wp7-sdk.json')) }
-  if ($jiuwenBuilt) { $verifyArgs += @('--reactor', (Join-Path $source 'adapter')) }
-  & python @verifyArgs
-  if ($LASTEXITCODE -ne 0) { throw 'Workflow Bank dependency verification failed.' }
+  if ('jiuwen' -in $modes) {
+    $revision = ([xml](Get-Content -LiteralPath (Join-Path $jiuwen 'adapter/pom.xml') -Raw)).project.properties.revision
+    $jarRelative = "adapter/workflow-bank/target/workflow-bank-$revision.jar"
+    if (-not $JiuwenJar) {
+      if ($SkipJavaBuild) { $JiuwenJar = Join-Path $jiuwen $jarRelative }
+      else {
+        if (-not $JiuwenMavenRepo) { throw 'Supply the repository built by owned-sdk/wp7/build.py, or provide -JiuwenJar.' }
+        $JiuwenMavenRepo = (Resolve-Path -LiteralPath $JiuwenMavenRepo).Path
+        $source = Join-Path $OutputRoot 'build/source/demo/mobile-bank-jiuwen-java'
+        foreach ($entry in @('adapter','upstream/bank-intent-acceptance-demo')) {
+          & robocopy.exe (Join-Path $jiuwen $entry) (Join-Path $source $entry) /E /XD target .git legacy-root /XF .env '*.local.*' /NFL /NDL /NJH /NJS /NP | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "Jiuwen source copy failed (exit=$LASTEXITCODE)." }
+        }
+        $shared = Join-Path $OutputRoot 'build/source/demo/shared'
+        New-Item -ItemType Directory -Force -Path $shared | Out-Null
+        Copy-Item -LiteralPath (Join-Path $repo 'demo/shared/native-turn-cohort') -Destination $shared -Recurse
+        $products = Join-Path $shared 'bank-products'
+        New-Item -ItemType Directory -Path $products | Out-Null
+        Copy-Item -LiteralPath (Join-Path $repo 'demo/shared/bank-products/src') -Destination $products -Recurse
+        # The isolated reactor needs the same routing templates as the Spring bank.
+        $springCopy = Join-Path $OutputRoot 'build/source/demo/mobile-bank-spring-ai/src/main/resources/prompts'
+        New-Item -ItemType Directory -Path $springCopy -Force | Out-Null
+        foreach ($relative in $routingResources) {
+          Copy-Item -LiteralPath (Join-Path $spring "src/main/resources/$relative") -Destination $springCopy
+        }
+        $keyword = 'src/main/java/com/mobileagent/app/observability/HandoffKeyword.java'
+        $keywordCopy = Join-Path $OutputRoot "build/source/demo/mobile-bank-spring-ai/$keyword"
+        New-Item -ItemType Directory -Force -Path (Split-Path $keywordCopy) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $spring $keyword) -Destination $keywordCopy
+        $mvnArgs = @('-B','-o','-f',(Join-Path $source 'adapter/pom.xml'),
+          "-Dmaven.repo.local=$JiuwenMavenRepo",'-Daether.enhancedLocalRepository.trackingFilename=_none.repositories',
+          'clean','package','-DskipTests')
+        & (Get-Command mvn.cmd -ErrorAction Stop).Source @mvnArgs
+        if ($LASTEXITCODE -ne 0) { throw "Jiuwen bank clean package failed (exit=$LASTEXITCODE)." }
+        $JiuwenJar = Join-Path $source $jarRelative
+        $jiuwenBuilt = $true
+      }
+    }
+    Assert-FatJar ([IO.Path]::GetFullPath($JiuwenJar))
+    Assert-RoutingResources $JiuwenJar
+    $verifyArgs = @((Join-Path $jiuwen 'adapter/owned-sdk/wp7/verify.py'), $JiuwenJar)
+    if ($JiuwenMavenRepo) { $verifyArgs += @('--sdk-receipt', (Join-Path $JiuwenMavenRepo 'wp7-sdk.json')) }
+    if ($jiuwenBuilt) { $verifyArgs += @('--reactor', (Join-Path $source 'adapter')) }
+    & python @verifyArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Workflow Bank dependency verification failed.' }
+  }
   if (-not $AccountSeedDb) {
     $fixture = Join-Path $OutputRoot 'fixture.sqlite'
     $AccountSeedDb = Join-Path $OutputRoot 'demo-customer.sqlite'
@@ -116,14 +129,22 @@ if (-not $UiOnly) {
     & python -X utf8 (Join-Path $repo 'scripts/wealth/seed_demo_product_catalog_candidate.py') --source-db $fixture --candidate-db $AccountSeedDb
     if ($LASTEXITCODE) { throw 'Cannot seed product catalog.' }
   }
-  if (-not $OtelJavaAgent) { throw 'Supply the validated Java Agent with -OtelJavaAgent.' }
-  foreach ($entry in @('setup-bank-demo.sh','bin','env','nginx','portal','systemd')) {
+  foreach ($entry in @('setup-bank-demo.sh','render-bank.py','env','nginx','portal')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination $stage -Recurse
   }
-  Copy-Item -LiteralPath $SpringJar -Destination (Join-Path $stage 'spring-bank.jar')
-  Copy-Item -LiteralPath $JiuwenJar -Destination (Join-Path $stage 'workflow-bank.jar')
-  Copy-Item -LiteralPath $AccountSeedDb -Destination (Join-Path $stage 'demo-customer.sqlite')
-  Copy-Item -LiteralPath $OtelJavaAgent -Destination (Join-Path $stage 'opentelemetry-javaagent.jar')
+  foreach ($folder in 'bin','systemd') { New-Item -ItemType Directory -Path "$stage/$folder" | Out-Null }
+  Copy-Item -LiteralPath "$PSScriptRoot/bin/bank-ctl.sh" -Destination "$stage/bin"
+  foreach ($side in $modes) {
+    Copy-Item -LiteralPath "$PSScriptRoot/bin/run-$side-bank.sh" -Destination "$stage/bin"
+    Copy-Item -LiteralPath "$PSScriptRoot/systemd/$side-bank.service" -Destination "$stage/systemd"
+  }
+  [IO.File]::WriteAllText("$stage/bank-mode", "$Mode`n")
+  if ('spring' -in $modes) {
+    Copy-Item -LiteralPath $SpringJar -Destination "$stage/spring-bank.jar"
+    Copy-Item -LiteralPath $OtelJavaAgent -Destination "$stage/opentelemetry-javaagent.jar"
+  }
+  if ('jiuwen' -in $modes) { Copy-Item -LiteralPath $JiuwenJar -Destination "$stage/workflow-bank.jar" }
+  Copy-Item -LiteralPath $AccountSeedDb -Destination "$stage/demo-customer.sqlite"
   $stageConfig = Join-Path $stage 'config'
   New-Item -ItemType Directory -Path $stageConfig | Out-Null
   Copy-Item -LiteralPath (Join-Path $spring 'config/bank-routing-registry.yml') -Destination $stageConfig
@@ -168,16 +189,16 @@ try {
     & $npm ci --no-audit --no-fund
     if ($LASTEXITCODE -ne 0) { throw "Bank UI npm ci failed (exit=$LASTEXITCODE)." }
   }
-  foreach ($mode in @('spring','jiuwen')) {
-    $prefix = if ($mode -eq 'spring') { '/api/bank' } else { '/api/jiuwen/workflow-bank' }
-    $env:VITE_BASE = "/$mode/"
+  foreach ($side in $modes) {
+    $prefix = if ($side -eq 'spring') { '/api/bank' } else { '/api/jiuwen/workflow-bank' }
+    $env:VITE_BASE = "/$side/"
     $env:VITE_API_PATH = "$prefix/chat"
     $env:VITE_TRACK_PATH = "$prefix/track"
     $env:VITE_OBS_BASE = '/obs-api'
-    $out = Join-Path $stage "ui-$mode"
+    $out = Join-Path $stage "ui-$side"
     & $npm run build -- --outDir $out
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $out 'index.html'))) {
-      throw "Bank UI $mode build failed (exit=$LASTEXITCODE)."
+      throw "Bank UI $side build failed (exit=$LASTEXITCODE)."
     }
   }
 } finally {
@@ -201,7 +222,7 @@ foreach ($file in (Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Objec
     }
   }
 }
-[ordered]@{ generatedAt = [DateTime]::UtcNow.ToString('o'); uiOnly = [bool]$UiOnly; artifacts = $artifacts } |
+[ordered]@{ generatedAt = [DateTime]::UtcNow.ToString('o'); mode = $Mode; uiOnly = [bool]$UiOnly; artifacts = $artifacts } |
   ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'stage-manifest.json') -Encoding utf8
 $artifacts.Values | ForEach-Object { '{0}  {1}' -f $_.sha256,$_.path } |
   Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS') -Encoding ascii

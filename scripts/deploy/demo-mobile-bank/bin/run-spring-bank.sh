@@ -25,7 +25,7 @@ if [[ -n "$platform" && -z "${OBS_INGEST_TOKEN:-}" ]]; then
   exit 2
 fi
 
-for req in BANK_SHARED_RAG_TOKEN LLM_BASE_URL LLM_API_KEY LLM_MODEL_NAME; do
+for req in LLM_BASE_URL LLM_API_KEY LLM_MODEL_NAME; do
   if [ -z "${!req:-}" ] || [[ "${!req}" == replace-with-* ]] || [[ "${!req}" == https://replace-with-* ]]; then
     echo "ERR: $req 未填写有效值（请编辑 $ENV_FILE）" >&2
     exit 2
@@ -98,7 +98,7 @@ exec java ${SPRING_JVM_OPTS:--Xms256m -Xmx768m -Dfile.encoding=UTF-8} \
   "--memory.sqlite.url=jdbc:sqlite:/opt/mobile-bank-demo/data/sqlite/spring-memory.db" \
   "--workflow.bank.product-catalog.db=$ACCOUNT_DB" \
   "--workflow.bank.account.db=$ACCOUNT_DB" \
-  --bank.shared-rag.enabled=true \
+  --bank.shared-rag.enabled=false \
   --rag.enabled=true \
   "--observability.session.backend-url=$platform" \
   --management.otlp.metrics.export.step=10s \

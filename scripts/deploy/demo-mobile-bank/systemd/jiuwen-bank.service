@@ -1,6 +1,6 @@
 [Unit]
 Description=Mobile Bank Demo jiuwen-bank
-After=network-online.target spring-bank.service
+After=network-online.target
 Wants=network-online.target
 
 [Service]

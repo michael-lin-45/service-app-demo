@@ -6,7 +6,13 @@ set -a
 set +a
 gateway="${BANK_GATEWAY_URL:-http://127.0.0.1}"
 gateway="${gateway%/}"
-units=(spring-bank.service jiuwen-bank.service)
+mode="$(cat /opt/mobile-bank-demo/current/bank-mode)"
+case "$mode" in
+  spring) units=(spring-bank.service) ;;
+  jiuwen) units=(jiuwen-bank.service) ;;
+  dual) units=(spring-bank.service jiuwen-bank.service) ;;
+  *) echo 'Invalid bank mode' >&2; exit 2 ;;
+esac
 check() {
   local unit
   systemctl is-active --quiet nginx.service || return 1
@@ -14,10 +20,14 @@ check() {
     systemctl is-active --quiet "$unit" || return 1
     [[ "$(systemctl show -p NRestarts --value "$unit")" == 0 ]] || return 1
   done
-  curl -fsS --max-time 5 "$gateway/spring/" >/dev/null &&
-  curl -fsS --max-time 5 "$gateway/jiuwen/" >/dev/null &&
-  curl -fsS --max-time 5 "$gateway/api/bank/runtime-info" >/dev/null &&
-  curl -fsS --max-time 5 "$gateway/api/jiuwen/workflow-bank/runtime-info" >/dev/null
+  if [[ "$mode" != jiuwen ]]; then
+    curl -fsS --max-time 5 "$gateway/spring/" >/dev/null || return 1
+    curl -fsS --max-time 5 "$gateway/api/bank/runtime-info" >/dev/null || return 1
+  fi
+  if [[ "$mode" != spring ]]; then
+    curl -fsS --max-time 5 "$gateway/jiuwen/" >/dev/null || return 1
+    curl -fsS --max-time 5 "$gateway/api/jiuwen/workflow-bank/runtime-info" >/dev/null || return 1
+  fi
 }
 verify() {
   local deadline=$((SECONDS + 240))
