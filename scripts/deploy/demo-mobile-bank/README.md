@@ -6,9 +6,13 @@
 
 异机时以 `OBS_BACKEND_URL` 指向平台 Nginx 入口，Collector 的 HTTP 和 gRPC 端点分别通过 `OTEL_EXPORTER_OTLP_ENDPOINT` 与 `BANK_OTLP_GRPC_ENDPOINT` 设置。填写配套摄入凭据。银行网关只转发四条受控的 `/obs-api/` 请求。未配置平台时，银行网关的观测请求返回 503，银行路由仍可用。同机时使用回环平台地址，并用平台的 subpath 模式挂载 `/obs/`。银行 SQLite 与业务运行文件在 `/opt/mobile-bank-demo/data/`。
 
-## WP-8 模型和交付输入
+## 模型和交付输入
 
 双栈的 11 个对话及编排角色统一使用 SenseNova。网关为 https://token.sensenova.cn，模型为 sensenova-6.8-flash-lite。网关地址不加 /v1。新装模板只填网关和模型，密钥由运行环境提供。已有部署需核对原 env 文件中 LLM_BASE_URL、LLM_MODEL_NAME 和凭据是否匹配；安装脚本保留原文件。开发环境使用 Spring 模块的 application.yml 与私有 config/application-local.yml，向量检索沿用独立的讯飞端点。不要把私有配置放进交付物。
+
+业务 RAG 在 Spring 侧执行。使用 `bank-demo.env` 时填写 `RAG_EMBEDDING_API_KEY`，确认该凭据已开通向量与精排服务。精排默认复用向量凭据，也可单独提供 `RAG_RERANK_API_KEY`。模型 `RAG_RERANK_MODEL=xop3qwen8breranker`，完整地址 `RAG_RERANK_URL=https://maas-api.cn-huabei-1.xf-yun.com/v2/rerank`。开发环境对应 `models.rag-rerank`，见 [本地配置样例](../../../demo/mobile-bank-spring-ai/config/application-local.example.yml)。请勿将密钥写入版本库。
+
+现有套件安装两套后端。Jiuwen 的理财推荐和产品知识依赖 Spring 共享接口，两者使用同一份客户与产品数据。两边独立上报 Trace。Jiuwen 根据共享接口返回的计时记录检索与精排，无需在 Jiuwen 侧再调用一次模型。
 
 银行导出无需平台目录。构建前用 scripts/split/contract.py bank 检查契约，交付时外部传入 Java Agent。独立入口按 [WP-8 说明](../../split/README.md) 运行，原工作树手工联调脚本由集成任务维护。
 
