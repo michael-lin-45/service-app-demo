@@ -5,8 +5,7 @@
 运行一次即可创建所有表和测试数据
 
 使用:
-    cd D:\\mobile-agent\\mobile-ai-demo-enhanced-fix
-    python scripts/wealth/db/init_db.py
+    python scripts/wealth/db/init_db.py --output path/to/new-customer.db
 """
 
 import sqlite3
@@ -368,4 +367,15 @@ def init_db(db_path=DB_PATH):
 
 
 if __name__ == "__main__":
-    init_db()
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="Build a new fixture without replacing a database")
+    args = parser.parse_args()
+    if args.output is None:
+        init_db()
+    else:
+        if args.output.exists() or args.output.is_symlink():
+            parser.error("Refusing to overwrite an existing database")
+        init_db(args.output)

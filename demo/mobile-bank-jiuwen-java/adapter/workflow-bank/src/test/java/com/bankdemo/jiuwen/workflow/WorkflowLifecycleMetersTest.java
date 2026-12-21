@@ -73,7 +73,11 @@ class WorkflowLifecycleMetersTest {
             root = root.getParent();
         }
         if (root == null) throw new AssertionError("Shared FUND_PURCHASE script not found");
-        Path purchaseDb = Files.copy(root.resolve("scripts/wealth/db/customer_risk.db"), temp.resolve("purchase-skill.db"));
+        Path purchaseDb = temp.resolve("purchase-skill.db");
+        ProcessBuilder seed = new ProcessBuilder("python", "-X", "utf8",
+                root.resolve("scripts/wealth/db/init_db.py").toString(), "--output", purchaseDb.toString());
+        seed.redirectErrorStream(true).redirectOutput(temp.resolve("seed.log").toFile());
+        assertEquals(0, seed.start().waitFor(), "Creating the purchase fixture failed");
         AccountTestDatabase.execute(purchaseDb,
                 "UPDATE customer_risk_assessment SET expires_at='2099-12-31' WHERE customer_id='沈砚'");
         String previousRoot = System.setProperty("app.project-root", root.toString());

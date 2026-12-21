@@ -108,7 +108,14 @@ if (-not $UiOnly) {
   if ($jiuwenBuilt) { $verifyArgs += @('--reactor', (Join-Path $source 'adapter')) }
   & python @verifyArgs
   if ($LASTEXITCODE -ne 0) { throw 'Workflow Bank dependency verification failed.' }
-  if (-not $AccountSeedDb) { $AccountSeedDb = Join-Path $repo 'scripts/wealth/db/customer_risk.db' }
+  if (-not $AccountSeedDb) {
+    $fixture = Join-Path $OutputRoot 'fixture.sqlite'
+    $AccountSeedDb = Join-Path $OutputRoot 'demo-customer.sqlite'
+    & python -X utf8 (Join-Path $repo 'scripts/wealth/db/init_db.py') --output $fixture
+    if ($LASTEXITCODE) { throw 'Cannot create account fixture.' }
+    & python -X utf8 (Join-Path $repo 'scripts/wealth/seed_demo_product_catalog_candidate.py') --source-db $fixture --candidate-db $AccountSeedDb
+    if ($LASTEXITCODE) { throw 'Cannot seed product catalog.' }
+  }
   if (-not $OtelJavaAgent) { throw 'Supply the validated Java Agent with -OtelJavaAgent.' }
   foreach ($entry in @('setup-bank-demo.sh','bin','env','nginx','portal','systemd')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination $stage -Recurse
@@ -121,6 +128,7 @@ if (-not $UiOnly) {
   New-Item -ItemType Directory -Path $stageConfig | Out-Null
   Copy-Item -LiteralPath (Join-Path $spring 'config/bank-routing-registry.yml') -Destination $stageConfig
   # Copy tracked bank-side skill inputs only. Local databases and environments remain workspace data.
+  $delivery = $null
   $manifest = Join-Path $repo 'delivery.json'
   if (Test-Path -LiteralPath $manifest) {
     $delivery = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json -AsHashtable
