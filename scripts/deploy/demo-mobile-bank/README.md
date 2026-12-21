@@ -1,6 +1,6 @@
 # 手机银行 Demo 独立部署
 
-在仓库根运行 `pwsh -File scripts/deploy/demo-mobile-bank/build-bank-demo-bundle.ps1 -StageOnly -JiuwenMavenRepo <私有 Maven 仓>`。也可用 `-SpringJar`、`-JiuwenJar` 传入已验证的 Fat JAR。使用 `-SkipJavaBuild` 时按标准 target 路径精确取包，使用 `-UiOnly` 时仅生成两套子路径静态包及 SHA256 清单。省略 `-StageOnly` 可同时生成传输归档。业务账户种子可通过 `-AccountSeedDb` 显式提供。
+在仓库根运行 `pwsh -File scripts/deploy/demo-mobile-bank/build-bank-demo-bundle.ps1 -StageOnly -JiuwenMavenRepo <本轮源码重建后的 Maven 缓存>`。也可用 `-SpringJar`、`-JiuwenJar` 传入已验证的 Fat JAR。使用 `-SkipJavaBuild` 时按标准 target 路径精确取包，使用 `-UiOnly` 时仅生成两套子路径静态包及 SHA256 清单。省略 `-StageOnly` 可同时生成传输归档。业务账户种子可通过 `-AccountSeedDb` 显式提供。
 
 目标机应具备 Java 17、Nginx、systemd、Bash、Python 3 和 curl。复制完整 stage 后，可先执行 `bash setup-bank-demo.sh --check` 校验依赖与制品。安装时执行 `sudo bash setup-bank-demo.sh`。首次安装后编辑 `/opt/mobile-bank-demo/config/bank-demo.env` 并重新运行安装器以渲染网关。随后运行 `sudo /opt/mobile-bank-demo/current/bin/bank-ctl.sh restart`。控制器独立体检两个银行后端和静态页面，停止操作保留共享 Nginx。
 
@@ -8,7 +8,7 @@
 
 ## WP-7 银行源码构建
 
-先按 [SDK 与银行构建说明](../../../demo/mobile-bank-jiuwen-java/adapter/owned-sdk/wp7/README.md) 在独立 Maven 缓存执行完整构建。打包时用 -JiuwenMavenRepo 指向该缓存。源码模式离线重建银行模块，检查九个 SDK、三个银行模块和路由模板。预构建模式传 -SkipJavaBuild 与 -JiuwenJar，传入同一缓存即可校验 SDK 摘要，未传入缓存时仅检查模块版本、关键类和模板。构建机需要 Python 3.11+。旧版外置业务模块和上游全载体示例包会被拒绝。
+先按 [SDK 与银行构建说明](../../../demo/mobile-bank-jiuwen-java/adapter/owned-sdk/wp7/README.md) 在独立 Maven 缓存执行完整构建。打包时用 -JiuwenMavenRepo 指向该缓存。使用自定义镜像时通过 MAVEN_ARGS 传入同一份 -s 设置，以便离线解析版本区间。源码模式离线重建银行模块，检查九个 SDK、三个银行模块和路由模板。预构建模式传 -SkipJavaBuild 与 -JiuwenJar，传入同一缓存即可校验 SDK 摘要，未传入缓存时仅检查模块版本、关键类和模板。构建机需要 Python 3.11+。旧版外置业务模块和上游全载体示例包会被拒绝。
 
 ## WP-6 迁移与联调
 
