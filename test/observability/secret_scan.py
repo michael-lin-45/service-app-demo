@@ -239,11 +239,11 @@ def apply_waivers(findings: list[Finding],
     for i, items in groups.items():
         glob, rule, _reason, expected, registered = waivers[i]
         n = len(items)
-        used_total += n
         if n == 0:
             failures.append(f'{glob}|{rule}  本次扫描一处都没命中，台账已失效')
             continue
         if expected is not None and n != expected:
+            kept.extend(items)
             failures.append(f'{glob}|{rule}  预期豁免 {expected} 处，实到 {n} 处，须重新逐条判定')
             continue
         if registered:
@@ -252,6 +252,8 @@ def apply_waivers(findings: list[Finding],
                 # 命中数没变但内容被换掉：典型是「把表达式换成字面量假令牌」
                 failures.append(f'{glob}|{rule}  组指纹不符（登记 {registered}，实到 {actual}），内容已被替换')
                 kept.extend(items)
+                continue
+        used_total += n
     return kept, failures, used_total
 
 

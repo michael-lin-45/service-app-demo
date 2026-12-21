@@ -222,6 +222,20 @@ class SecretScanContractTest(unittest.TestCase):
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_invalid_waiver_keeps_each_finding_and_never_counts_it_as_waived(self):
+        def finding(n):
+            return secret_scan.Finding(Path("case.txt"), n, "case-rule", "masked", f"{n:016x}")
+
+        a, b, c = map(finding, (1, 2, 3))
+        entry = ("case.txt", a.rule, "reviewed pair", 2, secret_scan.group_fingerprint([a, b]))
+        for actual in ([a], [a, b, c], [a, c]):
+            with self.subTest(lines=[x.line for x in actual]):
+                kept, errors, waived = secret_scan.apply_waivers(actual, [entry])
+                self.assertTrue(errors)
+                self.assertEqual(kept, actual)
+                self.assertEqual(waived, 0)
+        self.assertEqual(secret_scan.apply_waivers([b, a], [entry]), ([], [], 2))
+
     def test_waiver_without_reason_is_a_usage_error(self):
         root = Path(tempfile.mkdtemp(prefix='secret-waive-'))
         try:
