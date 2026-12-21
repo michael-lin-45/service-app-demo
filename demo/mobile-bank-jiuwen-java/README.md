@@ -104,7 +104,7 @@ python -X utf8 test/observability/jiuwen_java_carrier_reconciliation.py --base h
 
 - 会话 outbox 把 `WORKFLOW_BANK_INGEST_TOKEN`（`workflow.bank.ingest-token`）作为 Bearer 值，发送到 `workflow.bank.platform-base-url` 下的 `/api/v1/sessions/events`。平台端配对应的 `OBS_INGEST_TOKEN`。
 - Trace 经 Collector 时，银行使用该轮 Collector 地址，Collector 向目标平台转发 OTLP 时取其进程的 `OBS_INGEST_TOKEN`。银行直接向同一平台发 OTLP 时，将对应值注入发射进程，并按实际协议配置出口。
-- `WORKFLOW_BANK_SHARED_RAG_TOKEN` 只用于共享产品知识和推荐服务。模型与 Embedding 凭据沿用本机模型配置，两类配置与平台采集认证独立。
+- [WP-9 安装包](../../scripts/deploy/demo-mobile-bank/README.md) 启用 `workflow.bank.products.local=true`，推荐、向量检索和精排都在 Jiuwen 进程内执行。仅旧版显式绑定共享接口时使用 `WORKFLOW_BANK_SHARED_RAG_TOKEN`。模型凭据与平台采集凭据独立。
 
 ## 4.1 bank demo（多进程形态）的启动规矩 —— 必须"炸开 fat jar + 显式类路径"
 
