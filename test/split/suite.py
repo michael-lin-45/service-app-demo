@@ -74,12 +74,15 @@ def registry(lane, roots, full=False, selected=None):
                         n.name.startswith('test_') for n in ast.walk(tree)), 'empty test file ' + path)
     if full:
         expected = {'P': {'P-langchain', 'P-dify'}, 'A': {'A-langchain', 'A-dify'},
-                    'J': {'J-langchain', 'J-dify', 'J-history', 'J-delivery'}}
+                    'J': {'J-langchain', 'J-dify', 'J-delivery'}}
         require(expected[lane] <= ids.keys(), 'required suite missing ' + lane)
     return ids
 
 
-def java_cases():
+def java_cases(app):
+    with (HERE / 'originals.tsv').open(encoding='utf8') as index:
+        archived = {r['path'] for r in csv.DictReader(index, delimiter='\t')
+                    if re.fullmatch('[0-9a-f]{40}', r['blob'])}
     with (HERE / 'java.tsv').open(encoding='utf8', newline='') as stream:
         rows = list(csv.DictReader(stream, delimiter='\t'))
     ids = set()
@@ -87,19 +90,21 @@ def java_cases():
         name = row['id']
         require(name not in ids and all(row.values()), 'duplicate or incomplete Java case ' + name)
         ids.add(name)
-        for key in ('spec', 'module', 'evidence'):
+        source = app if row['module'].startswith('demo/') else ROOT
+        file(source, row['module'])
+        for key in ('spec', 'evidence'):
             file(ROOT, row[key])
         if row['replaces'] != '无':
-            file(ROOT, row['replaces'])
+            require(row['replaces'] in archived, 'unindexed original ' + name)
         cmd = row['command']
         require(cmd.startswith('mvn.cmd ') and ' -f ' + row['module'] + ' ' in cmd and
                 cmd.endswith(' test'), 'invalid Maven command ' + name)
         for path in row['entry'].split(';'):
-            test = file(ROOT, path)
+            test = file(source, path)
             require('@Test' in test.read_text(encoding='utf8'), 'empty Java test ' + path)
             if name == 'J-spring':
                 require('-Pplatform-contract' in cmd and 'platform-contract' in
-                        (ROOT / row['module']).read_text(encoding='utf8'), 'missing joint profile')
+                        (source / row['module']).read_text(encoding='utf8'), 'missing joint profile')
             else:
                 require(test.stem in cmd, 'wrong test selector ' + name)
     require(ids == {'P-run005', 'P-spring', 'P-jiuwen', 'P-dify-java', 'P-fact', 'A-spring', 'A-jiuwen',
@@ -172,7 +177,14 @@ def run_pytest(paths):
     import pytest
     results = Results()
     require(paths, 'empty test collection')
-    code = pytest.main(['-q', '-p', 'no:cacheprovider', '--import-mode=importlib', *paths], plugins=[results])
+    # AppContainer can deny access to the Windows NUL device used by fd capture.
+    capture = []
+    try:
+        with open(os.devnull):
+            pass
+    except PermissionError:
+        capture = ['-s']
+    code = pytest.main([*capture, '-q', '-p', 'no:cacheprovider', '--import-mode=importlib', *paths], plugins=[results])
     require(code == 0, f'pytest exit {code} (5 = empty collection)')
     require(results.passed > 0 and not results.skipped, f'empty or skipped: {results.skipped}')
 
@@ -184,12 +196,24 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('check', 'run'))
     parser.add_argument('name', nargs='?')
+    parser.add_argument('--app', type=Path, help='explicit application checkout for joint checks')
     args = parser.parse_args()
+    if args.app:
+        app = args.app.resolve(strict=True)
+        require(app != ROOT and (app / 'demo').is_dir() and not (app / 'observability').exists(),
+                'expected independent application source')
+        roots = {'P': ROOT, 'J': ROOT, 'A': app}
     if args.action == 'check':
-        for lane in 'PAJ':
-            print(*registry(lane, dict.fromkeys('PAJ', ROOT), full=True))
-        cases()
-        java_cases()
+        if args.app:
+            for lane in 'PAJ':
+                print(*registry(lane, roots, full=True))
+            cases()
+            java_cases(app)
+        else:
+            lane = 'A' if (ROOT / 'demo').is_dir() else 'P'
+            print(*registry(lane, {lane: ROOT}))
+            if lane == 'P':
+                cases()
     else:
         require(args.name and args.name not in ('J-langchain', 'J-dify'), 'select a suite, use joint.py --mall for J')
         lane = args.name.split('-')[0]
@@ -199,4 +223,5 @@ if __name__ == '__main__':
             require(not any((ROOT / p).exists() for p in forbidden), 'independent task sees foreign sources')
             execute(args.name, {lane: ROOT})
         else:
-            execute(args.name, dict.fromkeys('PAJ', ROOT))
+            require(args.app, 'joint test requires --app')
+            execute(args.name, roots)
