@@ -63,7 +63,6 @@ class RecommendationCardsSourceTest {
             TurnContext.close(SESSION, first.turnId());
         }
 
-        when(run.model().call(any(Prompt.class))).thenReturn(modelAnswer(null));
         var selected = new TurnContext.Frozen("shortcut-selected-fund", locale, null);
         TurnContext.open(SESSION, selected);
         try {
@@ -77,7 +76,8 @@ class RecommendationCardsSourceTest {
             assertThat(product.get("code")).isEqualTo("HTF-WJ");
             assertThat(product.get("buyEnabled")).isEqualTo(true);
             verifyCatalogSignature((String) product.get("interaction"), signerKey, selected.turnId());
-            verify(run.model()).call(any(Prompt.class));
+            // Exact product-type selections use the deterministic branch in WealthFilter.
+            verifyNoInteractions(run.model());
         } finally {
             TurnContext.close(SESSION, selected.turnId());
         }
@@ -94,7 +94,11 @@ class RecommendationCardsSourceTest {
             var result = start(run, input, false);
             assertThat(result.getType()).isEqualTo(ChunkType.COMPLETE);
             assertThat(firstProduct(result.getCards()).get("code")).isEqualTo("WLB-WJ");
-            verify(run.model()).call(any(Prompt.class));
+            if ("理财".equals(input)) {
+                verifyNoInteractions(run.model());
+            } else {
+                verify(run.model()).call(any(Prompt.class));
+            }
         } finally {
             TurnContext.close(SESSION, turn.turnId());
         }
