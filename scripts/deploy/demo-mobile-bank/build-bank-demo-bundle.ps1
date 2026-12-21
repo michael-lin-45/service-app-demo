@@ -129,7 +129,7 @@ if (-not $UiOnly) {
     & python -X utf8 (Join-Path $repo 'scripts/wealth/seed_demo_product_catalog_candidate.py') --source-db $fixture --candidate-db $AccountSeedDb
     if ($LASTEXITCODE) { throw 'Cannot seed product catalog.' }
   }
-  foreach ($entry in @('setup-bank-demo.sh','render-bank.py','env','nginx','portal')) {
+  foreach ($entry in @('setup-bank-demo.sh','README.md','render-bank.py','env','nginx','portal')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination $stage -Recurse
   }
   foreach ($folder in 'bin','systemd') { New-Item -ItemType Directory -Path "$stage/$folder" | Out-Null }

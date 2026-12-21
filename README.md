@@ -6,6 +6,8 @@
 
 打包模式 `jiuwen` 启动 [Workflow Bank](demo/mobile-bank-jiuwen-java/adapter/README.md)，交付文件为 `workflow-bank.jar`。`dual` 同时提供它和 Spring AI。Workflow Bank 是银行应用，底层使用 [OpenJiuwen Core、Runtime、Solution 与银行补丁](demo/mobile-bank-jiuwen-java/adapter/owned-sdk/wp7/README.md)。核对 Maven 测试时分别看 `genai-metrics`、`business-result` 和 `workflow-bank` 三个模块。早期 Root 服务与 FAST 兼容验收另计。
 
+[部署和凭据说明](scripts/deploy/demo-mobile-bank/README.md#首次安装的-demo)列出银行独立启动和接入可观测平台所需的配置。银行进程不使用可观测 UI 管理员密码。
+
 ## 独立验证
 
 使用 JDK 17、Maven、Node 和 Python 3.11+。先执行 `python scripts/split/contract.py bank` 与 `python test/split/suite.py check`。用 `python test/split/suite.py run A-langchain` 和 `A-dify` 分项运行商城套件。系统凭据与私有模型配置由执行环境提供。

@@ -24,6 +24,18 @@ python -B -X utf8 test/observability/spl_wp9_modes.py tmp/run/release
 
 异机时以 `OBS_BACKEND_URL` 指向平台 Nginx 入口，Collector 的 HTTP 和 gRPC 端点分别通过 `OTEL_EXPORTER_OTLP_ENDPOINT` 与 `BANK_OTLP_GRPC_ENDPOINT` 设置。填写配套摄入凭据。银行网关只转发四条受控的 `/obs-api/` 请求。未配置平台时，银行网关的观测请求返回 503，银行路由仍可用。同机时使用回环平台地址，并用平台的 subpath 模式挂载 `/obs/`。银行 SQLite 与业务运行文件在 `/opt/mobile-bank-demo/data/`。
 
+## 首次安装的 Demo
+
+用 `sudoedit /opt/mobile-bank-demo/config/bank-demo.env` 修改目标机安装的文件。保留属主、组和 `0640` 权限。两个栈共用以下规则，切换运行模式或升级时保留现有配置。不要把环境文件放回发布包或 Git。
+
+| 场景 | 设置 |
+|---|---|
+| 单独演示银行 | 检查 `LLM_BASE_URL`、`LLM_MODEL_NAME`，自行填写 `LLM_API_KEY`。不接平台时将 `OBS_BACKEND_URL` 和 `OBS_INGEST_TOKEN` 同时留空。 |
+| 同时演示可观测平台 | 配置 `OBS_BACKEND_URL`，将平台 `/opt/observability/config/obs.env` 的 `OBS_INGEST_TOKEN` 通过受控方式填入同名字段。按本页说明配置 Collector 地址及所启用模块的签名密钥。 |
+| 浏览器登录可观测 UI | 在平台初次安装时单独设置管理员。银行端不填平台登录密码、管理端密码和自动化验收账号。 |
+
+按上文重新渲染网关并重启后，执行 `sudo /opt/mobile-bank-demo/current/bin/bank-ctl.sh verify`。发送一笔查询。已接入平台时，用同一时间窗口和系统标识核对会话或 Trace。只有页面能登录不足以确认采集成功。采集返回 401 时，先核对令牌是否配对，勿用 UI 密码替换。
+
 ## Spring 私有配置边界
 
 启动器从 current/config/bank-routing-registry.yml 加载随包路由。存在 /opt/mobile-bank-demo/config/application-local.yml 时，单独导入该文件。不要把 /opt/mobile-bank-demo/config/ 整个目录追加到 spring.config.additional-location，否则同目录的 application.yml 也会参与加载，格式错误可令服务在配置准备阶段退出。发布包不携带私有配置。升级验证时分别测试文件缺省、显式覆盖和同目录存在无关文件的场景。
