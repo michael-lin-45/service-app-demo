@@ -76,7 +76,7 @@ class BankTurnLogTest {
         BankTurnLog.observed(span(TRACE, TraceFlags.getDefault()), identity(SESSION, MOBILE_TURN));
         BankTurnLog.observed(span(OTHER_TRACE, TraceFlags.getSampled()), identity(SESSION, MOBILE_TURN));
         BankTurnLog.observed(accepted, BankTurnIdentity.freezeAccepted(SESSION, MOBILE_TURN, TRACE, OTHER_TRACE));
-        for (String id : List.of("", "line\nbreak", "a".repeat(129), "13812345678", "REDACTED_WP104")) {
+        for (String id : List.of("", "line\nbreak", "a".repeat(129), "13812345678", "sk-unit-test-only-value")) {
             BankTurnLog.observed(accepted, identity(id, MOBILE_TURN));
             BankTurnLog.observed(accepted, identity(SESSION, id));
         }
