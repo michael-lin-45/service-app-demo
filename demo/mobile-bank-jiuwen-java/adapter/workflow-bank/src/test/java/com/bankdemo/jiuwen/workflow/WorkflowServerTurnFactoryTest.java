@@ -108,10 +108,15 @@ public final class WorkflowServerTurnFactoryTest {
                     Clock.systemUTC(),Duration.ZERO,Duration.ZERO);
             var owner=WorkflowServerTurnMetricsOwner.create(true,()->actual,clock::get)) {
             var factory=InputTurnBoundaryFactory.ownedInputV1(WorkflowServerTurnMetricsOwner.SYSTEM,WorkflowServerTurnMetricsOwner.PRODUCER,outbox,Clock.systemUTC());
-            gate("factory_public_entry_loaded_from_private_compiled_source",()->{
-                String origin=OwnedSdkNativeMeterSource.class.getProtectionDomain().getCodeSource().getLocation().toString();
-                check(origin.contains("genai-metrics-0.1.2-bank-workflow-server-turn-20261127-01.jar"),"old source loaded: "+origin);
-                System.out.println("FACTORY_ORIGIN="+origin);
+            gate("factory_public_entry_loaded_from_reactor",()->{
+                try {
+                    var origin = java.nio.file.Path.of(OwnedSdkNativeMeterSource.class.getProtectionDomain()
+                            .getCodeSource().getLocation().toURI());
+                    WorkflowP05ProductionCallbackIntegrationTest.assertReactorJar(origin, "genai-metrics");
+                    System.out.println("FACTORY_ORIGIN=" + origin);
+                } catch (Exception failure) {
+                    throw new AssertionError(failure);
+                }
             });
             gate("factory_reuses_real_provider_reader_exporter_and_preserves_request_configuration",()->{
                 var config=NoNetworkHttpSenderProvider.lastConfig;

@@ -6,6 +6,10 @@
 
 异机时以 `OBS_BACKEND_URL` 指向平台 Nginx 入口，Collector 的 HTTP 和 gRPC 端点分别通过 `OTEL_EXPORTER_OTLP_ENDPOINT` 与 `BANK_OTLP_GRPC_ENDPOINT` 设置。填写配套摄入凭据。银行网关只转发四条受控的 `/obs-api/` 请求。未配置平台时，银行网关的观测请求返回 503，银行路由仍可用。同机时使用回环平台地址，并用平台的 subpath 模式挂载 `/obs/`。银行 SQLite 与业务运行文件在 `/opt/mobile-bank-demo/data/`。
 
+## WP-7 银行源码构建
+
+先按 [SDK 与银行构建说明](../../../demo/mobile-bank-jiuwen-java/adapter/owned-sdk/wp7/README.md) 在独立 Maven 缓存执行完整构建。打包时用 -JiuwenMavenRepo 指向该缓存。源码模式离线重建银行模块，检查九个 SDK、三个银行模块和路由模板。预构建模式传 -SkipJavaBuild 与 -JiuwenJar，传入同一缓存即可校验 SDK 摘要，未传入缓存时仅检查模块版本、关键类和模板。构建机需要 Python 3.11+。旧版外置业务模块和上游全载体示例包会被拒绝。
+
 ## WP-6 迁移与联调
 
 Spring 的 Maven、技能和路由均从 [银行模块](../../../demo/mobile-bank-spring-ai/README.md) 读取。先安装模块内的记忆组件，再从仓库根打包。仅下沉银行配置，平台显示模板与指标字典仍归平台。打包器仅复制所需运行脚本，私有 application-local.yml、真实数据库和开发目录不得随源码入包。旧根 target 不再作为候选。

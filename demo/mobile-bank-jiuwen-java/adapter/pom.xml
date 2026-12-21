@@ -1,13 +1,4 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!--
-  workflow-bank reactor（父 pom + 聚合）：
-    模块   bank-acceptance-demo-common（upstream，只读）
-           workflow-bank（同仓源码）
-           business-result / genai-metrics 暂未纳入 reactor：源码依赖旧版 OpenJiuwen spec，
-           且源码已领先闭包仓冻结件（11-27、12-13 两次提交），纳入前需先做等价核对
-    版本   统一 ${revision}，可在命令行覆盖：-Drevision=x.y.z
-    私有件 版本只在下方 <properties> 出现一次，升级私有件只改这一段。
--->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
@@ -27,7 +18,9 @@
     <name>workflow-bank reactor</name>
 
     <modules>
-        <module>../upstream/bank-intent-acceptance-demo/bank-demo-common</module>
+        <module>bank-tools</module>
+        <module>genai-metrics</module>
+        <module>business-result</module>
         <module>workflow-bank</module>
     </modules>
 
@@ -36,19 +29,17 @@
         <opentelemetry.version>1.64.0</opentelemetry.version>
 
         <!-- 本仓统一版本（产物坐标一律用它；可 -Drevision=... 覆盖） -->
-        <revision>0.1.2-jiuwen-solution020-1220-01</revision>
+        <revision>0.1.2-wp7</revision>
 
-        <!-- OpenJiuwen 私有运行时（不在 Maven Central，来自闭包仓） -->
+        <!-- OpenJiuwen 正式版本加银行扩展，由 owned-sdk/wp7/build.py 重建 -->
         <jiuwen.runtime.version>0.1.5-bank-compat-20261219-02</jiuwen.runtime.version>
         <jiuwen.core.version>0.1.18-bank-compat-20261219-02</jiuwen.core.version>
         <jiuwen.agentcore-ext.version>0.2.0-bank-compat-20261220-01</jiuwen.agentcore-ext.version>
 
         <!-- upstream 只读模块 -->
-        <bank-acceptance-demo-common.version>0.1.2</bank-acceptance-demo-common.version>
+        <bank-tools.version>${revision}</bank-tools.version>
 
-        <!-- 同仓模块（暂未纳入 reactor，经闭包仓取冻结件；坐标版本在此收口） -->
-        <bankdemo.business-result.version>0.1.2-h02-product-explanation-20261126-01</bankdemo.business-result.version>
-        <bankdemo.genai-metrics.version>0.1.2-bank-workflow-server-turn-20261127-01</bankdemo.genai-metrics.version>
+
 
         <okhttp.version>5.4.0</okhttp.version>
         <okio.version>3.17.0</okio.version>
@@ -105,21 +96,21 @@
                 <version>${jiuwen.agentcore-ext.version}</version>
             </dependency>
 
-            <!-- 同仓模块（冻结件坐标，版本在上方 properties 统一） -->
+            <!-- 同仓源码模块，按本次 reactor 版本解析 -->
             <dependency>
                 <groupId>com.bankdemo.jiuwen</groupId>
                 <artifactId>business-result</artifactId>
-                <version>${bankdemo.business-result.version}</version>
+                <version>${revision}</version>
             </dependency>
             <dependency>
                 <groupId>com.bankdemo.jiuwen</groupId>
                 <artifactId>genai-metrics</artifactId>
-                <version>${bankdemo.genai-metrics.version}</version>
+                <version>${revision}</version>
             </dependency>
             <dependency>
-                <groupId>com.openjiuwen.example</groupId>
-                <artifactId>bank-acceptance-demo-common</artifactId>
-                <version>${bank-acceptance-demo-common.version}</version>
+                <groupId>com.bankdemo.jiuwen</groupId>
+                <artifactId>bank-tools</artifactId>
+                <version>${bank-tools.version}</version>
             </dependency>
 
             <!-- 第三方：集中版本，子模块不写 -->

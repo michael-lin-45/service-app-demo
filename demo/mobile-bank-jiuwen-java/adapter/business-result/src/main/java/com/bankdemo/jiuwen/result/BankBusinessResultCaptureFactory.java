@@ -26,7 +26,6 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
     static final String RUNTIME_DELEGATE_TOOL = "a2a_delegate";
 
     private final String scope;
-    private final BankMoneyExecutionPolicy moneyPolicy;
     private final boolean recommendationEnabled;
 
     private final BusinessOperationProfile profile;
@@ -35,26 +34,19 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
      * @param scope projection scope ({@code DEMO} or {@code LIVE})
      */
     public BankBusinessResultCaptureFactory(String scope) {
-        this(scope, null);
+        this(scope, false);
     }
 
-    public BankBusinessResultCaptureFactory(String scope, BankMoneyExecutionPolicy moneyPolicy) {
-        this(scope, moneyPolicy, false);
-    }
-
-    public BankBusinessResultCaptureFactory(String scope, BankMoneyExecutionPolicy moneyPolicy,
-            boolean recommendationEnabled) {
+    public BankBusinessResultCaptureFactory(String scope, boolean recommendationEnabled) {
         if (recommendationEnabled && !"DEMO".equals(scope)) throw new IllegalArgumentException("RECOMMENDATION_SCOPE_INVALID");
         this.recommendationEnabled = recommendationEnabled;
-        if (moneyPolicy != null && !"DEMO".equals(scope)) throw new IllegalArgumentException("BANK_MONEY_SCOPE_INVALID");
-        this.moneyPolicy = moneyPolicy;
         this.scope = Objects.requireNonNull(scope, "scope");
         this.profile = buildProfile();
     }
 
     @Override
     public BusinessResultCapture create(String conversationId) {
-        return new BankBusinessResultCapture(scope, profile, moneyPolicy);
+        return new BankBusinessResultCapture(scope, profile);
     }
 
     @Override
@@ -70,7 +62,7 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
      * @return restored capture
      */
     public BankBusinessResultCapture restore(Map<?, ?> snapshot) {
-        BankBusinessResultCapture capture = BankBusinessResultCapture.restore(scope, profile, snapshot, moneyPolicy);
+        BankBusinessResultCapture capture = BankBusinessResultCapture.restore(scope, profile, snapshot);
         // A persisted result never grants a disabled deployment the new capability.
         for (var operation : capture.accumulator().snapshot().operations()) {
             validateRestoredRecommendation(operation);
@@ -90,27 +82,6 @@ public final class BankBusinessResultCaptureFactory implements BusinessResultCap
     public BusinessOperationProfile profile() {
         return profile;
     }
-
-    /** A current-request refusal, never a replacement for the lost operation history. */
-    @Override
-    public BusinessResultCapture onRestoreRejected(String conversationId) {
-        if (moneyPolicy == null) return null;
-        var failure = new com.openjiuwen.service.spec.dto.AgentFailureDescriptor(
-                "BANK_MONEY_CAPTURE_REQUIRED", null, false);
-        return new BusinessResultCapture() {
-            public com.openjiuwen.service.spec.dto.BusinessResultProjection projection() {
-                return com.openjiuwen.service.spec.dto.BusinessResultProjection.waitingSource("NO_EXTENSION");
-            }
-            public BusinessOperationProfile profile() { return profile; }
-            public String scope() { return scope; }
-            public com.openjiuwen.service.spec.dto.AgentFailureDescriptor beforeExecutionFailure() { return failure; }
-            public com.openjiuwen.service.spec.dto.AgentFailureDescriptor failureCandidate(
-                    com.openjiuwen.service.spec.dto.BusinessResultProjection ignored) { return failure; }
-            // Default snapshot() is null: refusals are not persisted or restored.
-        };
-    }
-
-    BankMoneyExecutionPolicy moneyPolicy() { return moneyPolicy; }
 
     private void validateRestoredRecommendation(com.openjiuwen.service.spec.dto.BusinessOperationResult op) {
         if (!BankBusinessResultBindings.RECOMMEND_WEALTH.equals(op.toolName())

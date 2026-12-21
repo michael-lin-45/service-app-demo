@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.bankdemo.jiuwen</groupId>
+        <artifactId>workflow-bank-reactor</artifactId>
+        <version>0.1.2</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <groupId>com.bankdemo.jiuwen</groupId>
+    <artifactId>bank-tools</artifactId>
+    <version>${revision}</version>
+    <properties>
+        <common.src>${project.basedir}/../../upstream/bank-intent-acceptance-demo/bank-demo-common/src</common.src>
+    </properties>
+    <dependencies>
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>agent-core-java</artifactId>
+        </dependency>
+    </dependencies>
+    <build>
+        <!-- Only the tool cards are shared with the Workflow carrier. The other
+             upstream carriers use different SDK contracts and build separately. -->
+        <sourceDirectory>${common.src}/main/java</sourceDirectory>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <includes><include>com/openjiuwen/example/bankintent/agent/BankTools.java</include></includes>
+                    <implicit>none</implicit>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

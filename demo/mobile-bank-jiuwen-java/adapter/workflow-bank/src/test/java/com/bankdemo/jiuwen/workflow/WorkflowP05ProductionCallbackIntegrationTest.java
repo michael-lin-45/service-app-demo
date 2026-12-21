@@ -38,7 +38,7 @@ class WorkflowP05ProductionCallbackIntegrationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
-    void solutionExtensionsMatchTheFrozenBankClasspath() throws Exception {
+    void solutionExtensionsMatchTheSourceBuild() throws Exception {
         assertLockedSdk(classJar("com.openjiuwen.agents.intent.api.IntentSuite"), "agent-core-ext-intent-suite-");
         assertLockedSdk(classJar("com.openjiuwen.agents.toolguardrail.audit.GuardrailDecision"),
                 "agent-core-ext-tool-guardrail-");
@@ -202,8 +202,7 @@ class WorkflowP05ProductionCallbackIntegrationTest {
 
             Class<?> captureClass = Class.forName("com.bankdemo.jiuwen.result.BankBusinessResultCapture");
             Path captureJar = Path.of(captureClass.getProtectionDomain().getCodeSource().getLocation().toURI());
-            assertThat(captureJar.getFileName().toString())
-                    .isEqualTo("business-result-0.1.2-h02-product-explanation-20261126-01.jar");
+            assertReactorJar(captureJar, "business-result");
             assertArtifactFingerprint(captureJar);
             Class<?> identityClass = Class.forName(
                     "com.openjiuwen.service.adapters.agentcore.ext.middleware.otel.session.InputExecutionIdentity");
@@ -216,8 +215,7 @@ class WorkflowP05ProductionCallbackIntegrationTest {
             assertArtifactFingerprint(coreJar);
             Class<?> meterClass = Class.forName("com.bankdemo.jiuwen.result.meter.GenAiModelMeter");
             Path genAiJar = Path.of(meterClass.getProtectionDomain().getCodeSource().getLocation().toURI());
-            assertThat(genAiJar.getFileName().toString()).isEqualTo(
-                    "genai-metrics-0.1.2-bank-workflow-server-turn-20261127-01.jar");
+            assertReactorJar(genAiJar, "genai-metrics");
             assertArtifactFingerprint(genAiJar);
             Class<?> requestDto = Class.forName("com.openjiuwen.service.spec.dto.ServeRequest");
             Path specJar = Path.of(requestDto.getProtectionDomain().getCodeSource().getLocation().toURI());
@@ -256,19 +254,24 @@ class WorkflowP05ProductionCallbackIntegrationTest {
         }
     }
 
+    static void assertReactorJar(Path jar, String module) throws Exception {
+        Path base = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
+        Path target = base.resolve("../" + module + "/target").normalize();
+        assertThat(jar.toRealPath()).isEqualTo(target.resolve(module + "-"
+                + System.getProperty("bank.revision") + ".jar").toRealPath());
+    }
+
     private static void assertLockedSdk(Path jar, String artifactPrefix) throws Exception {
-        Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
-        Path lock = module.resolve("../owned-sdk/bank-java-solution020-1220/source.lock.json").normalize();
+        Path base = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
+        Path lock = base.resolve("../owned-sdk/wp7/sources.json").normalize();
+        Path repository = Path.of(System.getProperty("bank.repository"));
+        JsonNode receipt = JSON.readTree(repository.resolve("wp7-sdk.json").toFile());
+        assertThat(receipt.path("sources").asText()).isEqualToIgnoringCase(sha256(lock));
+        assertThat(jar.toRealPath()).startsWith(repository.resolve("com/openjiuwen").toRealPath());
         String name = jar.getFileName().toString();
         assertThat(name).startsWith(artifactPrefix);
-        String expected = null;
-        for (JsonNode artifact : JSON.readTree(lock.toFile()).path("bank").path("embedded")) {
-            if (name.equals(artifact.path("name").asText())) {
-                expected = artifact.path("sha256").asText();
-                break;
-            }
-        }
-        assertThat(expected).as("release lock entry for %s", name).matches("[0-9a-f]{64}");
+        String expected = receipt.path("jars").path(name).asText();
+        assertThat(expected).as("SDK source build entry for %s", name).matches("[0-9a-f]{64}");
         assertThat(sha256(jar)).isEqualToIgnoringCase(expected);
     }
 

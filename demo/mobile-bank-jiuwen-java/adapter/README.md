@@ -1,5 +1,11 @@
 # adapter/ —— 我方代码唯一落点
 
+现役 Workflow Bank 按 [WP-7 源码构建说明](owned-sdk/wp7/README.md) 操作。聚合入口为本目录 pom.xml。bank-tools 只读取上游 BankTools.java，genai-metrics、business-result、workflow-bank 在同次 Maven 构建中打包。不要单独构建 workflow-bank/pom.xml 或向缓存安装旧的 business-result。
+
+[早期 Root 服务](legacy-root/README.md) 与下文的历史兼容载体不属于 WP-7 现役入口。旧交付清单只用于追溯。现役双栈不能混用旧版 SDK、旧银行 JAR 或手工补入的 class。
+
+## 历史兼容载体
+
 1018兼容线已选完整c2b801fac，Core0.1.16/Runtime0.1.3不变；构建及来源详施工报告§9。上游只读，不在`upstream/`跑会生成日志/target的验收构建；测试判据补正在`testing/`，仅应用owned构建副本，原版失败证据保留。不是原生业务已全过：当前模型配额不足，成功业务仍待。
 
 本机新兼容制品启动必须显式传`-BankBuildProof`与匹配的`-RerankerSnapshotReport`，否则脚本保留旧target语义，不会自动替你选最新jar。指纹冻结在`docs/tests/observability/evidence/jiuwen-bank-compatible-1018/expected-ext-manifest.json`；旧四枚未覆盖，新组合3旧+1新。当前隔离构建目录仍是本轮本机证据目录，不是可随仓分发的二进制交付。

@@ -156,36 +156,6 @@ class BankDemoSessionOwnershipTest {
         var service=new BankDemoSessionOwnership(unavailable,verifier,CLOCK);
         assertThatThrownBy(()->service.requireOwner(auth(),"public-input-required")).hasMessage("BANK_DEMO_OWNER_UNAVAILABLE");
     }
-    @Test void realQueriesAndDurableDecisionReplayUseFreshAuthAndTheOriginalOwner() {
-        String sid=owners.createNewSession(auth(),request()).sessionId();
-        var fixture=new BankPendingTransferProjectionTest();fixture.directory=directory;
-        var previous=BankPendingTransferProjectionTest.redis;BankPendingTransferProjectionTest.redis=redis;
-        try {
-            var capture=(BankBusinessResultCapture)new BankBusinessResultCaptureFactory("DEMO",new BankMoneyExecutionPolicy(fixture.money(),"owned-bank",true,true)).create(sid);
-            var wait=fixture.waiting(sid,"task-"+request(),"call-"+request(),capture,BankPendingTransferProjectionTest.ARGS,null);
-            var database=directory.resolve("core.db");fixture.save(database,wait,fixture.state(wait));
-            var header=new AtomicReference<>(auth());var access=new BankDemoSessionAccess(owners,header::get);
-            try(var cp=fixture.open(database)) {
-                var reader=fixture.reader(cp);var view=new BankPendingTransferQueries(reader,access).read(sid).view();
-                assertThat(view.sessionId()).isEqualTo(sid);
-                var decision=new BankTransferDecisions.Request(view,BankTransferDecisions.Choice.CONFIRM,request(),null);
-                var admitted=new BankTransferDecisions(reader,fixture.money(),"owned-bank",access).submit(decision);
-                String permit=fixture.moneyRaw(wait),record=redis.get(BankTransferDecisionStore.keyFor(wait.binding()));
-                var noRead=mock(com.openjiuwen.core.session.checkpointer.PersistenceCheckpointer.class);
-                var moneyClient=spy(new JedisPooledRuntimeRedisClient(redis));
-                var replay=new BankTransferDecisions(fixture.reader(noRead),new BankMoneyExecutionStore(moneyClient),"owned-bank",access);
-                catalog.set(List.of(credential(alice,"alice",1,false),credential(bob,"bob",1,true)));
-                assertThatThrownBy(()->replay.submit(decision)).hasMessage("BANK_DEMO_AUTH_REJECTED");
-                header.set("Bearer "+bob);
-                assertThatThrownBy(()->replay.submit(decision)).hasMessage("BANK_DEMO_SESSION_FORBIDDEN");
-                verifyNoInteractions(noRead,moneyClient);
-                catalog.set(List.of(credential(alice,"alice",1,true)));header.set(auth());
-                var repeated=replay.submit(decision);assertThat(repeated.replayed()).isTrue();assertThat(repeated.receipt()).isEqualTo(admitted.receipt());
-                verifyNoInteractions(noRead);assertThat(fixture.moneyRaw(wait)).isEqualTo(permit);
-                assertThat(redis.get(BankTransferDecisionStore.keyFor(wait.binding()))).isEqualTo(record);
-            }
-        } finally { BankPendingTransferProjectionTest.redis=previous; }
-    }
     @Test void ownedAofColdCopyPreservesTheOriginalSessionAndCreationReference() throws Exception {
         String ref=request();var original=owners.createNewSession(auth(),ref);String owner=redis.get(owners.ownerKey(original.sessionId()));
         String indexKey=owners.creationKey(verifier.verify(auth()),ref);String index=redis.get(indexKey);

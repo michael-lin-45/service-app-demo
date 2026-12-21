@@ -40,7 +40,7 @@ final class WorkflowBusinessResultCapture {
     }
 
     static WorkflowBusinessResultCapture create(String inputTurnId, boolean recommendationEnabled) {
-        var created = new BankBusinessResultCaptureFactory("DEMO", null, recommendationEnabled).create(inputTurnId);
+        var created = new BankBusinessResultCaptureFactory("DEMO", recommendationEnabled).create(inputTurnId);
         if (!(created instanceof BankBusinessResultCapture bankCapture)) {
             throw new IllegalStateException("BANK_CAPTURE_FACTORY_TYPE_MISMATCH");
         }

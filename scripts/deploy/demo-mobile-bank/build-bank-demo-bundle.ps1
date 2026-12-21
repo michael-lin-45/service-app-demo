@@ -70,11 +70,11 @@ if (-not $UiOnly) {
   if (-not $JiuwenJar) {
     if ($SkipJavaBuild) { $JiuwenJar = Join-Path $jiuwen $jarRelative }
     else {
-      if (-not $JiuwenMavenRepo) { throw 'Supply -JiuwenMavenRepo for private Jiuwen dependencies, or provide -JiuwenJar.' }
+      if (-not $JiuwenMavenRepo) { throw 'Supply the repository built by owned-sdk/wp7/build.py, or provide -JiuwenJar.' }
       $JiuwenMavenRepo = (Resolve-Path -LiteralPath $JiuwenMavenRepo).Path
       $source = Join-Path $OutputRoot 'build/source/demo/mobile-bank-jiuwen-java'
       foreach ($entry in @('adapter','upstream/bank-intent-acceptance-demo')) {
-        & robocopy.exe (Join-Path $jiuwen $entry) (Join-Path $source $entry) /E /XD target .git /XF .env '*.local.*' /NFL /NDL /NJH /NJS /NP | Out-Null
+        & robocopy.exe (Join-Path $jiuwen $entry) (Join-Path $source $entry) /E /XD target .git legacy-root /XF .env '*.local.*' /NFL /NDL /NJH /NJS /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "Jiuwen source copy failed (exit=$LASTEXITCODE)." }
       }
       $shared = Join-Path $OutputRoot 'build/source/shared'
@@ -86,6 +86,10 @@ if (-not $UiOnly) {
       foreach ($relative in $routingResources) {
         Copy-Item -LiteralPath (Join-Path $spring "src/main/resources/$relative") -Destination $springCopy
       }
+      $keyword = 'src/main/java/com/mobileagent/app/observability/HandoffKeyword.java'
+      $keywordCopy = Join-Path $OutputRoot "build/source/demo/mobile-bank-spring-ai/$keyword"
+      New-Item -ItemType Directory -Force -Path (Split-Path $keywordCopy) | Out-Null
+      Copy-Item -LiteralPath (Join-Path $spring $keyword) -Destination $keywordCopy
       $mvnArgs = @('-B','-o','-f',(Join-Path $source 'adapter/pom.xml'),
         "-Dmaven.repo.local=$JiuwenMavenRepo",'-Daether.enhancedLocalRepository.trackingFilename=_none.repositories',
         'clean','package','-DskipTests')
@@ -97,6 +101,11 @@ if (-not $UiOnly) {
   }
   foreach ($jar in @($SpringJar,$JiuwenJar)) { Assert-FatJar ([IO.Path]::GetFullPath($jar)) }
   foreach ($jar in @($SpringJar,$JiuwenJar)) { Assert-RoutingResources $jar }
+  $verifyArgs = @((Join-Path $jiuwen 'adapter/owned-sdk/wp7/verify.py'), $JiuwenJar)
+  if ($JiuwenMavenRepo) { $verifyArgs += @('--sdk-receipt', (Join-Path $JiuwenMavenRepo 'wp7-sdk.json')) }
+  if ($jiuwenBuilt) { $verifyArgs += @('--reactor', (Join-Path $source 'adapter')) }
+  & python @verifyArgs
+  if ($LASTEXITCODE -ne 0) { throw 'Workflow Bank dependency verification failed.' }
   if (-not $AccountSeedDb) { $AccountSeedDb = Join-Path $repo 'scripts/wealth/db/customer_risk.db' }
   if (-not $OtelJavaAgent) { $OtelJavaAgent = Join-Path $repo 'observability/opentelemetry-javaagent.jar' }
   foreach ($entry in @('setup-bank-demo.sh','bin','env','nginx','portal','systemd')) {
