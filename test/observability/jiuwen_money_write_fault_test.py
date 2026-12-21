@@ -8,7 +8,7 @@ import unittest
 import jiuwen_money_write_fault as subject
 from jiuwen_restricted_recovery import ContractFailure
 
-SOURCE=Path(__file__).resolve().parents[2]/'demo/mobile-bank-jiuwen-java/adapter/business-result/src/main/java/com/bankdemo/jiuwen/result/BankMoneyExecutionStore.java'
+SOURCE=Path(__file__).resolve().parents[2]/'demo/mobile-bank-jiuwen-java/adapter/legacy-root/src/main/java/com/bankdemo/jiuwen/result/BankMoneyExecutionStore.java'
 BINDING=['mobile-bank-jiuwen-java','transfer-agent','owned-sid','owned-task','call','op',1,'execute_transfer']
 KEY='bank:money-execution:v1:'+'a'*64
 OWNER='11111111-2222-4333-8444-555555555555'
