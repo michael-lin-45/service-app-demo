@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "schema": "2.0",
+  "catalog": "2026-12-12.1",
+  "events": "1.0.0",
+  "openapi": "1.0.0",
+  "otlp": "v1",
+  "compatible": "exact",
+  "sha256": {
+    "metric-catalog-v1.yaml": "b11c02588533f99155be9f1748f73e2c1389a98fb153a3e84f200c4a84b11e79",
+    "openapi-v1.yaml": "c98bfe6c64d16c0d94c537952fc1f38c5f14f3697c5fd2384d93b852e47a3d48",
+    "events-schema-v1.json": "bba1883869b46d99194ee29d233409ca3fac911526660e2382b5ec70d7168a71",
+    "otlp-resource-conventions.md": "593f7e5b2285fc99affa9465122984f8ee09ba781527fcae5c5b741fc4de0595",
+    "compatibility-matrix.md": "1b5e9788a94d19e78c4bcf71c098b9a923f4bd3fb4961bf8537e9f293a810bde"
+  }
+}
