@@ -26,9 +26,19 @@ Dify CE 的 `OTEL_SAMPLING_RATE` **默认 0.1**（ParentBased TraceIdRatioBased�
 
 ## 快速开始（本机当前无 Docker，以下未实跑）
 
+银行和可观测平台本身不依赖这套可选的 Dify 实例。只有启动 Dify 才需准备以下配置。
+
+首次本机部署在 `demo/credit-mall-dify/.env` 填入 `DIFY_SECRET_KEY` 和 `DIFY_DB_PASSWORD`。用密码管理器分别生成两个独立的 32 字节随机值，采用十六进制文本。文件仅限部署账号读取。未设置任一值时 Compose 会报错。不要把云端公开监听模板直接用于本机。
+
+**升级已有实例时**保留当前 Dify 的应用密钥和数据库实际密码。曾依赖默认值的实例需要先将原有效值迁到私有配置，再安排单独的轮换。改环境文件不会同步重置已有 PostgreSQL 卷的账号。不要删除卷重建。
+
 ```bash
 # 1) 起 Dify CE 1.17.1（含只读账号初始化）
-docker compose -f demo/credit-mall-dify/docker-compose.dify.yml up -d
+docker compose --env-file demo/credit-mall-dify/.env -f demo/credit-mall-dify/docker-compose.dify.yml up -d
+
+# 需要导出器时，首次建库后进入 psql，执行下方交互命令设置独立的只读口令
+docker compose --env-file demo/credit-mall-dify/.env -f demo/credit-mall-dify/docker-compose.dify.yml exec db psql -U dify -d dify
+# 在 psql 中运行 \password dify_readonly，然后用 \q 退出。自定义 DIFY_DB_USER 时同步替换 -U 的值。
 
 # 2) 自测通道 D 埋点（离线，无需 Dify）
 python demo/credit-mall-dify/gateway_stub.py --selftest
@@ -91,8 +101,11 @@ Lighthouse 是标准 Linux 虚机，能装 Docker/Compose，因此**可以跑**�
 ### 配置
 
 ```bash
-cp demo/credit-mall-dify/.env.lighthouse.example .env   # 改 <公网IP> 与密钥
-docker compose --env-file .env -f demo/credit-mall-dify/docker-compose.dify.yml up -d
+# 只在新环境创建，不覆盖已有文件
+umask 077
+cp -n demo/credit-mall-dify/.env.lighthouse.example demo/credit-mall-dify/.env
+# 编辑目标文件，填写公网入口和上面的两个随机值
+docker compose --env-file demo/credit-mall-dify/.env -f demo/credit-mall-dify/docker-compose.dify.yml up -d
 ```
 
 ## 待实测项（D1，需实例）

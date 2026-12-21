@@ -8,7 +8,8 @@
 -- 数据面最小列收紧（revoke + 按列 grant）在 D1 拿到确切列名后补，见
 -- docs/specs/observability/design/74-Dify业务系统适配-开发详细设计-1003.md §A1.1。
 
-CREATE ROLE dify_readonly LOGIN PASSWORD 'dify_readonly';
+-- Set its independent password interactively before connecting the exporter.
+CREATE ROLE dify_readonly LOGIN PASSWORD NULL;
 ALTER ROLE dify_readonly SET default_transaction_read_only = on;
 
 GRANT CONNECT ON DATABASE dify TO dify_readonly;

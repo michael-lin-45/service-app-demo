@@ -104,11 +104,23 @@ class LighthouseEnvTest(unittest.TestCase):
         self.assertIn("DIFY_WEB_BIND=0.0.0.0", self.text)
         self.assertIn("DIFY_API_BIND=0.0.0.0", self.text)
 
+    def test_secrets_must_be_provided(self):
+        compose = COMPOSE.read_text(encoding="utf-8")
+        for name, uses in (("DIFY_DB_PASSWORD", 3), ("DIFY_SECRET_KEY", 2)):
+            self.assertIn(name + "=", self.text.splitlines())
+            self.assertEqual(compose.count("$" + "{" + name + ":?"), uses)
+            self.assertNotIn("$" + "{" + name + ":-", compose)
+
     def test_pg_bind_stays_loopback_by_default(self):
         self.assertIn("DIFY_PG_BIND=127.0.0.1", self.text)
 
 
 class ReadonlyAccountTest(unittest.TestCase):
+    def test_no_static_exporter_login(self):
+        sql = READONLY_SQL.read_text(encoding="utf-8")
+        self.assertIn("CREATE ROLE dify_readonly LOGIN PASSWORD NULL;", sql)
+        self.assertNotRegex(sql, r"(?i)password\s*'")
+
     def test_default_readonly_and_select_only(self):
         sql = READONLY_SQL.read_text(encoding="utf-8")
         self.assertIn("default_transaction_read_only = on", sql)

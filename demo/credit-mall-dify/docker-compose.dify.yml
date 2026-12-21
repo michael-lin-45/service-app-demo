@@ -25,9 +25,9 @@ services:
       #    四张表永远不存在（2026-10-05 云端实测：public 表数 0、alembic_version 缺失、
       #    api 日志零迁移痕迹）。这是本骨架最隐蔽的一个坑。
       MIGRATION_ENABLED: 'true'
-      SECRET_KEY: ${DIFY_SECRET_KEY:-local-dev-secret-key-change-me}
+      SECRET_KEY: ${DIFY_SECRET_KEY:?Set DIFY_SECRET_KEY in the private Dify env file}
       DB_USERNAME: ${DIFY_DB_USER:-dify}
-      DB_PASSWORD: ${DIFY_DB_PASSWORD:-dify}
+      DB_PASSWORD: ${DIFY_DB_PASSWORD:?Set DIFY_DB_PASSWORD in the private Dify env file}
       DB_HOST: db
       DB_PORT: '5432'
       DB_DATABASE: dify
@@ -67,9 +67,9 @@ services:
     restart: always
     environment:
       MODE: worker
-      SECRET_KEY: ${DIFY_SECRET_KEY:-local-dev-secret-key-change-me}
+      SECRET_KEY: ${DIFY_SECRET_KEY:?Set DIFY_SECRET_KEY in the private Dify env file}
       DB_USERNAME: ${DIFY_DB_USER:-dify}
-      DB_PASSWORD: ${DIFY_DB_PASSWORD:-dify}
+      DB_PASSWORD: ${DIFY_DB_PASSWORD:?Set DIFY_DB_PASSWORD in the private Dify env file}
       DB_HOST: db
       DB_PORT: '5432'
       DB_DATABASE: dify
@@ -108,7 +108,7 @@ services:
     restart: always
     environment:
       POSTGRES_USER: ${DIFY_DB_USER:-dify}
-      POSTGRES_PASSWORD: ${DIFY_DB_PASSWORD:-dify}
+      POSTGRES_PASSWORD: ${DIFY_DB_PASSWORD:?Set DIFY_DB_PASSWORD in the private Dify env file}
       POSTGRES_DB: dify
     # 单实例 demo 不需要大缓存；128MB shared_buffers + 上限 512MB 就够。
     command: ['postgres', '-c', 'shared_buffers=128MB', '-c', 'max_connections=50']
