@@ -1,7 +1,6 @@
 package com.bankdemo.jiuwen.workflow;
 
 import io.opentelemetry.context.Context;
-import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -259,9 +258,10 @@ final class SharedProductKnowledgeClient {
         if (transferStages) {
             request.header(SharedRagStageTimings.VERSION_HEADER, SharedRagStageTimings.VERSION);
         }
-        W3CTraceContextPropagator.getInstance().inject(Context.current(), request, HttpRequest.Builder::header);
         final HttpResponse<String> response;
-        try {
+        // The other demo is a separate observation owner. Keep the Jiuwen client
+        // span and stage handoff, but do not propagate its parent to that bank.
+        try (var boundary = Context.root().makeCurrent()) {
             response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();

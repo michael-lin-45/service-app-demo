@@ -58,7 +58,10 @@ final class SharedProductRecommendationClient {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)))
                     .build();
-            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response;
+            try (var boundary = io.opentelemetry.context.Context.root().makeCurrent()) {
+                response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            }
             if (response.statusCode() != 200) {
                 return unavailable("HTTP_STATUS_" + response.statusCode());
             }

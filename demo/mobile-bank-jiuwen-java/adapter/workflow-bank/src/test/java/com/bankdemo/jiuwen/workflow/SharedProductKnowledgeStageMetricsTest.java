@@ -130,6 +130,8 @@ class SharedProductKnowledgeStageMetricsTest {
         var tracerProvider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build();
         try (var fixture = new Fixture(200, HIT, BOTH_STAGES, true, tracerProvider.get("rag-stage-span-test"))) {
             fixture.lookup();
+            assertNull(fixture.traceParent.get(), "Spring must start its own trace");
+            assertEquals("v1", fixture.requestedVersion.get());
             var spans = exporter.getFinishedSpanItems();
             var retrieve = spans.stream().filter(s -> s.getName().equals("RAG:retrieve")).findFirst().orElseThrow();
             var rerank = spans.stream().filter(s -> s.getName().equals("RAG:rerank")).findFirst().orElseThrow();
@@ -199,6 +201,7 @@ class SharedProductKnowledgeStageMetricsTest {
 
     private static final class Fixture implements AutoCloseable {
         private final AtomicReference<String> requestedVersion = new AtomicReference<>();
+        private final AtomicReference<String> traceParent = new AtomicReference<>();
         private final InMemoryMetricReader reader = InMemoryMetricReader.create();
         private final SdkMeterProvider provider = SdkMeterProvider.builder().registerMetricReader(reader)
                 .setResource(Resource.create(Attributes.builder()
@@ -223,6 +226,7 @@ class SharedProductKnowledgeStageMetricsTest {
                 try (exchange) {
                     exchange.getRequestBody().readAllBytes();
                     requestedVersion.set(exchange.getRequestHeaders().getFirst(VERSION_HEADER));
+                    traceParent.set(exchange.getRequestHeaders().getFirst("traceparent"));
                     headers.forEach(exchange.getResponseHeaders()::put);
                     byte[] encoded = body.getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(status, encoded.length);
