@@ -1,5 +1,5 @@
-<!-- managed-rules: 2026-11-05.r2; source-sha256: c6c17bfd027d8e3e073ddd370ccf4db946712ca7ffecbb6a2a5a695a592b6a12; generator: 2.0
-units: 00-core.md, 15-common-entry.md, 14-obs-entry.md, 13-transition.md
+<!-- managed-rules: 2026-11-05.r2; source-sha256: 368d2ae6c9a43bab211006eb340218f702f6a8152fe72618c787b81505def99b; generator: 2.0
+units: 00-core.md, 15-common-entry.md, 10-bank-i18n.md, 13-transition.md
 Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
 
 # 00 通用协作底线
@@ -26,12 +26,36 @@ Edit source units and regenerate. A path reference is a read instruction, not an
 - 本会话已有对应单元正文时不重复读取；按需文件的路径是主动读取条件，不是自动include，也不据文件存在宣称已加载。
 - 选择Skill时按docs/agents/src/08-skill-routing.md；同一任务选一个主工作流，Superpowers仅在用户显式要求时启用，不能由普通修改/审查自动触发整套流程。
 
-# 可观测项目适用入口
+# service-app-demo 应用与国际化入口
 
-- 本工作树涉及可观测、Jiuwen载体、制品或正式验收时，先按任务读取docs/agents/src/06-obs-project.md对应节；正式签收另读07-signoff-hardstop.md。普通文档无需起整栈。
-- 可观测设计口径变化须先读现行00索引并同批更新；目录、载体、产品方向及冻结合同以06相应节为准。
-- 保留L0双路径、metric_fact真值/H2 Demo权威库、MetricQueryPort与WAITING状态口径，不借规则整理改变产品设计。
-- 本项目专项验收报告分生产修复、测试/证据补强、正式案净变化三栏；其他任务用日常报告。
+- 应用验证入口见 README.md。UI 规则源见 docs/agents/src/11-ui-entry.md。银行独立构建仅消费本仓固定合同。跨仓设计和联合测试由 ai-observability 的 86 §8.7 与 test/split 维护。
+
+- 本工作树按语言功能、业务接口及实际部署影响选择验证；不因缺少可观测Java专项章节而否定已有证据，也不复制整套Java制品规则。
+- 涉及可观测平台或Java载体时读取各自本地实际设计与验收合同；涉及正式运行制品验收，保留适用来源、候选、输入与原生门。
+- 以下既有文档目录与产品方向保留；不以本次规则变更重判历史案。
+
+## 2. 文档存放
+
+| 类型 | 目录 | 说明 |
+|---|---|---|
+| 项目规划 / 实施计划 | `docs/plans/` | 分阶段任务、范围、依赖 |
+| 总体方案、开发设计 | `docs/specs/` | 可施工的设计 |
+| 审查 / 整理 / 卫生过程记录 | `docs/reviews/` | 代码审查、仓库整理清单、综合整改方案 |
+| 测试方案、用例、报告 | `docs/tests/` | 统一用复数 `tests`（不用 `docs/test`） |
+| 运维/种子/重启脚本 | `scripts/` | 可重复执行、可入库 |
+| 可复跑的自动化测试 | `test/` | Playwright / e2e / fixtures / 生成器；要入库、能重跑 |
+| 测试当次产物 | `tmp/test/` | **gitignore**：跑测日志、原始响应、失败截图、一次性探活用脚本 |
+| 编码调试草稿 | `tmp/debug/` | **gitignore**：实现时的 curl/SQL dump，与测试战役分开 |
+| 报告引用的精选证据 | `docs/tests/.../evidence/` | 只有报告需要点名的截图/矩阵才提升入库 |
+
+`test/` 只放「下次还要跑」的脚本和夹具，不放当次输出。当次输出一律 `tmp/test/`；报告定稿后再把少量证据拷进 `docs/tests/`。一次性调试不要放进 `scripts/` 或 `test/`。
+
+## 3. 本仓已锁定的产品方向（v3）
+
+- L0 双路径保留（单意图 L1+L2，多意图 React）。
+- 指标真值：目录 ID + `metric_fact`；Redis 只做热缓存。
+- Demo 权威库保留 H2（MySQL 模式）。Kafka/三年冷归档不进 Demo。
+- 查询只走 `MetricQueryPort`；WAITING_* 不算、不造假。
 
 # 规则版本与在途任务
 

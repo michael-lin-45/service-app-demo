@@ -1,30 +1,19 @@
-# 手机银行 AI 与可观测 Demo
+# service-app-demo
 
-本仓库提供手机银行 AI 助手和一套可接入多个业务系统的 Agent 可观测平台。手机银行可使用 Spring AI 或 OpenJiuwen Java 运行时。两个运行时分别上报数据，可以在同一观测平台按系统和时间窗口查看。
+本仓维护 [Spring AI](demo/mobile-bank-spring-ai/pom.xml)、[Jiuwen Java](demo/mobile-bank-jiuwen-java/adapter/pom.xml)、[手机银行 UI](demo/mobile-bank-ui/package.json)、[LangChain 商城](demo/credit-mall-langchain/README.md)和 [Dify 商城](demo/credit-mall-dify/README.md)。
 
-## 1. 系统主体功能
+## 独立验证
 
-| 组件 | 功能与代码入口 |
-| --- | --- |
-| 手机银行前端 | 对话、账户与业务卡片、办理确认及中英文界面。开发与打包默认使用[仓内手机银行前端](demo/mobile-bank-ui/README.md)。 |
-| 手机银行业务后端 | 支持账户与余额查询、交易查询、模拟转账，以及理财推荐、解读和购买演示。支持多轮追问、确认与取消。Spring AI 后端在 [Spring AI 子工程](demo/mobile-bank-spring-ai/README.md)，OpenJiuwen Java 后端有独立的 [运行入口](demo/mobile-bank-jiuwen-java/README.md)。不同运行时的场景覆盖以各自入口和验收记录为准。 |
-| 可观测平台 | 提供会话回放、Trace 树和瀑布、日志、调用与 Token 用量、指标目录及趋势、告警和可配置的 AI 洞察。后台支持用户角色和系统级可见范围。见 [平台后端](observability/backend/README.md) 和 [平台前端](observability/frontend/)。 |
-| 遥测采集与查询 | 银行服务将 Trace、日志、指标和会话事件发往观测平台。Collector 负责接收和转发，Prometheus 提供热指标查询，H2 存储平台账号、会话、Trace 和指标事实。见 [Collector](observability/otel-collector/README.md) 和 [Prometheus](observability/prometheus/README.md)。 |
+使用 JDK 17、Maven、Node 和 Python 3.11+。先执行 `python scripts/split/contract.py bank` 与 `python test/split/suite.py check`。用 `python test/split/suite.py run A-langchain` 和 `A-dify` 分项运行商城套件。系统凭据与私有模型配置由执行环境提供。
 
-银行操作使用演示数据。标准 Windows 联调栈默认运行 Spring AI 银行后端和观测平台，手机银行前端在 `demo/mobile-bank-ui` 单独启动。Jiuwen 银行从[固定版本源码构建](demo/mobile-bank-jiuwen-java/adapter/owned-sdk/wp7/README.md)。
+1. 按 [WP-7 锁](demo/mobile-bank-jiuwen-java/adapter/owned-sdk/wp7/sources.json)及同目录 build.py 重建三套 SDK 与银行补丁。在独立 Maven 缓存构建 adapter，使用 verify.py 比对工作流整包和回执。
+2. 在 Spring 模块下先安装 mobile-bank-memory-starter，再打包主应用。使用 scripts/wealth/db/init_db.py 生成新账户库，使用 scripts/wealth/seed_demo_product_catalog_candidate.py 生成测试候选库。显式传入 shared.catalog.candidate.path。数据库与运行密钥不入库。
+3. UI 目录执行 `npm ci`、`npm run test` 与 `npm run build`。[打包脚本](scripts/deploy/demo-mobile-bank/build-bank-demo-bundle.ps1)分别选择 spring、jiuwen、dual。每次使用新输出目录。
+4. 联合合同和用例主索引由 ai-observability 的 scripts/split/README.md 与 test/split/cases.tsv 维护。只有联合任务设置 OBS_CONTRACT_ROOT 并启用 platform-contract。独立 CI 不读取平台目录。
+5. 上游 HTTPS 测试使用本地一次性夹具。先运行 test-compile，再执行 `python scripts/split/local_tls_fixture.py`，随后运行测试。clean 后需重新生成。
 
-## 2. 部署与使用
+## 历史来源
 
-| 目标 | 从这里开始 |
-| --- | --- |
-| Windows 本机部署 | [Windows 部署指南](docs/guides/local-deployment.md)。 |
-| Linux 或 macOS 本机部署 | [Linux 与 macOS 部署指南](docs/guides/linux-macos-deployment.md)，包含系统依赖、H2、账号、采集令牌、Prometheus 和逐组件启动。 |
-| 已有平台，领取登录账号或接入新来源 | [平台接入与联调](observability/backend/README.md#本机平台接入与联调)。 |
-| 联调 OpenJiuwen Java 银行 | [Jiuwen 部署路径](docs/guides/local-deployment.md#jiuwen-java-路径)。 |
-| 构建部署制品 | [JAR、网页制品和反向代理](docs/guides/local-deployment.md#构建部署制品)。 |
+main 以主仓 6d06481 的已验收内容为准。分支 history/ui-dev-obs 保存过滤后的独立 UI 来源，仅供追溯。迁入锚点依次为 82a25a6 / a69aa6d、9a34b08 / ceff466、9e84b7e / 76906f2。末次对照的 README 有分叉，保留主树版本。外部规则不覆盖本仓生成源。两段历史没有虚构合并提交。
 
-标准入口为手机银行页面 <http://127.0.0.1:5173/>、观测页面 <http://127.0.0.1:8765/>。观测平台管理员账号在首次启动时创建，银行演示客户由银行应用配置。
-
-## 3. 接入令牌（启动前必须有）
-
-新平台初始化与已有平台凭据取用见 [Windows 接入令牌](docs/guides/local-deployment.md#接入令牌) 或 [Linux 与 macOS 数据预处理](docs/guides/linux-macos-deployment.md#2-构建与数据预处理)。
+本地分仓未切换团队入口。旧文内原仓证据、历史程序与数据库仅按冻结版本追溯。禁止从旧工作树回捞缺件。
