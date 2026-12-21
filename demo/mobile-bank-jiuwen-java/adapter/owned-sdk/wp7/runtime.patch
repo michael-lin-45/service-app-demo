@@ -1,0 +1,1216 @@
+diff --git a/pom.xml b/pom.xml
+index 9fa940cb..f47690d6 100644
+--- a/pom.xml
++++ b/pom.xml
+@@ -25,7 +25,7 @@
+     </modules>
+ 
+     <properties>
+-        <revision>0.1.5</revision>
++        <revision>0.1.5-bank-compat-20261219-02</revision>
+         <java.version>17</java.version>
+         <maven.compiler.source>17</maven.compiler.source>
+         <maven.compiler.target>17</maven.compiler.target>
+@@ -33,7 +33,7 @@
+ 
+         <a2a-sdk.version>1.0.0.Final</a2a-sdk.version>
+         <!-- Core POM 导入和 JAR 使用同一版本属性。 -->
+-        <agent-core.version>0.1.18</agent-core.version>
++        <agent-core.version>0.1.18-bank-compat-20261219-02</agent-core.version>
+         <agent-core.git.branch>develop</agent-core.git.branch>
+         <agent-core.repo.url>https://gitcode.com/openJiuwen/agent-core-java</agent-core.repo.url>
+ 
+diff --git a/service/agent-service-adapters/agent-service-adapters-agentcore/src/main/java/com/openjiuwen/service/adapters/agentcore/agentfw/JiuwenCoreAgentHandler.java b/service/agent-service-adapters/agent-service-adapters-agentcore/src/main/java/com/openjiuwen/service/adapters/agentcore/agentfw/JiuwenCoreAgentHandler.java
+index 94bbd31e..648f84d8 100644
+--- a/service/agent-service-adapters/agent-service-adapters-agentcore/src/main/java/com/openjiuwen/service/adapters/agentcore/agentfw/JiuwenCoreAgentHandler.java
++++ b/service/agent-service-adapters/agent-service-adapters-agentcore/src/main/java/com/openjiuwen/service/adapters/agentcore/agentfw/JiuwenCoreAgentHandler.java
+@@ -208,11 +208,14 @@ public class JiuwenCoreAgentHandler implements AgentHandler {
+     }
+ 
+     /**
+-     * Returns the wrapped agent instance for tests and subclasses.
++     * Returns the wrapped agent instance.
++     *
++     * <p>This is a read-only extension hook for runtime integrations that decorate the default
++     * handler while preserving the application-provided agent instance.
+      *
+      * @return the agent delegate
+      */
+-    protected Object getAgent() {
++    public Object getAgent() {
+         return agent;
+     }
+ 
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/dto/BusinessOperationResult.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/dto/BusinessOperationResult.java
+new file mode 100644
+index 00000000..6b398eb9
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/dto/BusinessOperationResult.java
+@@ -0,0 +1,105 @@
++/*
++ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
++ */
++
++package com.openjiuwen.service.spec.dto;
++
++import java.util.List;
++import java.util.Map;
++import java.time.Instant;
++
++/**
++ * Runtime-neutral record of one verified business operation.
++ *
++ * <p>Only the service-side execution boundary may create this value. It is
++ * deliberately free of any Core, OTel, SQLite or {@code ToolResultEvidence}
++ * type: the spec module must stay independent of the kernel.</p>
++ *
++ * <p>Fields follow 79 §3.2. {@code codeSource} records where {@code resultCode}
++ * came from (for example {@code TOOL_STATUS}); an {@code AVAILABLE} projection
++ * must carry a non-blank {@code codeSource} on every operation.</p>
++ *
++ * @param operationId          server-generated id of the real operation
++ * @param toolCallId           actual tool-call id
++ * @param attempt              attempt number taken from the execution record
++ * @param toolName             actual tool name
++ * @param outcome              execution outcome
++ * @param resultCode           business result code
++ * @param codeSource           where {@code resultCode} came from; required for AVAILABLE
++ * @param confirmationDecision confirmation decision, or {@code null}
++ * @param confirmationWaitMs   confirmation wait in milliseconds, or {@code null}
++ * @param receiptKind          receipt kind, or {@code null}
++ * @param receipt              receipt payload, never a trusted-copy source
++ * @param resultReturnedAtUtc  UTC time captured at the actual tool-result callback; null for legacy snapshots
++ * @since 0.1.17
++ */
++public record BusinessOperationResult(
++        String operationId,
++        String toolCallId,
++        int attempt,
++        String toolName,
++        String outcome,
++        String resultCode,
++        String codeSource,
++        String confirmationDecision,
++        Long confirmationWaitMs,
++        String receiptKind,
++        Map<String, Object> receipt,
++        Instant resultReturnedAtUtc
++) {
++
++    /** Backward-compatible constructor for callers and snapshots from the 11-field contract. */
++    public BusinessOperationResult(String operationId, String toolCallId, int attempt, String toolName,
++            String outcome, String resultCode, String codeSource, String confirmationDecision,
++            Long confirmationWaitMs, String receiptKind, Map<String, Object> receipt) {
++        this(operationId, toolCallId, attempt, toolName, outcome, resultCode, codeSource,
++                confirmationDecision, confirmationWaitMs, receiptKind, receipt, null);
++    }
++
++    public BusinessOperationResult {
++        if (operationId == null || operationId.isBlank()) {
++            throw new IllegalArgumentException("operationId must not be blank");
++        }
++        if (toolName == null || toolName.isBlank()) {
++            throw new IllegalArgumentException("toolName must not be blank");
++        }
++        receipt = immutableSnapshot(receipt);
++    }
++
++    /** @return whether this operation carries a traceable code source */
++    public boolean hasCodeSource() {
++        return codeSource != null && !codeSource.isBlank();
++    }
++
++    /**
++     * Recursively snapshot the receipt so nested maps/lists cannot be mutated
++     * after construction. {@link Map#copyOf} alone is shallow and would leave
++     * nested collections writable.
++     *
++     * @param raw source receipt, may be {@code null}
++     * @return deeply immutable snapshot
++     */
++    private static Map<String, Object> immutableSnapshot(Map<String, Object> raw) {
++        if (raw == null || raw.isEmpty()) {
++            return Map.of();
++        }
++        java.util.LinkedHashMap<String, Object> copy = new java.util.LinkedHashMap<>(raw.size());
++        raw.forEach((key, value) -> copy.put(String.valueOf(key), freeze(value)));
++        return java.util.Collections.unmodifiableMap(copy);
++    }
++
++    @SuppressWarnings("unchecked")
++    private static Object freeze(Object value) {
++        if (value instanceof Map<?, ?> nested) {
++            return immutableSnapshot((Map<String, Object>) nested);
++        }
++        if (value instanceof List<?> list) {
++            List<Object> frozen = new java.util.ArrayList<>(list.size());
++            for (Object item : list) {
++                frozen.add(freeze(item));
++            }
++            return java.util.Collections.unmodifiableList(frozen);
++        }
++        return value;
++    }
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/dto/BusinessResultProjection.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/dto/BusinessResultProjection.java
+new file mode 100644
+index 00000000..dbbcfebe
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/dto/BusinessResultProjection.java
+@@ -0,0 +1,138 @@
++/*
++ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
++ */
++
++package com.openjiuwen.service.spec.dto;
++
++import java.util.List;
++import java.util.Set;
++
++/**
++ * Runtime-neutral projection of verified business operations.
++ *
++ * <p>Two states only:</p>
++ * <ul>
++ *   <li>{@link #STATE_AVAILABLE} — at least one real operation, each with a
++ *       non-blank {@code codeSource};</li>
++ *   <li>{@link #STATE_WAITING_SOURCE} — no trustworthy source yet, with one of
++ *       the controlled reasons below.</li>
++ * </ul>
++ *
++ * <p>Deliberately excludes: shapes rejected before materialization (unknown
++ * fields, too many operations, oversized objects) are <b>not</b> represented
++ * here — they are refused or quarantined upstream and must not become a
++ * {@code WAITING_SOURCE} reason.</p>
++ *
++ * @param scope      {@code LIVE} or {@code DEMO}; required for AVAILABLE
++ * @param summary    short human-readable summary, may be {@code null}
++ * @param state      {@link #STATE_AVAILABLE} or {@link #STATE_WAITING_SOURCE}
++ * @param reason     controlled reason when waiting, {@code null} when available
++ * @param operations verified operations, never {@code null}
++ * @since 0.1.17
++ */
++public record BusinessResultProjection(
++        String scope,
++        String summary,
++        String state,
++        String reason,
++        List<BusinessOperationResult> operations
++) {
++
++    /** All operations are traceable to a real source. */
++    public static final String STATE_AVAILABLE = "AVAILABLE";
++
++    /** No trustworthy source yet; {@link #reason} explains why. */
++    public static final String STATE_WAITING_SOURCE = "WAITING_SOURCE";
++
++    /** No extension was present at all. */
++    public static final String REASON_NO_EXTENSION = "NO_EXTENSION";
++
++    /** Signature verification failed. */
++    public static final String REASON_SIGNATURE_INVALID = "SIGNATURE_INVALID";
++
++    /** Binding to the execution record is invalid (contract wording). */
++    public static final String REASON_BINDING_INVALID = "BINDING_INVALID";
++
++    /** Extension version is unsupported (contract wording). */
++    public static final String REASON_UNSUPPORTED_VERSION = "UNSUPPORTED_VERSION";
++
++    /** Verified and within limits, but the semantics do not hold. */
++    public static final String REASON_INVALID_EXTENSION = "INVALID_EXTENSION";
++
++    private static final Set<String> STATES = Set.of(STATE_AVAILABLE, STATE_WAITING_SOURCE);
++
++    private static final Set<String> REASONS = Set.of(
++            REASON_NO_EXTENSION,
++            REASON_SIGNATURE_INVALID,
++            REASON_BINDING_INVALID,
++            REASON_UNSUPPORTED_VERSION,
++            REASON_INVALID_EXTENSION);
++
++    public BusinessResultProjection {
++        if (state == null || !STATES.contains(state)) {
++            throw new IllegalArgumentException("unknown business result state: " + state);
++        }
++        if (STATE_WAITING_SOURCE.equals(state)) {
++            if (reason == null || !REASONS.contains(reason)) {
++                throw new IllegalArgumentException("unknown or missing reason for WAITING_SOURCE: " + reason);
++            }
++        } else if (reason != null) {
++            throw new IllegalArgumentException("AVAILABLE must not carry a waiting reason: " + reason);
++        }
++        operations = operations == null ? List.of() : List.copyOf(operations);
++        if (STATE_AVAILABLE.equals(state)) {
++            if (scope == null || scope.isBlank()) {
++                throw new IllegalArgumentException("AVAILABLE requires a non-blank scope");
++            }
++            if (operations.isEmpty()) {
++                throw new IllegalArgumentException("AVAILABLE requires at least one real operation");
++            }
++            for (BusinessOperationResult operation : operations) {
++                if (!operation.hasCodeSource()) {
++                    throw new IllegalArgumentException(
++                            "AVAILABLE requires codeSource on every operation: " + operation.operationId());
++                }
++            }
++        }
++    }
++
++    /**
++     * Build an {@code AVAILABLE} projection.
++     *
++     * @param scope      {@code LIVE} or {@code DEMO}
++     * @param operations at least one verified operation, each with {@code codeSource}
++     * @return available projection
++     */
++    public static BusinessResultProjection available(String scope, List<BusinessOperationResult> operations) {
++        return new BusinessResultProjection(scope, null, STATE_AVAILABLE, null, operations);
++    }
++
++    /**
++     * Build a {@code WAITING_SOURCE} projection with a controlled reason.
++     *
++     * @param reason one of the {@code REASON_*} constants
++     * @return waiting projection
++     */
++    public static BusinessResultProjection waitingSource(String reason) {
++        return new BusinessResultProjection(null, null, STATE_WAITING_SOURCE, reason, List.of());
++    }
++
++    /**
++     * Generic factory keeping state/reason validation in one place.
++     *
++     * @param scope      scope, required when available
++     * @param state      controlled state
++     * @param reason     controlled reason when waiting
++     * @param operations verified operations
++     * @return projection
++     */
++    public static BusinessResultProjection of(
++            String scope, String state, String reason, List<BusinessOperationResult> operations) {
++        return new BusinessResultProjection(scope, null, state, reason, operations);
++    }
++
++    /** @return whether this projection carries verified operations */
++    public boolean isAvailable() {
++        return STATE_AVAILABLE.equals(state);
++    }
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/dto/ServeRequest.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/dto/ServeRequest.java
+index 9d23403c..3e8d3ea1 100644
+--- a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/dto/ServeRequest.java
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/dto/ServeRequest.java
+@@ -21,6 +21,88 @@ import java.util.Optional;
+  */
+ @Data
+ public class ServeRequest {
++    /** Server-only request attribute/state key; never sourced from client metadata. */
++    public static final String OBSERVATION_CONTEXT_ATTRIBUTE = "com.openjiuwen.internal.observationContext";
++
++    /** Opaque to the runtime, request-scoped, and deliberately absent from wire DTOs and logs. */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    @lombok.ToString.Exclude
++    @lombok.EqualsAndHashCode.Exclude
++    private transient Object observationContext;
++
++    /** Server-owned input lifecycle; separate from the existing Span carrier. */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    @lombok.ToString.Exclude
++    @lombok.EqualsAndHashCode.Exclude
++    private transient Object inputTurnContext;
++
++    /** Only the trusted Task restore path may populate this governed boundary snapshot. */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    @lombok.ToString.Exclude
++    @lombok.EqualsAndHashCode.Exclude
++    private transient Map<String, Object> inputBoundarySnapshot;
++
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    @lombok.ToString.Exclude
++    @lombok.EqualsAndHashCode.Exclude
++    private transient com.openjiuwen.service.spec.spi.ServeInputSettlementPersistence inputSettlementPersistence;
++
++    /**
++     * Server-only business result context; a dedicated slot that never reuses the
++     * P161 identity/Span carriers. It is excluded from serialization so client
++     * JSON or metadata cannot inject a trusted business context.
++     */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    @lombok.ToString.Exclude
++    @lombok.EqualsAndHashCode.Exclude
++    private transient com.openjiuwen.service.spec.spi.BusinessResultContext businessResultContext;
++
++    /**
++     * 受信请求持有的活跃业务 capture（服务端私有，不参与序列化）。
++     *
++     * <p>由请求边界创建或恢复，经 session env 传给 Agent；平台只从它读投影，
++     * 不从日志或裸 sid 反推。JSON、{@code toString()} 与 {@code equals} 全部排除：
++     * 字段名里有 capture 不代表安全，必须和原三个 server-only 槽同口径。</p>
++     */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    @lombok.ToString.Exclude
++    @lombok.EqualsAndHashCode.Exclude
++    private transient com.openjiuwen.service.spec.spi.BusinessResultCapture businessResultCapture;
++
++    /** Server-only snapshot used to rebuild a capture from a trusted Task/shadow record. */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    @lombok.ToString.Exclude
++    @lombok.EqualsAndHashCode.Exclude
++    private transient Map<String, Object> businessResultCaptureSnapshot;
++
++    /**
++     * Server-only admission identity for a recovered continuation. Never sourced from
++     * client metadata or JSON; it is set in-process by the coordinator and consumed by the
++     * public entry to prove that this request is the already-claimed redelivery.
++     */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    @lombok.ToString.Exclude
++    @lombok.EqualsAndHashCode.Exclude
++    private transient Map<String, Object> continuationAdmission;
++
++    /** Server-only durable settlement receipt; null means not proven persisted. */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    @lombok.ToString.Exclude
++    @lombok.EqualsAndHashCode.Exclude
++    private transient com.openjiuwen.service.spec.spi.ServeInputSettlementReceipt inputSettlementReceipt;
++
++    /** Server-only: the last settlement attempt threw, so persistence is unproven. */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    @lombok.ToString.Exclude
++    @lombok.EqualsAndHashCode.Exclude
++    private transient boolean inputSettlementFailed;
++
++    /** Server-only one-shot execution permit for the current continuation attempt. */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    @lombok.ToString.Exclude
++    @lombok.EqualsAndHashCode.Exclude
++    private transient String continuationExecutionId;
++
+     private String conversationId;
+ 
+     /**
+@@ -44,6 +126,78 @@ public class ServeRequest {
+     @JsonIgnore
+     private Map<String, Object> remoteResponseMetadata = new LinkedHashMap<>();
+ 
++    /**
++     * @return the request-scoped capture, or {@code null}
++     */
++    public com.openjiuwen.service.spec.spi.BusinessResultCapture getBusinessResultCapture() {
++        return businessResultCapture;
++    }
++
++    /**
++     * @param capture request-scoped capture created or restored by the trusted boundary
++     */
++    public void setBusinessResultCapture(com.openjiuwen.service.spec.spi.BusinessResultCapture capture) {
++        this.businessResultCapture = capture;
++    }
++
++    /**
++     * @return trusted capture snapshot, or {@code null}
++     */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    public Map<String, Object> getBusinessResultCaptureSnapshot() {
++        return businessResultCaptureSnapshot;
++    }
++
++    /**
++     * @param snapshot trusted capture snapshot restored from the parent Task/shadow
++     */
++    public void setBusinessResultCaptureSnapshot(Map<String, Object> snapshot) {
++        this.businessResultCaptureSnapshot = snapshot;
++    }
++
++    /** @return durable settlement receipt, or {@code null} when not proven persisted */
++    public com.openjiuwen.service.spec.spi.ServeInputSettlementReceipt getInputSettlementReceipt() {
++        return inputSettlementReceipt;
++    }
++
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    public String getContinuationExecutionId() {
++        return continuationExecutionId;
++    }
++
++    public void setContinuationExecutionId(String executionId) {
++        this.continuationExecutionId = executionId;
++    }
++
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    public boolean isInputSettlementFailed() {
++        return inputSettlementFailed;
++    }
++
++    public void setInputSettlementFailed(boolean failed) {
++        this.inputSettlementFailed = failed;
++    }
++
++    public void setInputSettlementReceipt(
++            com.openjiuwen.service.spec.spi.ServeInputSettlementReceipt receipt) {
++        this.inputSettlementReceipt = receipt;
++    }
++
++    /**
++     * @return server-only continuation admission identity, or {@code null}
++     */
++    @com.fasterxml.jackson.annotation.JsonIgnore
++    public Map<String, Object> getContinuationAdmission() {
++        return continuationAdmission;
++    }
++
++    /**
++     * @param admission server-only identity of the already claimed redelivery
++     */
++    public void setContinuationAdmission(Map<String, Object> admission) {
++        this.continuationAdmission = admission;
++    }
++
+     /**
+      * Sets and normalizes a request model alias.
+      *
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessOperationProfile.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessOperationProfile.java
+new file mode 100644
+index 00000000..84c00003
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessOperationProfile.java
+@@ -0,0 +1,167 @@
++/*
++ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
++ */
++
++package com.openjiuwen.service.spec.spi;
++
++import com.openjiuwen.service.spec.dto.BusinessResultProjection;
++
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * Runtime-neutral execution profile injected by the bank adapter.
++ *
++ * <p><b>Two different requirement levels must not be conflated</b>:</p>
++ * <ul>
++ *   <li><b>operation level</b> — which operations must / may happen
++ *       ({@code requiredOperations} / {@code optionalOperations});</li>
++ *   <li><b>field level</b> — which returned fields must / may be present
++ *       ({@code requiredFields} / {@code optionalFields}).</li>
++ * </ul>
++ *
++ * <p>{@code resumableRelations} expresses which follow-up relations may resume a
++ * waiting operation (for example a confirmation resuming a transfer). The
++ * solution only consumes this SPI; a missing profile or an unregistered tool is
++ * never guessed — it resolves to {@code WAITING_SOURCE} with
++ * {@link #REASON_NO_EXTENSION}.</p>
++ *
++ * @since 0.1.17
++ */
++public final class BusinessOperationProfile {
++
++    /** No extension / no profile: the source is simply absent. */
++    public static final String REASON_NO_EXTENSION = BusinessResultProjection.REASON_NO_EXTENSION;
++
++    /**
++     * Per-tool requirement.
++     *
++     * @param requiredOperations operations that must happen
++     * @param optionalOperations operations that may happen
++     * @param requiredFields     returned fields that must be present
++     * @param optionalFields     returned fields that may be present
++     * @param resumableRelations allowed resume relations, keyed by relation name
++     */
++    public record Entry(
++            List<String> requiredOperations,
++            List<String> optionalOperations,
++            List<String> requiredFields,
++            List<String> optionalFields,
++            Map<String, List<String>> resumableRelations
++    ) {
++
++        public Entry {
++            requiredOperations = copy(requiredOperations);
++            optionalOperations = copy(optionalOperations);
++            requiredFields = copy(requiredFields);
++            optionalFields = copy(optionalFields);
++            resumableRelations = copyRelations(resumableRelations);
++        }
++
++        /**
++         * Field-level convenience constructor (no operation-level requirements,
++         * no resume relations).
++         *
++         * @param requiredFields returned fields that must be present
++         * @param optionalFields returned fields that may be present
++         */
++        public Entry(List<String> requiredFields, List<String> optionalFields) {
++            this(List.of(), List.of(), requiredFields, optionalFields, Map.of());
++        }
++
++        private static List<String> copy(List<String> source) {
++            return source == null ? List.of() : List.copyOf(source);
++        }
++
++        private static Map<String, List<String>> copyRelations(Map<String, List<String>> source) {
++            if (source == null || source.isEmpty()) {
++                return Map.of();
++            }
++            Map<String, List<String>> copy = new LinkedHashMap<>();
++            source.forEach((key, value) -> copy.put(key, copy(value)));
++            return Map.copyOf(copy);
++        }
++    }
++
++    /**
++     * Resolution of one tool against a profile.
++     *
++     * @param state              {@code AVAILABLE} or {@code WAITING_SOURCE}
++     * @param reason             controlled reason when waiting, otherwise {@code null}
++     * @param requiredOperations resolved required operations, empty when unknown
++     * @param optionalOperations resolved optional operations, empty when unknown
++     * @param requiredFields     resolved required fields, empty when unknown
++     * @param optionalFields     resolved optional fields, empty when unknown
++     * @param resumableRelations resolved resume relations, empty when unknown
++     */
++    public record Resolution(
++            String state,
++            String reason,
++            List<String> requiredOperations,
++            List<String> optionalOperations,
++            List<String> requiredFields,
++            List<String> optionalFields,
++            Map<String, List<String>> resumableRelations
++    ) {
++
++        public Resolution {
++            requiredOperations = requiredOperations == null ? List.of() : List.copyOf(requiredOperations);
++            optionalOperations = optionalOperations == null ? List.of() : List.copyOf(optionalOperations);
++            requiredFields = requiredFields == null ? List.of() : List.copyOf(requiredFields);
++            optionalFields = optionalFields == null ? List.of() : List.copyOf(optionalFields);
++            resumableRelations = resumableRelations == null ? Map.of() : Map.copyOf(resumableRelations);
++        }
++    }
++
++    private final Map<String, Entry> entries;
++
++    private BusinessOperationProfile(Map<String, Entry> entries) {
++        this.entries = Map.copyOf(entries);
++    }
++
++    /**
++     * Build a profile from a tool-name map.
++     *
++     * @param entries tool name to requirement
++     * @return profile
++     */
++    public static BusinessOperationProfile of(Map<String, Entry> entries) {
++        if (entries == null || entries.isEmpty()) {
++            throw new IllegalArgumentException("profile entries must not be empty");
++        }
++        return new BusinessOperationProfile(entries);
++    }
++
++    /**
++     * Resolve one tool without guessing.
++     *
++     * @param profile  profile, may be {@code null}
++     * @param toolName actual tool name
++     * @return resolution; never {@code null}
++     */
++    public static Resolution resolve(BusinessOperationProfile profile, String toolName) {
++        if (profile == null || toolName == null || toolName.isBlank()) {
++            return waiting();
++        }
++        Entry entry = profile.entries.get(toolName);
++        if (entry == null) {
++            return waiting();
++        }
++        return new Resolution(
++                BusinessResultProjection.STATE_AVAILABLE,
++                null,
++                entry.requiredOperations(),
++                entry.optionalOperations(),
++                entry.requiredFields(),
++                entry.optionalFields(),
++                entry.resumableRelations());
++    }
++
++    private static Resolution waiting() {
++        return new Resolution(
++                BusinessResultProjection.STATE_WAITING_SOURCE,
++                REASON_NO_EXTENSION,
++                List.of(), List.of(), List.of(), List.of(), Map.of());
++    }
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultCapture.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultCapture.java
+new file mode 100644
+index 00000000..9f738e84
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultCapture.java
+@@ -0,0 +1,72 @@
++/*
++ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
++ */
++
++package com.openjiuwen.service.spec.spi;
++
++import java.util.Map;
++
++import com.openjiuwen.service.spec.dto.BusinessResultProjection;
++
++/**
++ * Server-only, request-scoped capture of one invocation's business results.
++ *
++ * <p>Created (or restored) by the <b>trusted request boundary</b>, never by a rail, a
++ * callback, a span, a log line or a client payload. The same instance owns the operation
++ * registry, the accumulator and the execution profile, so an operation, its attempt and its
++ * projection can never come from three different sources.</p>
++ *
++ * <p>The interface is deliberately neutral: it exposes only an immutable projection and the
++ * injected profile. It carries no Core, OTel, SQLite or adapter type, so the runtime spec
++ * stays independent of both the kernel and the platform.</p>
++ *
++ * @since 0.1.17
++ */
++public interface BusinessResultCapture {
++
++    /**
++     * Snapshot of everything verified so far in this request.
++     *
++     * @return immutable projection; {@code WAITING_SOURCE} when nothing verified exists yet
++     */
++    BusinessResultProjection projection();
++
++    /**
++     * Execution profile injected by the adapter.
++     *
++     * @return profile, never {@code null}
++     */
++    BusinessOperationProfile profile();
++
++    /**
++     * Server-owned refusal of this invocation before entering the agent. This is
++     * ephemeral admission state, not a restored operation or a business receipt.
++     * Existing deployments keep the null default and their original lifecycle.
++     */
++    default com.openjiuwen.service.spec.dto.AgentFailureDescriptor beforeExecutionFailure() {
++        return null;
++    }
++
++    /** A deployment-owned policy may propose a failure; the original root arbiter decides. */
++    default com.openjiuwen.service.spec.dto.AgentFailureDescriptor failureCandidate(BusinessResultProjection projection) {
++        return null;
++    }
++
++    /**
++     * Deployment scope ({@code DEMO} or {@code LIVE}) for runtime-synthesized remote
++     * failures. {@code null} means the deployment did not opt in, so transport failures
++     * of delegated members stay a plain missing-source contribution.
++     *
++     * @return scope constant, or {@code null} when unavailable
++     */
++    default String scope() {
++        return null;
++    }
++
++    /**
++     * @return detached request-state snapshot for Task/shadow persistence, or {@code null}
++     */
++    default Map<String, Object> snapshot() {
++        return null;
++    }
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultCaptureFactory.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultCaptureFactory.java
+new file mode 100644
+index 00000000..76931218
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultCaptureFactory.java
+@@ -0,0 +1,55 @@
++/*
++ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
++ */
++
++package com.openjiuwen.service.spec.spi;
++
++import java.util.Map;
++
++/**
++ * Trusted factory for {@link BusinessResultCapture}.
++ *
++ * <p>Injected into the entry handler by the deployment that owns the bank adapter. The
++ * handler calls it once per request; a request that arrived with a restored capture keeps
++ * that instance instead (the restore path is the only way a capture crosses requests).</p>
++ *
++ * <p>A deployment without a factory simply has no capture: the entry never invents one, and
++ * every downstream rail then reports {@code WAITING_SOURCE} instead of fabricating a
++ * projection.</p>
++ *
++ * @since 0.1.17
++ */
++public interface BusinessResultCaptureFactory {
++
++    /**
++     * Create the capture of one request.
++     *
++     * @param conversationId request conversation id, may be {@code null}
++     * @return new capture, or {@code null} when this deployment has no business profile
++     */
++    BusinessResultCapture create(String conversationId);
++
++    /**
++     * Restore a capture from a trusted Task/shadow snapshot.
++     *
++     * <p>The profile must come from this deployment factory, never from a snapshot field.
++     * The default returns {@code null}: a deployment that does not support persistence must
++     * not fabricate a partially restored capture.</p>
++     *
++     * @param conversationId request conversation id, may be {@code null}
++     * @param snapshot       detached capture snapshot
++     * @return restored capture, or {@code null} when unsupported/invalid
++     */
++    default BusinessResultCapture restore(String conversationId, Map<String, Object> snapshot) {
++        return null;
++    }
++    /**
++     * Optional current-request refusal view after a private binding or snapshot
++     * could not be restored. It must contain no fabricated restored history.
++     * The default preserves legacy missing-source behavior. Implementations may
++     * opt in to a beforeExecutionFailure, using only deployment-owned policy.
++     */
++    default BusinessResultCapture onRestoreRejected(String conversationId) {
++        return null;
++    }
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultContext.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultContext.java
+new file mode 100644
+index 00000000..2d0fc067
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultContext.java
+@@ -0,0 +1,93 @@
++/*
++ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
++ */
++
++package com.openjiuwen.service.spec.spi;
++
++import com.openjiuwen.service.spec.dto.BusinessResultProjection;
++
++/**
++ * Server-only carrier for the current invocation's business projection.
++ *
++ * <p>Created by the service-side execution boundary and attached to a
++ * {@code ServeRequest} through a dedicated server-only slot. It is
++ * <b>not</b> reconstructable from JSON, metadata, spans or logs: the slot is
++ * excluded from serialization, so a client cannot inject a trusted context.</p>
++ *
++ * @since 0.1.17
++ */
++public final class BusinessResultContext {
++
++    private volatile BusinessResultProjection projection;
++    private final java.util.Map<String, BusinessResultProjection> groups = new java.util.LinkedHashMap<>();
++    private boolean quarantined;
++
++    private BusinessResultContext(BusinessResultProjection projection) {
++        this.projection = projection;
++        quarantined = projection == null;
++    }
++
++    /**
++     * Create the server-only context around a projection.
++     *
++     * @param projection verified projection
++     * @return server-only context
++     */
++    public static BusinessResultContext create(BusinessResultProjection projection) {
++        if (projection == null) {
++            throw new IllegalArgumentException("projection must not be null");
++        }
++        return new BusinessResultContext(projection);
++    }
++
++    /** @return the enclosed projection */
++    public BusinessResultProjection projection() {
++        return projection;
++    }
++
++    /** Shape/capacity rejection suppresses this optional projection, not the original task result. */
++    public static BusinessResultContext quarantined() {
++        return new BusinessResultContext(null);
++    }
++
++    public boolean isQuarantined() { return projection == null; }
++
++    /** A trusted batch owns one replaceable contribution, so waiting-to-resume is not double counted. */
++    public synchronized void acceptVerified(String batchId, BusinessResultProjection value) {
++        if (quarantined) return;
++        if (batchId == null || batchId.isBlank() || value == null) throw new IllegalArgumentException("verified batch required");
++        if (groups.isEmpty() && projection != null && !projection.operations().isEmpty()) groups.put("initial", projection);
++        groups.put(batchId, value);
++        java.util.Map<String, com.openjiuwen.service.spec.dto.BusinessOperationResult> operations = new java.util.LinkedHashMap<>();
++        String scope = null, reason = null;
++        for (var part : groups.values()) {
++            if (BusinessResultProjection.STATE_WAITING_SOURCE.equals(part.state()) && reason == null) reason = part.reason();
++            if (part.scope() != null) {
++                if (scope != null && !scope.equals(part.scope())) { quarantine(); return; }
++                scope = part.scope();
++            }
++            for (var operation : part.operations()) {
++                String identity = operation.operationId() + "\u0000" + operation.attempt();
++                var existing = operations.putIfAbsent(identity, operation);
++                if (existing != null && !existing.equals(operation)) { quarantine(); return; }
++            }
++        }
++        if (operations.size() > 16) { quarantine(); return; }
++        if (operations.isEmpty()) {
++            projection = BusinessResultProjection.waitingSource(reason == null ? "NO_EXTENSION" : reason); return;
++        }
++        java.util.Map<String, com.openjiuwen.service.spec.dto.BusinessOperationResult> latest = new java.util.LinkedHashMap<>();
++        operations.values().forEach(op -> latest.merge(op.operationId(), op, (a,b) -> b.attempt() > a.attempt() ? b : a));
++        var outcomes = new java.util.HashSet<String>(); latest.values().forEach(op -> outcomes.add(op.outcome()));
++        String summary = outcomes.size() == 1 ? outcomes.iterator().next() : "MIXED";
++        projection = new BusinessResultProjection(scope, summary, reason == null ? "AVAILABLE" : "WAITING_SOURCE",
++                reason, java.util.List.copyOf(operations.values()));
++    }
++
++    /** Detached groups are persisted only inside the runtime's own trusted Task shadow. */
++    public synchronized java.util.Map<String,BusinessResultProjection> verifiedGroups() {
++        return java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(groups));
++    }
++
++    public synchronized void quarantine() { quarantined = true; projection = null; groups.clear(); }
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultFailures.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultFailures.java
+new file mode 100644
+index 00000000..7d891467
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/BusinessResultFailures.java
+@@ -0,0 +1,57 @@
++/* Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved. */
++package com.openjiuwen.service.spec.spi;
++
++import com.openjiuwen.service.spec.dto.AgentFailureDescriptor;
++import com.openjiuwen.service.spec.dto.ServeRequest;
++import com.openjiuwen.service.spec.exception.AgentExecutionException;
++
++/** Consumes only a trusted deployment policy and trusted context, never metadata or answer text. */
++public final class BusinessResultFailures {
++    private BusinessResultFailures() { }
++
++    public static AgentFailureDescriptor candidate(ServeRequest request) {
++        if (request == null || request.getBusinessResultCapture() == null) return null;
++        var capture = request.getBusinessResultCapture();
++        var projection = projection(request);
++        if (projection == null) return null;
++        return capture.failureCandidate(projection);
++    }
++
++    /** Current reliable view: a rejected or absent remote object never overwrites an unrelated live capture. */
++    public static com.openjiuwen.service.spec.dto.BusinessResultProjection projection(ServeRequest request) {
++        if (request == null) return null;
++        var context = request.getBusinessResultContext();
++        var local = request.getBusinessResultCapture() == null ? null : request.getBusinessResultCapture().projection();
++        if (context == null) return local;
++        // A rejected remote extension is suppressed as a projection source, but it must not
++        // silence an independent trusted local failure: the two are separate channels.
++        if (context.isQuarantined()) return local;
++        var remote = context.projection();
++        if (local == null || local.operations().isEmpty()) return remote;
++        return mergedWithRemote(local, remote);
++    }
++
++    /** The remote side only contributes its waiting reason; conflicts fall back to the trusted local view. */
++    private static com.openjiuwen.service.spec.dto.BusinessResultProjection mergedWithRemote(
++            com.openjiuwen.service.spec.dto.BusinessResultProjection local,
++            com.openjiuwen.service.spec.dto.BusinessResultProjection remote) {
++        var merged = BusinessResultContext.create(
++                com.openjiuwen.service.spec.dto.BusinessResultProjection.waitingSource("NO_EXTENSION"));
++        merged.acceptVerified("local", local);
++        // An empty remote part still contributes its waiting reason through the group walk.
++        if (remote != null) merged.acceptVerified("remote", remote);
++        return merged.isQuarantined() ? local : merged.projection();
++    }
++
++    public static AgentExecutionException exception(ServeRequest request) {
++        var descriptor = candidate(request);
++        return descriptor == null ? null : new AgentExecutionException("Business operation failed", descriptor, null);
++    }
++
++    /** Waiting, cancellation and already accepted failures always retain their original verdict. */
++    public static ServeRootResult apply(ServeRequest request, ServeRootResult root) {
++        if (root.state() != ServeRootState.COMPLETED) return root;
++        var failure = exception(request);
++        return failure == null ? root : new ServeRootResult(ServeRootState.FAILED, root.response(), failure);
++    }
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputBoundary.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputBoundary.java
+new file mode 100644
+index 00000000..199f8d96
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputBoundary.java
+@@ -0,0 +1,27 @@
++/* Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved. */
++package com.openjiuwen.service.spec.spi;
++
++/** A single accepted external input; only the root runtime settles it. */
++public interface ServeInputBoundary {
++    Object context();
++    QueryStreamObserver observe(QueryStreamObserver downstream);
++    void finish(ServeRootResult arbitratedResult);
++
++    /** Optional, governed identity/frozen envelope, never a raw request or answer. */
++    default java.util.Map<String, Object> snapshot() { return null; }
++
++    /** Freeze without writing the Outbox, so the host can persist before append. */
++    default java.util.Map<String, Object> freeze(ServeRootResult arbitratedResult) { return null; }
++
++    /** Retry only the previously frozen envelope; must never execute business code. */
++    default ServeInputSettlementReceipt retrySettlement() { return null; }
++
++    /**
++     * Settle and return the durable receipt when the deployment can prove the fact
++     * was committed. The default returns null: callers must not infer persistence.
++     */
++    default ServeInputSettlementReceipt finishDurably(ServeRootResult arbitratedResult) {
++        finish(arbitratedResult);
++        return null;
++    }
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputBoundaryFactory.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputBoundaryFactory.java
+new file mode 100644
+index 00000000..f3069785
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputBoundaryFactory.java
+@@ -0,0 +1,15 @@
++/* Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved. */
++package com.openjiuwen.service.spec.spi;
++
++import com.openjiuwen.service.spec.dto.ServeRequest;
++
++/** Host-injected business-input boundary, independent of telemetry SDKs and sampling. */
++@FunctionalInterface
++public interface ServeInputBoundaryFactory {
++    ServeInputBoundary open(ServeRequest acceptedRequest);
++
++    /** Restore only from the host's durable Task; null explicitly means unsupported. */
++    default ServeInputBoundary restore(ServeRequest acceptedRequest, java.util.Map<String, Object> snapshot) {
++        return null;
++    }
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputOperation.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputOperation.java
+new file mode 100644
+index 00000000..46048f03
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputOperation.java
+@@ -0,0 +1,7 @@
++/* Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved. */
++package com.openjiuwen.service.spec.spi;
++
++/** Server-only non-user work. Carries no input identity and must never be restored from metadata. */
++public enum ServeInputOperation {
++    INTERNAL_CALLBACK
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputSettlementPersistence.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputSettlementPersistence.java
+new file mode 100644
+index 00000000..8b9bbe1e
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputSettlementPersistence.java
+@@ -0,0 +1,10 @@
++/* Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved. */
++package com.openjiuwen.service.spec.spi;
++
++import java.util.Map;
++
++/** Host-owned ordering hook; failure must prevent append/cleanup, never rerun a tool. */
++public interface ServeInputSettlementPersistence {
++    void frozen(Map<String,Object> snapshot);
++    void committed(Map<String,Object> snapshot, ServeInputSettlementReceipt receipt);
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputSettlementReceipt.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputSettlementReceipt.java
+new file mode 100644
+index 00000000..0ab14f7a
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeInputSettlementReceipt.java
+@@ -0,0 +1,18 @@
++/* Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved. */
++package com.openjiuwen.service.spec.spi;
++
++/**
++ * Durable acknowledgement that the root input settlement was committed by the
++ * existing reliable outbox. A null receipt means "not proven persisted" and must
++ * never be treated as completion.
++ */
++public record ServeInputSettlementReceipt(String eventId, long sequence) {
++    public ServeInputSettlementReceipt {
++        if (eventId == null || eventId.isBlank()) {
++            throw new IllegalArgumentException("eventId is required");
++        }
++        if (sequence < 1) {
++            throw new IllegalArgumentException("sequence must be positive");
++        }
++    }
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeRootResult.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeRootResult.java
+new file mode 100644
+index 00000000..5e9535b8
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeRootResult.java
+@@ -0,0 +1,11 @@
++/* Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved. */
++package com.openjiuwen.service.spec.spi;
++
++import com.openjiuwen.service.spec.dto.QueryResponse;
++
++/** Root-arbitrated result. Streaming response may be absent; content is observed separately. */
++public record ServeRootResult(ServeRootState state, QueryResponse response, Throwable failure) {
++    public ServeRootResult {
++        java.util.Objects.requireNonNull(state, "state");
++    }
++}
+diff --git a/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeRootState.java b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeRootState.java
+new file mode 100644
+index 00000000..e36ce580
+--- /dev/null
++++ b/service/agent-service-spec/src/main/java/com/openjiuwen/service/spec/spi/ServeRootState.java
+@@ -0,0 +1,7 @@
++/* Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved. */
++package com.openjiuwen.service.spec.spi;
++
++/** In-process execution states, not a reliable-event wire vocabulary. */
++public enum ServeRootState {
++    COMPLETED, WAITING_INPUT, FAILED, CANCELLED
++}
+diff --git a/service/agent-service-spec/src/test/java/com/openjiuwen/service/spec/dto/ServeRequestBusinessCaptureSlotTest.java b/service/agent-service-spec/src/test/java/com/openjiuwen/service/spec/dto/ServeRequestBusinessCaptureSlotTest.java
+new file mode 100644
+index 00000000..4247d944
+--- /dev/null
++++ b/service/agent-service-spec/src/test/java/com/openjiuwen/service/spec/dto/ServeRequestBusinessCaptureSlotTest.java
+@@ -0,0 +1,129 @@
++/*
++ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
++ */
++
++package com.openjiuwen.service.spec.dto;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import com.fasterxml.jackson.annotation.JsonInclude;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.databind.SerializationFeature;
++import com.fasterxml.jackson.databind.json.JsonMapper;
++import com.openjiuwen.service.spec.spi.BusinessOperationProfile;
++import com.openjiuwen.service.spec.spi.BusinessResultCapture;
++
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * 审核 §13.3：capture 槽是 server-only，不能靠“字段名 + Java transient”保证安全。
++ *
++ * <p>真实 ObjectMapper / toString / equals 三面都要排除；metadata 也不能把它注进来。</p>
++ */
++class ServeRequestBusinessCaptureSlotTest {
++
++    private static final String MARKER = "capture-should-not-leak";
++
++    private static final class TestCapture implements BusinessResultCapture {
++        @Override
++        public BusinessResultProjection projection() {
++            return BusinessResultProjection.waitingSource(BusinessResultProjection.REASON_NO_EXTENSION);
++        }
++
++        @Override
++        public BusinessOperationProfile profile() {
++            return BusinessOperationProfile.of(Map.of("query_balance",
++                    new BusinessOperationProfile.Entry(List.of("balance"), List.of())));
++        }
++
++        @Override
++        public String toString() {
++            return MARKER;
++        }
++    }
++
++    private static ServeRequest requestWithCapture() {
++        ServeRequest request = new ServeRequest();
++        request.setConversationId("conv-1");
++        request.setBusinessResultCapture(new TestCapture());
++        return request;
++    }
++
++    @Test
++    @DisplayName("JSON 序列化不包含 capture，也无法从 JSON 重建")
++    void captureIsAbsentFromJson() throws Exception {
++        ObjectMapper mapper = JsonMapper.builder()
++                .serializationInclusion(JsonInclude.Include.NON_NULL)
++                .disable(SerializationFeature.FAIL_ON_EMPTY_BEANS)
++                .build();
++        String json = mapper.writeValueAsString(requestWithCapture());
++
++        assertThat(json).doesNotContain("businessResultCapture");
++        assertThat(json).doesNotContain(MARKER);
++
++        ServeRequest restored = mapper.readValue(
++                "{\"conversationId\":\"conv-1\",\"businessResultCapture\":{\"x\":1}}", ServeRequest.class);
++        assertThat(restored.getBusinessResultCapture())
++                .as("客户端 JSON 不能注入受信 capture")
++                .isNull();
++    }
++
++    @Test
++    @DisplayName("toString 不打印 capture")
++    void toStringExcludesCapture() {
++        assertThat(requestWithCapture().toString()).doesNotContain(MARKER);
++    }
++
++    @Test
++    @DisplayName("equals/hashCode 不受 capture 影响")
++    void equalsIgnoresCapture() {
++        ServeRequest without = new ServeRequest();
++        without.setConversationId("conv-1");
++        assertThat(requestWithCapture()).isEqualTo(without);
++        assertThat(requestWithCapture().hashCode()).isEqualTo(without.hashCode());
++    }
++
++    @Test
++    @DisplayName("metadata 中的同名键不会变成受信 capture")
++    void metadataCannotInjectCapture() {
++        ServeRequest request = new ServeRequest();
++        Map<String, Object> metadata = new LinkedHashMap<>();
++        metadata.put("bank.businessResult.capture", new TestCapture());
++        request.setMetadata(metadata);
++
++        assertThat(request.getBusinessResultCapture()).isNull();
++    }
++
++    @Test
++    @DisplayName("快照与 continuation 准入映射不进 JSON/toString/equals")
++    void serverOnlySnapshotAndAdmissionDoNotLeak() throws Exception {
++        ObjectMapper mapper = JsonMapper.builder()
++                .serializationInclusion(JsonInclude.Include.NON_NULL)
++                .disable(SerializationFeature.FAIL_ON_EMPTY_BEANS)
++                .build();
++        ServeRequest request = new ServeRequest();
++        request.setConversationId("conv-1");
++        request.setBusinessResultCaptureSnapshot(Map.of("canary", "snapshot-canary"));
++        request.setContinuationAdmission(Map.of("owner", "admission-canary"));
++
++        String json = mapper.writeValueAsString(request);
++        assertThat(json).doesNotContain("businessResultCaptureSnapshot", "continuationAdmission",
++                "snapshot-canary", "admission-canary");
++        assertThat(request.toString()).doesNotContain("snapshot-canary", "admission-canary",
++                "businessResultCaptureSnapshot", "continuationAdmission");
++
++        ServeRequest same = new ServeRequest();
++        same.setConversationId("conv-1");
++        assertThat(request).as("server-only 槽不参与请求身份比较").isEqualTo(same);
++        ServeRequest forged = mapper.readValue(
++                "{\"conversationId\":\"conv-1\",\"businessResultCaptureSnapshot\":{\"canary\":\"x\"},\"continuationAdmission\":{\"owner\":\"x\"}}",
++                ServeRequest.class);
++        assertThat(forged.getBusinessResultCaptureSnapshot()).isNull();
++        assertThat(forged.getContinuationAdmission()).isNull();
++    }
++}

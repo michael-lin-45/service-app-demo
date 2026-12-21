@@ -1,0 +1,1335 @@
+diff --git a/core/pom.xml b/core/pom.xml
+index ceacde9be..b5fa2268a 100644
+--- a/core/pom.xml
++++ b/core/pom.xml
+@@ -7,7 +7,7 @@
+ 
+     <groupId>com.openjiuwen</groupId>
+     <artifactId>agent-core-java</artifactId>
+-    <version>0.1.18</version>
++    <version>0.1.18-bank-compat-20261219-02</version>
+     <packaging>jar</packaging>
+ 
+     <name>agent-core-java</name>
+@@ -69,6 +69,11 @@
+     -->
+     <dependencyManagement>
+         <dependencies>
++        <dependency>
++            <groupId>com.squareup.okhttp3</groupId>
++            <artifactId>okhttp-jvm</artifactId>
++            <version>5.4.0</version>
++        </dependency>
+             <dependency>
+                 <groupId>com.fasterxml.jackson</groupId>
+                 <artifactId>jackson-bom</artifactId>
+diff --git a/core/src/main/java/com/openjiuwen/core/common/utils/SchemaUtils.java b/core/src/main/java/com/openjiuwen/core/common/utils/SchemaUtils.java
+index cbb5e2bf3..f9d31abb1 100644
+--- a/core/src/main/java/com/openjiuwen/core/common/utils/SchemaUtils.java
++++ b/core/src/main/java/com/openjiuwen/core/common/utils/SchemaUtils.java
+@@ -83,7 +83,7 @@ public final class SchemaUtils {
+ 
+         try {
+             Map<String, Object> newData = skipNoneValue ? removeNoneValues(data) : data;
+-            Map<String, Object> dataWithDefaults = applyDefaults(newData, schema);
++            Map<String, Object> dataWithDefaults = applyDefaults(newData == null ? Map.of() : newData, schema);
+ 
+             if (!skipValidate) {
+                 validateWithSchema(dataWithDefaults, schema);
+diff --git a/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/ObservedChatTransport.java b/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/ObservedChatTransport.java
+new file mode 100644
+index 000000000..0462b9c77
+--- /dev/null
++++ b/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/ObservedChatTransport.java
+@@ -0,0 +1,143 @@
++/*
++ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
++ */
++
++package com.openjiuwen.core.foundation.llm.modelclients;
++
++import com.openjiuwen.core.common.security.SslUtils;
++import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.InterruptedIOException;
++import java.net.SocketTimeoutException;
++import java.net.http.HttpClient;
++import java.net.http.HttpHeaders;
++import java.net.http.HttpRequest;
++import java.time.Duration;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++import javax.net.ssl.X509TrustManager;
++
++import okhttp3.Headers;
++import okhttp3.HttpUrl;
++import okhttp3.OkHttpClient;
++import okhttp3.Protocol;
++import okhttp3.Request;
++import okhttp3.RequestBody;
++import okhttp3.Response;
++
++/** Text chat transport for calls that require physical-exchange evidence. */
++final class ObservedChatTransport {
++    private final OkHttpClient client;
++
++    ObservedChatTransport(HttpClient defaults, ModelClientConfig config) {
++        OkHttpClient.Builder builder = new OkHttpClient.Builder()
++                .connectTimeout(defaults.connectTimeout().orElse(Duration.ofSeconds(10)))
++                .retryOnConnectionFailure(false)
++                .followRedirects(false)
++                .followSslRedirects(false)
++                .protocols(defaults.version() == HttpClient.Version.HTTP_1_1
++                        ? List.of(Protocol.HTTP_1_1) : List.of(Protocol.HTTP_2, Protocol.HTTP_1_1))
++                .addNetworkInterceptor(chain -> {
++                    Request request = chain.request();
++                    Exchange exchange = request.tag(Exchange.class);
++                    // OkHttp may perform a follow-up for a 503 with Retry-After: 0 even with
++                    // connection retries disabled. The Core retrier owns those policy decisions.
++                    if (exchange.attempt != null) {
++                        throw new java.net.ProtocolException("PROVIDER_TRANSPORT_FOLLOW_UP_DISABLED");
++                    }
++                    exchange.attempt = exchange.scope.start(exchange.model);
++                    try {
++                        Response response = chain.proceed(request);
++                        exchange.headers = response.headers();
++                        if (response.code() == 503 && "0".equals(response.header("Retry-After"))) {
++                            return response.newBuilder().removeHeader("Retry-After").build();
++                        }
++                        return response;
++                    } catch (IOException failure) {
++                        exchange.finish(outcome(failure), failureReason(failure));
++                        throw failure;
++                    }
++                });
++        defaults.proxy().ifPresent(builder::proxySelector);
++        String certificate = config.getSslCert();
++        if (certificate != null && !certificate.isBlank()) {
++            X509TrustManager manager = SslUtils.createStrictTrustManager(certificate);
++            if (manager != null) {
++                builder.sslSocketFactory(defaults.sslContext().getSocketFactory(), manager);
++            }
++        }
++        this.client = builder.build();
++    }
++
++    Body send(HttpRequest request, String json, double idleSeconds, String model,
++              ProviderHttpExchange.Scope scope) throws IOException, InterruptedException {
++        if (Thread.currentThread().isInterrupted()) {
++            throw new InterruptedException("model request interrupted");
++        }
++        Exchange exchange = new Exchange(scope, model);
++        Request.Builder builder = new Request.Builder().url(HttpUrl.get(request.uri().toString()))
++                .tag(Exchange.class, exchange)
++                .post(RequestBody.create(json, null));
++        request.headers().map().forEach((key, values) -> values.forEach(value -> builder.addHeader(key, value)));
++        OkHttpClient.Builder callBuilder = client.newBuilder()
++                .writeTimeout(request.timeout().orElse(Duration.ZERO))
++                .readTimeout(request.timeout().orElse(Duration.ZERO));
++        if (scope.window() != null) {
++            callBuilder.proxy(java.net.Proxy.NO_PROXY);
++        }
++        Response response;
++        try {
++            response = callBuilder.build().newCall(builder.build()).execute();
++        } catch (IOException failure) {
++            exchange.finish(outcome(failure), failureReason(failure));
++            throw failure;
++        }
++        // The response body stream owns closing the underlying response. Clear the header
++        // deadline once headers arrive, so body reads use the independent idle timeout.
++        response.body().source().timeout().timeout(Math.max(1L, Math.round(idleSeconds * 1000)), TimeUnit.MILLISECONDS);
++        return new Body(response.code(), HttpHeaders.of(exchange.headers.toMultimap(), (key, value) -> true),
++                response.body().byteStream(), exchange.attempt);
++    }
++
++    static ProviderHttpExchange.Outcome outcome(Throwable failure) {
++        return Thread.currentThread().isInterrupted()
++                || (failure instanceof InterruptedIOException && !(failure instanceof SocketTimeoutException))
++                || failure instanceof java.util.concurrent.CancellationException
++                ? ProviderHttpExchange.Outcome.CANCELLED : ProviderHttpExchange.Outcome.FAILED;
++    }
++
++    static String failureReason(Throwable failure) {
++        if (outcome(failure) == ProviderHttpExchange.Outcome.CANCELLED) {
++            return "transport_cancelled";
++        }
++        return failure instanceof SocketTimeoutException ? "transport_timeout" : "transport_io";
++    }
++
++    record Body(int statusCode, HttpHeaders headers, InputStream body, ProviderHttpExchange.Attempt attempt) {
++        void finish(ProviderHttpExchange.Outcome outcome, String reason) {
++            if (attempt != null) {
++                attempt.finish(outcome, reason);
++            }
++        }
++    }
++
++    private static final class Exchange {
++        private final ProviderHttpExchange.Scope scope;
++        private final String model;
++        private ProviderHttpExchange.Attempt attempt;
++        private Headers headers;
++
++        private Exchange(ProviderHttpExchange.Scope scope, String model) {
++            this.scope = scope;
++            this.model = model;
++        }
++
++        private void finish(ProviderHttpExchange.Outcome outcome, String reason) {
++            if (attempt != null) {
++                attempt.finish(outcome, reason);
++            }
++        }
++    }
++}
+diff --git a/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/OpenAIModelClient.java b/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/OpenAIModelClient.java
+index f598d8ccf..340c63f68 100644
+--- a/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/OpenAIModelClient.java
++++ b/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/OpenAIModelClient.java
+@@ -50,6 +50,7 @@ import java.io.IOException;
+ import java.io.InputStream;
+ import java.io.InputStreamReader;
+ import java.io.InterruptedIOException;
++import java.math.BigDecimal;
+ import java.net.SocketTimeoutException;
+ import java.net.URI;
+ import java.net.http.HttpClient;
+@@ -132,6 +133,8 @@ public class OpenAIModelClient extends BaseModelClient
+     private static final String REQUEST_HEADERS_KWARG = "__openjiuwen_request_headers";
+ 
+     private final AtomicReference<HttpClient> httpClient;
++    private HttpClient observedTransportDefaults;
++    private ObservedChatTransport observedTransport;
+     private final ModelCallRetrier retrier;
+     private final Map<String, String> baseHeaders;
+ 
+@@ -1525,7 +1528,7 @@ public class OpenAIModelClient extends BaseModelClient
+ 
+         List<ToolCall> toolCalls = parseToolCalls(message.get("tool_calls"), true);
+         String responseModel = asString(response.get("model"));
+-        UsageMetadata usageMetadata = parseUsageMetadata(response.get("usage"), responseModel);
++        UsageMetadata usageMetadata = parseUsageMetadata(response.get("usage"), responseModel, response.get("id"));
+         Object content = requireStringOrNullContent(message.get("content"), "choices[0].message.content");
+         Object parserContent = parseContent(parser, content);
+ 
+@@ -1553,7 +1556,7 @@ public class OpenAIModelClient extends BaseModelClient
+             Map<String, Object> chunk,
+             Map<Integer, ToolCallState> toolCallStates) {
+         String responseModel = asString(chunk.get("model"));
+-        UsageMetadata usageMetadata = parseUsageMetadata(chunk.get("usage"), responseModel);
++        UsageMetadata usageMetadata = parseUsageMetadata(chunk.get("usage"), responseModel, chunk.get("id"));
+         List<Integer> promptTokenIds = integerList(chunk.get("prompt_token_ids"));
+         List<Map<String, Object>> choices = asListOfObjectMaps(chunk.get("choices"));
+ 
+@@ -1644,16 +1647,24 @@ public class OpenAIModelClient extends BaseModelClient
+         }
+         Map<String, Object> responseData;
+         try {
++            preparedRequest.admitExchanges();
+             responseData = retrier.execute(retryContext, () -> {
+-                HttpResponse<InputStream> response =
+-                        sendStreamAttempt(preparedRequest, retryContext.consumedRetries(), idleSeconds);
+-                String body = readBodyWithIdleTimeout(response.body(), idleSeconds, false);
+-                ensureSuccess(response, body, false, sensitiveValues);
+-                ensureNoEmbeddedError(body, false, sensitiveValues);
++                var response = sendStreamAttempt(preparedRequest, retryContext.consumedRetries(), idleSeconds);
+                 try {
+-                    return parseJsonObject(body);
+-                } catch (JsonProcessingException exception) {
+-                    throw responseParseException(body, exception, false, "parse_json", sensitiveValues);
++                    String body = readBodyWithIdleTimeout(response.body(), idleSeconds, false);
++                    ensureSuccess(response.statusCode(), response.headers(), body, false, sensitiveValues);
++                    ensureNoEmbeddedError(body, false, sensitiveValues);
++                    try {
++                        Map<String, Object> data = parseJsonObject(body);
++                        response.finish(ProviderHttpExchange.Outcome.COMPLETED, "http_body_completed");
++                        return data;
++                    } catch (JsonProcessingException exception) {
++                        throw responseParseException(body, exception, false, "parse_json", sensitiveValues);
++                    }
++                } catch (IOException | InterruptedException | RuntimeException failure) {
++                    response.finish(ObservedChatTransport.outcome(failure), response.statusCode() >= 400
++                            ? "http_status_" + response.statusCode() : ObservedChatTransport.failureReason(failure));
++                    throw failure;
+                 }
+             }, retryListener);
+         } catch (BaseError failure) {
+@@ -1686,19 +1697,24 @@ public class OpenAIModelClient extends BaseModelClient
+             throw classifySendException(openFailure, true, sensitiveValues);
+         }
+         ModelCallRetrier.StreamAttempt<AssistantMessageChunk> streamAttempt = () -> {
+-            HttpResponse<InputStream> response =
+-                    sendStreamAttempt(preparedRequest, retryContext.consumedRetries(), idleSeconds);
++            var response = sendStreamAttempt(preparedRequest, retryContext.consumedRetries(), idleSeconds);
+             Loggers.LLM.info("OpenAI API stream response received. status={}", response.statusCode());
+-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+-                String body = readBodyWithIdleTimeout(response.body(), idleSeconds, true);
+-                ensureSuccess(response, body, true, sensitiveValues);
++            try {
++                if (response.statusCode() < 200 || response.statusCode() >= 300) {
++                    String body = readBodyWithIdleTimeout(response.body(), idleSeconds, true);
++                    ensureSuccess(response.statusCode(), response.headers(), body, true, sensitiveValues);
++                }
++                return new RetriableStreamHandle(
++                        new SseChunkIterator(response, outputParser, sensitiveValues, idleSeconds), circuitBreaker);
++            } catch (IOException | InterruptedException | RuntimeException failure) {
++                response.finish(ObservedChatTransport.outcome(failure), response.statusCode() >= 400
++                            ? "http_status_" + response.statusCode() : ObservedChatTransport.failureReason(failure));
++                throw failure;
+             }
+-            return new RetriableStreamHandle(
+-                    new SseChunkIterator(response.body(), outputParser, sensitiveValues, idleSeconds),
+-                    circuitBreaker);
+         };
+         Iterator<AssistantMessageChunk> chunks;
+         try {
++            preparedRequest.admitExchanges();
+             chunks = new FirstSegmentRetryIterator<>(retryContext, streamAttempt,
+                     retrier.openStream(retryContext, streamAttempt, retryListener), retrier, retryListener);
+         } catch (BaseError failure) {
+@@ -1821,30 +1837,43 @@ public class OpenAIModelClient extends BaseModelClient
+         }
+     }
+ 
+-    private HttpResponse<InputStream> sendStreamAttempt(
++    private ObservedChatTransport.Body sendStreamAttempt(
+             PreparedRequest preparedRequest,
+             int retryCount,
+             double idleSeconds) throws IOException, InterruptedException {
+         HttpClient sender = httpClient.get();
++        HttpRequest request = buildRequest(preparedRequest, modelClientConfig.getApiBase(), retryCount);
++        if (preparedRequest.exchangeScope() != null) {
++            return observedTransport(sender).send(request, preparedRequest.bodyJson(), idleSeconds,
++                    preparedRequest.model(), preparedRequest.exchangeScope());
++        }
+         long callId = NEXT_TRANSPORT_CALL_ID.incrementAndGet();
+         long startedNanos = System.nanoTime();
+         Loggers.LLM.info("event=model_stream_dispatch callId={} retry={}", callId, retryCount);
+         try {
+             HttpResponse<InputStream> response = sender.send(
+-                    buildRequest(preparedRequest, modelClientConfig.getApiBase(), retryCount),
++                    request,
+                     IdleBoundInputStream.bodyHandler(idleSeconds, callId, retryCount, startedNanos));
+             Loggers.LLM.info(
+                     "event=model_stream_response_headers callId={} retry={} status={} elapsedMs={}",
+                     callId, retryCount, response.statusCode(),
+                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos));
+             ModelHttpClients.noteSendSuccess(sender);
+-            return response;
++            return new ObservedChatTransport.Body(response.statusCode(), response.headers(), response.body(), null);
+         } catch (IOException exception) {
+             recoverDeadClient(sender, exception);
+             throw exception;
+         }
+     }
+ 
++    private synchronized ObservedChatTransport observedTransport(HttpClient sender) {
++        if (observedTransportDefaults != sender) {
++            observedTransport = new ObservedChatTransport(sender, modelClientConfig);
++            observedTransportDefaults = sender;
++        }
++        return observedTransport;
++    }
++
+     private Iterator<AssistantMessageChunk> tracingIterator(
+             Iterator<AssistantMessageChunk> chunks,
+             Object tracerRecordData) {
+@@ -1861,13 +1890,17 @@ public class OpenAIModelClient extends BaseModelClient
+             Map<String, String> requestHeaders) throws JsonProcessingException {
+         Map<String, Object> sanitized = RequestSanitizer.sanitizeChatRequest(requestBodyParams(params));
+         String bodyJson = OBJECT_MAPPER.writeValueAsString(sanitized);
++        var exchangeScope = CHAT_COMPLETIONS_PATH.equals(path) ? ProviderHttpExchange.current() : null;
++        String model = params.get("model") instanceof String requestedModel ? requestedModel : null;
+         return new PreparedRequest(
+                 path,
+                 bodyJson,
+                 ModelTimeoutResolver.toDuration(
+                         ModelTimeoutResolver.resolveHeaderWaitSeconds(modelClientConfig)),
+                 resolveAuthorization(authorization),
+-                new LinkedHashMap<>(requestHeaders));
++                new LinkedHashMap<>(requestHeaders),
++                model,
++                exchangeScope);
+     }
+ 
+     private HttpRequest buildRequest(
+@@ -1899,7 +1932,14 @@ public class OpenAIModelClient extends BaseModelClient
+             String bodyJson,
+             Duration timeout,
+             String authorization,
+-            Map<String, String> extraHeaders) {
++            Map<String, String> extraHeaders,
++            String model,
++            ProviderHttpExchange.Scope exchangeScope) {
++        private void admitExchanges() throws IOException {
++            if (exchangeScope != null) {
++                exchangeScope.dispatched(model);
++            }
++        }
+     }
+ 
+     private static void validateAuthorizationHeader(String authorization) {
+@@ -2285,6 +2325,7 @@ public class OpenAIModelClient extends BaseModelClient
+ 
+     private final class SseChunkIterator implements Iterator<AssistantMessageChunk>, Closeable {
+         private final BufferedReader reader;
++        private final ObservedChatTransport.Body response;
+         private final BaseOutputParser outputParser;
+         private final Collection<String> sensitiveValues;
+         private final StringBuilder accumulatedContent = new StringBuilder();
+@@ -2299,11 +2340,12 @@ public class OpenAIModelClient extends BaseModelClient
+         private boolean isEffectiveFirstSegmentReceived;
+ 
+         private SseChunkIterator(
+-                InputStream inputStream,
++                ObservedChatTransport.Body response,
+                 BaseOutputParser outputParser,
+                 Collection<String> sensitiveValues,
+                 double idleSeconds) {
+-            this.reader = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8));
++            this.response = response;
++            this.reader = new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8));
+             this.outputParser = outputParser;
+             this.sensitiveValues = sensitiveValues;
+             this.idleSeconds = idleSeconds;
+@@ -2346,6 +2388,7 @@ public class OpenAIModelClient extends BaseModelClient
+                         throw errorFrameException(data);
+                     }
+                     if ("[DONE]".equals(data)) {
++                        response.finish(ProviderHttpExchange.Outcome.COMPLETED, "sse_done");
+                         close();
+                         return finalToolCallChunk();
+                     }
+@@ -2366,6 +2409,12 @@ public class OpenAIModelClient extends BaseModelClient
+                 return finishOrFailEarly();
+             } catch (IOException | IllegalStateException | IllegalArgumentException | ClassCastException
+                     | IndexOutOfBoundsException exception) {
++                if (isTerminated && exception instanceof IOException
++                        && ObservedChatTransport.outcome(exception) != ProviderHttpExchange.Outcome.CANCELLED) {
++                    response.finish(ProviderHttpExchange.Outcome.COMPLETED, "sse_terminated");
++                } else {
++                    response.finish(ObservedChatTransport.outcome(exception), ObservedChatTransport.failureReason(exception));
++                }
+                 close();
+                 throwIfCancellation(exception);
+                 if (exception instanceof IOException ioException
+@@ -2400,6 +2449,8 @@ public class OpenAIModelClient extends BaseModelClient
+         }
+ 
+         private AssistantMessageChunk finishOrFailEarly() throws IOException {
++            response.finish(isTerminated ? ProviderHttpExchange.Outcome.COMPLETED : ProviderHttpExchange.Outcome.FAILED,
++                    isTerminated ? "sse_eof" : "sse_premature_eof");
+             close();
+             if (!isTerminated) {
+                 // The body ended without [DONE] or a terminal finish_reason. Report
+@@ -2543,6 +2594,9 @@ public class OpenAIModelClient extends BaseModelClient
+                 return;
+             }
+             closed = true;
++            response.finish(isTerminated
++                    ? ProviderHttpExchange.Outcome.COMPLETED : ProviderHttpExchange.Outcome.CANCELLED,
++                    isTerminated ? "sse_terminated" : "stream_closed_before_eof");
+             closeReaderQuietly();
+         }
+ 
+@@ -2627,7 +2681,7 @@ public class OpenAIModelClient extends BaseModelClient
+         private final StringBuilder arguments = new StringBuilder();
+     }
+ 
+-    private UsageMetadata parseUsageMetadata(Object usageValue, String responseModel) {
++    private UsageMetadata parseUsageMetadata(Object usageValue, String responseModel, Object responseId) {
+         if (!(usageValue instanceof Map<?, ?> usageMap)) {
+             return null;
+         }
+@@ -2637,7 +2691,8 @@ public class OpenAIModelClient extends BaseModelClient
+                 .modelName(responseModel)
+                 .inputCost(costInfo.inputCost())
+                 .outputCost(costInfo.outputCost())
+-                .totalCost(costInfo.totalCost());
++                .totalCost(costInfo.totalCost())
++                .providerTokenUsage(UsageMetadata.ProviderTokenUsage.fromRaw(usageMap, responseId));
+         if (usage.get("prompt_tokens_details") instanceof Map<?, ?> promptDetails) {
+             optionalIntValue(toObjectMap(promptDetails).get("cached_tokens")).ifPresent(metadata::cacheTokens);
+         }
+@@ -2727,11 +2782,19 @@ public class OpenAIModelClient extends BaseModelClient
+             String body,
+             boolean isStreaming,
+             Collection<String> sensitiveValues) {
+-        int statusCode = response.statusCode();
++        ensureSuccess(response.statusCode(), response.headers(), body, isStreaming, sensitiveValues);
++    }
++
++    private void ensureSuccess(
++            int statusCode,
++            java.net.http.HttpHeaders headers,
++            String body,
++            boolean isStreaming,
++            Collection<String> sensitiveValues) {
+         if (statusCode >= 200 && statusCode < 300) {
+             return;
+         }
+-        OptionalDouble retryAfter = RetryAfterParser.parseSeconds(response.headers());
++        OptionalDouble retryAfter = RetryAfterParser.parseSeconds(headers);
+         throw classifiedBodyError(statusCode, body, isStreaming, sensitiveValues,
+                 retryAfter.isPresent() ? retryAfter.getAsDouble() : null);
+     }
+@@ -2940,7 +3003,18 @@ public class OpenAIModelClient extends BaseModelClient
+     }
+ 
+     private static OptionalInt optionalIntValue(Object value) {
+-        return value == null ? OptionalInt.empty() : OptionalInt.of(intValue(value));
++        if (value == null) {
++            return OptionalInt.empty();
++        }
++        try {
++            int tokens = value instanceof Number number
++                    ? new BigDecimal(number.toString()).intValueExact()
++                    : Integer.parseInt(String.valueOf(value));
++            return tokens < 0 ? OptionalInt.empty() : OptionalInt.of(tokens);
++        } catch (NumberFormatException | ArithmeticException ignored) {
++            // Invalid optional usage fields should not abort an otherwise valid response.
++            return OptionalInt.empty();
++        }
+     }
+ 
+     private static int intValue(Object value) {
+diff --git a/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/ProviderExchangeWindow.java b/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/ProviderExchangeWindow.java
+new file mode 100644
+index 000000000..0c7e8b587
+--- /dev/null
++++ b/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/ProviderExchangeWindow.java
+@@ -0,0 +1,98 @@
++/*
++ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
++ */
++
++package com.openjiuwen.core.foundation.llm.modelclients;
++
++import com.fasterxml.jackson.databind.ObjectMapper;
++
++import java.io.IOException;
++import java.net.ProtocolException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.StandardOpenOption;
++import java.time.Instant;
++import java.util.Map;
++import java.util.Properties;
++
++/** Process-local compatibility with the controlled four-exchange bank window. */
++final class ProviderExchangeWindow {
++    static final String PREFIX = "openjiuwen.llm.http.window-quota.";
++    private static final String VERSION = "BANK_MODEL_WINDOW_QUOTA_V1";
++    private static final int LIMIT = 4;
++    private static final ObjectMapper JSON = new ObjectMapper();
++
++    private final String runId;
++    private final Path journal;
++    private int logical;
++    private int physical;
++    private boolean policyWritten;
++    private boolean denialWritten;
++
++    private ProviderExchangeWindow(String runId, Path journal) {
++        this.runId = runId;
++        this.journal = journal;
++    }
++
++    static ProviderExchangeWindow configured(Properties properties) {
++        String enabled = properties.getProperty(PREFIX + "enabled", "false");
++        if ("false".equals(enabled)) {
++            return null;
++        }
++        if (!"true".equals(enabled)) {
++            throw new IllegalArgumentException("HTTP_QUOTA_ENABLED_INVALID");
++        }
++        String runId = properties.getProperty(PREFIX + "run-id", "");
++        String file = properties.getProperty(PREFIX + "journal", "");
++        if (!VERSION.equals(properties.getProperty(PREFIX + "version"))
++                || !runId.matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}") || file.isBlank()) {
++            throw new IllegalArgumentException("HTTP_QUOTA_CONFIG_REQUIRED");
++        }
++        Path journal = Path.of(file);
++        if (!journal.isAbsolute() || journal.getParent() == null || !Files.isDirectory(journal.getParent())) {
++            throw new IllegalArgumentException("HTTP_QUOTA_PRIVATE_JOURNAL_PARENT_REQUIRED");
++        }
++        var window = new ProviderExchangeWindow(runId, journal);
++        try {
++            Files.createFile(journal);
++            window.write("WINDOW_OPEN", 0);
++        } catch (IOException failure) {
++            throw new IllegalArgumentException("HTTP_QUOTA_NEW_JOURNAL_REQUIRED", failure);
++        }
++        return window;
++    }
++
++    synchronized void beginLogical() throws IOException {
++        if (!policyWritten) {
++            write("CLIENT_POLICY_READY", 0);
++            policyWritten = true;
++        }
++        if (logical >= LIMIT) {
++            throw denied("HTTP_QUOTA_LOGICAL_LIMIT_REACHED");
++        }
++        write("LOGICAL_ADMITTED", ++logical);
++    }
++
++    synchronized void reservePhysical() throws IOException {
++        if (physical >= LIMIT) {
++            throw denied("HTTP_QUOTA_NETWORK_LIMIT_REACHED");
++        }
++        write("NETWORK_EXCHANGE_ADMITTED", ++physical);
++    }
++
++    private ProtocolException denied(String kind) throws IOException {
++        if (!denialWritten) {
++            write(kind, 0);
++            denialWritten = true;
++        }
++        return new ProtocolException(kind);
++    }
++
++    private void write(String kind, int ordinal) throws IOException {
++        String row = JSON.writeValueAsString(Map.of(
++                "version", VERSION, "runId", runId, "kind", kind, "ordinal", ordinal,
++                "logicalReservations", logical, "networkExchangeReservations", physical,
++                "hardLimit", LIMIT, "atUtc", Instant.now().toString()));
++        Files.writeString(journal, row + "\n", StandardOpenOption.APPEND);
++    }
++}
+diff --git a/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/ProviderHttpExchange.java b/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/ProviderHttpExchange.java
+new file mode 100644
+index 000000000..3d0d60fd1
+--- /dev/null
++++ b/core/src/main/java/com/openjiuwen/core/foundation/llm/modelclients/ProviderHttpExchange.java
+@@ -0,0 +1,138 @@
++/*
++ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
++ */
++
++package com.openjiuwen.core.foundation.llm.modelclients;
++
++import java.io.IOException;
++import java.net.ProtocolException;
++import java.util.Objects;
++import java.util.UUID;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.concurrent.atomic.AtomicInteger;
++import java.util.function.Supplier;
++
++/** Opt-in observation of HTTP exchanges made by an OpenAI-compatible chat call. */
++public final class ProviderHttpExchange {
++    private static final ThreadLocal<Scope> CURRENT = new ThreadLocal<>();
++
++    private ProviderHttpExchange() {
++    }
++
++    public interface Observer {
++        default void dispatched(String model) {
++        }
++
++        void started(Identity identity);
++
++        void ended(Identity identity, Outcome outcome, String reason, long epochMillis, long monotonicNanos);
++    }
++
++    public enum Outcome { COMPLETED, FAILED, CANCELLED }
++
++    public record Identity(String id, String model, long epochMillis, long monotonicNanos) {
++    }
++
++    /** A shared physical-request budget. Pass the same instance for the whole controlled window. */
++    public static final class Quota {
++        private final AtomicInteger remaining;
++
++        public Quota(int limit) {
++            if (limit < 1) {
++                throw new IllegalArgumentException("Provider exchange quota must be positive");
++            }
++            remaining = new AtomicInteger(limit);
++        }
++
++        private void reserve() throws IOException {
++            int available = remaining.getAndUpdate(value -> Math.max(0, value - 1));
++            if (available == 0) {
++                throw new ProtocolException("HTTP_QUOTA_NETWORK_LIMIT_REACHED");
++            }
++        }
++    }
++
++    /**
++     * Install the owner while a built-in client prepares the call. For streaming,
++     * the prepared call keeps that owner for retries and body completion after this method returns.
++     */
++    public static <T> T observe(Observer observer, Quota quota, Supplier<T> call) {
++        Objects.requireNonNull(call, "call");
++        if (CURRENT.get() != null || (observer == null && quota == null)) {
++            return call.get();
++        }
++        CURRENT.set(new Scope(observer, quota, null));
++        try {
++            return call.get();
++        } finally {
++            CURRENT.remove();
++        }
++    }
++
++    static Scope current() {
++        var scoped = CURRENT.get();
++        var window = WindowHolder.WINDOW;
++        if (window == null) {
++            return scoped;
++        }
++        return scoped == null ? new Scope(null, null, window)
++                : new Scope(scoped.observer(), scoped.quota(), window);
++    }
++
++    private static final class WindowHolder {
++        private static final ProviderExchangeWindow WINDOW = ProviderExchangeWindow.configured(System.getProperties());
++    }
++
++    record Scope(Observer observer, Quota quota, ProviderExchangeWindow window) {
++        void dispatched(String model) throws IOException {
++            if (window != null) {
++                window.beginLogical();
++            }
++            if (observer != null) {
++                notifyObserver(() -> observer.dispatched(model));
++            }
++        }
++
++        Attempt start(String model) throws IOException {
++            if (quota != null) {
++                quota.reserve();
++            }
++            if (window != null) {
++                window.reservePhysical();
++            }
++            Attempt attempt = new Attempt(observer, model);
++            if (observer != null) {
++                notifyObserver(() -> observer.started(attempt.identity));
++            }
++            return attempt;
++        }
++    }
++
++    static final class Attempt {
++        private final Observer observer;
++        private final Identity identity;
++        private final AtomicBoolean finished = new AtomicBoolean();
++
++        private Attempt(Observer observer, String model) {
++            this.observer = observer;
++            this.identity = new Identity(UUID.randomUUID().toString(), model,
++                    System.currentTimeMillis(), System.nanoTime());
++        }
++
++        void finish(Outcome outcome, String reason) {
++            if (observer != null && finished.compareAndSet(false, true)) {
++                long epochMillis = System.currentTimeMillis();
++                long monotonicNanos = System.nanoTime();
++                notifyObserver(() -> observer.ended(identity, outcome, reason, epochMillis, monotonicNanos));
++            }
++        }
++    }
++
++    private static void notifyObserver(Runnable callback) {
++        try {
++            callback.run();
++        } catch (RuntimeException ignored) {
++            // Observation must not change transport or retry behavior.
++        }
++    }
++}
+diff --git a/core/src/main/java/com/openjiuwen/core/foundation/llm/schema/UsageMetadata.java b/core/src/main/java/com/openjiuwen/core/foundation/llm/schema/UsageMetadata.java
+index 64965d430..0be64187f 100644
+--- a/core/src/main/java/com/openjiuwen/core/foundation/llm/schema/UsageMetadata.java
++++ b/core/src/main/java/com/openjiuwen/core/foundation/llm/schema/UsageMetadata.java
+@@ -13,6 +13,7 @@ import lombok.Data;
+ import lombok.NoArgsConstructor;
+ 
+ import java.io.Serializable;
++import java.math.BigInteger;
+ import java.util.LinkedHashMap;
+ import java.util.Map;
+ 
+@@ -224,6 +225,63 @@ public class UsageMetadata implements Serializable {
+         return cacheTokens;
+     }
+ 
++    /** Raw provider usage qualification. Keep it outside the model response JSON. */
++    @JsonIgnore
++    @lombok.EqualsAndHashCode.Exclude
++    @lombok.ToString.Exclude
++    private ProviderTokenUsage providerTokenUsage;
++
++    /** Preserve the published constructor while adding optional observation metadata. */
++    public UsageMetadata(int code, String errMsg, String prompt, String taskId, String modelName,
++                         double totalLatency, String firstTokenTime, String requestStartTime,
++                         int inputTokens, int outputTokens, int totalTokens, int cacheTokens,
++                         double inputCost, double outputCost, double totalCost) {
++        this(code, errMsg, prompt, taskId, modelName, totalLatency, firstTokenTime, requestStartTime,
++                inputTokens, outputTokens, totalTokens, cacheTokens, inputCost, outputCost, totalCost,
++                null, null, null, null, null);
++    }
++
++    public record ProviderTokenUsage(String sourceVersion, String responseId, String inputState, Long inputTokens,
++                                     String outputState, Long outputTokens) implements Serializable {
++        public static ProviderTokenUsage fromRaw(Map<?, ?> usage, Object responseId) {
++            Count input = count(usage, "prompt_tokens");
++            Count output = count(usage, "completion_tokens");
++            String safeId = responseId instanceof String id && id.matches("[A-Za-z0-9_.:-]{1,128}")
++                    && !id.matches("(?i)(?:sk|ak)-.*") && !id.matches("[0-9]{15,19}") ? id : null;
++            return new ProviderTokenUsage("DIRECT_PROVIDER_USAGE_V1", safeId, input.state(), input.value(),
++                    output.state(), output.value());
++        }
++
++        private static Count count(Map<?, ?> usage, String key) {
++            if (!usage.containsKey(key)) {
++                return new Count("MISSING", null);
++            }
++            Object raw = usage.get(key);
++            if (raw instanceof Byte || raw instanceof Short || raw instanceof Integer || raw instanceof Long) {
++                long value = ((Number) raw).longValue();
++                return value >= 0 ? new Count("PRESENT", value) : new Count("INVALID", null);
++            }
++            if (raw instanceof BigInteger big && big.signum() >= 0 && big.bitLength() <= 63) {
++                return new Count("PRESENT", big.longValue());
++            }
++            return new Count("INVALID", null);
++        }
++
++        private record Count(String state, Long value) {
++        }
++    }
++
++    /** Preserve the upstream constructor after adding provider qualification. */
++    public UsageMetadata(int code, String errMsg, String prompt, String taskId, String modelName,
++                         double totalLatency, String firstTokenTime, String requestStartTime,
++                         Integer inputTokens, Integer outputTokens, Integer totalTokens, Integer cacheTokens,
++                         double inputCost, double outputCost, double totalCost, Double ttftSeconds,
++                         Double interTokenLatencyMs, Double reasoningDurationMs, Integer retryCount) {
++        this(code, errMsg, prompt, taskId, modelName, totalLatency, firstTokenTime, requestStartTime,
++                inputTokens, outputTokens, totalTokens, cacheTokens, inputCost, outputCost, totalCost,
++                ttftSeconds, interTokenLatencyMs, reasoningDurationMs, retryCount, null);
++    }
++
+     /**
+      * Convert usage metadata to its wire-shaped map, retaining token field presence.
+      *
+diff --git a/core/src/main/java/com/openjiuwen/core/singleagent/AbilityManager.java b/core/src/main/java/com/openjiuwen/core/singleagent/AbilityManager.java
+index d037e18c9..91f66c3b2 100644
+--- a/core/src/main/java/com/openjiuwen/core/singleagent/AbilityManager.java
++++ b/core/src/main/java/com/openjiuwen/core/singleagent/AbilityManager.java
+@@ -19,6 +19,7 @@ import com.openjiuwen.core.foundation.tool.ExternalTool;
+ import com.openjiuwen.harness.tools.ToolOutput;
+ import com.openjiuwen.core.foundation.tool.Tool;
+ import com.openjiuwen.core.foundation.tool.ToolCard;
++import com.openjiuwen.core.foundation.tool.function.LocalFunction;
+ import com.openjiuwen.core.foundation.tool.mcp.McpServerConfig;
+ import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
+ import com.openjiuwen.core.multitenant.TenantContext;
+@@ -37,6 +38,7 @@ import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
+ import com.openjiuwen.core.singleagent.rail.AgentCallbackEvent;
+ import com.openjiuwen.core.singleagent.rail.ForceFinishRequest;
+ import com.openjiuwen.core.singleagent.rail.Rails;
++import com.openjiuwen.core.singleagent.rail.ToolBodyExecutionIdentity;
+ import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
+ import com.openjiuwen.core.singleagent.runbudget.RunBudgetContext;
+ import com.openjiuwen.core.singleagent.runbudget.RunBudgetState;
+@@ -44,6 +46,7 @@ import com.openjiuwen.core.singleagent.schema.AgentCard;
+ import com.openjiuwen.core.workflow.WorkflowCard;
+ import com.openjiuwen.core.workflow.WorkflowExecutionState;
+ import com.openjiuwen.core.workflow.WorkflowOutput;
++import io.opentelemetry.context.Context;
+ 
+ import java.nio.file.InvalidPathException;
+ import java.nio.file.Path;
+@@ -645,6 +648,7 @@ public class AbilityManager {
+         inputs.setToolName(toolCall.getName() == null ? "" : toolCall.getName());
+         inputs.setToolArgs(toolCall.getArguments());
+         AgentCallbackContext toolCtx = new AgentCallbackContext(parent.getAgent());
++        toolCtx.inheritToolBodySequence(parent);
+         toolCtx.setInputs(inputs);
+         toolCtx.setConfig(parent.getConfig());
+         if (session instanceof AgentSessionApi agentSession) {
+@@ -738,7 +742,7 @@ public class AbilityManager {
+         Optional<RunBudgetState> displacedBudget = isBudgetAttached
+                 ? RunBudgetContext.attach(budgetState.get()) : Optional.empty();
+         try {
+-            ExecutionResult result = executeOne(toolCall, resolver, effectiveSession, tag);
++            ExecutionResult result = executeOne(toolCall, resolver, effectiveSession, tag, toolCtx);
+             if (toolCtx.getInputs() instanceof ToolCallInputs inputs) {
+                 inputs.setToolCall(toolCall);
+                 inputs.setToolName(toolCall.getName());
+@@ -912,6 +916,11 @@ public class AbilityManager {
+     }
+ 
+     private ExecutionResult executeOne(ToolCall toolCall, ToolResolver resolver, Object session, Object tag) {
++        return executeOne(toolCall, resolver, session, tag, null);
++    }
++
++    private ExecutionResult executeOne(ToolCall toolCall, ToolResolver resolver, Object session, Object tag,
++                                       AgentCallbackContext toolContext) {
+         if (toolCall == null) {
+             return new ExecutionResult(null, null);
+         }
+@@ -933,7 +942,9 @@ public class AbilityManager {
+             }
+             Tool tool = sessionTool.get();
+             ToolCard card = tool.getCard();
+-            return invokeRegisteredTool(tool, card, toolCall, parsedArguments, session);
++            ToolBodyExecutionIdentity identity = toolContext != null && tool instanceof LocalFunction
++                    ? toolContext.reserveToolBodyIdentity(toolCall) : null;
++            return invokeRegisteredTool(tool, card, toolCall, parsedArguments, session, identity);
+         }
+         if (resolver != null) {
+             Optional<Tool> resolved = resolver.resolve(toolCall);
+@@ -1103,6 +1114,12 @@ public class AbilityManager {
+ 
+     private ExecutionResult invokeRegisteredTool(Tool tool, ToolCard toolCard, ToolCall toolCall,
+                                                  Object parsedArguments, Object session) {
++        return invokeRegisteredTool(tool, toolCard, toolCall, parsedArguments, session, null);
++    }
++
++    private ExecutionResult invokeRegisteredTool(Tool tool, ToolCard toolCard, ToolCall toolCall,
++                                                 Object parsedArguments, Object session,
++                                                 ToolBodyExecutionIdentity identity) {
+         Map<String, Object> inputs = parsedArguments instanceof Map<?, ?> map ? stringObjectMap(map) : Map.of();
+         Double callTimeout = resolveCallTimeout(toolCard);
+         if (callTimeout == null) {
+@@ -1115,7 +1132,7 @@ public class AbilityManager {
+             callTimeout = remainingBudget.getAsDouble();
+         }
+         try {
+-            Object result = invokeWithTimeout(tool, inputs, session, callTimeout);
++            Object result = invokeWithTimeout(tool, inputs, session, callTimeout, identity);
+             logSuccessfulToolResult(toolCall.getName(), result);
+             return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result),
+                     toolCall.getId(), toolCall.getName()));
+@@ -1154,17 +1171,16 @@ public class AbilityManager {
+         }
+     }
+ 
+-    private static Object invokeWithTimeout(Tool tool, Map<String, Object> inputs, Object session, double timeoutSeconds)
++    private static Object invokeWithTimeout(Tool tool, Map<String, Object> inputs, Object session, double timeoutSeconds,
++                                            ToolBodyExecutionIdentity identity)
+             throws TimeoutException {
+         long timeoutMillis = Math.max(1L, (long) Math.ceil(timeoutSeconds * 1000.0D));
+         // Always submit asynchronously so orTimeout can fire while the tool body runs.
+         // Hop off the current shared pool when already on it, to avoid same-pool join deadlock.
+-        CompletableFuture<Object> future;
+-        if (isBackgroundWorkerThread()) {
+-            future = OpenJiuwenExecutors.supplyToolCallAsync(() -> invokeTool(tool, inputs, session));
+-        } else {
+-            future = OpenJiuwenExecutors.supplyBackgroundAsync(() -> invokeTool(tool, inputs, session));
+-        }
++        var invocation = Context.current().wrapSupplier(() -> invokeTool(tool, inputs, session, identity));
++        CompletableFuture<Object> future = isBackgroundWorkerThread()
++                ? OpenJiuwenExecutors.supplyToolCallAsync(invocation)
++                : OpenJiuwenExecutors.supplyBackgroundAsync(invocation);
+         return joinTimedInvoke(future, timeoutMillis);
+     }
+ 
+@@ -1198,7 +1214,8 @@ public class AbilityManager {
+         return new IllegalStateException(cause.getMessage(), cause);
+     }
+ 
+-    private static Object invokeTool(Tool tool, Map<String, Object> inputs, Object session) {
++    private static Object invokeTool(Tool tool, Map<String, Object> inputs, Object session,
++                                     ToolBodyExecutionIdentity identity) {
+         Object previousSession = SessionContextHolder.getCurrentSession();
+         if (previousSession == null && session != null) {
+             SessionContextHolder.setCurrentSession(session);
+@@ -1220,12 +1237,17 @@ public class AbilityManager {
+             isTenantRebound = true;
+         }
+         try {
++            Map<String, Object> kwargs = invokeKwargs(session);
++            if (identity != null) {
++                kwargs = new LinkedHashMap<>(kwargs);
++                kwargs.put(ToolBodyExecutionIdentity.KWARG, identity);
++            }
+             if (session instanceof AgentSessionApi agentSession) {
+                 try (AutoCloseable ignored = ReActAgent.bindToolCancellation(agentSession)) {
+-                    return tool.invoke(inputs, invokeKwargs(session));
++                    return tool.invoke(inputs, kwargs);
+                 }
+             }
+-            return tool.invoke(inputs, invokeKwargs(session));
++            return tool.invoke(inputs, kwargs);
+         } catch (ToolInterruptException interrupt) {
+             throw interrupt;
+         } catch (RuntimeException exception) {
+diff --git a/core/src/main/java/com/openjiuwen/core/singleagent/rail/AgentCallbackContext.java b/core/src/main/java/com/openjiuwen/core/singleagent/rail/AgentCallbackContext.java
+index 529de8c1a..04a93675c 100644
+--- a/core/src/main/java/com/openjiuwen/core/singleagent/rail/AgentCallbackContext.java
++++ b/core/src/main/java/com/openjiuwen/core/singleagent/rail/AgentCallbackContext.java
+@@ -6,6 +6,7 @@ package com.openjiuwen.core.singleagent.rail;
+ 
+ import com.openjiuwen.core.common.logging.Loggers;
+ import com.openjiuwen.core.context.ModelContext;
++import com.openjiuwen.core.foundation.llm.schema.ToolCall;
+ import com.openjiuwen.core.session.AgentSessionApi;
+ import com.openjiuwen.core.singleagent.BaseAgent;
+ 
+@@ -14,6 +15,8 @@ import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.Queue;
++import java.util.UUID;
++import java.util.concurrent.atomic.AtomicInteger;
+ 
+ /**
+  * Unified context object passed to rail/callback hooks.
+@@ -54,6 +57,31 @@ public class AgentCallbackContext {
+     private int iteration = -1;
+     private int maxIterations;
+     private AgentTerminationReason terminationReason;
++    private transient ToolBodySequence toolBodySequence;
++
++    private static final class ToolBodySequence {
++        private final String invocationId = UUID.randomUUID().toString();
++        private final AtomicInteger ordinal = new AtomicInteger();
++    }
++
++    private synchronized ToolBodySequence toolBodySequence() {
++        if (toolBodySequence == null) {
++            toolBodySequence = new ToolBodySequence();
++        }
++        return toolBodySequence;
++    }
++
++    /** Bind a tool context to the sequence of its owning invocation. */
++    public void inheritToolBodySequence(AgentCallbackContext parent) {
++        toolBodySequence = parent.toolBodySequence();
++    }
++
++    /** Reserve the identity for the selected session-local body after rail rewrites. */
++    public ToolBodyExecutionIdentity reserveToolBodyIdentity(ToolCall call) {
++        ToolBodySequence sequence = toolBodySequence();
++        return new ToolBodyExecutionIdentity(sequence.invocationId, sequence.ordinal.getAndIncrement(),
++                getRetryAttempt(), call.getId(), call.getName());
++    }
+ 
+     public AgentCallbackContext() {
+     }
+diff --git a/core/src/main/java/com/openjiuwen/core/singleagent/rail/ToolBodyExecutionIdentity.java b/core/src/main/java/com/openjiuwen/core/singleagent/rail/ToolBodyExecutionIdentity.java
+new file mode 100644
+index 000000000..b40dff801
+--- /dev/null
++++ b/core/src/main/java/com/openjiuwen/core/singleagent/rail/ToolBodyExecutionIdentity.java
+@@ -0,0 +1,10 @@
++package com.openjiuwen.core.singleagent.rail;
++
++/**
++ * Server-local identity passed to the selected session-local tool body.
++ * A reserved ordinal alone does not prove that a scheduled body ran.
++ */
++public record ToolBodyExecutionIdentity(String invocationId, int executionOrdinal, int retryIndex,
++                                        String toolCallId, String toolName) {
++    public static final String KWARG = "openjiuwen.tool.body.execution";
++}
+diff --git a/core/src/main/java/com/openjiuwen/extensions/tracerotel/OtelAgentHandler.java b/core/src/main/java/com/openjiuwen/extensions/tracerotel/OtelAgentHandler.java
+index b5a677094..2d44d3872 100644
+--- a/core/src/main/java/com/openjiuwen/extensions/tracerotel/OtelAgentHandler.java
++++ b/core/src/main/java/com/openjiuwen/extensions/tracerotel/OtelAgentHandler.java
+@@ -144,6 +144,7 @@ public class OtelAgentHandler extends TraceExtAgentHandler {
+         // Absent for tracers not bound to a Session, so old consumers see no new key.
+         if (sessionId != null && !sessionId.isBlank()) {
+             otelSpan.setAttribute(SemConv.OJ_SESSION_ID, sessionId);
++            otelSpan.setAttribute(SemConv.SESSION_ID, sessionId);
+         }
+         otelSpan.setAttribute(SemConv.OJ_INVOKE_ID, span.getInvokeId() != null ? span.getInvokeId() : "");
+         otelSpan.setAttribute(SemConv.OJ_PARENT_INVOKE_ID,
+diff --git a/core/src/main/java/com/openjiuwen/extensions/tracerotel/OtelWorkflowHandler.java b/core/src/main/java/com/openjiuwen/extensions/tracerotel/OtelWorkflowHandler.java
+index c488e5ff9..5a021ea26 100644
+--- a/core/src/main/java/com/openjiuwen/extensions/tracerotel/OtelWorkflowHandler.java
++++ b/core/src/main/java/com/openjiuwen/extensions/tracerotel/OtelWorkflowHandler.java
+@@ -274,6 +274,7 @@ public class OtelWorkflowHandler extends TraceExtWorkflowHandler {
+             // Workflow events carry no TraceWorkflowSpan; fall back to tracer-injected session id.
+             if (sessionId != null && !sessionId.isBlank()) {
+                 otelSpan.setAttribute(SemConv.OJ_SESSION_ID, sessionId);
++                otelSpan.setAttribute(SemConv.SESSION_ID, sessionId);
+             }
+             otelSpan.setAttribute(SemConv.OJ_INVOKE_ID, invokeId);
+             otelSpan.setAttribute(SemConv.OJ_PARENT_NODE_ID, parent);
+diff --git a/core/src/main/java/com/openjiuwen/extensions/tracerotel/SemConv.java b/core/src/main/java/com/openjiuwen/extensions/tracerotel/SemConv.java
+index 6de3ec5c9..d1fb2c7b4 100644
+--- a/core/src/main/java/com/openjiuwen/extensions/tracerotel/SemConv.java
++++ b/core/src/main/java/com/openjiuwen/extensions/tracerotel/SemConv.java
+@@ -269,6 +269,9 @@ public final class SemConv {
+     /** openjiuwen.session_id. */
+     public static final String OJ_SESSION_ID = "openjiuwen.session_id";
+ 
++    /** Cross-framework session identity consumed by the observability platform. */
++    public static final String SESSION_ID = "session.id";
++
+     // ===== openjiuwen.* — Base Span attributes (shared by both handlers) =====
+ 
+     /** openjiuwen.invoke_id. */
+diff --git a/core/src/test/java/com/openjiuwen/core/common/utils/SchemaUtilsTest.java b/core/src/test/java/com/openjiuwen/core/common/utils/SchemaUtilsTest.java
+index 9493fdce9..f093f9cfb 100644
+--- a/core/src/test/java/com/openjiuwen/core/common/utils/SchemaUtilsTest.java
++++ b/core/src/test/java/com/openjiuwen/core/common/utils/SchemaUtilsTest.java
+@@ -112,6 +112,24 @@ class SchemaUtilsTest {
+         assertEquals(Map.of(), result.get("metadata"));
+     }
+ 
++    @Test
++    void formatWithNullRemovalKeepsEmptyObjectForDefaultsAndValidation() {
++        Map<String, Object> emptySchema = Map.of("type", "object", "properties", Map.of());
++        assertEquals(Map.of(), SchemaUtils.formatWithSchema(Map.of(), emptySchema, true, false));
++
++        Map<String, Object> schema = Map.of("type", "object", "properties",
++                Map.of("name", Map.of("type", "string", "default", "unknown")));
++        Map<String, Object> nullOnlyInput = new LinkedHashMap<>();
++        nullOnlyInput.put("name", null);
++        assertEquals(Map.of("name", "unknown"),
++                SchemaUtils.formatWithSchema(nullOnlyInput, schema, true, false));
++
++        Map<String, Object> requiredSchema = Map.of("type", "object", "properties",
++                Map.of("name", Map.of("type", "string")), "required", List.of("name"));
++        assertThrows(ValidationError.class,
++                () -> SchemaUtils.formatWithSchema(nullOnlyInput, requiredSchema, true, false));
++    }
++
+     // ==========================================================================
+     // test_format_none_data (Python: test_format_none_data)
+     // ==========================================================================
+diff --git a/core/src/test/java/com/openjiuwen/core/foundation/llm/modelclients/OpenAIModelClientTest.java b/core/src/test/java/com/openjiuwen/core/foundation/llm/modelclients/OpenAIModelClientTest.java
+index 332bf44a5..caf008f0a 100644
+--- a/core/src/test/java/com/openjiuwen/core/foundation/llm/modelclients/OpenAIModelClientTest.java
++++ b/core/src/test/java/com/openjiuwen/core/foundation/llm/modelclients/OpenAIModelClientTest.java
+@@ -1537,6 +1537,115 @@ class OpenAIModelClientTest {
+         assertThat(client.httpClientForTesting().version()).isEqualTo(HttpClient.Version.HTTP_1_1);
+     }
+ 
++    @Test
++    void observedRetriesRespectTheSameFourPhysicalExchangeBudget() throws Exception {
++        try (MockOpenAiServer server = new MockOpenAiServer(response(503, "{\"error\":{\"message\":\"busy\"}}"))) {
++            var client = client(server.baseUrl(), 4, Map.of());
++            var observer = new RecordingExchanges();
++            var quota = new ProviderHttpExchange.Quota(4);
++            assertThatThrownBy(() -> ProviderHttpExchange.observe(observer, quota, () ->
++                    client.invoke(List.of(new UserMessage("hello")), ModelInvokeOptions.builder().build())
++                            .toCompletableFuture().join()))
++                    .isInstanceOf(RuntimeException.class);
++
++            assertThat(server.requests).hasSize(4);
++            assertThat(observer.starts).hasSize(4).extracting(ProviderHttpExchange.Identity::id).doesNotHaveDuplicates();
++            assertThat(observer.ends).containsExactlyElementsOf(observer.starts);
++            assertThat(observer.outcomes).hasSize(4).allMatch(ProviderHttpExchange.Outcome.FAILED::equals);
++            assertThat(observer.reasons).containsOnly("http_status_503");
++
++            assertThatThrownBy(() -> ProviderHttpExchange.observe(observer, quota, () ->
++                    client(server.baseUrl()).invoke(List.of(new UserMessage("again")),
++                            ModelInvokeOptions.builder().build()).toCompletableFuture().join()))
++                    .isInstanceOf(RuntimeException.class);
++            assertThat(server.requests).hasSize(4);
++        }
++    }
++
++    @Test
++    void observedStreamingClosesTheMatchingPhysicalAttemptAsCancelled() throws Exception {
++        String event = "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n";
++        try (BlockingSseServer server = new BlockingSseServer(event)) {
++            var observer = new RecordingExchanges();
++            var client = client(server.baseUrl());
++            var stream = ProviderHttpExchange.observe(observer, null, () ->
++                    client.stream(List.of(new UserMessage("hello")), ModelInvokeOptions.builder().build()));
++            try (var closeable = (AutoCloseable) stream) {
++                assertThat(stream.next().getContent()).isEqualTo("first");
++                assertThat(observer.starts).hasSize(1);
++                assertThat(observer.ends).isEmpty();
++            }
++            assertThat(observer.ends).containsExactlyElementsOf(observer.starts);
++            assertThat(observer.outcomes).containsExactly(ProviderHttpExchange.Outcome.CANCELLED);
++            assertThat(observer.reasons).containsExactly("stream_closed_before_eof");
++        }
++    }
++
++    @Test
++    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(
++            named = "openjiuwen.llm.http.window-quota.enabled", matches = "true")
++    void configuredBankWindowRejectsFifthPhysicalRequestAndWritesItsJournal() throws Exception {
++        try (MockOpenAiServer server = new MockOpenAiServer(response(503, "{\"error\":{\"message\":\"busy\"}}"))) {
++            var client = client(server.baseUrl(), 4, Map.of());
++            assertThatThrownBy(() -> client.invoke(List.of(new UserMessage("hello")),
++                    ModelInvokeOptions.builder().build()).toCompletableFuture().join())
++                    .isInstanceOf(RuntimeException.class);
++            assertThat(server.requests).hasSize(4);
++            String property = System.getProperty(ProviderExchangeWindow.PREFIX + "journal");
++            var events = java.nio.file.Files.readAllLines(java.nio.file.Path.of(property));
++            assertThat(events).hasSize(8);
++            var rows = new ArrayList<com.fasterxml.jackson.databind.JsonNode>();
++            for (String event : events) {
++                rows.add(OBJECT_MAPPER.readTree(event));
++            }
++            assertThat(rows).extracting(row -> row.path("kind").asText()).containsExactly(
++                    "WINDOW_OPEN", "CLIENT_POLICY_READY", "LOGICAL_ADMITTED",
++                    "NETWORK_EXCHANGE_ADMITTED", "NETWORK_EXCHANGE_ADMITTED", "NETWORK_EXCHANGE_ADMITTED",
++                    "NETWORK_EXCHANGE_ADMITTED", "HTTP_QUOTA_NETWORK_LIMIT_REACHED");
++            assertThat(rows.get(rows.size() - 1).path("networkExchangeReservations").asInt()).isEqualTo(4);
++        }
++    }
++
++    @Test
++    void realUsageKeepsZeroMissingAndMalformedCountsDistinct() throws Exception {
++        String body = """
++                {"id":"request-local-1","choices":[{"message":{"content":"answer"}}],
++                "usage":{"prompt_tokens":0,"completion_tokens":"invalid"}}
++                """;
++        try (MockOpenAiServer server = new MockOpenAiServer(body)) {
++            var response = client(server.baseUrl()).invoke(List.of(new UserMessage("hello")),
++                    ModelInvokeOptions.builder().build()).toCompletableFuture().join();
++            var usage = response.getUsageMetadata().getProviderTokenUsage();
++            assertThat(usage.responseId()).isEqualTo("request-local-1");
++            assertThat(usage.inputState()).isEqualTo("PRESENT");
++            assertThat(usage.inputTokens()).isZero();
++            assertThat(usage.outputState()).isEqualTo("INVALID");
++            assertThat(usage.outputTokens()).isNull();
++            assertThat(com.openjiuwen.core.foundation.llm.schema.UsageMetadata.ProviderTokenUsage
++                    .fromRaw(Map.of(), null).outputState()).isEqualTo("MISSING");
++            assertThat(OBJECT_MAPPER.writeValueAsString(response.getUsageMetadata()))
++                    .doesNotContain("providerTokenUsage");
++        }
++    }
++    private static final class RecordingExchanges implements ProviderHttpExchange.Observer {
++        private final List<ProviderHttpExchange.Identity> starts = new ArrayList<>();
++        private final List<ProviderHttpExchange.Identity> ends = new ArrayList<>();
++        private final List<ProviderHttpExchange.Outcome> outcomes = new ArrayList<>();
++        private final List<String> reasons = new ArrayList<>();
++
++        @Override
++        public void started(ProviderHttpExchange.Identity identity) {
++            starts.add(identity);
++        }
++
++        @Override
++        public void ended(ProviderHttpExchange.Identity identity, ProviderHttpExchange.Outcome outcome, String reason,
++                          long epochMillis, long monotonicNanos) {
++            ends.add(identity);
++            outcomes.add(outcome);
++            reasons.add(reason);
++        }
++    }
+     private static OpenAIModelClient client(String apiBase) {
+         return client(apiBase, 3, Map.of("X-Base", "base"));
+     }
+diff --git a/core/src/test/java/com/openjiuwen/core/singleagent/AbilityManagerSupplementTest.java b/core/src/test/java/com/openjiuwen/core/singleagent/AbilityManagerSupplementTest.java
+index 21ab50ad5..40a9272ef 100644
+--- a/core/src/test/java/com/openjiuwen/core/singleagent/AbilityManagerSupplementTest.java
++++ b/core/src/test/java/com/openjiuwen/core/singleagent/AbilityManagerSupplementTest.java
+@@ -13,10 +13,12 @@ import com.openjiuwen.core.foundation.tool.mcp.McpToolCard;
+ import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
+ import com.openjiuwen.core.runner.Runner;
+ import com.openjiuwen.core.runner.base.TagMatchStrategy;
++import com.openjiuwen.core.session.AgentSession;
+ import com.openjiuwen.core.singleagent.agents.ReActAgent;
+ import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
+ import com.openjiuwen.core.singleagent.rail.AgentRail;
+ import com.openjiuwen.core.singleagent.rail.AgentTerminationReason;
++import com.openjiuwen.core.singleagent.rail.ToolBodyExecutionIdentity;
+ import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
+ import com.openjiuwen.core.singleagent.schema.AgentCard;
+ import com.openjiuwen.core.workflow.WorkflowCard;
+@@ -27,6 +29,7 @@ import java.util.List;
+ import java.util.Map;
+ import java.util.Optional;
+ import java.util.UUID;
++import java.util.concurrent.CopyOnWriteArrayList;
+ import java.util.concurrent.atomic.AtomicReference;
+ 
+ import static org.assertj.core.api.Assertions.assertThat;
+@@ -79,6 +82,65 @@ class AbilityManagerSupplementTest {
+                                 AgentTerminationReason terminationReason) {
+     }
+ 
++    @Test
++    void sessionToolBodyGetsDistinctIdentityAcrossRetriesAndInvocations() {
++        String toolName = "observed-tool-" + UUID.randomUUID();
++        String sessionId = "session-" + UUID.randomUUID();
++        var session = AgentSession.createAgentSession(sessionId, null, null);
++        var bodyIdentities = new CopyOnWriteArrayList<ToolBodyExecutionIdentity>();
++        var agent = new ReActAgent(AgentCard.builder().id(toolName + "-agent").name(toolName).build());
++        agent.registerRail(new AgentRail() {
++            @Override
++            public void onToolException(AgentCallbackContext ctx) {
++                if (ctx.getRetryAttempt() == 0) {
++                    ctx.requestRetry(0.0);
++                }
++            }
++        }).toCompletableFuture().join();
++        LocalFunction tool = new LocalFunction(
++                ToolCard.builder().id(toolName).name(toolName).description("observe tool body").build(),
++                (inputs, kwargs) -> {
++                    Object value = kwargs.get(ToolBodyExecutionIdentity.KWARG);
++                    if (value == null) {
++                        return "unbound";
++                    }
++                    var identity = (ToolBodyExecutionIdentity) value;
++                    bodyIdentities.add(identity);
++                    if (identity.toolCallId().equals("retry-me") && identity.retryIndex() == 0) {
++                        throw new IllegalStateException("retry");
++                    }
++                    return "done";
++                });
++        manager.registerSessionTool(sessionId, tool);
++        try {
++            var first = new AgentCallbackContext(agent);
++            first.setSession(session);
++            var retry = ToolCall.builder().id("retry-me").name(toolName).arguments("{}").build();
++            assertThat(manager.execute(first, retry, false, null).get(0).result()).isEqualTo("done");
++            var next = ToolCall.builder().id("next").name(toolName).arguments("{}").build();
++            assertThat(manager.execute(first, next, false, null).get(0).result()).isEqualTo("done");
++            var second = new AgentCallbackContext(agent);
++            second.setSession(session);
++            assertThat(manager.execute(second, next, false, null).get(0).result()).isEqualTo("done");
++            assertThat(manager.execute(null, next, session, false, null, null).get(0).result())
++                    .isEqualTo("unbound");
++
++            assertThat(bodyIdentities).hasSize(4);
++            assertThat(bodyIdentities).extracting(ToolBodyExecutionIdentity::executionOrdinal)
++                    .containsExactly(0, 1, 2, 0);
++            assertThat(bodyIdentities).extracting(ToolBodyExecutionIdentity::retryIndex)
++                    .containsExactly(0, 1, 0, 0);
++            assertThat(bodyIdentities).extracting(ToolBodyExecutionIdentity::toolCallId)
++                    .containsExactly("retry-me", "retry-me", "next", "next");
++            String invocationId = bodyIdentities.get(0).invocationId();
++            assertThat(bodyIdentities.subList(0, 3)).extracting(ToolBodyExecutionIdentity::invocationId)
++                    .containsOnly(invocationId);
++            assertThat(bodyIdentities.get(3).invocationId()).isNotEqualTo(invocationId);
++        } finally {
++            manager.unregisterSessionTool(sessionId);
++        }
++    }
++
+     // ========== WorkflowCard ==========
+ 
+     @Test
+diff --git a/core/src/test/java/com/openjiuwen/extensions/tracerotel/TracerExtDispatchWhenNestedMissingTest.java b/core/src/test/java/com/openjiuwen/extensions/tracerotel/TracerExtDispatchWhenNestedMissingTest.java
+index 6089364d0..dd37cdded 100644
+--- a/core/src/test/java/com/openjiuwen/extensions/tracerotel/TracerExtDispatchWhenNestedMissingTest.java
++++ b/core/src/test/java/com/openjiuwen/extensions/tracerotel/TracerExtDispatchWhenNestedMissingTest.java
+@@ -81,6 +81,8 @@ class TracerExtDispatchWhenNestedMissingTest {
+                 .isEqualTo("advanced_loop_1");
+         assertThat(span.getAttributes().get(AttributeKey.stringKey(SemConv.OJ_SESSION_ID)))
+                 .isEqualTo("session-nested-missing");
++        assertThat(span.getAttributes().get(AttributeKey.stringKey(SemConv.SESSION_ID)))
++                .isEqualTo("session-nested-missing");
+     }
+ 
+     @Test
+@@ -111,6 +113,8 @@ class TracerExtDispatchWhenNestedMissingTest {
+         assertThat(spans).isNotEmpty();
+         assertThat(spans.get(0).getAttributes().get(AttributeKey.stringKey(SemConv.OJ_SESSION_ID)))
+                 .isEqualTo("agent-session-1");
++        assertThat(spans.get(0).getAttributes().get(AttributeKey.stringKey(SemConv.SESSION_ID)))
++                .isEqualTo("agent-session-1");
+         assertThat(SemConv.OJ_SESSION_ID).isEqualTo("openjiuwen.session_id");
+     }
+ }
