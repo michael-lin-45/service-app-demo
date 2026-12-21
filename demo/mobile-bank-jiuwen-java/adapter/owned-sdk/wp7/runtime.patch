@@ -1,5 +1,5 @@
 diff --git a/pom.xml b/pom.xml
-index 9fa940cb..f47690d6 100644
+index 9fa940cba..29d52be5e 100644
 --- a/pom.xml
 +++ b/pom.xml
 @@ -25,7 +25,7 @@
@@ -7,7 +7,7 @@ index 9fa940cb..f47690d6 100644
  
      <properties>
 -        <revision>0.1.5</revision>
-+        <revision>0.1.5-bank-compat-20261219-02</revision>
++        <revision>0.1.5-bank-compat-20261221-01</revision>
          <java.version>17</java.version>
          <maven.compiler.source>17</maven.compiler.source>
          <maven.compiler.target>17</maven.compiler.target>
@@ -16,7 +16,7 @@ index 9fa940cb..f47690d6 100644
          <a2a-sdk.version>1.0.0.Final</a2a-sdk.version>
          <!-- Core POM 导入和 JAR 使用同一版本属性。 -->
 -        <agent-core.version>0.1.18</agent-core.version>
-+        <agent-core.version>0.1.18-bank-compat-20261219-02</agent-core.version>
++        <agent-core.version>0.1.18-bank-compat-20261221-01</agent-core.version>
          <agent-core.git.branch>develop</agent-core.git.branch>
          <agent-core.repo.url>https://gitcode.com/openJiuwen/agent-core-java</agent-core.repo.url>
  

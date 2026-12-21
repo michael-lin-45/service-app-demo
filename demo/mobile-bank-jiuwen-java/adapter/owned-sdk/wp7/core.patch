@@ -1,5 +1,5 @@
 diff --git a/core/pom.xml b/core/pom.xml
-index ceacde9be..b5fa2268a 100644
+index ceacde9be..0efe383ad 100644
 --- a/core/pom.xml
 +++ b/core/pom.xml
 @@ -7,7 +7,7 @@
@@ -7,7 +7,7 @@ index ceacde9be..b5fa2268a 100644
      <groupId>com.openjiuwen</groupId>
      <artifactId>agent-core-java</artifactId>
 -    <version>0.1.18</version>
-+    <version>0.1.18-bank-compat-20261219-02</version>
++    <version>0.1.18-bank-compat-20261221-01</version>
      <packaging>jar</packaging>
  
      <name>agent-core-java</name>
@@ -1333,3 +1333,22 @@ index 6089364d0..dd37cdded 100644
          assertThat(SemConv.OJ_SESSION_ID).isEqualTo("openjiuwen.session_id");
      }
  }
+diff --git a/core/src/main/java/com/openjiuwen/core/foundation/tool/mcp/client/StdioClient.java b/core/src/main/java/com/openjiuwen/core/foundation/tool/mcp/client/StdioClient.java
+index 2d509b625..7a234894c 100644
+--- a/core/src/main/java/com/openjiuwen/core/foundation/tool/mcp/client/StdioClient.java
++++ b/core/src/main/java/com/openjiuwen/core/foundation/tool/mcp/client/StdioClient.java
+@@ -568,12 +568,13 @@ public class StdioClient implements McpClient {
+                 }
+                 closed = true;
+                 closeQuietly(stdin);
+-                closeQuietly(stdout);
++                // On Windows, closing a pipe with a pending read can block until the writer exits.
+                 process.destroy();
+                 if (!waitForExit() && process.isAlive()) {
+                     process.destroyForcibly();
+                     waitForExit();
+                 }
++                closeQuietly(stdout);
+                 closeQuietly(stderr);
+                 joinStderrDrain();
+             }
