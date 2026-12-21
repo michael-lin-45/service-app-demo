@@ -105,4 +105,4 @@ docker compose --env-file .env -f demo/credit-mall-dify/docker-compose.dify.yml 
 
 ## WP-10.2 应用自检
 
-在应用独立导出根使用 `python test/split/suite.py run A-dify`。依赖和平台侧配套检查见 test/split/A.json。原同仓适配器目录命令只执行平台检查。联合执行器须校验两端后另跑 joint.py --mall。真实实例、外部信号及授权回读单列。
+在应用独立导出根使用 `python test/split/suite.py run A-dify`。依赖和应用资产清单见 test/split/A.json，需安装 pytest 与 PyYAML。原同仓适配器目录命令只执行平台检查。联合执行器须校验两端后另跑 joint.py --mall。真实实例、外部信号及授权回读单列。
