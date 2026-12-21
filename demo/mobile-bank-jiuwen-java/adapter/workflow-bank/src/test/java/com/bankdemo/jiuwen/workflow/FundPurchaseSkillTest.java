@@ -7,7 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
+import java.sql.DriverManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -101,6 +101,13 @@ class FundPurchaseSkillTest {
     }
 
     @Test
+    void missingAssessmentStillRejectsPurchase() throws Exception {
+        executeSql("UPDATE customer_risk_assessment SET assessment_status='missing', risk_level=NULL");
+        assertEquals("PURCHASE_RISK_ASSESSMENT_UNAVAILABLE",
+                rejection(() -> skill.prepare(SESSION, CODE, FUND, "100")));
+    }
+
+    @Test
     void sameSkillRejectsInvalidAmountSuitabilityAndKyc() throws Exception {
         assertEquals("PURCHASE_AMOUNT_INVALID", rejection(() -> skill.prepare(SESSION, CODE, FUND, "99")));
         executeSql("UPDATE suitability_rule SET result='mismatched'");
@@ -171,17 +178,12 @@ class FundPurchaseSkillTest {
     }
 
     private void executeSql(String sql) throws Exception {
-        var builder = new ProcessBuilder("python", "-c", """
-                import sqlite3, sys
-                with sqlite3.connect(sys.argv[1]) as db:
-                    db.executescript(sys.argv[2])
-                """, db.toString(), sql).inheritIO();
-        var process = builder.start();
-        try {
-            assertTrue(process.waitFor(20, TimeUnit.SECONDS));
-            assertEquals(0, process.exitValue());
-        } finally {
-            if (process.isAlive()) process.destroyForcibly();
+        // Fixture SQL only. The purchase actions still execute the real Python skill.
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + db);
+             var statement = connection.createStatement()) {
+            for (String query : sql.split(";")) {
+                if (!query.isBlank()) statement.execute(query);
+            }
         }
     }
 }

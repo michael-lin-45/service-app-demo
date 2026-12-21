@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 
@@ -18,6 +19,25 @@ def check(stage, mode):
         with (stage / name).open('rb') as src:
             assert hashlib.file_digest(src, 'sha256').hexdigest() == meta['sha256'], name
     assert not list(stage.rglob('application-local.yml'))
+    expected = {name: meta['sha256'] for name, meta in manifest['artifacts'].items()}
+    checks = (stage / 'SHA256SUMS').read_text(encoding='utf8').splitlines()
+    assert {name: digest for digest, name in (line.split('  ', 1) for line in checks)} == expected
+    archive = stage.parent / 'mobile-bank-demo.tar.gz'
+    if archive.exists():
+        for name in ('SHA256SUMS', 'stage-manifest.json'):
+            expected[name] = hashlib.sha256((stage / name).read_bytes()).hexdigest()
+        with tarfile.open(archive, 'r|gz') as bundle:
+            for entry in bundle:
+                if entry.isdir():
+                    continue
+                name = entry.name.removeprefix('./')
+                assert entry.isfile() and name in expected, name
+                with bundle.extractfile(entry) as stream:
+                    digest = hashlib.sha256()
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                        digest.update(chunk)
+                    assert digest.hexdigest() == expected.pop(name), name
+        assert not expected, list(expected)
     # This suite exercises the builder's default, newly seeded demonstration accounts.
     with sqlite3.connect((stage / 'demo-customer.sqlite').resolve().as_uri() + '?mode=ro', uri=True) as db:
         assert db.execute("SELECT assessment_status,risk_level FROM customer_risk_assessment WHERE customer_id='沈砚'").fetchone() == ('valid', '稳健')
@@ -52,6 +72,11 @@ def check(stage, mode):
                     assert not any(n.endswith('application-local.yml') for n in z.namelist())
         if mode != 'dual':
             assert '$bank_demo_accounts' not in site and 'location = /api/bank/accounts' in site
+        subprocess.run([sys.executable, '-B', str(stage / 'render-bank.py'), temp], check=True,
+                       env={**os.environ, 'OBS_BACKEND_URL': '', 'OBS_PORTAL_URL': ''})
+        offline = (target / 'bank-demo-site.rendered.conf').read_text(encoding='utf8')
+        assert 'proxy_pass $bank_platform_origin' not in offline and offline.count('return 503;') == 4
+        assert 'location = /api/bank/accounts' in offline
         print('PASS', mode, len(manifest['artifacts']))
 
 
