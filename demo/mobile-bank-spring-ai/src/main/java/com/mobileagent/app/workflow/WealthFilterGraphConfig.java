@@ -147,17 +147,20 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
             // The shared client's browse shortcut asks for a choice, without supplying any filter.
             return Map.of();
         }
+        Map<String, Object> choice = explicitPreference(userInput);
+        Map<String, Object> result = new HashMap<>();
+        if (!choice.isEmpty()) {
+            mergeExtractedWithoutOverwrite(result, choice, state);
+            return result;
+        }
         log.info("[WealthFilterGraph.extractParams] inputChars={}", userInput == null ? 0 : userInput.length());
 
-        Map<String, Object> result = new HashMap<>();
         try {
             Map<String, Object> extracted = callExtractModel(userInput);
             mergeExtractedWithoutOverwrite(result, extracted, state);
-            applyDirectProductTypeSelection(result, state, userInput);
             log.info("[WealthFilterGraph.extractParams] extracted: {}", extracted);
         } catch (Exception e) {
             log.error("[WealthFilterGraph.extractParams] LLM extraction failed", e);
-            applyDirectProductTypeSelection(result, state, userInput);
         }
         return result;
     }
@@ -195,6 +198,12 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
     /** askClarify — 宽松追问，用户有任何倾向即可 */
     private Map<String, Object> askClarifyLogic(OverAllState state) {
         String userInput = getLatestInput(state);
+        Map<String, Object> choice = explicitPreference(userInput);
+        if (!choice.isEmpty()) {
+            Map<String, Object> answer = new HashMap<>(choice);
+            answer.put("_latestUserInput", "");
+            return answer;
+        }
         log.info("[WealthFilterGraph.askClarify] inputChars={}", userInput == null ? 0 : userInput.length());
 
         Map<String, Object> result = new HashMap<>();
@@ -222,43 +231,33 @@ public class WealthFilterGraphConfig extends AbstractGraphConfig {
         } catch (Exception e) {
             log.error("[WealthFilterGraph.askClarify] Extraction failed", e);
         }
-        applyDirectProductTypeSelection(result, state, userInput);
         result.put("_latestUserInput", "");
         return result;
     }
 
     /**
-     * 选项卡点选的枚举值直通产品类型。
-     *
-     * <p>用户点选项卡时前端发的是选项原文（中文「理财」、英文「wealth」）。这与自由输入
-     * 「看看有什么理财产品」里的泛称不同：前者是显式选择某一类，后者没有点名任何一类。
-     * 6143c0f 为避免泛称被收窄，让提取提示词对泛称一律返回 null；但模型对「理财」这个
-     * 单词也返回 null，于是显式选择被当泛称丢弃，paramRouter 认为没有参数，再次弹出同一个
-     * 选项卡，形成死循环。这里只认「整句就是一个枚举值」的输入，泛称句子仍保持 null。</p>
+     * 整句为一个明确选项时，首轮和追问走同一条确定性路径。仅返回已选字段，
+     * 避免覆盖上轮其他条件。泛称、否定和组合句仍交给提参模型。
      */
-    private void applyDirectProductTypeSelection(Map<String, Object> result, OverAllState state, String userInput) {
-        String selected = directProductTypeSelection(userInput);
-        if (selected == null) return;
-        Object inResult = result.get(KEY_PRODUCT_TYPE);
-        String existingInState = getStringValue(state, KEY_PRODUCT_TYPE);
-        boolean already = (inResult != null && !inResult.toString().isEmpty())
-                || (existingInState != null && !existingInState.isEmpty());
-        if (already) return;
-        result.put(KEY_PRODUCT_TYPE, selected);
-        log.info("[WealthFilterGraph.directSelection] productType={} (选项直通)", selected);
-    }
-
-    /** 整句等于选项卡枚举值时返回规范值；自由输入的句子不命中。 */
-    private String directProductTypeSelection(String userInput) {
-        if (userInput == null) return null;
-        String token = userInput.trim();
-        String lower = token.toLowerCase();
-        if (token.equals("理财") || lower.equals("wealth")) return "理财";
-        if (token.equals("基金") || lower.equals("fund") || lower.equals("funds")) return "基金";
-        if (token.equals("股票") || lower.equals("stock") || lower.equals("stocks")) return "股票";
-        if (token.equals("保险") || lower.equals("insurance")) return "保险";
-        if (token.equals("黄金") || lower.equals("gold")) return "黄金";
-        return null;
+    private static Map<String, Object> explicitPreference(String input) {
+        if (input == null) return Map.of();
+        return switch (input.strip().toLowerCase(java.util.Locale.ROOT)) {
+            case "理财", "wealth" -> Map.of(KEY_PRODUCT_TYPE, "理财");
+            case "基金", "fund", "funds" -> Map.of(KEY_PRODUCT_TYPE, "基金");
+            case "股票", "stock", "stocks" -> Map.of(KEY_PRODUCT_TYPE, "股票");
+            case "保险", "insurance" -> Map.of(KEY_PRODUCT_TYPE, "保险");
+            case "黄金", "gold" -> Map.of(KEY_PRODUCT_TYPE, "黄金");
+            case "保守", "低风险", "conservative", "low risk", "low-risk" -> Map.of(KEY_RISK, "保守");
+            case "稳健", "中等风险", "balanced", "moderate", "medium risk", "medium-risk" -> Map.of(KEY_RISK, "稳健");
+            case "激进", "高风险", "aggressive", "high risk", "high-risk" -> Map.of(KEY_RISK, "激进");
+            case "新能源", "new energy", "new-energy" -> Map.of(KEY_FOCUS, "新能源");
+            case "科技", "technology" -> Map.of(KEY_FOCUS, "科技");
+            case "石油", "oil" -> Map.of(KEY_FOCUS, "石油");
+            case "餐饮", "dining" -> Map.of(KEY_FOCUS, "餐饮");
+            case "医疗", "healthcare" -> Map.of(KEY_FOCUS, "医疗");
+            case "消费", "consumer" -> Map.of(KEY_FOCUS, "消费");
+            default -> Map.of();
+        };
     }
 
     /** 执行筛选 — 使用默认值填充缺失参数 */
