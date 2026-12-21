@@ -88,7 +88,9 @@ class RagPipelineOutcomeTest {
     void out002bEmptyOnNoCandidates() {
         StubRetriever retriever = new StubRetriever(List.of());
         RecordingRecorder recorder = new RecordingRecorder();
-        RagPipeline pipeline = pipeline(retriever, recorder);
+        RagPipeline pipeline = new RagPipeline(retriever, (q, docs, k) -> {
+            throw new AssertionError("No candidates must bypass the instrumented reranker");
+        }, 0.62, "test", recorder);
 
         RagRetrieveResult result = pipeline.retrieveAndRerank("查无此物", 8, 3);
 

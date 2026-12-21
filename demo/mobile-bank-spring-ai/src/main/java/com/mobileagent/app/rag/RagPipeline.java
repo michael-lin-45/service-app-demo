@@ -99,7 +99,9 @@ public class RagPipeline {
         try {
             List<RagDocument> candidates = retriever.retrieve(query, candidateK);
             candidateCount = (candidates == null) ? 0 : candidates.size();
-            List<RagDocument> reranked = reranker.rerank(query, candidates, topK);
+            // No model request means no RAG:rerank span or RUN-007 latency sample.
+            List<RagDocument> reranked = candidateCount == 0
+                    ? List.of() : reranker.rerank(query, candidates, topK);
             finalDocs = (reranked == null) ? List.of() : reranked;
             outcome = classify(finalDocs);
         } catch (Exception e) {
