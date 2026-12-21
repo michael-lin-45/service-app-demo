@@ -79,7 +79,8 @@ class WorkflowLifecycleMetersTest {
         seed.redirectErrorStream(true).redirectOutput(temp.resolve("seed.log").toFile());
         assertEquals(0, seed.start().waitFor(), "Creating the purchase fixture failed");
         AccountTestDatabase.execute(purchaseDb,
-                "UPDATE customer_risk_assessment SET expires_at='2099-12-31' WHERE customer_id='沈砚'");
+                "UPDATE customer_risk_assessment SET assessment_status='valid', risk_level='稳健', "
+                        + "expires_at='2099-12-31' WHERE customer_id='沈砚'");
         String previousRoot = System.setProperty("app.project-root", root.toString());
         System.setProperty(AccountTruthProvider.CUSTOMER_PROPERTY, AccountTruthProvider.DEMO_CUSTOMER_ID);
         // The command-line binding takes precedence over any inherited DB environment configuration.
