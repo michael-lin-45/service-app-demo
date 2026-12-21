@@ -321,9 +321,13 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
                     handledIntents.stream().map(IntentInfo::getIntentName).toList(),
                     com.mobileagent.app.i18n.AppLocale.isEnglish(com.mobileagent.app.i18n.TurnContext.locale()));
 
-            RoutingResolution resolution = intentResolver.resolve(sessionId, userInput, phase1, chatHistoryMessages,
-                    isInDisambiguation(sessionId), disambigGroupId,
-                    intentRoutingTemplatePath, domainIntentScopeList);
+            boolean disambiguating = isInDisambiguation(sessionId);
+            RoutingResolution modelResolution = intentResolver.resolve(sessionId, userInput, phase1, chatHistoryMessages,
+                    disambiguating, disambigGroupId, intentRoutingTemplatePath, domainIntentScopeList);
+            RoutingResolution resolution = recoverBalanceShortcut(userInput, modelResolution,
+                    !hasActiveAgent && !disambiguating && "SWITCH".equals(phase1.getRouteType())
+                            && isOwnIntent(BalanceAccountSelector.INTENT)
+                            && subGraphRegistry.hasIntent(BalanceAccountSelector.INTENT));
 
             log.info("[{}] Routing resolution: status={}, intent={}, outOfDomain={}",
                     logTag, resolution.getStatus(), resolution.getIntentName(), resolution.isOutOfDomain());
@@ -548,6 +552,23 @@ public class MultiSubAgentDomainService extends AbstractDomainService {
     @Override
     public List<IntentInfo> getHandledIntents() {
         return handledIntents;
+    }
+
+    // Only the two read-only quick replies emitted by ChatView. Never infer from a
+    // rewrite, an account identifier, a compound request or a pending answer.
+    static RoutingResolution recoverBalanceShortcut(String input, RoutingResolution result, boolean newBalanceTurn) {
+        if (!newBalanceTurn || !("查一下我的账户余额".equals(input) || "What's my balance?".equals(input))) {
+            return result;
+        }
+        String intent = result.getIntentName();
+        if (result.getStatus() == RoutingResolution.RoutingStatus.REJECTED
+                || (result.isOutOfDomain() && (intent == null || "UNKNOWN".equalsIgnoreCase(intent)
+                        || BalanceAccountSelector.INTENT.equals(intent)))) {
+            log.info("[BillService] Recovered read-only balance shortcut after status={}, intent={}",
+                    result.getStatus(), intent);
+            return RoutingResolution.resolved(BalanceAccountSelector.INTENT, input, "SWITCH");
+        }
+        return result;
     }
 
     private boolean isOwnIntent(String intentName) {
