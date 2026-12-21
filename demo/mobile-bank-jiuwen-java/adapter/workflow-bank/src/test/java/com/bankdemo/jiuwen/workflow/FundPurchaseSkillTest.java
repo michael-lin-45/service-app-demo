@@ -129,6 +129,35 @@ class FundPurchaseSkillTest {
     }
 
     @Test
+    void configuredSkillUsesIsolatedBankScriptsAndSelectedInterpreter() throws Exception {
+        var bank = temporary.resolve("bank");
+        var settings = Map.of("app.project-root", bank.toString(),
+                AccountTruthProvider.DB_PROPERTY, db.toString(),
+                AccountTruthProvider.CUSTOMER_PROPERTY, CUSTOMER,
+                "workflow.bank.purchase.python", bank.resolve("missing-python").toString());
+        var saved = new java.util.HashMap<String, String>();
+        settings.forEach((key, value) -> saved.put(key, System.setProperty(key, value)));
+        try {
+            assertEquals("PURCHASE_SKILL_SOURCE_UNAVAILABLE", rejection(FundPurchaseSkill::configured));
+            for (var file : List.of(FundPurchaseSkill.SCRIPT, Path.of("scripts/wealth/db_helper.py"))) {
+                Files.createDirectories(bank.resolve(file).getParent());
+                Files.copy(root.resolve(file), bank.resolve(file));
+            }
+            assertEquals("PURCHASE_SKILL_PROCESS_FAILED",
+                    rejection(() -> FundPurchaseSkill.configured().prepare(SESSION, CODE, FUND, "100")));
+            System.setProperty("workflow.bank.purchase.python", "python");
+            var offer = FundPurchaseSkill.configured().prepare(SESSION, CODE, FUND, "100");
+            assertEquals(FUND, offer.product());
+            assertEquals(ACCOUNT_LABEL, offer.accounts().get(0).label());
+        } finally {
+            saved.forEach((key, value) -> {
+                if (value == null) System.clearProperty(key);
+                else System.setProperty(key, value);
+            });
+        }
+    }
+
+    @Test
     void unavailableProcessAndUnboundToolFailWithoutReceipt() {
         var unavailable = new FundPurchaseSkill(root, db, CUSTOMER, temporary.resolve("missing-python").toString());
         assertEquals("PURCHASE_SKILL_PROCESS_FAILED", rejection(() -> unavailable.prepare(SESSION, CODE, FUND, "100")));

@@ -92,7 +92,8 @@ final class FundPurchaseSkill {
                     ? Path.of(System.getProperty("user.dir")).toAbsolutePath() : Path.of(configuredRoot);
             String source = AccountTruthProvider.configuredLocation();
             return new FundPurchaseSkill(root, source == null ? null : Path.of(source),
-                    AccountTruthProvider.configuredCustomerId(), "python");
+                    AccountTruthProvider.configuredCustomerId(),
+                    System.getProperty("workflow.bank.purchase.python", "python"));
         } catch (IllegalStateException | java.nio.file.InvalidPathException invalid) {
             throw new Rejected("PURCHASE_SKILL_SOURCE_UNAVAILABLE");
         }

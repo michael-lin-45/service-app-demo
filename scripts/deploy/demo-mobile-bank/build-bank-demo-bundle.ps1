@@ -151,6 +151,11 @@ if (-not $UiOnly) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
     Copy-Item -LiteralPath (Join-Path $repo $sourceFile) -Destination $destination
   }
+  foreach ($required in 'scripts/wealth/db_helper.py', 'scripts/wealth/FUND_PURCHASE/fund_purchase.py') {
+    if (!(Test-Path -LiteralPath (Join-Path $stage $required) -PathType Leaf)) {
+      throw "Bank bundle lacks required purchase script: $required"
+    }
+  }
 }
 
 $npm = (Get-Command npm.cmd -ErrorAction Stop).Source

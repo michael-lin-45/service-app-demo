@@ -14,6 +14,8 @@
 
 现有套件安装两套后端。Jiuwen 的理财推荐和产品知识依赖 Spring 共享接口，两者使用同一份客户与产品数据。两边独立上报 Trace。Jiuwen 根据共享接口返回的计时记录检索与精排，无需在 Jiuwen 侧再调用一次模型。
 
+Jiuwen 购买由本进程调用 `scripts/wealth/FUND_PURCHASE/fund_purchase.py` 与 `scripts/wealth/db_helper.py`。Linux 启动器指定安装根与 python3，Windows 手工栈从银行清单核验这两个文件，复制到 Jiuwen 自己的运行目录。只给 Spring 复制技能会导致购买在选账户前失败。使用标准演示种子时，可在仓库根执行 `pwsh -File test/observability/Test-JiuwenPurchaseBundle.ps1 -StageRoot <stage绝对路径>`，检查缺件、摘要不符及独立目录的 HTF-WJ 查询。
+
 银行导出无需平台目录。构建前用 scripts/split/contract.py bank 检查契约，交付时外部传入 Java Agent。独立入口按 [WP-8 说明](../../split/README.md) 运行，原工作树手工联调脚本由集成任务维护。
 
 ## WP-7 银行源码构建

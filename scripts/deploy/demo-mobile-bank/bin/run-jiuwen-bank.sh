@@ -88,9 +88,11 @@ BANK_PRODUCER=mobile-bank-jiuwen-java-workflow
 EXTRA_CFG="file:/opt/mobile-bank-demo/current/config/bank-routing-registry.yml,optional:file:/opt/mobile-bank-demo/config/"
 
 cd /opt/mobile-bank-demo/current
+export APP_PROJECT_ROOT="$PWD"
 # shellcheck disable=SC2086
 exec java ${JIUWEN_JVM_OPTS:--Xms256m -Xmx768m -Dfile.encoding=UTF-8} \
   "-Dworkflow.bank.account.db=$ACCOUNT_DB" \
+  "-Dworkflow.bank.purchase.python=$(command -v python3)" \
   -Djava.net.useSystemProxies=false \
   -jar "$JAR_PATH" \
   "--spring.config.additional-location=$EXTRA_CFG" \
