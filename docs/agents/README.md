@@ -1,10 +1,10 @@
 # 本工作树规则维护
 
-本次发布2026-11-05.r2，当前版本以rules-manifest.json为准，适用配置obs。入口为仓根AGENTS.md；本地源在docs/agents/src/，专项按入口触发读取，不依赖个人目录。
+本次发布2026-11-05.r2，当前版本以rules-manifest.json为准，适用配置bank。入口为仓根AGENTS.md；本地源在docs/agents/src/，专项按入口触发读取，不依赖个人目录。
 
 检查（在本工作树根目录执行）：
 
-    python -X utf8 scripts/agents/rules_gen.py --profile obs --check
+    python -X utf8 scripts/agents/rules_gen.py --profile bank --check
 
 修改适用源单元后用同一命令将--check换成--deploy。手改生成物会停止部署；检查只读，不自动回滚。不覆盖其他工作树改动，不为同步规则要求先提交。
 
