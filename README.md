@@ -1,5 +1,7 @@
 # service-app-demo
 
+默认开发分支为 `develop`，`main` 保留稳定版本。从最新的 `develop` 创建功能分支，完成验证后向本仓 `develop` 提交 PR。配套仓为 [ai-observability](https://github.com/michael-lin-45/ai-observability)。跨仓改动请互链 PR 并注明验证过的两端提交。原 Demo 和 UI 仓仅供历史参考与回退。
+
 本仓维护 [Spring AI](demo/mobile-bank-spring-ai/pom.xml)、[Jiuwen Java（Workflow Bank）](demo/mobile-bank-jiuwen-java/adapter/pom.xml)、[手机银行 UI](demo/mobile-bank-ui/package.json)、[LangChain 商城](demo/credit-mall-langchain/README.md)和 [Dify 商城](demo/credit-mall-dify/README.md)。
 
 ## Jiuwen Java 与 Workflow Bank

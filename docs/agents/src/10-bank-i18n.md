@@ -1,5 +1,9 @@
 # service-app-demo 应用与国际化入口
 
+- 正式开发以本仓 develop 为基线，功能分支向本仓 develop 提交 PR。main 保留稳定版本。原 mobile-ai-bank-demo 和 mobile-ai-bank-ui 仅用于历史查证与回退。
+- 配套仓为 ../ai-observability。先判断任务是否影响另一仓。涉及采集、指标、Trace、协议、依赖或联合部署时，核对两仓 AGENTS.md、实际路径、分支、HEAD 和未提交改动，分别说明影响与验证结果。目录不在同级时使用显式路径。不可访问时说明缺口，不假定两仓已同步。
+- 独立构建保持单仓可用。联合检查从 ai-observability 执行 python test/split/suite.py check --app ../service-app-demo。仅在授权范围内修改各仓，按仓独立提交，避免带入他人改动。
+
 - 应用验证入口见 README.md。UI 规则源见 docs/agents/src/11-ui-entry.md。银行独立构建仅消费本仓固定合同。跨仓设计和联合测试由 ai-observability 的 86 §8.7 与 test/split 维护。
 
 - 本工作树按语言功能、业务接口及实际部署影响选择验证；不因缺少可观测Java专项章节而否定已有证据，也不复制整套Java制品规则。

@@ -14,7 +14,7 @@
     ".cursor/rules/tools.mdc": "f8ffa08cfa467e03f5606eff2787ae56113509ca89f2f116776e045a74cc7793",
     ".qoder/rules/core.md": "f1ba2942bcf64573c7000b21b717821cd61dfe7ef2d61b5dfade7d8dc66a7c17",
     ".trae/rules/project_rules.md": "f1ba2942bcf64573c7000b21b717821cd61dfe7ef2d61b5dfade7d8dc66a7c17",
-    "AGENTS.md": "6eca4f9ecce994793fde6d17fffd58f9cb4263735543c2b2ec3897fb8f44519a",
+    "AGENTS.md": "2e95a64b33b434c87641325fa80655b81b8325872471baa202c14380c2e00197",
     "docs/agents/references/context7.md": "7a855b46f6b4bf5b943a0116769a8b33cfceae98dca4fcc3895f5a4aa7a1b942",
     "docs/agents/references/shell-escaping.md": "7e57595874f9a24757333eb0a78ef8a0408c11271a32085c4610f14f7a6231bf",
     "docs/agents/rules.json": "3056b8145c770ea39802c29af515d8f1e6050ae79b9533672692037dd29436a6",
@@ -26,7 +26,7 @@
     "docs/agents/src/05-shell-escaping.md": "cc0a5c58c35e5687c7be47a133e092b8b8b33105a7438214f9be67c828b159dd",
     "docs/agents/src/08-skill-routing.md": "19ee4c72386b0475276ec846a8f9146b5a766b92262503d11fa55f2446c79c3a",
     "docs/agents/src/09-efficiency.md": "63b35c80f2961db002a36980bc88a896252411a36ade54447b20075f208b42b3",
-    "docs/agents/src/10-bank-i18n.md": "02354767f7fbaaf9a6eed247620ae23be3faf81d66eda059b090990ff4c8642a",
+    "docs/agents/src/10-bank-i18n.md": "ede35e8db5437013a728a84388d194480a7473323b2f4a36105ab4ace3c99547",
     "docs/agents/src/13-transition.md": "d1497f785c62c2d8d5412ea74eabd8ed370769ee08934bb2a56894ba0ffafb51",
     "docs/agents/src/15-common-entry.md": "a665e6b7826dce5e57e448bf857d7adff324396753867351007d37f317cc617e",
     "scripts/agents/rules_gen.py": "929adbb45e9e1bdaadb9692bac931b01bacd2d4d9ddc8dd5da5cad25e98e0216"
@@ -47,14 +47,14 @@
       "05-shell-escaping.md": "cc0a5c58c35e5687c7be47a133e092b8b8b33105a7438214f9be67c828b159dd",
       "08-skill-routing.md": "19ee4c72386b0475276ec846a8f9146b5a766b92262503d11fa55f2446c79c3a",
       "09-efficiency.md": "63b35c80f2961db002a36980bc88a896252411a36ade54447b20075f208b42b3",
-      "10-bank-i18n.md": "02354767f7fbaaf9a6eed247620ae23be3faf81d66eda059b090990ff4c8642a",
+      "10-bank-i18n.md": "ede35e8db5437013a728a84388d194480a7473323b2f4a36105ab4ace3c99547",
       "13-transition.md": "d1497f785c62c2d8d5412ea74eabd8ed370769ee08934bb2a56894ba0ffafb51",
       "15-common-entry.md": "a665e6b7826dce5e57e448bf857d7adff324396753867351007d37f317cc617e"
     }
   },
   "profile": "bank",
   "rule_version": "2026-11-05.r2",
-  "source_sha256": "69a24cdae9f52b1b8681d0d630c4488c71cf5766c4a563319e3252f3f46fc996",
+  "source_sha256": "0722ce7b43d204391459fc85f2523e65ddfdf6278327c3822ff08077b060b1b3",
   "target_dependencies": {
     ".codebuddy/rules/core.md": [],
     ".cursor/rules/core.mdc": [],

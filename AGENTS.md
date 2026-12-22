@@ -1,4 +1,4 @@
-<!-- managed-rules: 2026-11-05.r2; source-sha256: 368d2ae6c9a43bab211006eb340218f702f6a8152fe72618c787b81505def99b; generator: 2.0
+<!-- managed-rules: 2026-11-05.r2; source-sha256: d6db8a073a13dcb4ce0aa979f0207476852be5cbc4391e7c29c10c440a34c3be; generator: 2.0
 units: 00-core.md, 15-common-entry.md, 10-bank-i18n.md, 13-transition.md
 Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
 
@@ -27,6 +27,10 @@ Edit source units and regenerate. A path reference is a read instruction, not an
 - 选择Skill时按docs/agents/src/08-skill-routing.md；同一任务选一个主工作流，Superpowers仅在用户显式要求时启用，不能由普通修改/审查自动触发整套流程。
 
 # service-app-demo 应用与国际化入口
+
+- 正式开发以本仓 develop 为基线，功能分支向本仓 develop 提交 PR。main 保留稳定版本。原 mobile-ai-bank-demo 和 mobile-ai-bank-ui 仅用于历史查证与回退。
+- 配套仓为 ../ai-observability。先判断任务是否影响另一仓。涉及采集、指标、Trace、协议、依赖或联合部署时，核对两仓 AGENTS.md、实际路径、分支、HEAD 和未提交改动，分别说明影响与验证结果。目录不在同级时使用显式路径。不可访问时说明缺口，不假定两仓已同步。
+- 独立构建保持单仓可用。联合检查从 ai-observability 执行 python test/split/suite.py check --app ../service-app-demo。仅在授权范围内修改各仓，按仓独立提交，避免带入他人改动。
 
 - 应用验证入口见 README.md。UI 规则源见 docs/agents/src/11-ui-entry.md。银行独立构建仅消费本仓固定合同。跨仓设计和联合测试由 ai-observability 的 86 §8.7 与 test/split 维护。
 
