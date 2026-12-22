@@ -55,7 +55,7 @@ def render(source_root, target_root, profile, drafts=False):
     bundle = digest(stable(identity))
     outputs = {}
     target_dependencies = {}
-    global_entry = "# 个人缺省与项目边界\n\n- 用户当前明确授权优先；已有批准不重复请示，规则不增加服务、数据或发布权限。\n- 有项目AGENTS.md正文时，使用其通用协作、分档入口和过渡条款，不再读取个人同题00/15/13；无项目入口且需要判断工作边界、验证范围或接续任务时，按需读docs/agents/src/00-core.md、docs/agents/src/15-common-entry.md和docs/agents/src/13-transition.md。\n- Windows按03核入口；复杂命令先按03再读docs/agents/src/05-shell-escaping.md；技术文档查docs/agents/src/04-context7.md；报告结论读docs/agents/src/02-report.md。本会话已有正文不重复读取。\n\n"
+    global_entry = '# 个人默认规则\n\n按用户授权执行，已批准事项不重复确认。优先遵守项目约定，保护他人改动和敏感信息。报告说明改动、验证和未覆盖范围，未运行标 NOT_RUN，区分失败、阻塞与缺少来源。组件通过不能代替整体验收。\n\n复杂命令见 docs/agents/src/05-shell-escaping.md。无项目入口时，按需查 docs/agents/src/ 下的 00-core.md（协作）、01-tier.md（验证）、02-report.md（验收）和 09-efficiency.md（故障与恢复）。已加载内容不重复读取。\n\n'
     def put(destination, units, meta=None, prefix="", global_links=False, blocks=None):
         used = units if blocks is None else [u for _, us in blocks for u in us]
         target_dependencies[destination] = list(used)
@@ -73,8 +73,8 @@ def render(source_root, target_root, profile, drafts=False):
         head = "<!-- managed-rules: " + config["rule_version"] + "; source-sha256: " + target_sha + "; generator: " + GENERATOR_VERSION + "\nunits: " + (", ".join(used) or "(bridge; no inlined source units)") + "\nEdit source units and regenerate. A path reference is a read instruction, not an automatic include. -->\n\n"
         outputs[destination] = ((frontmatter(meta) + head + prefix + body).rstrip() + "\n").encode("utf-8")
     if profile == "global":
-        blocks = [("pwsh7-coreutils-20261104", ["03-terminal.md"]), ("context7", ["04-context7.md"]), ("execution-evidence-efficiency-20261101", ["02-report.md", "09-efficiency.md"]), ("skill-routing-on-demand-20261104", ["08-skill-routing.md"])]
-        put(".codex/AGENTS.md", [], global_links="codex", blocks=blocks, prefix=global_entry)
+        put(".codex/AGENTS.md", ["03-terminal.md", "04-context7.md", "08-skill-routing.md"], global_links="codex", prefix=global_entry)
+        global_entry += "技术文档查询见 docs/agents/src/04-context7.md。\n\n"
         put(".trae-cn/user_rules.md", ["03-terminal.md", "02-report.md", "08-skill-routing.md", "09-efficiency.md"], global_links=True, prefix=global_entry)
         put(".cursor/rules/dev-lifecycle.mdc", ["08-skill-routing.md"], {"description": "Common authorization and proportionate validation; legacy user directory loading must be verified", "alwaysApply": True}, global_links=True, prefix=global_entry)
         put(".cursor/rules/pwsh-coreutils.mdc", ["03-terminal.md"], {"description": "Windows PowerShell 7 and Microsoft.Coreutils", "alwaysApply": True}, global_links=True)

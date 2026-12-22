@@ -1,5 +1,5 @@
 {
-  "rule_version": "2026-11-05.r2",
+  "rule_version": "2026-12-23.r1",
   "generator_version": "2.0",
   "authority": "docs/agents/src",
   "maintenance": "Edit source units, render native projections; check never overwrites hand edits.",
@@ -27,12 +27,12 @@
     "04-context7.md": {
       "scope": "common",
       "loading": "文档任务/能力触发",
-      "topic": "文档能力与各工具映射"
+      "topic": "官方文档查询"
     },
     "05-shell-escaping.md": {
       "scope": "common",
       "loading": "复杂命令触发",
-      "topic": "12条引号与转义规则"
+      "topic": "复杂命令与转义"
     },
     "06-obs-project.md": {
       "scope": "obs",

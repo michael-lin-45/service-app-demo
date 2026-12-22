@@ -2,7 +2,7 @@
 alwaysApply: true
 ---
 
-<!-- managed-rules: 2026-11-05.r2; source-sha256: 3f6c23641c57a595119206b0a2edbb2608441627d94c6e23957b87682c097e4f; generator: 2.0
+<!-- managed-rules: 2026-12-23.r1; source-sha256: 2713bcbcd50a52d414af702129a7b923b3856ec286261a158977001b254fb43d; generator: 2.0
 units: (bridge; no inlined source units)
 Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
 

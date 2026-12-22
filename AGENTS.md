@@ -1,69 +1,34 @@
-<!-- managed-rules: 2026-11-05.r2; source-sha256: d6db8a073a13dcb4ce0aa979f0207476852be5cbc4391e7c29c10c440a34c3be; generator: 2.0
+<!-- managed-rules: 2026-12-23.r1; source-sha256: a762b83da3999a27dbdb48bb264bbc4d61445517ed6b7031e0e869f4e4dbe713; generator: 2.0
 units: 00-core.md, 15-common-entry.md, 10-bank-i18n.md, 13-transition.md
 Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
 
-# 00 通用协作底线
+# 协作边界
 
-- 用户当前明确指令与仍有效的既有授权决定范围；任务交接记录授权，不能覆盖用户后续指令。规则文件本身不增加发布、服务启停、数据变更或其他操作权限。
-- 只要求评估、方案或只读审查时，按该范围完成；用户已明确要求实施时继续实施，不因句中出现“方案”二字重复停下确认。
-- 缺少必要信息、新的大方案选型、不可逆或超出授权时才对齐；已授权范围内的独立工作继续推进。
-- 不覆盖、回退或格式化他人改动，不停止未知进程，不自动合并。规则漂移检查只报告差异，不自动回滚或覆盖。
-- 并行使用隔离文件/分支、私有可写输出与缓存，约定具体目录、文件、输出、缓存、端口、数据库与服务所有者；worktree 不隔离运行资源。仓库级动作前确认并发写者。
-- 接续先核实际目录、分支、当前源与停止点；适用成果可复用，不因新会话重做已证工作。
-- 只读任务不修改生效文件或共享资源；需要运行验证时遵守本次明确授权，不把只读审查自行扩大成施工。
-- 结论与证据范围相称，未执行写 NOT_RUN，阻塞和缺来源分别保留；不把组件通过扩写为整案签收。
-- 长期规则、自动记忆、任务进度分别维护。自动索引和数据库不手改；历史记忆中的旧无条件设计/TDD/E2E流程由本版本规则取代，历史运行事实仍保留。
-- 秘密不写报告或记忆；配置只记版本及受控引用，不能因规则整理复制凭据。
+- 按用户授权执行，已批准事项不重复确认。只读任务不改文件或共享资源。发布、启停服务、数据变更须在授权内，不自动合并。
+- 接续先核目录、分支、HEAD、未提交改动和停止点。保护他人改动，不停未知进程。并行时隔离写入、缓存、端口和数据库。
+- 凭据不进报告或记忆，不手改自动记忆索引。
 
-# 工作方式与按需阅读
+# 验证与按需阅读
 
-- 文案、链接、纯文档只做受影响文件自检；局部行为修改先定向回归，不默认新增独立设计、TDD、全量构建或E2E。
-- 设计/用例覆盖不足才补；真实用户链路、跨服务或既定门需要时做E2E；装载、打包、依赖或启动方式问题验证相关真实产物。
-- fresh及原生门由实际风险或既定准出触发。正式报告名称不触发构建；已有验收范围和必要门不能借分档缩减。
-- 复杂改动、选择验证范围或需要完整分档矩阵时，先读取docs/agents/src/01-tier.md；报告或验收结论读取docs/agents/src/02-report.md。
-- Windows显式使用pwsh7；需要Coreutils语义时先加载运行中pwsh的$PROFILE，核命令来源与包装函数。首次新环境或环境变化按docs/agents/src/03-terminal.md核验；不在每条命令重复完整环境验收。
-- 技术文档查询与复杂Shell按docs/agents/src/04-context7.md和docs/agents/src/05-shell-escaping.md适用条件读取。
-- 本会话已有对应单元正文时不重复读取；按需文件的路径是主动读取条件，不是自动include，也不据文件存在宣称已加载。
-- 选择Skill时按docs/agents/src/08-skill-routing.md；同一任务选一个主工作流，Superpowers仅在用户显式要求时启用，不能由普通修改/审查自动触发整套流程。
+- 文档检查受影响内容和链接，局部改动做定向回归，跨模块验证相关契约。打包、依赖装载或启动问题要验证真实制品。按风险和既定要求做端到端测试。
+- 已加载的内容跳过。复杂变更看 `docs/agents/src/01-tier.md`，同目录下，正式报告看 `02-report.md`，故障注入与幂等恢复看 `09-efficiency.md`。
+- Windows 环境、复杂命令、技术文档和技能选择分别见 `03-terminal.md`、`05-shell-escaping.md`、`04-context7.md`、`08-skill-routing.md`。
 
 # service-app-demo 应用与国际化入口
 
-- 正式开发以本仓 develop 为基线，功能分支向本仓 develop 提交 PR。main 保留稳定版本。原 mobile-ai-bank-demo 和 mobile-ai-bank-ui 仅用于历史查证与回退。
-- 配套仓为 ../ai-observability。先判断任务是否影响另一仓。涉及采集、指标、Trace、协议、依赖或联合部署时，核对两仓 AGENTS.md、实际路径、分支、HEAD 和未提交改动，分别说明影响与验证结果。目录不在同级时使用显式路径。不可访问时说明缺口，不假定两仓已同步。
-- 独立构建保持单仓可用。联合检查从 ai-observability 执行 python test/split/suite.py check --app ../service-app-demo。仅在授权范围内修改各仓，按仓独立提交，避免带入他人改动。
+- main 保留稳定版，功能分支从 develop 创建，PR 目标为 develop。旧仓 mobile-ai-bank-demo 和 mobile-ai-bank-ui 仅供查证与回退。
+- 涉及采集、指标、Trace、协议、依赖或联合部署时，核对本仓与 ../ai-observability 的 AGENTS.md、实际路径、分支、HEAD 和未提交改动。按仓提交并说明验证结果，无法访问时注明缺口。
+- 保持独立构建。联合检查在 ai-observability 执行 `python test/split/suite.py check --app ../service-app-demo`。
+- 应用验证见 README.md，UI 见 docs/agents/src/11-ui-entry.md。银行独立构建只消费本仓固定合同，跨仓设计与联合测试由 ai-observability 的 86 §8.7 和 test/split 维护。
+- 按语言、业务接口和部署影响验证。正式制品验收核对适用的来源、候选、输入与原生门。
 
-- 应用验证入口见 README.md。UI 规则源见 docs/agents/src/11-ui-entry.md。银行独立构建仅消费本仓固定合同。跨仓设计和联合测试由 ai-observability 的 86 §8.7 与 test/split 维护。
+计划、设计、审查、测试文档分别放 docs/plans/、docs/specs/、docs/reviews/、docs/tests/。运维脚本放 scripts/，可复跑测试放 test/，当次输出和调试草稿放 tmp/test/、tmp/debug/。仅将报告引用的证据放入 docs/tests/.../evidence/。
 
-- 本工作树按语言功能、业务接口及实际部署影响选择验证；不因缺少可观测Java专项章节而否定已有证据，也不复制整套Java制品规则。
-- 涉及可观测平台或Java载体时读取各自本地实际设计与验收合同；涉及正式运行制品验收，保留适用来源、候选、输入与原生门。
-- 以下既有文档目录与产品方向保留；不以本次规则变更重判历史案。
-
-## 2. 文档存放
-
-| 类型 | 目录 | 说明 |
-|---|---|---|
-| 项目规划 / 实施计划 | `docs/plans/` | 分阶段任务、范围、依赖 |
-| 总体方案、开发设计 | `docs/specs/` | 可施工的设计 |
-| 审查 / 整理 / 卫生过程记录 | `docs/reviews/` | 代码审查、仓库整理清单、综合整改方案 |
-| 测试方案、用例、报告 | `docs/tests/` | 统一用复数 `tests`（不用 `docs/test`） |
-| 运维/种子/重启脚本 | `scripts/` | 可重复执行、可入库 |
-| 可复跑的自动化测试 | `test/` | Playwright / e2e / fixtures / 生成器；要入库、能重跑 |
-| 测试当次产物 | `tmp/test/` | **gitignore**：跑测日志、原始响应、失败截图、一次性探活用脚本 |
-| 编码调试草稿 | `tmp/debug/` | **gitignore**：实现时的 curl/SQL dump，与测试战役分开 |
-| 报告引用的精选证据 | `docs/tests/.../evidence/` | 只有报告需要点名的截图/矩阵才提升入库 |
-
-`test/` 只放「下次还要跑」的脚本和夹具，不放当次输出。当次输出一律 `tmp/test/`；报告定稿后再把少量证据拷进 `docs/tests/`。一次性调试不要放进 `scripts/` 或 `test/`。
-
-## 3. 本仓已锁定的产品方向（v3）
+## 产品约束
 
 - L0 双路径保留（单意图 L1+L2，多意图 React）。
 - 指标真值：目录 ID + `metric_fact`；Redis 只做热缓存。
 - Demo 权威库保留 H2（MySQL 模式）。Kafka/三年冷归档不进 Demo。
 - 查询只走 `MetricQueryPort`；WAITING_* 不算、不造假。
 
-# 规则版本与在途任务
-
-- 规则版本为2026-11-05.r2，内容身份以托管头的source-sha256为准；提交后在接收记录补记commit，未提交不能声称已有落地commit。
-- 新任务按本版本执行；已在途施工单元保留其已批准设计和签收合同，不追补文档。任务所有者在现有进度记录当前单元及规则版本即可，不另加审批。
-- 同一批次新增子任务、范围变化或新候选不自动沿用旧口径；新发现的安全、证据失真、错误签收仍须纠正。
-- 旧记忆与旧流程只作历史；本版本替代所有任务先设计、再次确认、TDD、E2E、全量及固定三栏的无条件要求，不改变历史测试事实或正式状态。
+在途任务保留已批准的设计和签收合同， 不追补无关文档。范围或依赖变化时重核受影响的证据，不降低既定准出要求。

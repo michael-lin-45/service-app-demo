@@ -3,7 +3,7 @@ description: "Authorization, validation triggers and project entry"
 alwaysApply: true
 ---
 
-<!-- managed-rules: 2026-11-05.r2; source-sha256: 92e28442d0de6a8a11a3e43b9e4d2e3b0a0216f5574837635efb9f22d31f8faf; generator: 2.0
+<!-- managed-rules: 2026-12-23.r1; source-sha256: faa6ffa593c5475bad5c52c2ef4e937c0f0b30fc2ca1345a73246f7873f77efd; generator: 2.0
 units: (bridge; no inlined source units)
 Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
 
