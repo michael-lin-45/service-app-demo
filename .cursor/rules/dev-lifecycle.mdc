@@ -1,10 +1,10 @@
 ---
-description: "Read when selecting regression scope, planning behavior changes or reporting acceptance"
+description: "Validation and evidence"
 alwaysApply: false
 ---
 
-<!-- managed-rules: 2026-12-23.r1; source-sha256: 969331c6cfdcc06437ecb9ec541ce6ab75b066f7e87502b088aa815f998f1979; generator: 2.0
+<!-- managed-rules: 2026-12-23.r2; source-sha256: 1d5fde3a9f492a4fb88fe92da3f1bea57ae386f7cf7868b1c2a40710028cb797; generator: 2.0
 units: (bridge; no inlined source units)
 Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
 
-选择验证范围时读取docs/agents/src/01-tier.md，报告结论时读取02-report.md，执行效率与特殊语义读取09-efficiency.md。已有正文不重复读取。
+按需查 docs/agents/src/ 下的 01-tier.md、02-report.md 和 09-efficiency.md。

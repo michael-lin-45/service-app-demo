@@ -1,5 +1,5 @@
 {
-  "rule_version": "2026-12-23.r1",
+  "rule_version": "2026-12-23.r2",
   "generator_version": "2.0",
   "authority": "docs/agents/src",
   "maintenance": "Edit source units, render native projections; check never overwrites hand edits.",
@@ -46,13 +46,13 @@
     },
     "08-skill-routing.md": {
       "scope": "common",
-      "loading": "常驻",
+      "loading": "个人常驻，项目按需",
       "topic": "显式Skill选择与路由"
     },
     "09-efficiency.md": {
       "scope": "common",
       "loading": "按需",
-      "topic": "执行、fixture与恢复语义"
+      "topic": "生产证据、幂等与交接"
     },
     "10-bank-i18n.md": {
       "scope": "bank",
@@ -72,7 +72,7 @@
     "13-transition.md": {
       "scope": "common",
       "loading": "常驻",
-      "topic": "版本与在途过渡"
+      "topic": "在途任务与验收范围"
     },
     "14-obs-entry.md": {
       "scope": "obs",
@@ -83,6 +83,11 @@
       "scope": "common",
       "loading": "常驻",
       "topic": "最小触发摘要与读取路径"
+    },
+    "16-global-entry.md": {
+      "scope": "global",
+      "loading": "个人入口",
+      "topic": "语言、授权、源文件保护与报告偏好"
     }
   }
 }

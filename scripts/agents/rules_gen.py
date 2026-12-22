@@ -10,7 +10,7 @@ import tempfile
 
 GENERATOR_VERSION = "2.0"
 ENTRY = {"obs": "14-obs-entry.md", "bank": "10-bank-i18n.md", "ui": "11-ui-entry.md", "workspace": "12-workspace-entry.md"}
-OBS_PATHS = ["docs/specs/observability/**", "docs/tests/observability/**", "demo/**", "scripts/observability/**", "observability/**"]
+OBS_PATHS = ["docs/specs/observability/**", "docs/tests/observability/**", "adapters/**", "test/observability/**", "scripts/observability/**", "observability/**"]
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -42,7 +42,10 @@ def render(source_root, target_root, profile, drafts=False):
     if profile not in [*ENTRY, "global"]:
         raise ValueError("Unknown profile: " + profile)
     script = (source_root / "scripts/agents/rules_gen.py").read_bytes()
-    names = sorted(n for n, info in config["units"].items() if info["scope"] in ["common", profile])
+    scopes = {"common", profile}
+    if profile == "bank":
+        scopes.add("ui")  # The application repository also owns the mobile UI.
+    names = sorted(n for n, info in config["units"].items() if info["scope"] in scopes)
     if drafts:
         names = sorted(config["units"])
         actual = {p.name for p in (source_root / "docs/agents/src").glob("*.md")}
@@ -55,13 +58,10 @@ def render(source_root, target_root, profile, drafts=False):
     bundle = digest(stable(identity))
     outputs = {}
     target_dependencies = {}
-    global_entry = '# 个人默认规则\n\n按用户授权执行，已批准事项不重复确认。优先遵守项目约定，保护他人改动和敏感信息。报告说明改动、验证和未覆盖范围，未运行标 NOT_RUN，区分失败、阻塞与缺少来源。组件通过不能代替整体验收。\n\n复杂命令见 docs/agents/src/05-shell-escaping.md。无项目入口时，按需查 docs/agents/src/ 下的 00-core.md（协作）、01-tier.md（验证）、02-report.md（验收）和 09-efficiency.md（故障与恢复）。已加载内容不重复读取。\n\n'
-    def put(destination, units, meta=None, prefix="", global_links=False, blocks=None):
-        used = units if blocks is None else [u for _, us in blocks for u in us]
+
+    def put(destination, used, meta=None, prefix="", global_links=False):
         target_dependencies[destination] = list(used)
         body = "\n\n".join(source_text[u] for u in used)
-        if blocks:
-            body = "\n\n".join("<!-- " + marker + " -->\n" + "\n\n".join(source_text[u] for u in us) + "\n<!-- /" + marker + " -->" for marker, us in blocks)
         if global_links:
             private = ".codex" if global_links == "codex" else ".agents"
             base = (target_root / private / "rules-src").as_posix() + "/"
@@ -73,14 +73,17 @@ def render(source_root, target_root, profile, drafts=False):
         head = "<!-- managed-rules: " + config["rule_version"] + "; source-sha256: " + target_sha + "; generator: " + GENERATOR_VERSION + "\nunits: " + (", ".join(used) or "(bridge; no inlined source units)") + "\nEdit source units and regenerate. A path reference is a read instruction, not an automatic include. -->\n\n"
         outputs[destination] = ((frontmatter(meta) + head + prefix + body).rstrip() + "\n").encode("utf-8")
     if profile == "global":
-        put(".codex/AGENTS.md", ["03-terminal.md", "04-context7.md", "08-skill-routing.md"], global_links="codex", prefix=global_entry)
-        global_entry += "技术文档查询见 docs/agents/src/04-context7.md。\n\n"
-        put(".trae-cn/user_rules.md", ["03-terminal.md", "02-report.md", "08-skill-routing.md", "09-efficiency.md"], global_links=True, prefix=global_entry)
-        put(".cursor/rules/dev-lifecycle.mdc", ["08-skill-routing.md"], {"description": "Common authorization and proportionate validation; legacy user directory loading must be verified", "alwaysApply": True}, global_links=True, prefix=global_entry)
-        put(".cursor/rules/pwsh-coreutils.mdc", ["03-terminal.md"], {"description": "Windows PowerShell 7 and Microsoft.Coreutils", "alwaysApply": True}, global_links=True)
-        put(".codebuddy/rules/core.md", ["08-skill-routing.md", "03-terminal.md"], {"alwaysApply": True}, global_links=True, prefix=global_entry)
-        put(".qoder/AGENTS.md", ["08-skill-routing.md", "03-terminal.md"], global_links=True, prefix=global_entry)
-        outputs[".codebuddy/CODEBUDDY.md"] = ("# 个人规则入口\n\n- 规则版本：" + config["rule_version"] + "。\n- 读取用户规则.codebuddy/rules/core.md；专项规则从当前项目AGENTS.md及本地规则目录读取。\n- 旧记忆中的无条件设计、TDD、E2E与全量顺序已被新规则取代；历史运行事实保留。\n- 本文件是人工维护的规则指针，不是自动记忆索引。\n").encode("utf-8")
+        personal = ["16-global-entry.md", "03-terminal.md", "04-context7.md", "08-skill-routing.md"]
+        put(".codex/AGENTS.md", personal, global_links="codex")
+        put(".trae-cn/user_rules.md", personal, global_links=True)
+        put(".qoder/AGENTS.md", personal, global_links=True)
+        put(".codebuddy/rules/core.md", personal, {"alwaysApply": True}, global_links=True)
+        put(".cursor/rules/dev-lifecycle.mdc",
+            ["16-global-entry.md", "04-context7.md", "08-skill-routing.md"],
+            {"description": "User preferences and tool selection", "alwaysApply": True}, global_links=True)
+        put(".cursor/rules/pwsh-coreutils.mdc", ["03-terminal.md"],
+            {"description": "Windows PowerShell 7 and Microsoft.Coreutils", "alwaysApply": True}, global_links=True)
+        outputs[".codebuddy/CODEBUDDY.md"] = "个人规则见 .codebuddy/rules/core.md，项目规则见仓根 AGENTS.md。\n".encode("utf-8")
         for n, b in sources.items():
             for private in [".codex", ".agents"]:
                 outputs[private + "/rules-src/" + n] = b.decode("utf-8").replace("docs/agents/src/", (target_root / private / "rules-src").as_posix() + "/").replace("docs/agents/references/", (target_root / private / "reference").as_posix() + "/").encode("utf-8")
@@ -88,17 +91,22 @@ def render(source_root, target_root, profile, drafts=False):
             outputs[private + "/reference/shell-escaping.md"] = (source_root / "docs/agents/references/shell-escaping.md").read_bytes()
     else:
         entry = ENTRY[profile]
-        core = ["00-core.md", "15-common-entry.md", entry, "13-transition.md"]
+        core = ["00-core.md", "13-transition.md", "15-common-entry.md", entry]
         put("AGENTS.md", core)
-        put(".cursor/rules/core.mdc", [], {"description": "Authorization, validation triggers and project entry", "alwaysApply": True}, prefix="\n\n# 兼容入口（不重复通用正文）\n\n本项目通用规则唯一正文为仓根AGENTS.md。若该正文已经在本次上下文中，不重复读取；若尚未加载，开工前主动读取AGENTS.md。路径引用不是自动include。\n")
+        bridge = "若尚未加载项目规则，请读取仓根 AGENTS.md。\n"
+        meta = {"description": "Project rules in AGENTS.md", "alwaysApply": True}
+        for path in [".cursor/rules/core.mdc", ".trae/rules/project_rules.md", ".qoder/rules/core.md"]:
+            put(path, [], meta, prefix=bridge)
+        put(".codebuddy/rules/core.md", [], {"alwaysApply": True}, prefix=bridge)
+        outputs[".codebuddy/CODEBUDDY.md"] = bridge.encode("utf-8")
         put(".cursor/rules/tools.mdc", ["04-context7.md"], {"description": "Current versioned library/API documentation lookup using actually available providers", "alwaysApply": False})
         put(".cursor/rules/shell-escaping.mdc", ["05-shell-escaping.md"], {"description": "Complex shell quoting after 03 selected the runtime and profile", "alwaysApply": False})
-        put(".cursor/rules/dev-lifecycle.mdc", [], {"description": "Read when selecting regression scope, planning behavior changes or reporting acceptance", "alwaysApply": False}, prefix="选择验证范围时读取docs/agents/src/01-tier.md，报告结论时读取02-report.md，执行效率与特殊语义读取09-efficiency.md。已有正文不重复读取。\n")
-        put(".cursor/rules/pwsh-coreutils.mdc", [], {"description": "Windows shell: read 03, complex quoting: read 05", "alwaysApply": False}, prefix="首次新环境或环境变化读取docs/agents/src/03-terminal.md；复杂命令先核入口再读取docs/agents/src/05-shell-escaping.md。已有正文不重复读取。\n")
-        put(".trae/rules/project_rules.md", [], {"description": "Common policy and project entry", "alwaysApply": True}, prefix="\n\n# 兼容入口（不重复通用正文）\n\n本项目通用规则唯一正文为仓根AGENTS.md。若该正文已经在本次上下文中，不重复读取；若尚未加载，开工前主动读取AGENTS.md。路径引用不是自动include。\n")
-        put(".codebuddy/rules/core.md", [], {"alwaysApply": True}, prefix="\n\n# 兼容入口（不重复通用正文）\n\n本项目通用规则唯一正文为仓根AGENTS.md。若该正文已经在本次上下文中，不重复读取；若尚未加载，开工前主动读取AGENTS.md。路径引用不是自动include。\n")
-        put(".qoder/rules/core.md", [], {"description": "Common policy and project entry", "alwaysApply": True}, prefix="\n\n# 兼容入口（不重复通用正文）\n\n本项目通用规则唯一正文为仓根AGENTS.md。若该正文已经在本次上下文中，不重复读取；若尚未加载，开工前主动读取AGENTS.md。路径引用不是自动include。\n")
-        outputs[".codebuddy/CODEBUDDY.md"] = ("# 项目规则入口\n\n- 规则版本：" + config["rule_version"] + "。\n- 开工读取仓根AGENTS.md；按任务读取docs/agents/src/适用单元。\n- 本文件与.codebuddy/rules/core.md仅为兼容入口；通用正文只在AGENTS.md，已加载则不重复读取。\n- 旧记忆中的无条件设计、TDD、E2E与全量顺序已被本版本取代，历史执行事实保留。\n- 本文件是可版本化的人工指针，不是自动维护的MEMORY.md或数据库。\n").encode("utf-8")
+        put(".cursor/rules/dev-lifecycle.mdc", [],
+            {"description": "Validation and evidence", "alwaysApply": False},
+            prefix="按需查 docs/agents/src/ 下的 01-tier.md、02-report.md 和 09-efficiency.md。\n")
+        put(".cursor/rules/pwsh-coreutils.mdc", [],
+            {"description": "Windows PowerShell 7", "alwaysApply": False},
+            prefix="Windows 环境见 docs/agents/src/03-terminal.md，复杂命令见同目录 05-shell-escaping.md。\n")
         if profile == "obs":
             put(".cursor/rules/signoff-evidence-gates.mdc", ["07-signoff-hardstop.md"], {"description": "Runtime artifact and formal observability signoff only", "globs": ",".join(OBS_PATHS), "alwaysApply": False})
             put(".trae/rules/obs-signoff.md", ["07-signoff-hardstop.md"], {"description": "Runtime artifact and formal observability signoff only", "globs": ",".join(OBS_PATHS), "alwaysApply": False})

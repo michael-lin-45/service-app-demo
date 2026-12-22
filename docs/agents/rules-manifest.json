@@ -1,60 +1,62 @@
 {
   "counts": {
-    "checked": 26,
-    "records": 25,
+    "checked": 27,
+    "records": 26,
     "self": 1
   },
   "files": {
-    ".codebuddy/CODEBUDDY.md": "c0cdf4ef5c2a9cf431f5bd048ac31588ed9a56aaabd3cafdb2b02333b24b6f7d",
-    ".codebuddy/rules/core.md": "dcfe552d00d5a60b70bb1791f6bc5d8fc4c13db5c26de86bd6a4a43cd38ebff0",
-    ".cursor/rules/core.mdc": "51ea605511796d76c8f1708c60c4926769111f1a89fd78a5c0d8e57111315ed5",
-    ".cursor/rules/dev-lifecycle.mdc": "5588bc8bc7d513cf61e6849a379f9e63b707b84f6329b4007c1721bdc7175930",
-    ".cursor/rules/pwsh-coreutils.mdc": "2d6436f7ebe07c182ce48ff9659ab4a013dda99e614a0ec96e4df393e8e90f8d",
-    ".cursor/rules/shell-escaping.mdc": "50a9c341a98f9a5e58b3300ed9908b638cbcecff93507074f038f3dfc5b8de6f",
-    ".cursor/rules/tools.mdc": "f59a824bd772cb10a69696a9d39b938c3f7c16f9e70473994ca482568aa31d6c",
-    ".qoder/rules/core.md": "99c236976a34a17adf56f410b97e9e57af79a1cfa37b32b01f16a9d9d7f30ae9",
-    ".trae/rules/project_rules.md": "99c236976a34a17adf56f410b97e9e57af79a1cfa37b32b01f16a9d9d7f30ae9",
-    "AGENTS.md": "2627f396dabe33e0559359aa5ded9997f44f5714ca27d32823a33d30a3a474a2",
-    "docs/agents/references/context7.md": "7a855b46f6b4bf5b943a0116769a8b33cfceae98dca4fcc3895f5a4aa7a1b942",
-    "docs/agents/references/shell-escaping.md": "7e57595874f9a24757333eb0a78ef8a0408c11271a32085c4610f14f7a6231bf",
-    "docs/agents/rules.json": "45ffa23e9b0f6dcce9097fba003351b66d89924f7717a0fdb17e84eb35c8cace",
-    "docs/agents/src/00-core.md": "a34a66a19c8d1f017f6db4b2b02bbaf52f62f70b2df4fb665cc53bd9ff2f9934",
-    "docs/agents/src/01-tier.md": "95145d4ce38589fb7afc395ac6b8c4e212213b8a149dad5d56e4142a730274fa",
+    ".codebuddy/CODEBUDDY.md": "6aaa7047745043e65089f11a67f17562651ff9853fd317ef7ed83a027910c37d",
+    ".codebuddy/rules/core.md": "dbf524a66d0e900a8e63ffffccdf9f0b057cb33c7bb948170214fc380ab964db",
+    ".cursor/rules/core.mdc": "ff896a3fcaed474cc15a802a1f09e0d6271a3301ed002c5a2c768dbff85d1913",
+    ".cursor/rules/dev-lifecycle.mdc": "65091c63f796352a752852905761b0dfa7fc10808f08e34d4983467f1c9e081b",
+    ".cursor/rules/pwsh-coreutils.mdc": "8402c728822ae93c3694b440162d85dba725ffa4d117c2f47f7dfdd63766afe2",
+    ".cursor/rules/shell-escaping.mdc": "544ea5b254b240c462c713a49ae3afdec0612ac3d6a601eeac3c6fad7abdadc6",
+    ".cursor/rules/tools.mdc": "8cfde936ef1db67f01df6a66dfa0ae178bd5e107eab71731ccaf42e02588dfa4",
+    ".qoder/rules/core.md": "ff896a3fcaed474cc15a802a1f09e0d6271a3301ed002c5a2c768dbff85d1913",
+    ".trae/rules/project_rules.md": "ff896a3fcaed474cc15a802a1f09e0d6271a3301ed002c5a2c768dbff85d1913",
+    "AGENTS.md": "da54450a0213b45659a349dff0f770b5b0cd4a26ff887946c5b83311143c1967",
+    "docs/agents/references/context7.md": "032a68812e395ca1924b81ad1d98798794092cd34ae080cd8e03c3e314a1d3a9",
+    "docs/agents/references/shell-escaping.md": "6c6a60c19aab1be943430cc7c2aef7b56df99cd56dc42b469c42b723cbdd7762",
+    "docs/agents/rules.json": "8c7d38da4654fa5182daaa3fd040c94e8896b286ccae075ac5ec695631dfcc0a",
+    "docs/agents/src/00-core.md": "4a15acdfae2e10475f6aec22e0336f51d6862a1ecf6bdd42e2374104bcfa78fe",
+    "docs/agents/src/01-tier.md": "2bc0f4aefbce38075b73700bcb11c03820d461105da682cbcf6688e3de1d56e4",
     "docs/agents/src/02-report.md": "cc53bb992b18b0a086cccbf0bb29eff092acf6aaa89c9c3c0427201cac5bc21f",
     "docs/agents/src/03-terminal.md": "b245007f8cfd70471cd129085967503535f991636a9bb212d115082dfd5c08b1",
     "docs/agents/src/04-context7.md": "3933ef017f1ab2c016d8c4b8163a911bd1aa08eb98a41da2b4c065310e6c1e32",
     "docs/agents/src/05-shell-escaping.md": "328e8033d7fb4137f4d0c6b7fd8667fd6b3da02a25a3c8f9a46b25beb0925662",
     "docs/agents/src/08-skill-routing.md": "61118a819523248fe3501aefea2239578d68be435999ab862fa2f73dedcf7267",
-    "docs/agents/src/09-efficiency.md": "63b35c80f2961db002a36980bc88a896252411a36ade54447b20075f208b42b3",
-    "docs/agents/src/10-bank-i18n.md": "d1d31f8501a32b67f223d194653c4b6fba4e3b11d3d01b12617205803634bf60",
-    "docs/agents/src/13-transition.md": "397049ee79e128af433fea5096499f2efea96117337fa24f20360f4bf9fa983b",
-    "docs/agents/src/15-common-entry.md": "035fba82ce6169f7596c83909f1932a116f7d0c66d2e24b417388013142efb68",
-    "scripts/agents/rules_gen.py": "1583af7bbc0c231447e84348617bf7b0c46ce55d13c943bbaed1b94b32731283"
+    "docs/agents/src/09-efficiency.md": "30bcf93229442920526bd3a91475f8c03291492324e9ccb5e96db1837b7aefa5",
+    "docs/agents/src/10-bank-i18n.md": "bac2864d350cc7a230842f2d81fb6d199eb8c04d8e022771f7beec85f3d74bb1",
+    "docs/agents/src/11-ui-entry.md": "c640e5cfe0177b3198dc9d19c8064e7dda4944a7d15cd25915d71dff679daa1d",
+    "docs/agents/src/13-transition.md": "b247daf1fec74995c02f1f2366675247d894f302da0f5fa00707da462bd87916",
+    "docs/agents/src/15-common-entry.md": "628a605cff650565e0fffaed5227c8ede635eb856e1ad7f01c0912715588a5bd",
+    "scripts/agents/rules_gen.py": "fa8891545e8b4d76174468741031f4b35ba6f40f09f681724e5c452174ee27fb"
   },
   "identity": {
-    "config": "45ffa23e9b0f6dcce9097fba003351b66d89924f7717a0fdb17e84eb35c8cace",
-    "generator": "1583af7bbc0c231447e84348617bf7b0c46ce55d13c943bbaed1b94b32731283",
+    "config": "8c7d38da4654fa5182daaa3fd040c94e8896b286ccae075ac5ec695631dfcc0a",
+    "generator": "fa8891545e8b4d76174468741031f4b35ba6f40f09f681724e5c452174ee27fb",
     "references": {
-      "context7.md": "7a855b46f6b4bf5b943a0116769a8b33cfceae98dca4fcc3895f5a4aa7a1b942",
-      "shell-escaping.md": "7e57595874f9a24757333eb0a78ef8a0408c11271a32085c4610f14f7a6231bf"
+      "context7.md": "032a68812e395ca1924b81ad1d98798794092cd34ae080cd8e03c3e314a1d3a9",
+      "shell-escaping.md": "6c6a60c19aab1be943430cc7c2aef7b56df99cd56dc42b469c42b723cbdd7762"
     },
     "units": {
-      "00-core.md": "a34a66a19c8d1f017f6db4b2b02bbaf52f62f70b2df4fb665cc53bd9ff2f9934",
-      "01-tier.md": "95145d4ce38589fb7afc395ac6b8c4e212213b8a149dad5d56e4142a730274fa",
+      "00-core.md": "4a15acdfae2e10475f6aec22e0336f51d6862a1ecf6bdd42e2374104bcfa78fe",
+      "01-tier.md": "2bc0f4aefbce38075b73700bcb11c03820d461105da682cbcf6688e3de1d56e4",
       "02-report.md": "cc53bb992b18b0a086cccbf0bb29eff092acf6aaa89c9c3c0427201cac5bc21f",
       "03-terminal.md": "b245007f8cfd70471cd129085967503535f991636a9bb212d115082dfd5c08b1",
       "04-context7.md": "3933ef017f1ab2c016d8c4b8163a911bd1aa08eb98a41da2b4c065310e6c1e32",
       "05-shell-escaping.md": "328e8033d7fb4137f4d0c6b7fd8667fd6b3da02a25a3c8f9a46b25beb0925662",
       "08-skill-routing.md": "61118a819523248fe3501aefea2239578d68be435999ab862fa2f73dedcf7267",
-      "09-efficiency.md": "63b35c80f2961db002a36980bc88a896252411a36ade54447b20075f208b42b3",
-      "10-bank-i18n.md": "d1d31f8501a32b67f223d194653c4b6fba4e3b11d3d01b12617205803634bf60",
-      "13-transition.md": "397049ee79e128af433fea5096499f2efea96117337fa24f20360f4bf9fa983b",
-      "15-common-entry.md": "035fba82ce6169f7596c83909f1932a116f7d0c66d2e24b417388013142efb68"
+      "09-efficiency.md": "30bcf93229442920526bd3a91475f8c03291492324e9ccb5e96db1837b7aefa5",
+      "10-bank-i18n.md": "bac2864d350cc7a230842f2d81fb6d199eb8c04d8e022771f7beec85f3d74bb1",
+      "11-ui-entry.md": "c640e5cfe0177b3198dc9d19c8064e7dda4944a7d15cd25915d71dff679daa1d",
+      "13-transition.md": "b247daf1fec74995c02f1f2366675247d894f302da0f5fa00707da462bd87916",
+      "15-common-entry.md": "628a605cff650565e0fffaed5227c8ede635eb856e1ad7f01c0912715588a5bd"
     }
   },
   "profile": "bank",
-  "rule_version": "2026-12-23.r1",
-  "source_sha256": "304c0e0e724318206f6273b5cc2e02275c011253a4dcba2f66a71105786422d0",
+  "rule_version": "2026-12-23.r2",
+  "source_sha256": "a58cf45f8339bfbf8ef729b7d6d5ed05c1416be0c4261409ff516509d2fc445b",
   "target_dependencies": {
     ".codebuddy/rules/core.md": [],
     ".cursor/rules/core.mdc": [],
@@ -70,9 +72,9 @@
     ".trae/rules/project_rules.md": [],
     "AGENTS.md": [
       "00-core.md",
+      "13-transition.md",
       "15-common-entry.md",
-      "10-bank-i18n.md",
-      "13-transition.md"
+      "10-bank-i18n.md"
     ]
   }
 }

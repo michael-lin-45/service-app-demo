@@ -141,6 +141,24 @@ class RuleGenerationTests(unittest.TestCase):
         self.assertIn("05-shell-escaping.md", codex)
         self.assertIn(".codex/rules-src/05-shell-escaping.md", outputs)
 
+    def test_bank_profile_tracks_its_ui_reference(self):
+        bank = self.render("bank")
+        self.assertIn("docs/agents/src/11-ui-entry.md", bank)
+        self.assertNotIn("docs/agents/src/11-ui-entry.md", self.render("global"))
+
+    def test_personal_preferences_only_change_global_entries(self):
+        project = self.render()
+        unit = self.source / "docs/agents/src/16-global-entry.md"
+        unit.write_text("Personal preference", encoding="utf-8")
+        self.assertEqual(self.render(), project)
+        outputs, manifest = gen.render(self.source, self.target, "global")
+        targets = json.loads(outputs[manifest])["target_dependencies"]
+        for entry in [".codex/AGENTS.md", ".trae-cn/user_rules.md", ".qoder/AGENTS.md",
+                      ".codebuddy/rules/core.md", ".cursor/rules/dev-lifecycle.mdc"]:
+            self.assertIn(unit.name, targets[entry])
+            self.assertEqual(outputs[entry].count(b"Personal preference"), 1)
+            self.assertNotIn("09-efficiency.md", targets[entry])
+
     def test_registry_must_cover_new_units(self):
         (self.source / "docs/agents/src/99-unregistered.md").write_text("unregistered", encoding="utf-8")
         with self.assertRaises(ValueError):

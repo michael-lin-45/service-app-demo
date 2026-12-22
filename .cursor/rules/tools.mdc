@@ -3,7 +3,7 @@ description: "Current versioned library/API documentation lookup using actually 
 alwaysApply: false
 ---
 
-<!-- managed-rules: 2026-12-23.r1; source-sha256: 3e0d9b994b98f6ab94ade00c944e232cb7bb912a94d366ba78f73aa55d47c7cf; generator: 2.0
+<!-- managed-rules: 2026-12-23.r2; source-sha256: 1d39cbddff2f524318f76ad5828763f75fe2e04a838aa91ac0472a7120b50e37; generator: 2.0
 units: 04-context7.md
 Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
 

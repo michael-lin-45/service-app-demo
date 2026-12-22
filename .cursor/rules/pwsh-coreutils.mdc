@@ -1,10 +1,10 @@
 ---
-description: "Windows shell: read 03, complex quoting: read 05"
+description: "Windows PowerShell 7"
 alwaysApply: false
 ---
 
-<!-- managed-rules: 2026-12-23.r1; source-sha256: d75aac92bc8d2c276b44c0b0d350a81ec78eb3d9e7d24cf07eca6372619a63c3; generator: 2.0
+<!-- managed-rules: 2026-12-23.r2; source-sha256: 44081c69f3dba07d3e0c129f3d4ddd33e8d4036c92c8c794338952a65a4f2ab4; generator: 2.0
 units: (bridge; no inlined source units)
 Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
 
-首次新环境或环境变化读取docs/agents/src/03-terminal.md；复杂命令先核入口再读取docs/agents/src/05-shell-escaping.md。已有正文不重复读取。
+Windows 环境见 docs/agents/src/03-terminal.md，复杂命令见同目录 05-shell-escaping.md。

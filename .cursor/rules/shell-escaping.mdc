@@ -3,7 +3,7 @@ description: "Complex shell quoting after 03 selected the runtime and profile"
 alwaysApply: false
 ---
 
-<!-- managed-rules: 2026-12-23.r1; source-sha256: 77ad9beff3dd04a31d541f955211562f5f409e6e7f1c6666dde0a63d2aeed82d; generator: 2.0
+<!-- managed-rules: 2026-12-23.r2; source-sha256: 0446ea3f6afde068fe9ee77ef6940a2f7092201166ad4634d48ce776e9245bde; generator: 2.0
 units: 05-shell-escaping.md
 Edit source units and regenerate. A path reference is a read instruction, not an automatic include. -->
 
