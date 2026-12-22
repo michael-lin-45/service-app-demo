@@ -29,12 +29,12 @@
         <opentelemetry.version>1.64.0</opentelemetry.version>
 
         <!-- 本仓统一版本（产物坐标一律用它；可 -Drevision=... 覆盖） -->
-        <revision>0.1.2-wp7.1</revision>
+        <revision>0.1.2-wp7.2</revision>
 
         <!-- OpenJiuwen 正式版本加银行扩展，由 owned-sdk/wp7/build.py 重建 -->
-        <jiuwen.runtime.version>0.1.5-bank-compat-20261221-01</jiuwen.runtime.version>
-        <jiuwen.core.version>0.1.18-bank-compat-20261221-01</jiuwen.core.version>
-        <jiuwen.agentcore-ext.version>0.2.0-bank-compat-20261221-01</jiuwen.agentcore-ext.version>
+        <jiuwen.runtime.version>0.1.5-bank-compat-20261222-01</jiuwen.runtime.version>
+        <jiuwen.core.version>0.1.18-bank-compat-20261222-01</jiuwen.core.version>
+        <jiuwen.agentcore-ext.version>0.2.0-bank-compat-20261222-01</jiuwen.agentcore-ext.version>
 
         <!-- upstream 只读模块 -->
         <bank-tools.version>${revision}</bank-tools.version>

@@ -2,22 +2,22 @@
   "core": {
     "tag": "v0.1.18",
     "commit": "8bcec8c7ad1e60bff842369acbc3354d80906b01",
-    "patch_sha256": "109216c37980d6c1d998ad649b1153d352607f2d37195a67e1a6972b3a96eee8",
-    "tree": "dabb701b633b5223d2c46d1a834889a6fd9cc7b0",
+    "patch_sha256": "c476e2f66b25f5ee1279d92f5635f852f4db814ea88fed98f73eebd5461d119a",
+    "tree": "53614b4689cb73ab6357b37bd3fb8350a2da45ad",
     "project": "agent-core-java"
   },
   "runtime": {
     "tag": "v0.1.5",
     "commit": "518e273a7aabe4ab336cee1c73dea62674883c6d",
-    "patch_sha256": "d8d642d6bc54d2ee52f57da5488049b5b5dcbbcc557144090a60865c0f69a115",
-    "tree": "0a723657914e6618c467ba9c2de25742c85ab250",
+    "patch_sha256": "f0fc15f171305aa3150fd38650ddb04f0b256dc6989fbfb2e8a990fbc3a1163c",
+    "tree": "a7ffbb105fcb00d766e1a930c1fbfde444883031",
     "project": "agent-runtime-java"
   },
   "solution": {
     "tag": "v0.2.0",
     "commit": "026686753c752a2770b3efd22c109213d389bdc6",
-    "patch_sha256": "ea2a0485e0c2f1bbdfd6dee10dfb58c84b0ead2fda99c660f9c569579c78477a",
-    "tree": "3713da734097aff6311b659f0c55462c8e51a67f",
+    "patch_sha256": "d46ff7aea52e7f29e5069c9a0c93830cc40dab994a18afc881b1c7ecef9610ff",
+    "tree": "4102323e5fee468ee0ec409d940843b891f29535",
     "project": "agent-solution"
   }
 }

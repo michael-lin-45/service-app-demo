@@ -1,5 +1,5 @@
 diff --git a/core/pom.xml b/core/pom.xml
-index ceacde9be..0efe383ad 100644
+index ceacde9be..21f7d9185 100644
 --- a/core/pom.xml
 +++ b/core/pom.xml
 @@ -7,7 +7,7 @@
@@ -7,7 +7,7 @@ index ceacde9be..0efe383ad 100644
      <groupId>com.openjiuwen</groupId>
      <artifactId>agent-core-java</artifactId>
 -    <version>0.1.18</version>
-+    <version>0.1.18-bank-compat-20261221-01</version>
++    <version>0.1.18-bank-compat-20261222-01</version>
      <packaging>jar</packaging>
  
      <name>agent-core-java</name>
@@ -821,7 +821,7 @@ index 64965d430..0be64187f 100644
       * Convert usage metadata to its wire-shaped map, retaining token field presence.
       *
 diff --git a/core/src/main/java/com/openjiuwen/core/singleagent/AbilityManager.java b/core/src/main/java/com/openjiuwen/core/singleagent/AbilityManager.java
-index d037e18c9..91f66c3b2 100644
+index d037e18c9..8274ddc9d 100644
 --- a/core/src/main/java/com/openjiuwen/core/singleagent/AbilityManager.java
 +++ b/core/src/main/java/com/openjiuwen/core/singleagent/AbilityManager.java
 @@ -19,6 +19,7 @@ import com.openjiuwen.core.foundation.tool.ExternalTool;
@@ -848,7 +848,27 @@ index d037e18c9..91f66c3b2 100644
  
  import java.nio.file.InvalidPathException;
  import java.nio.file.Path;
-@@ -645,6 +648,7 @@ public class AbilityManager {
+@@ -594,8 +597,9 @@ public class AbilityManager {
+         }
+         Semaphore permits = new Semaphore(maxParallel > 0 ? maxParallel : 3);
+         List<CompletableFuture<Void>> laneFutures = new ArrayList<>();
++        Context traceContext = Context.current();
+         for (List<Integer> lane : lanes.values()) {
+-            laneFutures.add(OpenJiuwenExecutors.supplyToolCallAsync(() -> {
++            laneFutures.add(OpenJiuwenExecutors.supplyToolCallAsync(traceContext.wrapSupplier(() -> {
+                 acquireParallelPermit(permits);
+                 SessionContextHolder.restoreCurrentSession(session);
+                 try {
+@@ -608,7 +612,7 @@ public class AbilityManager {
+                     SessionContextHolder.clearCurrentSession();
+                     permits.release();
+                 }
+-            }));
++            })));
+         }
+         for (CompletableFuture<Void> future : laneFutures) {
+             try {
+@@ -645,6 +649,7 @@ public class AbilityManager {
          inputs.setToolName(toolCall.getName() == null ? "" : toolCall.getName());
          inputs.setToolArgs(toolCall.getArguments());
          AgentCallbackContext toolCtx = new AgentCallbackContext(parent.getAgent());
@@ -856,7 +876,17 @@ index d037e18c9..91f66c3b2 100644
          toolCtx.setInputs(inputs);
          toolCtx.setConfig(parent.getConfig());
          if (session instanceof AgentSessionApi agentSession) {
-@@ -738,7 +742,7 @@ public class AbilityManager {
+@@ -667,7 +672,8 @@ public class AbilityManager {
+             // Wrap the tool execution with a configurable timeout so that
+             // a slow tool does not block the agent thread pool indefinitely.
+             CompletableFuture<ExecutionResult> execution = OpenJiuwenExecutors.supplyToolCallAsync(
+-                    () -> doSafeRailedExecuteOne(toolCtx, toolCall, resolver, session, tag));
++                    Context.current().wrapSupplier(() -> doSafeRailedExecuteOne(toolCtx, toolCall, resolver, session,
++                            tag)));
+             CompletableFuture<ExecutionResult> timed = OpenJiuwenExecutors.withToolCallTimeout(execution);
+             try {
+                 return timed.join();
+@@ -738,7 +744,7 @@ public class AbilityManager {
          Optional<RunBudgetState> displacedBudget = isBudgetAttached
                  ? RunBudgetContext.attach(budgetState.get()) : Optional.empty();
          try {
@@ -865,7 +895,7 @@ index d037e18c9..91f66c3b2 100644
              if (toolCtx.getInputs() instanceof ToolCallInputs inputs) {
                  inputs.setToolCall(toolCall);
                  inputs.setToolName(toolCall.getName());
-@@ -912,6 +916,11 @@ public class AbilityManager {
+@@ -912,6 +918,11 @@ public class AbilityManager {
      }
  
      private ExecutionResult executeOne(ToolCall toolCall, ToolResolver resolver, Object session, Object tag) {
@@ -877,7 +907,7 @@ index d037e18c9..91f66c3b2 100644
          if (toolCall == null) {
              return new ExecutionResult(null, null);
          }
-@@ -933,7 +942,9 @@ public class AbilityManager {
+@@ -933,7 +944,9 @@ public class AbilityManager {
              }
              Tool tool = sessionTool.get();
              ToolCard card = tool.getCard();
@@ -888,7 +918,7 @@ index d037e18c9..91f66c3b2 100644
          }
          if (resolver != null) {
              Optional<Tool> resolved = resolver.resolve(toolCall);
-@@ -1103,6 +1114,12 @@ public class AbilityManager {
+@@ -1103,6 +1116,12 @@ public class AbilityManager {
  
      private ExecutionResult invokeRegisteredTool(Tool tool, ToolCard toolCard, ToolCall toolCall,
                                                   Object parsedArguments, Object session) {
@@ -901,7 +931,7 @@ index d037e18c9..91f66c3b2 100644
          Map<String, Object> inputs = parsedArguments instanceof Map<?, ?> map ? stringObjectMap(map) : Map.of();
          Double callTimeout = resolveCallTimeout(toolCard);
          if (callTimeout == null) {
-@@ -1115,7 +1132,7 @@ public class AbilityManager {
+@@ -1115,7 +1134,7 @@ public class AbilityManager {
              callTimeout = remainingBudget.getAsDouble();
          }
          try {
@@ -910,7 +940,7 @@ index d037e18c9..91f66c3b2 100644
              logSuccessfulToolResult(toolCall.getName(), result);
              return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result),
                      toolCall.getId(), toolCall.getName()));
-@@ -1154,17 +1171,16 @@ public class AbilityManager {
+@@ -1154,17 +1173,16 @@ public class AbilityManager {
          }
      }
  
@@ -934,7 +964,7 @@ index d037e18c9..91f66c3b2 100644
          return joinTimedInvoke(future, timeoutMillis);
      }
  
-@@ -1198,7 +1214,8 @@ public class AbilityManager {
+@@ -1198,7 +1216,8 @@ public class AbilityManager {
          return new IllegalStateException(cause.getMessage(), cause);
      }
  
@@ -944,7 +974,7 @@ index d037e18c9..91f66c3b2 100644
          Object previousSession = SessionContextHolder.getCurrentSession();
          if (previousSession == null && session != null) {
              SessionContextHolder.setCurrentSession(session);
-@@ -1220,12 +1237,17 @@ public class AbilityManager {
+@@ -1220,12 +1239,17 @@ public class AbilityManager {
              isTenantRebound = true;
          }
          try {
@@ -1220,6 +1250,68 @@ index 332bf44a5..caf008f0a 100644
      private static OpenAIModelClient client(String apiBase) {
          return client(apiBase, 3, Map.of("X-Base", "base"));
      }
+diff --git a/core/src/test/java/com/openjiuwen/core/singleagent/AbilityManagerParallelTest.java b/core/src/test/java/com/openjiuwen/core/singleagent/AbilityManagerParallelTest.java
+index aa3e7091c..7e8c213cf 100644
+--- a/core/src/test/java/com/openjiuwen/core/singleagent/AbilityManagerParallelTest.java
++++ b/core/src/test/java/com/openjiuwen/core/singleagent/AbilityManagerParallelTest.java
+@@ -13,13 +13,23 @@ import com.openjiuwen.core.runner.Runner;
+ import com.openjiuwen.core.runner.base.TagMatchStrategy;
+ import com.openjiuwen.core.session.AgentSession;
+ import com.openjiuwen.core.session.SessionContextHolder;
++import com.openjiuwen.core.singleagent.agents.ReActAgent;
+ import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
+ import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
++import com.openjiuwen.core.singleagent.schema.AgentCard;
++
++import io.opentelemetry.api.trace.Span;
++import io.opentelemetry.api.trace.SpanContext;
++import io.opentelemetry.api.trace.TraceFlags;
++import io.opentelemetry.api.trace.TraceState;
++import io.opentelemetry.context.Scope;
+ 
+ import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.DisplayName;
+ import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
+ 
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -77,6 +87,33 @@ class AbilityManagerParallelTest {
+         assertThat(elapsedMillis).isLessThan(1500L);
+     }
+ 
++    @ParameterizedTest
++    @ValueSource(booleans = {false, true})
++    void toolBodyKeepsTheCallingSpan(boolean isParallel) {
++        String toolId = "trace-context-" + UUID.randomUUID();
++        ToolCard card = ToolCard.builder().id(toolId).name(toolId).description("Read the current span").build();
++        LocalFunction tool = new LocalFunction(card, inputs -> Span.current().getSpanContext());
++        Runner.resourceMgr().addTool(tool, null);
++        toolIds.add(toolId);
++        manager.add(card);
++
++        var agent = new ReActAgent(AgentCard.builder().id("trace-context-agent").name("trace-context-agent").build());
++        var context = new AgentCallbackContext(agent);
++        List<ToolCall> calls = List.of(
++                ToolCall.builder().id("first").name(toolId).arguments("{}").build(),
++                ToolCall.builder().id("second").name(toolId).arguments("{}").build());
++        SpanContext parent = SpanContext.create("0123456789abcdef0123456789abcdef", "0123456789abcdef",
++                TraceFlags.getSampled(), TraceState.getDefault());
++
++        try (Scope ignored = Span.wrap(parent).makeCurrent()) {
++            assertThat(manager.execute(context, calls, isParallel, null))
++                    .extracting(AbilityManager.ExecutionResult::result).containsExactly(parent, parent);
++        }
++        assertThat(manager.execute(context, calls, isParallel, null))
++                .extracting(AbilityManager.ExecutionResult::result)
++                .containsExactly(SpanContext.getInvalid(), SpanContext.getInvalid());
++    }
++
+     @Test
+     @DisplayName("parallel_tool_calls=false 时串行执行")
+     void executeRunsSequentiallyWhenParallelDisabled() {
 diff --git a/core/src/test/java/com/openjiuwen/core/singleagent/AbilityManagerSupplementTest.java b/core/src/test/java/com/openjiuwen/core/singleagent/AbilityManagerSupplementTest.java
 index 21ab50ad5..40a9272ef 100644
 --- a/core/src/test/java/com/openjiuwen/core/singleagent/AbilityManagerSupplementTest.java
