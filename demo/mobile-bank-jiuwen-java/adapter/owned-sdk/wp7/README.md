@@ -14,6 +14,8 @@ WP-7.1 在上述银行补丁基础上修复了 Core 的 MCP 标准输入输出�
 
 WP-7.2 保留上述 MCP 修复，并在并行工具调度和启用超时的 Rail 调用中传递 OpenTelemetry Context。既有工具执行身份、重试序号和会话恢复逻辑保持不变。Core、Runtime、Solution 兼容版本后缀统一更新为 `bank-compat-20261222-01`，银行模块改为 `0.1.2-wp7.2`。重建时使用新的 Maven 目录，避免沿用旧依赖。
 
+WP-7.3 将 [Runtime #277 的关流修复](https://gitcode.com/openJiuwen/agent-runtime-java/commit/65eb34b0cfae924f059ab368515f437c26d17301) 和所需的关闭重试移植到 v0.1.5。A2A 事件排空后若两次关闭都失败，向当前消费者发送本地关闭事件，保留等待输入或已取消状态。事件未排空时仍保留队列。银行原有结算接口保持不变。Core 保留 WP-7.2 的 `bank-compat-20261222-01`，Runtime 和依赖它的 Solution 使用 `bank-compat-20261223-01`，银行模块为 `0.1.2-wp7.3`。
+
 从本仓根目录的 PowerShell 7 运行。下例中的输出根目录每次使用新的空目录。仓库根目录名称与上表一致。
 
 ~~~powershell

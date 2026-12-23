@@ -9,15 +9,15 @@
   "runtime": {
     "tag": "v0.1.5",
     "commit": "518e273a7aabe4ab336cee1c73dea62674883c6d",
-    "patch_sha256": "f0fc15f171305aa3150fd38650ddb04f0b256dc6989fbfb2e8a990fbc3a1163c",
-    "tree": "a7ffbb105fcb00d766e1a930c1fbfde444883031",
+    "patch_sha256": "acc1a4dff14c42550142bc29ca40ac16e6fcbebfbb0c9f814896620e436ed26d",
+    "tree": "4dc26ccd67c15f5073786902deb0f3d3e985885e",
     "project": "agent-runtime-java"
   },
   "solution": {
     "tag": "v0.2.0",
     "commit": "026686753c752a2770b3efd22c109213d389bdc6",
-    "patch_sha256": "d46ff7aea52e7f29e5069c9a0c93830cc40dab994a18afc881b1c7ecef9610ff",
-    "tree": "4102323e5fee468ee0ec409d940843b891f29535",
+    "patch_sha256": "8800c70e8936e18e0b70cf25cc6264b1251465a1ef9a6329ac1b3112bae2f209",
+    "tree": "8e3aaa578a21eeac1662be6f6d862466a1fcd5af",
     "project": "agent-solution"
   }
 }

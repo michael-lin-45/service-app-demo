@@ -1,5 +1,5 @@
 diff --git a/pom.xml b/pom.xml
-index 9fa940cb..7deea90b 100644
+index 9fa940cb..f0f16282 100644
 --- a/pom.xml
 +++ b/pom.xml
 @@ -25,7 +25,7 @@
@@ -7,7 +7,7 @@ index 9fa940cb..7deea90b 100644
  
      <properties>
 -        <revision>0.1.5</revision>
-+        <revision>0.1.5-bank-compat-20261222-01</revision>
++        <revision>0.1.5-bank-compat-20261223-01</revision>
          <java.version>17</java.version>
          <maven.compiler.source>17</maven.compiler.source>
          <maven.compiler.target>17</maven.compiler.target>
@@ -1214,3 +1214,202 @@ index 00000000..4247d944
 +        assertThat(forged.getContinuationAdmission()).isNull();
 +    }
 +}
+diff --git a/service/agent-service-app/src/main/java/com/openjiuwen/service/app/controller/a2a/A2AAgentExecutor.java b/service/agent-service-app/src/main/java/com/openjiuwen/service/app/controller/a2a/A2AAgentExecutor.java
+index afb14fdd..3f894bb4 100644
+--- a/service/agent-service-app/src/main/java/com/openjiuwen/service/app/controller/a2a/A2AAgentExecutor.java
++++ b/service/agent-service-app/src/main/java/com/openjiuwen/service/app/controller/a2a/A2AAgentExecutor.java
+@@ -17,6 +17,7 @@ import com.openjiuwen.service.spec.spi.ServeOrchestrator;
+ 
+ import org.a2aproject.sdk.server.agentexecution.AgentExecutor;
+ import org.a2aproject.sdk.server.agentexecution.RequestContext;
++import org.a2aproject.sdk.server.events.QueueClosedEvent;
+ import org.a2aproject.sdk.server.tasks.AgentEmitter;
+ import org.a2aproject.sdk.spec.A2AError;
+ import org.a2aproject.sdk.spec.A2AErrorCodes;
+@@ -1005,22 +1006,48 @@ public class A2AAgentExecutor implements AgentExecutor, AutoCloseable {
+             if (queue.isPresent()) {
+                 closeWhenDrained(queue.get(), taskId, CLOSE_DRAIN_TIMEOUT_MS);
+             }
+-        } catch (ReflectiveOperationException | SecurityException e) {
+-            log.warn("A2A closeEventQueue failed, falling back to complete() taskId={}", taskId, e);
+-            emitter.complete();
++        } catch (ReflectiveOperationException | SecurityException failure) {
++            log.warn("A2A event queue unavailable after accepting a task outcome taskId={}", taskId, failure);
+         }
+     }
+ 
+     static void closeWhenDrained(org.a2aproject.sdk.server.events.EventQueue queue, String taskId, long timeoutMs) {
+         if (awaitInFlightDrained(queue, taskId, timeoutMs)) {
+-            queue.close(false, false);
+-            log.info("A2A eventQueue closed (INPUT_REQUIRED preserved) taskId={}", taskId);
++            try {
++                queue.close(false, false);
++            } catch (RuntimeException | AssertionError failure) {
++                if (!queue.isClosed()) {
++                    retryQueueClose(queue, taskId);
++                }
++                log.warn("A2A graceful queue close initially failed taskId={}", taskId, failure);
++            }
+             return;
+         }
+         log.warn("A2A eventQueue still has in-flight events after {}ms; leaving it open to preserve INPUT_REQUIRED "
+                 + "delivery taskId={}", timeoutMs, taskId);
+     }
+ 
++    private static void retryQueueClose(org.a2aproject.sdk.server.events.EventQueue queue, String taskId) {
++        try {
++            // The accepted event has already drained. Retry only the SDK transport close.
++            queue.close(false, false);
++        } catch (RuntimeException | AssertionError failure) {
++            log.warn("A2A graceful queue close retry failed taskId={}", taskId, failure);
++            signalConsumerClose(queue, taskId);
++        }
++    }
++
++    private static void signalConsumerClose(org.a2aproject.sdk.server.events.EventQueue queue, String taskId) {
++        try {
++            if (!queue.isClosed()) {
++                // The SDK consumes this marker locally without publishing a new task status.
++                queue.enqueueEventLocalOnly(new QueueClosedEvent(taskId));
++            }
++        } catch (RuntimeException | AssertionError failure) {
++            log.warn("A2A local queue close signal failed taskId={}", taskId, failure);
++        }
++    }
++
+     private static void completeAndDrain(AgentEmitter emitter, String taskId) {
+         emitter.complete();
+         drainCompletedQueue(emitter, taskId);
+diff --git a/service/agent-service-app/src/test/java/com/openjiuwen/service/app/controller/a2a/A2AAgentExecutorTest.java b/service/agent-service-app/src/test/java/com/openjiuwen/service/app/controller/a2a/A2AAgentExecutorTest.java
+index e865e81a..8c0e2dab 100644
+--- a/service/agent-service-app/src/test/java/com/openjiuwen/service/app/controller/a2a/A2AAgentExecutorTest.java
++++ b/service/agent-service-app/src/test/java/com/openjiuwen/service/app/controller/a2a/A2AAgentExecutorTest.java
+@@ -34,6 +34,7 @@ import org.a2aproject.sdk.server.events.EventQueue;
+ import org.a2aproject.sdk.server.events.EventQueueClosedException;
+ import org.a2aproject.sdk.server.events.EventQueueItem;
+ import org.a2aproject.sdk.server.events.MainEventBus;
++import org.a2aproject.sdk.server.events.QueueClosedEvent;
+ import org.a2aproject.sdk.server.tasks.AgentEmitter;
+ import org.a2aproject.sdk.server.tasks.InMemoryTaskStore;
+ import org.a2aproject.sdk.server.tasks.TaskManager;
+@@ -505,6 +506,19 @@ class A2AAgentExecutorTest {
+         assertThat(queue.sizeCalls.get()).isPositive();
+     }
+ 
++    @Test
++    void failedLocalSignalDoesNotReplaceAcceptedOutcome() {
++        EventQueue queue = mock(EventQueue.class);
++        doThrow(new IllegalStateException("close failed")).when(queue).close(false, false);
++        doThrow(new IllegalStateException("signal failed")).when(queue).enqueueEventLocalOnly(any());
++
++        A2AAgentExecutor.closeWhenDrained(queue, "task-1", 1000L);
++
++        verify(queue, times(2)).close(false, false);
++        verify(queue).enqueueEventLocalOnly(any(QueueClosedEvent.class));
++        verify(queue, never()).enqueueEvent(any());
++    }
++
+     @Test
+     void inputRequiredQueueRemainsOpenWhenDrainTimesOut() {
+         NeverDrainingEventQueue queue = new NeverDrainingEventQueue();
+diff --git a/service/agent-service-app/src/test/java/com/openjiuwen/service/app/controller/a2a/A2ATaskLifecycleTest.java b/service/agent-service-app/src/test/java/com/openjiuwen/service/app/controller/a2a/A2ATaskLifecycleTest.java
+index 3d0c9dc9..dd73361c 100644
+--- a/service/agent-service-app/src/test/java/com/openjiuwen/service/app/controller/a2a/A2ATaskLifecycleTest.java
++++ b/service/agent-service-app/src/test/java/com/openjiuwen/service/app/controller/a2a/A2ATaskLifecycleTest.java
+@@ -8,7 +8,9 @@ import static org.assertj.core.api.Assertions.assertThat;
+ import static org.mockito.AdditionalAnswers.answerVoid;
+ import static org.mockito.ArgumentMatchers.any;
+ import static org.mockito.Mockito.doAnswer;
++import static org.mockito.Mockito.doThrow;
+ import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.spy;
+ import static org.mockito.Mockito.times;
+ import static org.mockito.Mockito.verify;
+ import static org.mockito.Mockito.when;
+@@ -25,6 +27,7 @@ import com.openjiuwen.service.spec.spi.ServeOrchestrator;
+ import org.a2aproject.sdk.server.ServerCallContext;
+ import org.a2aproject.sdk.server.auth.UnauthenticatedUser;
+ import org.a2aproject.sdk.server.agentexecution.RequestContext;
++import org.a2aproject.sdk.server.events.EventQueue;
+ import org.a2aproject.sdk.server.events.InMemoryQueueManager;
+ import org.a2aproject.sdk.server.events.MainEventBus;
+ import org.a2aproject.sdk.server.events.MainEventBusProcessor;
+@@ -97,7 +100,7 @@ class A2ATaskLifecycleTest {
+     @BeforeEach
+     void setUp() {
+         MainEventBus bus = new MainEventBus();
+-        queues = new InMemoryQueueManager(store, bus);
++        queues = spy(new InMemoryQueueManager(store, bus));
+         executor = new A2AAgentExecutor(orchestrator, new A2AProtocolAdapter());
+         executor.setDeferredTaskStore(store);
+         MainEventBusProcessor processor = A2AAutoConfiguration.createEventProcessor(bus, store,
+@@ -120,6 +123,47 @@ class A2ATaskLifecycleTest {
+         assertThat(processors.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+     }
+ 
++    @Test
++    void streamEndsAndTaskResumesWhenGracefulQueueCloseKeepsFailing()
++            throws InterruptedException, ExecutionException, TimeoutException {
++        failFirstStreamClose();
++        doAnswer(answerVoid((ServeRequest request, QueryStreamObserver observer) -> {
++            observer.onNext(new QueryChunk(QueryChunk.TYPE_INTERRUPT, Map.of("message", "Which page?")));
++            observer.onComplete();
++        })).when(orchestrator).streamQuery(any(), any());
++
++        List<StreamingEventKind> events = collect(handler.onMessageSendStream(input("input-1", null), streamContext()));
++        Task waiting = streamedTask(events);
++        assertThat(waiting.status().state()).isEqualTo(TaskState.TASK_STATE_INPUT_REQUIRED);
++        assertThat(events).filteredOn(TaskStatusUpdateEvent.class::isInstance)
++                .map(TaskStatusUpdateEvent.class::cast).map(event -> event.status().state())
++                .contains(TaskState.TASK_STATE_INPUT_REQUIRED)
++                .doesNotContain(TaskState.TASK_STATE_COMPLETED, TaskState.TASK_STATE_FAILED);
++        assertThat(queues.getActiveChildQueueCount(waiting.id())).isZero();
++
++        when(orchestrator.query(any())).thenReturn(reply("Resolved"));
++        Task done = send(input("input-2", waiting.id()));
++        assertThat(done.id()).isEqualTo(waiting.id());
++        assertThat(done.status().state()).isEqualTo(TaskState.TASK_STATE_COMPLETED);
++    }
++
++    @Test
++    void failedTransportClosePreservesCancelledStream()
++            throws InterruptedException, ExecutionException, TimeoutException {
++        failFirstStreamClose();
++        doAnswer(answerVoid((ServeRequest request, QueryStreamObserver observer) -> {
++            observer.onNext(new QueryChunk(QueryChunk.TYPE_CANCEL, "cancel"));
++            observer.onComplete();
++        })).when(orchestrator).streamQuery(any(), any());
++
++        List<StreamingEventKind> events = collect(handler.onMessageSendStream(input("input-1", null), streamContext()));
++        assertThat(streamedTask(events).status().state()).isEqualTo(TaskState.TASK_STATE_CANCELED);
++        assertThat(events).filteredOn(TaskStatusUpdateEvent.class::isInstance)
++                .map(TaskStatusUpdateEvent.class::cast).map(event -> event.status().state())
++                .containsOnlyOnce(TaskState.TASK_STATE_CANCELED)
++                .doesNotContain(TaskState.TASK_STATE_COMPLETED, TaskState.TASK_STATE_FAILED);
++    }
++
+     @Test
+     void cancelTaskRemainsUnsupportedWithoutChangingTask() {
+         when(orchestrator.query(any())).thenReturn(interrupt());
+@@ -384,6 +428,21 @@ class A2ATaskLifecycleTest {
+                 part -> assertThat(part.data()).isEqualTo(Map.of("page", "second")));
+     }
+ 
++    private void failFirstStreamClose() {
++        // Fail only the first stream's transport close, not the resumed request.
++        doAnswer(call -> {
++            EventQueue child = (EventQueue) call.callRealMethod();
++            EventQueue queue = spy(child);
++            doThrow(new IllegalStateException("transport close failed")).when(queue).close(false, false);
++            // The parent tracks the original child by identity. Let the SDK consumer remove that child.
++            doAnswer(close -> {
++                child.close();
++                return null;
++            }).when(queue).close();
++            return queue;
++        }).doCallRealMethod().when(queues).createOrTap(any());
++    }
++
+     private static ServeRequest deferredInput() {
+         ServeRequest request = new ServeRequest();
+         request.setConversationId("context-1");

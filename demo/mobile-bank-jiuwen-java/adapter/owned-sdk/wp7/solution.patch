@@ -6456,7 +6456,7 @@ index d9c7403c5..82f00cbf2 100644
                  <groupId>org.a2aproject.sdk</groupId>
                  <artifactId>a2a-java-sdk-client-transport-jsonrpc</artifactId>
 diff --git a/pom.xml b/pom.xml
-index bd7fc82f..c6003d95 100644
+index bd7fc82f..7ed95ea3 100644
 --- a/pom.xml
 +++ b/pom.xml
 @@ -35,11 +35,11 @@
@@ -6464,13 +6464,13 @@ index bd7fc82f..c6003d95 100644
      <properties>
          <!-- The only Solution release version; Maven also accepts -Drevision=... . -->
 -        <revision>0.2.0</revision>
-+        <revision>0.2.0-bank-compat-20261222-01</revision>
++        <revision>0.2.0-bank-compat-20261223-01</revision>
          <java.version>17</java.version>
          <!-- Built from the agent-core-java and agent-runtime-java develop branches. -->
 -        <agent-core-java.version>0.1.18</agent-core-java.version>
 -        <agent-runtime-java.version>0.1.5</agent-runtime-java.version>
 +        <agent-core-java.version>0.1.18-bank-compat-20261222-01</agent-core-java.version>
-+        <agent-runtime-java.version>0.1.5-bank-compat-20261222-01</agent-runtime-java.version>
++        <agent-runtime-java.version>0.1.5-bank-compat-20261223-01</agent-runtime-java.version>
          <spring-boot.version>4.0.7</spring-boot.version>
          <!-- OpenTelemetry BOM 版本(US20261015213931 OTel 上报):统一在此定义,各模块引用。
               对齐 agent-runtime-java 0.1.4 所用的 1.64.0;Boot 4.0.7 BOM 管理 1.55.0 会压降。 -->
